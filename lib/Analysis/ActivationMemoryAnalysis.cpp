@@ -14,11 +14,13 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Runtime/OutputItemFlags.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/ADT/bit.h"
+#include <cassert>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -83,7 +85,8 @@ private:
 struct Influence {
   uint64_t low, width;
   Range source;
-  /// Each lane depends only on the corresponding source lane.
+  /// Each lane depends only on the corresponding source lane. Such a relation
+  /// spans as many source lanes as lanes: source.width == width.
   bool identity;
   /// Moreover, on every path the lane is that source lane's incoming value,
   /// unchanged. Lane-aligned bitwise operations keep `identity` only.
@@ -119,6 +122,8 @@ void normalize(Influences &influences) {
   });
   Influences merged;
   for (auto influence : influences) {
+    assert((!influence.identity || influence.source.width == influence.width) &&
+           "an identity relation maps lanes one to one");
     if (!merged.empty()) {
       auto &last = merged.back();
       bool sameMap =
@@ -166,6 +171,25 @@ Influences project(ArrayRef<Influence> input, uint64_t low, uint64_t width,
   for (const Influence &influence : input)
     projectInto(result, influence, low, width, destination);
   return result;
+}
+/// Keeps only the parts of `relations` on the `logical` lanes. Without
+/// logical lanes, every lane is kept.
+void keepLogicalLanes(Influences &relations, ArrayRef<Range> logical) {
+  if (logical.empty())
+    return;
+  // The lanes ascend without overlap. Hand each relation to those it
+  // touches, rather than projecting all of them onto every lane.
+  Influences filtered;
+  for (const Influence &influence : relations) {
+    const Range *lane = llvm::partition_point(logical, [&](const Range &r) {
+      return r.low + r.width <= influence.low;
+    });
+    for (; lane != logical.end() && lane->low < influence.low + influence.width;
+         ++lane)
+      projectInto(filtered, influence, lane->low, lane->width, lane->low);
+  }
+  relations = std::move(filtered);
+  normalize(relations);
 }
 
 IntegerAttr knownIndex(Value value,
@@ -386,27 +410,24 @@ public:
     bool nextWidened = widened || next.size() > 256;
     if (nextWidened)
       next = spread(sources(next), width);
-    if (!logical.empty()) {
-      // The lanes ascend without overlap. Hand each relation to those it
-      // touches, rather than projecting all of them onto every lane.
-      Influences filtered;
-      for (const Influence &influence : next) {
-        const Range *lane = llvm::partition_point(logical, [&](const Range &r) {
-          return r.low + r.width <= influence.low;
-        });
-        for (; lane != logical.end() &&
-               lane->low < influence.low + influence.width;
-             ++lane)
-          projectInto(filtered, influence, lane->low, lane->width, lane->low);
-      }
-      next = std::move(filtered);
-      normalize(next);
-    }
-    if (next == influences && nextWidened == widened)
-      return ChangeResult::NoChange;
-    influences = std::move(next);
-    widened = nextWidened;
-    return ChangeResult::Change;
+    keepLogicalLanes(next, logical);
+    return update(std::move(next), nextWidened);
+  }
+  /// `join` into a widened state, given the union of the source ranges of
+  /// the joined relations. The widened state holds only spread, non-identity
+  /// relations, so its result is the spread of all source ranges involved.
+  /// Normalizing merges a non-identity relation only
+  /// with one of the same source, and two identity relations of one map into
+  /// one whose source range is the union of theirs, because each spans as many
+  /// source lanes as lanes. Normalization thus keeps the union of the source
+  /// ranges, which is all that spreading a widened relation reads.
+  ChangeResult joinSources(Ranges inputs, uint64_t width,
+                           ArrayRef<Range> logical) {
+    assert(widened && "only a widened relation forgets lane correspondence");
+    unite(inputs, sources(influences));
+    Influences next = spread(inputs, width);
+    keepLogicalLanes(next, logical);
+    return update(std::move(next), /*nextWidened=*/true);
   }
   void print(raw_ostream &os) const override {
     os << influences.size() << " lane relations";
@@ -417,6 +438,15 @@ protected:
     AnalysisState::onUpdate(solver);
     for (auto [work, id] : consumers)
       work->enqueue(id, solver);
+  }
+
+private:
+  ChangeResult update(Influences next, bool nextWidened) {
+    if (next == influences && nextWidened == widened)
+      return ChangeResult::NoChange;
+    influences = std::move(next);
+    widened = nextWidened;
+    return ChangeResult::Change;
   }
 };
 /// Solves the lanes of every representative node. A forwarding node shares
@@ -481,19 +511,16 @@ public:
     work.pending.clear();
     for (unsigned id : pending) {
       auto &node = *nodes[id];
-      Influences next;
-      for (const auto &link : node.links) {
-        const auto *source = states[link.source];
-        auto part =
-            project(source->influences, link.sourceLow, link.sourceWidth);
-        if (link.mapping == LaneMapping::AllToAll)
-          part = spread(sources(part), link.width);
-        else if (!link.copy)
-          for (Influence &influence : part)
-            influence.copy = false;
-        llvm::append_range(next, project(part, 0, link.width, link.low));
-      }
       auto *state = states[id];
+      // A widened state keeps only source ranges; skip the relations.
+      if (state->widened) {
+        propagateIfChanged(state, state->joinSources(incomingSources(node),
+                                                     node.width, node.logical));
+        continue;
+      }
+      Influences next;
+      for (const auto &link : node.links)
+        llvm::append_range(next, carried(link));
       propagateIfChanged(state, state->join(next, node.width, node.logical));
     }
     return success();
@@ -503,6 +530,64 @@ public:
 private:
   bool isRepresentative(const LaneNode &node) const {
     return representatives[node.id] == node.id;
+  }
+  /// The relations `link` carries into its node's lanes.
+  Influences carried(const LaneLink &link) const {
+    const auto *source = states[link.source];
+    auto part = project(source->influences, link.sourceLow, link.sourceWidth);
+    if (link.mapping == LaneMapping::AllToAll)
+      part = spread(sources(part), link.width);
+    else if (!link.copy)
+      for (Influence &influence : part)
+        influence.copy = false;
+    return project(part, 0, link.width, link.low);
+  }
+  /// The source ranges of every relation the links of `node` carry. A wide
+  /// node can read the same widened source through hundreds of links, so
+  /// unite such a source's ranges once instead of materializing its relations
+  /// per link.
+  Ranges incomingSources(const LaneNode &node) const {
+    struct SourceFacts {
+      // Every relation overlaps [low, low + width) iff low < minHigh and
+      // maxLow < low + width.
+      uint64_t maxLow = 0, minHigh = std::numeric_limits<uint64_t>::max();
+      // An identity relation's source depends on the window, and a
+      // zero-width one overlaps no window.
+      bool identityOrZeroWidth = false;
+      bool united = false;
+    };
+    llvm::SmallDenseMap<unsigned, SourceFacts> facts;
+    Ranges result;
+    for (const auto &link : node.links) {
+      const auto &influences = states[link.source]->influences;
+      auto [entry, inserted] = facts.try_emplace(link.source);
+      SourceFacts &source = entry->second;
+      if (inserted)
+        for (const Influence &influence : influences) {
+          source.identityOrZeroWidth |= influence.identity || !influence.width;
+          source.maxLow = std::max(source.maxLow, influence.low);
+          source.minHigh =
+              std::min(source.minHigh, influence.low + influence.width);
+        }
+      // Projecting a non-identity relation keeps or drops it with its source
+      // range unchanged. The window keeps every relation of this source when
+      // it overlaps each of them. A spread then covers the whole destination;
+      // an identity link moves them to [0, sourceWidth), which the
+      // destination keeps whole when it is at least that wide.
+      bool whole = !source.identityOrZeroWidth && link.width &&
+                   link.sourceWidth && link.sourceLow < source.minHigh &&
+                   source.maxLow < link.sourceLow + link.sourceWidth &&
+                   (link.mapping == LaneMapping::AllToAll ||
+                    link.width >= link.sourceWidth);
+      if (!whole) {
+        unite(result, sources(carried(link)));
+        continue;
+      }
+      if (!source.united)
+        unite(result, sources(influences));
+      source.united = true;
+    }
+    return result;
   }
   ArrayRef<std::unique_ptr<LaneNode>> nodes;
   ArrayRef<unsigned> representatives;
