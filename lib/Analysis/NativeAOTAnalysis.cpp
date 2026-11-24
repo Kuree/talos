@@ -31,6 +31,21 @@ using namespace mlir;
 namespace talos::analysis {
 namespace {
 
+/// Visits `root` and every operation under it except those in function
+/// bodies, in the post order of Operation::walk. Like walkNativeFunctions,
+/// this relies on the construction invariant that no function or design is
+/// nested in a function body, so it visits those as a whole-module walk
+/// would, without the bodies.
+void walkOutsideFunctionBodies(Operation *root,
+                               llvm::function_ref<void(Operation *)> visit) {
+  if (!isa<sim::SimFuncOp>(root))
+    for (Region &region : root->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          walkOutsideFunctionBodies(&child, visit);
+  visit(root);
+}
+
 bool isManagedType(Type type) {
   if (isa<sim::StringType, sim::ClassHandleType, sim::DynamicArrayType,
           sim::QueueType, sim::BoxType, sim::AssocArrayType,
@@ -489,12 +504,22 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     noteReason(actorReasons[function], internReason(reason));
   };
 
+  // Every function and the last design, in walk order.
+  SmallVector<sim::SimFuncOp> functions;
+  sim::SimDesignOp design;
+  walkOutsideFunctionBodies(module, [&](Operation *operation) {
+    if (auto function = dyn_cast<sim::SimFuncOp>(operation))
+      functions.push_back(function);
+    else if (auto candidate = dyn_cast<sim::SimDesignOp>(operation))
+      design = candidate;
+  });
+
   // Backend selection needs to distinguish arbitrary calendar delays from a
   // free-running clock before physical state layout exists.  This is a
   // conservative structural prefilter; native lowering repeats the proof,
   // resolves the exact packed bit, checks all effects, and rejects duplicate
   // drivers before generated run-until is materialized.
-  module.walk([&](sim::SimFuncOp function) {
+  auto findPeriodicClock = [&](sim::SimFuncOp function) {
     if (result.periodicClockCandidate || function.isExternal() ||
         function.getBody().empty())
       return;
@@ -503,7 +528,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     SmallVector<sim::SimRefStoreOp> stores;
     SmallVector<sim::SimLogicUnaryOp> unaries;
     SmallVector<arith::XOrIOp> xors;
-    function.walk([&](Operation *operation) {
+    // Only a body with exactly one of each qualifies; stop at a second.
+    WalkResult scan = function.walk([&](Operation *operation) {
       if (auto op = dyn_cast<sim::SimSuspendDelayOp>(operation))
         delays.push_back(op);
       else if (auto op = dyn_cast<sim::SimRefLoadOp>(operation))
@@ -514,9 +540,13 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         unaries.push_back(op);
       else if (auto op = dyn_cast<arith::XOrIOp>(operation))
         xors.push_back(op);
+      return delays.size() > 1 || loads.size() > 1 || stores.size() > 1 ||
+                     unaries.size() + xors.size() > 1
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
     });
-    if (delays.size() != 1 || loads.size() != 1 || stores.size() != 1 ||
-        unaries.size() + xors.size() != 1)
+    if (scan.wasInterrupted() || delays.size() != 1 || loads.size() != 1 ||
+        stores.size() != 1 || unaries.size() + xors.size() != 1)
       return;
     sim::SimSuspendDelayOp delay = delays.front();
     auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
@@ -553,10 +583,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     result.periodicClockCandidate = back && back.getDest() == wait &&
                                     wait->getNumSuccessors() == 1 &&
                                     wait->getSuccessor(0) == body;
-  });
+  };
+  for (sim::SimFuncOp function : functions)
+    findPeriodicClock(function);
 
-  sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) { design = candidate; });
   if (!design || !design.getComputeGraphAttr()) {
     rejectPlan("missing compute-graph metadata");
     return result;
@@ -679,18 +709,34 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     rejectPlan("compute graph contains an unknown node kind");
   }
 
-  module.walk([&](sim::SimFuncOp function) {
-    // A compiler-selected Active handoff can resume in the middle of this
-    // activation (1800-2023 4.7). Its frame and re-arm check belong to the
-    // canonical process. The named peers must participate in the same
-    // ranked Active selection as the interrupted process.
-    function.walk([&](sim::SimSuspendDelayOp delay) {
+  // Each worker only reads its own body.
+  std::vector<SmallVector<std::pair<sim::SimSuspendDelayOp, ArrayAttr>, 0>>
+      preemptions(functions.size());
+  auto collectPreemptions = [&](size_t index) {
+    functions[index].walk([&](sim::SimSuspendDelayOp delay) {
       ArrayAttr order =
           schedule::get<schedule::Field::ActivePreemptionAfter>(delay);
       if (!order)
         order = schedule::get<schedule::Field::ActivePreemptionRuns>(delay);
-      if (!order)
-        return;
+      if (order)
+        preemptions[index].emplace_back(delay, order);
+    });
+  };
+  if (walksConcurrently(module, functions.size()))
+    parallelForChunked(module.getContext(), functions.size(),
+                       collectPreemptions);
+  else
+    for (size_t index = 0; index != functions.size(); ++index)
+      collectPreemptions(index);
+  for (size_t index = 0; index != functions.size(); ++index) {
+    sim::SimFuncOp function = functions[index];
+    // A compiler-selected Active handoff can resume in the middle of this
+    // activation (1800-2023 4.7). Its frame and re-arm check belong to the
+    // canonical process. The named peers must participate in the same
+    // ranked Active selection as the interrupted process.
+    for (const auto &preemption : preemptions[index]) {
+      sim::SimSuspendDelayOp delay = preemption.first;
+      ArrayAttr order = preemption.second;
       auto admitRankedProcess = [&](sim::SimFuncOp member) {
         if (!member || !result.runtimeCheckpointActors.insert(member).second)
           return;
@@ -702,11 +748,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         auto peer = name ? lookupFunction(name.getValue()) : sim::SimFuncOp{};
         if (!peer) {
           rejectPlan("Active preemption has an invalid source actor");
-          return;
+          break;
         }
         admitRankedProcess(peer);
       }
-    });
+    }
     // IEEE 1800-2023 16.12: disable iff observes unsampled state, including
     // off-clock pulses. These detached compiler cancellation actors already
     // have priority runtime subscriptions. Keep those subscriptions on the
@@ -724,7 +770,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         result.negativeTimingFanoutActors.insert(function.getOperation());
     }
     if (!isNegativeTimingDelayMonitor(function))
-      return;
+      continue;
     result.runtimeOwnedFanoutActors.insert(function.getOperation());
     result.negativeTimingFanoutActors.insert(function.getOperation());
     // IEEE 1800-2017 31.9.1 makes the implicit delayed terminal a transport
@@ -735,7 +781,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     result.reasons.emplace_back(
         "negative timing delay monitor requires runtime ordering");
     bytecodeActors.insert(function.getOperation());
-  });
+  }
 
   // Clause 31.9.1 accepts only whole direct terminals in this tranche, so a
   // resource+descriptor key is the complete overlap index. Deduplicating here

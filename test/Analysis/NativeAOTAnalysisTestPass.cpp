@@ -87,6 +87,20 @@ public:
 
     for (StringRef reason : analysis.getReasons())
       llvm::errs() << "  reason " << reason << "\n";
+
+    SmallVector<std::pair<StringRef, StringRef>> checkpoints;
+    const auto &causes = analysis.getRuntimeCheckpointCauses();
+    for (Operation *operation : analysis.getRuntimeCheckpointActors())
+      if (auto function = dyn_cast<talos::sim::SimFuncOp>(operation)) {
+        auto cause = causes.find(operation);
+        checkpoints.emplace_back(function.getSymName(),
+                                 cause == causes.end()
+                                     ? StringRef()
+                                     : StringRef(cause->second.reason));
+      }
+    llvm::sort(checkpoints);
+    for (auto [name, cause] : checkpoints)
+      llvm::errs() << "  checkpoint @" << name << " cause=" << cause << "\n";
     markAllAnalysesPreserved();
   }
 };
