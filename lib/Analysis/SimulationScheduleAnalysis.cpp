@@ -782,14 +782,17 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
             "Active preemptions disagree on source phase order");
       continuations[function].push_back(op->getSuccessor(0));
     }
+    // Errors about a whole function or the design give only its location:
+    // Operation::emitError would attach a print of the entire operation, and
+    // compute-fusion re-arm trials run this analysis speculatively.
     for (auto function : owners) {
       SmallVector<sim::SimFuncOp> peers;
       for (Attribute raw : peerOrders.lookup(function)) {
         auto name = dyn_cast<FlatSymbolRefAttr>(raw);
         auto peer = name ? functions.lookup(name.getValue()) : sim::SimFuncOp{};
         if (!peer || peer.getBody().empty())
-          return function.emitError(
-              "Active preemption has a stale source actor");
+          return emitError(function.getLoc(),
+                           "Active preemption has a stale source actor");
         peers.push_back(peer);
       }
       unsigned prefix = startPhase(function, true), previous = prefix;
@@ -823,7 +826,8 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
         auto actor =
             name ? functions.lookup(name.getValue()) : sim::SimFuncOp{};
         if (!actor || actor.getBody().empty())
-          return design.emitError("Active run order has a stale source actor");
+          return emitError(design.getLoc(),
+                           "Active run order has a stale source actor");
         actors.push_back(actor);
         if (seen.insert(actor).second) {
           path.push_back(startPhase(actor, true));
@@ -851,8 +855,8 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
       seen.clear();
       for (auto [index, actor] : llvm::enumerate(actors)) {
         if (!seen.insert(actor).second && phases[path[index]].blocks.empty())
-          return actor.emitError(
-              "Active run order has no continuation for a run");
+          return emitError(actor.getLoc(),
+                           "Active run order has no continuation for a run");
         if (index)
           edge(path[index - 1], path[index]);
       }
@@ -920,7 +924,8 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
       }
     }
     if (ready.size() != phases.size())
-      return design.emitError(
+      return emitError(
+          design.getLoc(),
           "Active source interleavings have cyclic phase constraints");
     for (const Phase &phase : phases) {
       if (!phase.selected)
