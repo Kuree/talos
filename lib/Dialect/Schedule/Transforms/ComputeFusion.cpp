@@ -1194,8 +1194,22 @@ bool CombinationalFusionAnalysis::isLiveSensitivityEdge(
   // Keep all process order and non-change event controls (4.6(a), 9.4.2).
   if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
     return true;
+  // Compute fusion asks again about every edge of the graph for each cohort
+  // it tries to materialize; the verdict never changes (see
+  // liveSensitivityEdges).
   auto design = this->design;
   auto graph = design.getComputeGraphAttr();
+  auto key = std::make_pair(Attribute(graph), Attribute(edge));
+  if (auto found = liveSensitivityEdges.find(key);
+      found != liveSensitivityEdges.end())
+    return found->second;
+  bool live = computeLiveSensitivityEdge(graph, edge);
+  liveSensitivityEdges.try_emplace(key, live);
+  return live;
+}
+
+bool CombinationalFusionAnalysis::computeLiveSensitivityEdge(
+    schedule::ComputeGraphAttr graph, schedule::ComputeEdgeAttr edge) const {
   auto source = dyn_cast<schedule::ComputeFragmentAttr>(
       graph.getNodes()[edge.getSource()]);
   auto target = dyn_cast<schedule::ComputeFragmentAttr>(

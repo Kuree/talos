@@ -7,8 +7,10 @@
 #include "talos/Analysis/RangeSet.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include <memory>
+#include <utility>
 
 namespace talos {
 
@@ -205,6 +207,8 @@ private:
               const analysis::HandleDataflowAnalysis &provenance,
               bool interleaved, CombinationalFusionFailure *failureReason,
               bool finalValuesOnly, bool retainedState) const;
+  bool computeLiveSensitivityEdge(schedule::ComputeGraphAttr graph,
+                                  schedule::ComputeEdgeAttr edge) const;
   llvm::DenseSet<uint64_t> computeGlitchInsensitiveStorage(
       bool admitHeldState,
       llvm::DenseMap<uint64_t, mlir::StringAttr> *observers) const;
@@ -217,6 +221,11 @@ private:
   using InterleaveIndex = CombinationalFusionInterleaveIndex;
   mutable std::optional<InterleaveIndex> interleaveIndex;
   mutable std::optional<RepeatableInputs> repeatableInputs;
+  /// isLiveSensitivityEdge verdicts by (graph, edge). A verdict reads only
+  /// that graph, the edge and the repeatable inputs, which are derived from
+  /// the IR once, on first use, and never recomputed.
+  mutable llvm::DenseMap<std::pair<mlir::Attribute, mlir::Attribute>, bool>
+      liveSensitivityEdges;
   const InterleaveIndex &getInterleaveIndex() const;
   /// For a sensitive root: the observer outside the closure that exposes it.
   mutable llvm::DenseMap<uint64_t, mlir::StringAttr> glitchObservers;
