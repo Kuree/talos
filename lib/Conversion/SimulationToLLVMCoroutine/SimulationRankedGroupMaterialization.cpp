@@ -625,6 +625,23 @@ FailureOr<SmallVector<std::string>> materializeNativeRankedGroups(
                     word, llvmConstant(builder, loc, i64, mask));
       }
     };
+    // Estimate ingress probabilities from the forward edges of this sweep.
+    // A member may run on its own wake or on a wake propagated by any earlier
+    // ancestor. Counting possible ingress owners distinguishes a chain from
+    // independent guarded lanes; it never changes the actual readiness test.
+    DenseMap<uint32_t, unsigned> rankIndex;
+    SmallVector<uint64_t> origins;
+    if (members.size() > 1 && members.size() <= 64) {
+      for (auto [i, node] : llvm::enumerate(members)) {
+        rankIndex.try_emplace(node->owner, i);
+        origins.push_back(uint64_t{1} << i);
+      }
+      for (auto [i, node] : llvm::enumerate(members))
+        for (uint32_t successor : node->successors)
+          if (auto found = rankIndex.find(successor);
+              found != rankIndex.end() && found->second > i)
+            origins[found->second] |= origins[i];
+    }
     for (const auto *node : members) {
       uint32_t owner = node->owner;
       Value bit = llvmConstant(builder, loc, i64, uint64_t{1} << (owner % 64));
@@ -640,8 +657,14 @@ FailureOr<SmallVector<std::string>> materializeNativeRankedGroups(
       Block *execute = new Block, *next = new Block;
       group.getBody().push_back(execute);
       group.getBody().push_back(next);
-      cf::CondBranchOp::create(builder, loc, pending, execute, ValueRange{},
-                               next, ValueRange{});
+      auto ingressBranch = cf::CondBranchOp::create(
+          builder, loc, pending, execute, ValueRange{}, next, ValueRange{});
+      if (!origins.empty()) {
+        int32_t active = llvm::popcount(origins[rankIndex.lookup(owner)]);
+        int32_t inactive = members.size() - active;
+        if (inactive > active)
+          ingressBranch.setBranchWeights(ArrayRef<int32_t>{active, inactive});
+      }
       builder.setInsertionPointToStart(execute);
       // Consume before execution. Later members may republish this owner;
       // that backward work must survive the sweep (LRM 4.4--4.7). Self-reading

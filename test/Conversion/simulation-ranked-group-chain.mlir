@@ -47,6 +47,10 @@
 // PLAN: llvm.call @__talos_eval_ranked_group_0.fallback
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_0.fallback(
 // PLAN-SAME: schedule.eval.ssa_value_ranges = 4 : i64
+// Of the five possible starting owners, only the first can activate rank zero
+// in this sweep. Either of the first two can activate rank one.
+// PLAN: llvm.cond_br %{{[0-9]+}} weights([1, 4])
+// PLAN: llvm.cond_br %{{[0-9]+}} weights([2, 3])
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // PLAN: llvm.call @__talos_eval_ranked_group_0
 !ref = !simulation.ref<i1>
