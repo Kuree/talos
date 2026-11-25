@@ -3579,6 +3579,45 @@ FailureOr<bool> makeNativeEvalPlan(
           };
           Value positionedValue = position(staged64);
           Value positionedUnknown = position(stagedUnknown64);
+          // A dynamic part select can have a fixed scalar root even when its
+          // bit offset is unknown until this activation. Compare the clipped
+          // mask at the root's fixed address, including the canonical unknown
+          // plane. Only skip if no earlier capture can still overwrite it
+          // (IEEE 1800-2023 4.6(b), 10.4.2, 11.5.1).
+          Block *afterCapture = nullptr;
+          if (!inertCandidate &&
+              staticNBAPlan.unchangedSafeRoots[root->second] &&
+              schedule::has<schedule::Field::EvalRuntimeCalendar>(module)) {
+            Location loc = nbaStage.getLoc();
+            Value delta = buildNativeNBAChange(
+                nbaBuilder, loc, staticNBAPlan.generatedOffsets[root->second],
+                rootWidth, positionedValue, positionedUnknown,
+                /*preserveCurrentUnknown=*/true);
+            Value changed = arith::AndIOp::create(nbaBuilder, loc, delta, mask);
+            Value dirty =
+                loadNBAIndex(nbaBuilder, loc, schedule::NBAIndex::DirtyRoots,
+                             root->second / 64, root->second,
+                             /*canonicalCapture=*/true);
+            Value pending = arith::AndIOp::create(
+                nbaBuilder, loc, dirty,
+                llvmConstant(nbaBuilder, loc, i64,
+                             uint64_t{1} << (root->second % 64)));
+            Value needed = arith::CmpIOp::create(
+                nbaBuilder, loc, arith::CmpIPredicate::ne,
+                arith::OrIOp::create(nbaBuilder, loc, changed, pending),
+                zero64);
+            Block *before = nbaBuilder.getInsertionBlock();
+            afterCapture = before->splitBlock(nbaStage->getIterator());
+            Block *capture = new Block;
+            before->getParent()->getBlocks().insert(
+                Region::iterator(afterCapture), capture);
+            nbaBuilder.setInsertionPointToEnd(before);
+            cf::CondBranchOp::create(
+                nbaBuilder, loc,
+                arith::AndIOp::create(nbaBuilder, loc, overlaps, needed),
+                capture, afterCapture);
+            nbaBuilder.setInsertionPointToStart(capture);
+          }
           if (twoState && stagedHasUnknown) {
             // This runtime ABI capture is becoming generated scalar staging.
             // Preserve the same X/Z handoff as direct packed lowering; a
@@ -3669,6 +3708,10 @@ FailureOr<bool> makeNativeEvalPlan(
                                              previousSummary, summaryBit),
                         schedule::NBAIndex::DirtySummary, dirtyWord / 64,
                         root->second, /*canonicalCapture=*/true);
+          if (afterCapture) {
+            cf::BranchOp::create(nbaBuilder, nbaStage.getLoc(), afterCapture);
+            nbaBuilder.setInsertionPointToStart(afterCapture);
+          }
         }
       }
       nbaStage.erase();

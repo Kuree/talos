@@ -394,10 +394,12 @@ private:
     cf::CondBranchOp::create(b, loc, ne(difference, c(0)), write, after);
     b.setInsertionPointToStart(write);
     pack(vp, newValue, writeMask);
-    pack(up, newUnknown, writeMask);
     Block *notify = block();
     cf::CondBranchOp::create(b, loc, ne(unknownChange, c(0)), notify, after);
     b.setInsertionPointToStart(notify);
+    // A value-only transition leaves the canonical unknown bits intact.
+    // Publish both planes before notifying any promotion certificate.
+    pack(up, newUnknown, writeMask);
     call(getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBatchKnownness),
          {}, {op.getContext(), offset, width, oldUnknown, newUnknown});
     cf::BranchOp::create(b, loc, after);
