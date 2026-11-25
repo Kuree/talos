@@ -110,12 +110,14 @@ bool rangesOverlap(schedule::ComputeEffectAttr lhs,
 /// Reads through dynamic selectors and unrepresented effects remain boundaries.
 /// Possible feedback edges are retained, including mux-dependent routes: graph
 /// shape never proves a route inactive under the current configuration.
-FailureOr<SmallVector<NativeRankedEvalNode>> collectRankedNodes(
-    ModuleOp module, const ResolvedNativeEvalPlan &plan,
-    const NativeStateLayout &stateLayout, const NativeStaticFanoutPlan &fanout,
-    ArrayRef<NativeDirectFragment> directFragments,
-    schedule::ComputeGraphAttr graph,
-    const NativeActivationInputs &activationInputs, NativeRankTrial *trial) {
+FailureOr<SmallVector<NativeRankedEvalNode>>
+collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
+                   const NativeStateLayout &stateLayout,
+                   const NativeStaticFanoutPlan &fanout,
+                   ArrayRef<NativeDirectFragment> directFragments,
+                   schedule::ComputeGraphAttr graph,
+                   const NativeActivationInputs &activationInputs,
+                   bool hasLanguageOverride, NativeRankTrial *trial) {
   if (!graph)
     return SmallVector<NativeRankedEvalNode>{};
   // A read subscriber routes a watched writer through its individual
@@ -123,15 +125,7 @@ FailureOr<SmallVector<NativeRankedEvalNode>> collectRankedNodes(
   // drive-range proof as direct storage when the HDL has no override.
   const bool guardedReadNets =
       graph.getVpi() == schedule::ComputeVPIMode::Read &&
-      native::has<native::ReadableEvalState>(module) &&
-      !module
-           .walk([](Operation *op) {
-             return isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
-                        sim::SimReleaseOverrideOp>(op)
-                        ? WalkResult::interrupt()
-                        : WalkResult::advance();
-           })
-           .wasInterrupted();
+      native::has<native::ReadableEvalState>(module) && !hasLanguageOverride;
   const auto &sparseWires = stateLayout.isolatedSparseDriverRanges;
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos sparse scheduling nets: " << sparseWires.size()
@@ -1058,16 +1052,20 @@ FailureOr<SmallVector<NativeRankedEvalNode>> collectRankedNodes(
       if (!sender || !sender->tier2Convergence || sender->runtimeCheckpoint)
         keepConvergence.set(to);
     }
-    DenseSet<uint32_t> netStates;
+    const bool closedCalendar =
+        !hasLanguageOverride &&
+        graph.getVpi() == schedule::ComputeVPIMode::Off &&
+        schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+    DenseMap<uint32_t, uint64_t> netIds;
     for (const auto &net : stateLayout.netLayouts)
-      netStates.insert(net.handleID);
+      netIds[net.handleID] = net.id;
     for (unsigned id = 0; id < realNodeCount; ++id) {
       auto &node = result[id];
       // A source-level SCC can split into acyclic actors after exact range
       // and alias resolution. A nonrepeatable writer may still consume its
       // wake normally if every actual publication goes strictly forward.
       const auto *candidate =
-          guardedReadNets && !node.cyclic &&
+          (guardedReadNets || closedCalendar) && !node.cyclic &&
                   node.owner < plan.mergedExecutors.size()
               ? directByWrapper.lookup(plan.mergedExecutors[node.owner])
               : nullptr;
@@ -1082,9 +1080,25 @@ FailureOr<SmallVector<NativeRankedEvalNode>> collectRankedNodes(
             // Resolved nets and dynamic/runtime observers keep their original
             // convergence protocol, including synchronous conditional
             // evaluation.
-            if (netStates.contains(write.state) ||
-                fanout.runtimeTransitionStates.contains(write.state))
+            if (fanout.runtimeTransitionStates.contains(write.state))
               return false;
+            if (auto net = netIds.find(write.state); net != netIds.end()) {
+              if (!closedCalendar)
+                return false;
+              uint64_t id = net->second;
+              auto sparse = sparseWires.find(id);
+              // A write to an isolated strong, undelayed single-driver slice
+              // publishes exactly these bits (6.6.1, 4.9.1). Connected or
+              // resolved nets may also notify a different physical state.
+              if (!stateLayout.isolatedSingleDriverNets.contains(id) &&
+                  !stateLayout.isolatedPartitionedDriverNets.contains(id) &&
+                  !(sparse != sparseWires.end() &&
+                    llvm::any_of(sparse->second, [&](auto range) {
+                      return write.low >= range.first &&
+                             write.high <= range.second;
+                    })))
+                return false;
+            }
             auto it = llvm::lower_bound(
                 plan.fanoutEntries, write.state,
                 [](const talos_rt_static_fanout_entry &entry, uint32_t state) {
@@ -1302,17 +1316,19 @@ NativeActivationInputs collectNativeActivationInputs(sim::SimDesignOp design,
   return result;
 }
 
-FailureOr<ResolvedNativeEvalPlan> resolveNativeEvalPlan(
-    ModuleOp module, ArrayRef<talos_rt_native_schedule_node> executableNodes,
-    const NativeStateLayout &stateLayout,
-    const NativeStaticNBAPlan &staticNBAPlan,
-    const NativeStaticFanoutPlan &staticFanoutPlan,
-    ArrayRef<NativeDirectFragment> directFragments,
-    const NativeEvalOwnershipPlan &evalOwnership,
-    schedule::ComputeGraphAttr computeGraph,
-    const NativeActivationInputs &activationInputs,
-    ArrayRef<NativePeriodicClock> periodicClocks,
-    ArrayRef<NativePeriodicAlias> periodicAliases, NativeRankTrial *trial) {
+FailureOr<ResolvedNativeEvalPlan>
+resolveNativeEvalPlan(ModuleOp module,
+                      ArrayRef<talos_rt_native_schedule_node> executableNodes,
+                      const NativeStateLayout &stateLayout,
+                      const NativeStaticNBAPlan &staticNBAPlan,
+                      const NativeStaticFanoutPlan &staticFanoutPlan,
+                      ArrayRef<NativeDirectFragment> directFragments,
+                      const NativeEvalOwnershipPlan &evalOwnership,
+                      schedule::ComputeGraphAttr computeGraph,
+                      const NativeActivationInputs &activationInputs,
+                      ArrayRef<NativePeriodicClock> periodicClocks,
+                      ArrayRef<NativePeriodicAlias> periodicAliases,
+                      bool hasLanguageOverride, NativeRankTrial *trial) {
   ResolvedNativeEvalPlan result;
   result.rankTrial = trial;
   if (!staticFanoutPlan.exact)
@@ -1698,9 +1714,9 @@ FailureOr<ResolvedNativeEvalPlan> resolveNativeEvalPlan(
         result.mergedFragments.size(),
         llvm::APInt(std::max<size_t>(64, result.mergedFragments.size()), 0));
 
-  auto rankedNodes = collectRankedNodes(module, result, stateLayout,
-                                        staticFanoutPlan, directFragments,
-                                        computeGraph, activationInputs, trial);
+  auto rankedNodes = collectRankedNodes(
+      module, result, stateLayout, staticFanoutPlan, directFragments,
+      computeGraph, activationInputs, hasLanguageOverride, trial);
   if (failed(rankedNodes))
     return failure();
   result.rankedNodes = std::move(*rankedNodes);

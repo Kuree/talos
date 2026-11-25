@@ -161,6 +161,9 @@ struct NativePipelineAnalysis {
   // Direct owner index and its first source-process settling SCC. Local
   // procedural feedback is classified independently and never enters here.
   llvm::MapVector<unsigned, unsigned> sourceConvergenceGroups;
+  // Candidate self-edges for the fallback report, retained until the exact
+  // physical fanout has determined the final executor tier.
+  llvm::MapVector<unsigned, schedule::ComputeEdgeAttr> localFeedbackEdges;
   NativeActivationInputs activationInputs;
   llvm::SmallVector<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>>
       rankedAOTNodes;

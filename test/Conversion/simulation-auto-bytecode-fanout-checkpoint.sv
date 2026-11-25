@@ -9,13 +9,13 @@
 // reaches the generic scheduler at a runtime checkpoint, and the rest of the
 // design keeps Auto's generated eval island.
 // The fallback report names each demoted executor and its cause: the forking
-// block is a checkpoint because of its fork, and each generate stage's
-// continuous assignment reactivates itself through mix (tier 2).
+// block keeps its checkpoint, while each continuous assignment publishes
+// to a distinct element of mix and wakes only the next stage (Tier 1).
 // FALLBACK: talos fallback: {"blocker":"{{.*}}.sv:36:10","detail":"dynamic spawn multiplicity","kind":"checkpoint","loc":"{{.*}}.sv:33:3","owner":"{{unit_[0-9]+}}","reason":"runtime-checkpoint-actor"}
-// FALLBACK-COUNT-2: talos fallback: {"detail":"edge={{[0-9]+}}->{{[0-9]+}} watch={{[0-9]+}}","kind":"tier2","loc":"{{.*}}.sv:31:12","owner":"{{unit_[0-9]+}}.__talos_eval_body_0","reason":"local-feedback"}
+// FALLBACK-NOT: "kind":"tier2"
 // FALLBACK-NOT: talos fallback:
 // TRACE-NOT: partial eval disabled
-// TRACE: talos eval executor inventory: tier1=1 tier2=2 runtime_checkpoints=1
+// TRACE: talos eval executor inventory: tier1=3 tier2=0 runtime_checkpoints=1
 // TRACE-NOT: partial eval disabled
 // CHECK: llvm.func @__talos_eval_dispatch_v1
 

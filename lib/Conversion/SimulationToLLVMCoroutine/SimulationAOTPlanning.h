@@ -488,7 +488,7 @@ mlir::FailureOr<ResolvedNativeEvalPlan> resolveNativeEvalPlan(
     const NativeActivationInputs &activationInputs,
     mlir::ArrayRef<NativePeriodicClock> periodicClocks,
     mlir::ArrayRef<NativePeriodicAlias> periodicAliases,
-    NativeRankTrial *trial);
+    bool hasLanguageOverride, NativeRankTrial *trial);
 struct NativeGroupPromotionReport {
   llvm::SmallVector<std::string> diagnostics;
   uint64_t elidedUnconditionalPublications = 0;

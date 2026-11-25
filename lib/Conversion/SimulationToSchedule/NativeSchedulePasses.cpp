@@ -2107,7 +2107,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
         else if (edge.getKind() == schedule::ComputeEdgeKind::Sensitivity)
           sensitivityBySource[edge.getSource()].push_back(edge);
       }
-      for (NativeDirectFragment &direct : *directFragments) {
+      for (auto [owner, direct] : llvm::enumerate(*directFragments)) {
         llvm::SmallDenseSet<uint32_t, 16> members(direct.fragmentIDs.begin(),
                                                   direct.fragmentIDs.end());
         // Only an edge whose endpoints both belong to this activation can
@@ -2126,15 +2126,8 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
               continue;
             if (fragment == sensitivity.getSource()) {
               direct.tier2Convergence = true;
-              if (reportTier2) {
-                std::string detail = "edge=" +
-                                     std::to_string(sensitivity.getSource()) +
-                                     "->" +
-                                     std::to_string(sensitivity.getTarget());
-                if (auto resource = sensitivity.getResource())
-                  detail += " watch=" + std::to_string(resource.getDescriptor());
-                reportTier2(direct, "local-feedback", std::move(detail));
-              }
+              if (reportTier2)
+                localFeedbackEdges.insert({owner, sensitivity});
               break;
             }
             for (uint32_t successor : proceduralSuccessors[fragment])
@@ -2476,8 +2469,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
         direct.fusionGroup = group->second;
       }
   }
-  if (detailedTiming && succeeded(directFragments) &&
-      sourceConvergenceGroups.empty())
+  if (detailedTiming && succeeded(directFragments) && !evalScheduler)
     printEvalInventory(*directFragments);
   markTiming("eval ownership and graph planning");
 
@@ -2525,14 +2517,16 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
           module, executableNodes, *stateLayout, staticNBAPlan,
           staticFanoutPlan, *directFragments, evalOwnership,
           threeTierPlan.sourceGraph, activationInputs, periodicClocks,
-          sourceCalendarAliases(), trial);
+          sourceCalendarAliases(), hasLanguageOverride, trial);
       if (failed(resolvedEval))
         return failure();
-      const bool refineReadPublications =
-          native::has<native::ReadableEvalState>(module) &&
+      const bool refineForwardPublications =
+          (native::has<native::ReadableEvalState>(module) ||
+           (!vpi.allowsRead() &&
+            schedule::has<schedule::Field::EvalRuntimeCalendar>(module))) &&
           native::has<native::ClosedExecutable>(module) &&
           staticFanoutPlan.exact && !vpi.allowsWrite() && !hasLanguageOverride;
-      if (!sourceConvergenceGroups.empty() || refineReadPublications) {
+      if (!sourceConvergenceGroups.empty() || refineForwardPublications) {
         // A broad source wait can close a process SCC through a lane this
         // activation never consumes. The ranked graph includes runtime
         // boundary paths and the actual physical fanout. A repeatable owner
@@ -2546,7 +2540,7 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
               ((node.repeatable && !node.cyclic) || node.forwardPublications) &&
               !node.clocked && !node.boundary) {
             singlePass.insert(resolvedEval->mergedExecutors[node.owner]);
-            if (refineReadPublications && node.forwardPublications)
+            if (refineForwardPublications && node.forwardPublications)
               forwardOnly.insert(resolvedEval->mergedExecutors[node.owner]);
           }
         SymbolTable symbols(metadataDesign);
@@ -2578,10 +2572,28 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
             owner.tier2Convergence = false;
             ++promoted;
           }
-        if (detailedTiming) {
+        if (detailedTiming)
           llvm::errs() << "talos eval refined convergence: owners=" << promoted
                        << '\n';
-          printEvalInventory(*directFragments);
+      }
+      if (detailedTiming)
+        printEvalInventory(*directFragments);
+      if (!localFeedbackEdges.empty()) {
+        SymbolTable symbols(metadataDesign);
+        for (auto [ownerIndex, edge] : localFeedbackEdges) {
+          auto &owner = (*directFragments)[ownerIndex];
+          if (!owner.tier2Convergence || owner.runtimeCheckpoint)
+            continue;
+          std::string detail = "edge=" + std::to_string(edge.getSource()) +
+                               "->" + std::to_string(edge.getTarget());
+          if (auto resource = edge.getResource())
+            detail += " watch=" + std::to_string(resource.getDescriptor());
+          auto body = symbols.lookup<sim::SimFuncOp>(owner.body);
+          native::reportFallback(
+              module,
+              {"tier2", "local-feedback", owner.body,
+               body ? std::optional<Location>(body.getLoc()) : std::nullopt,
+               std::nullopt, std::move(detail)});
         }
       }
       // Source observers/overrides retain their ordered lifetime. Writable
