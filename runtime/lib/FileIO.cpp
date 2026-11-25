@@ -741,28 +741,34 @@ extern "C" talos_rt_status talos_rt_v1_file_flush(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   return guarded(context, [&] {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    std::vector<FileEntry *> outputs;
+    auto flush = [&](FileEntry &entry) {
+      errno = 0;
+      if (std::fflush(entry.stream) == 0)
+        return true;
+      recordIOError(context, entry, "fflush failed");
+      return false;
+    };
     if (descriptor == 0) {
-      outputs.push_back(&context->mcd[0]);
-      for (uint32_t bit = 1; bit < context->mcd.size(); ++bit)
-        if (context->mcd[bit].stream && context->mcd[bit].writable)
-          outputs.push_back(&context->mcd[bit]);
+      for (FileEntry &entry : context->mcd)
+        if (entry.stream && entry.writable && !flush(entry))
+          return TALOS_RT_IO_ERROR;
       // stdout is already represented by MCD bit zero. Include stderr and all
       // dynamically opened writable descriptors without flushing stdout twice.
-      for (size_t index = 2; index < context->files.size(); ++index)
-        if (context->files[index].stream && context->files[index].writable)
-          outputs.push_back(&context->files[index]);
-    } else if (!getOutputsUnlocked(context, descriptor, outputs)) {
+      for (size_t index = 2; index < context->files.size(); ++index) {
+        FileEntry &entry = context->files[index];
+        if (entry.stream && entry.writable && !flush(entry))
+          return TALOS_RT_IO_ERROR;
+      }
+      return TALOS_RT_OK;
+    }
+    std::vector<FileEntry *> outputs;
+    if (!getOutputsUnlocked(context, descriptor, outputs)) {
       setLastErrorUnlocked(context, "invalid descriptor passed to flush");
       return TALOS_RT_INVALID_HANDLE;
     }
-    for (FileEntry *entry : outputs) {
-      errno = 0;
-      if (std::fflush(entry->stream) != 0) {
-        recordIOError(context, *entry, "fflush failed");
+    for (FileEntry *entry : outputs)
+      if (!flush(*entry))
         return TALOS_RT_IO_ERROR;
-      }
-    }
     return TALOS_RT_OK;
   });
 }

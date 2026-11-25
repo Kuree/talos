@@ -388,7 +388,10 @@ static bool isEpochDeferredReportEnqueue(sim::SimDeferredEnqueueOp enqueue) {
 // 20.10), so an immediate assertion's `$error` report stays inline with its
 // direct display rather than checkpointing the activation.
 bool isDirectOutput(Operation *operation) {
-  if (isa<sim::SimErrorOp>(operation))
+  // $fflush (21.3.6) operates on the file table at the call site. It neither
+  // publishes a design value nor enters the scheduler. A speculative route
+  // probe must skip the flush just as it skips a display.
+  if (isa<sim::SimErrorOp, sim::SimFileFlushOp>(operation))
     return true;
   if (auto enqueue = dyn_cast<sim::SimDeferredEnqueueOp>(operation))
     return isEpochDeferredReportEnqueue(enqueue);

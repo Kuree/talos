@@ -435,8 +435,8 @@ LogicalResult materializeEvalTwoStateVariants(
         }
         if (isa<sim::SimEventSnapshotRegisterOp, sim::SimEventSnapshotMaskOp,
                 sim::SimEventSnapshotFlushOp, sim::SimFileOpenMCDOp,
-                sim::SimFileOpenOp, sim::SimFileCloseOp, sim::SimFileFlushOp,
-                sim::SimFileGetcOp, sim::SimFileUngetcOp, sim::SimFileGetlineOp,
+                sim::SimFileOpenOp, sim::SimFileCloseOp, sim::SimFileGetcOp,
+                sim::SimFileUngetcOp, sim::SimFileGetlineOp,
                 sim::SimFileReadPackedOp, sim::SimFileEofOp, sim::SimFileSeekOp,
                 sim::SimFileTellOp, sim::SimFileRewindOp,
                 sim::SimPublicationBatchBeginOp, sim::SimPublicationBatchEndOp,
