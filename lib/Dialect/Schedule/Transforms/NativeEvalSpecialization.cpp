@@ -29,6 +29,7 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -39,6 +40,14 @@ using namespace mlir;
 namespace talos::detail {
 namespace {
 using analysis::isDirectOutput;
+
+// A private implementation has its own executable code-unit identity. The
+// canonical operation and its frozen source call descriptor remain paired.
+void retargetPrivateCall(sim::SimCallOp call, FlatSymbolRefAttr target) {
+  sim::remove<sim::metadata::VpiCallSite>(call);
+  sim::remove<sim::metadata::VpiResolutionNet>(call);
+  call.setCalleeAttr(target);
+}
 
 // Assertion control (IEEE 1800-2023 20.11) changes only through a control
 // task, which a dry-run probe never admits, so a probe reads the enablement
@@ -1976,8 +1985,8 @@ LogicalResult materializeEvalTwoStateVariants(
     variant.walk([&](sim::SimCallOp call) {
       auto replacement = variantNames.find(call.getCallee());
       if (replacement != variantNames.end())
-        call.setCalleeAttr(
-            FlatSymbolRefAttr::get(module.getContext(), replacement->second));
+        retargetPrivateCall(call, FlatSymbolRefAttr::get(module.getContext(),
+                                                         replacement->second));
     });
 
   // Four-state Eval bodies and ordinary coroutines initially share value
@@ -2079,8 +2088,8 @@ LogicalResult materializeEvalTwoStateVariants(
     function.walk([&](sim::SimCallOp call) {
       auto replacement = privateHelperNames.find(call.getCallee());
       if (replacement != privateHelperNames.end())
-        call.setCalleeAttr(
-            FlatSymbolRefAttr::get(module.getContext(), replacement->second));
+        retargetPrivateCall(call, FlatSymbolRefAttr::get(module.getContext(),
+                                                         replacement->second));
     });
   };
   for (sim::SimFuncOp root : roots)
@@ -2180,7 +2189,7 @@ void materializeCleanEvalBodies(sim::SimDesignOp design) {
     clones.lookup(source).walk([&](sim::SimCallOp call) {
       auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee());
       if (auto clone = clones.lookup(callee))
-        call.setCallee(clone.getSymName());
+        retargetPrivateCall(call, FlatSymbolRefAttr::get(clone));
     });
   for (auto [actor, source] : roots)
     ::talos::schedule::set<::talos::schedule::Field::EvalBody>(

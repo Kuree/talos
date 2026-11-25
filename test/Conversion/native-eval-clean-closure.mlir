@@ -10,9 +10,11 @@
 // CHECK-LABEL: simulation.func @first(
 // CHECK-SAME: schedule.eval.body = @[[FIRST:first.__talos_eval_body_[0-9]+.__talos_clean]]
 // CHECK: simulation.call @shared(
+// CHECK-SAME: simulation.vpi_call_site = @first_shared
 // CHECK-LABEL: simulation.func @second(
 // CHECK-SAME: schedule.eval.body = @[[SECOND:second.__talos_eval_body_[0-9]+.__talos_clean]]
 // CHECK: simulation.call @shared(
+// CHECK-SAME: simulation.vpi_resolution_net = 0 : i64
 // CHECK-LABEL: simulation.func private @shared(
 // CHECK-NOT: schedule.native.clean_eval_body
 // CHECK: simulation.call @leaf(
@@ -57,6 +59,17 @@ module attributes {native.closed_executable, schedule.native.max_inline_ops = 0 
     simulation.scope.decl 1 parent 0 hierarchy "top"
     simulation.scope.decl 2 parent 1 hierarchy "top.shared"
     simulation.scope.decl 3 parent 1 hierarchy "top.leaf"
+    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
+    simulation.vpi_object.anchor @resolver id 1 type 20 in 2 parent @top ordinal 0 hierarchy "top.shared" debug "shared" {backing = #simulation.vpi_backing<kind = code_unit, id = 5 : i64>}
+    simulation.vpi_nettype.decl @nt id 0 in 1 owner @top hierarchy "top.nt" debug "nt" {
+      resolution_function = @resolver,
+      target_type = #simulation.vpi_type<kind = logic, isSigned = false, isFourState = true, range = [1, 0], children = [], childNames = []>
+    }
+    simulation.net.decl 0 in 1 : !simulation.logic<2> design hierarchy "top.n" debug "n" {
+      nettype = @nt,
+      vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 22 : i32, value = 14 : i32>]>,
+      vpi_type = #simulation.vpi_type<kind = logic, isSigned = false, isFourState = true, range = [1, 0], children = [], childNames = []>
+    }
     simulation.storage.decl 0 in 1 : i1 design
     simulation.storage.decl 1 in 1 : i32 design
     simulation.storage.decl 2 in 1 : i32 design
@@ -86,12 +99,13 @@ module attributes {native.closed_executable, schedule.native.max_inline_ops = 0 
       simulation.ref.store %next to %clk : i1, !r
       cf.br ^wait
     }
+    simulation.vpi_call.decl @first_shared id 1 in 3 scope 1 type 19 name "shared" callee 5
     simulation.func @first(%ctx: !c {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !r
     ^body:
-      %v = simulation.call @shared(%ctx) : (!c) -> i32
+      %v = simulation.call @shared(%ctx) {simulation.vpi_call_site = @first_shared} : (!c) -> i32
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       simulation.ref.store %v to %out : i32, !simulation.ref<i32>
       cf.br ^wait
@@ -101,7 +115,7 @@ module attributes {native.closed_executable, schedule.native.max_inline_ops = 0 
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !r
     ^body:
-      %v = simulation.call @shared(%ctx) : (!c) -> i32
+      %v = simulation.call @shared(%ctx) {simulation.vpi_resolution_net = 0 : i64} : (!c) -> i32
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       simulation.ref.store %v to %out : i32, !simulation.ref<i32>
       cf.br ^wait
