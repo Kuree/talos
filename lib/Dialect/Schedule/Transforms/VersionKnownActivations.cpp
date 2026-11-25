@@ -82,23 +82,33 @@ uint64_t largeKernelSegmentSize(sim::SimFuncOp function) {
   return clocked ? largeSegmentOperations : budget;
 }
 
-/// Bound copies inside a large fused kernel's four-state source: at most half
-/// of its segments, largest residual savings first. Each dropped segment still
-/// runs correctly in the four-state source.
+/// Bound local copies in a large canonical kernel or combinational fallback
+/// by both segment count and cloned operations. Prefer the greatest residual
+/// savings per copied operation. The other segments use the original body.
 void limitLargeKernelCopies(ArrayRef<LocalUnknownAnalysis::Segment> segments,
-                            SmallVectorImpl<bool> &admitted) {
-  uint64_t allowed = segments.size() / 2;
+                            SmallVectorImpl<bool> &admitted,
+                            const LocalUnknownAnalysis::Segmentation &partition,
+                            uint64_t budget) {
+  SmallVector<uint64_t> sizes(segments.size());
+  for (const auto &entry : partition.segments)
+    ++sizes[entry.second];
   SmallVector<unsigned> candidates;
   for (unsigned index = 0; index != segments.size(); ++index)
     if (admitted[index])
       candidates.push_back(index);
-  if (candidates.size() <= allowed)
-    return;
   llvm::stable_sort(candidates, [&](unsigned lhs, unsigned rhs) {
-    return segments[lhs].benefit > segments[rhs].benefit;
+    return double(segments[lhs].benefit) / sizes[lhs] >
+           double(segments[rhs].benefit) / sizes[rhs];
   });
-  for (unsigned index : ArrayRef(candidates).drop_front(allowed))
-    admitted[index] = false;
+  unsigned remaining = segments.size() / 2;
+  for (unsigned i : candidates) {
+    if (remaining && sizes[i] <= budget) {
+      --remaining;
+      budget -= sizes[i];
+    } else {
+      admitted[i] = false;
+    }
+  }
 }
 
 // The copy is the expected path once reset has cleared X/Z.
@@ -1253,13 +1263,16 @@ public:
     // With a whole-body known path, local combinational checks execute
     // only on its fallback. Charge them for the checks they execute there
     // and cap duplication as for the large four-state source.
-    bool fallbackSegments = wholeVersioned && !schedule::hasEvalRoles(
-        function, schedule::EvalRole::ClockedKernel);
+    bool fallbackSegments =
+        wholeVersioned &&
+        !schedule::hasEvalRoles(function, schedule::EvalRole::ClockedKernel);
     SmallVector<bool> admissions;
     for (const auto &segment : results)
       admissions.push_back(profitable(segment, nested && !fallbackSegments));
     if (large && (!nested || fallbackSegments))
-      limitLargeKernelCopies(results, admissions);
+      limitLargeKernelCopies(results, admissions, segments.segmentation,
+                             schedule::getMaxInlineOperations(
+                                 function->getParentOfType<ModuleOp>()));
     Versioner versioner(function, analysis, *inputs);
     for (auto [index, segment] : llvm::enumerate(results)) {
       bool admitted = admissions[index];

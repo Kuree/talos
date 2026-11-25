@@ -2,12 +2,15 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 0 : i64}"},test-talos-unroll-loops,schedule-version-known-activations{minimum-benefit=1})' -o /dev/null 2>&1 | FileCheck %s --allow-empty --check-prefix=UNLIMITED
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-unroll-loops,schedule-version-known-activations{minimum-benefit=1 checked-reads=true})' -o /dev/null 2>&1 | FileCheck %s --check-prefix=CHECKED
 
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 400 : i64}"},test-talos-unroll-loops,schedule-version-known-activations{minimum-benefit=1})' -o /dev/null 2>&1 | FileCheck %s --check-prefix=ROOM
+
 // A clocked kernel above the inline budget fuses many independent processes, so
 // one X/Z among all their inputs would send every member to its four-state body.
 // Its source therefore gets known copies of its member runs, even with a
 // whole-body two-state variant (IEEE 1800-2023 6.3.1). They are cut small, and
-// bounded: only half the segments get a copy, the variant being a copy already.
-// CHECK-DAG: talos known activation: __talos_clocked_0_1_0.__talos_eval_body_0 segments=3/7 
+// bounded: 64 copied operations buy one run; 400 buy three, the half-run cap.
+// ROOM: talos known activation: __talos_clocked_0_1_0.__talos_eval_body_0 segments=3/7
+// CHECK-DAG: talos known activation: __talos_clocked_0_1_0.__talos_eval_body_0 segments=1/7
 // Its two-state variant runs once every gated input is known. Usually every
 // member's inputs are then known together, so one check covers one copy of
 // the whole body. When @poison leaves some X/Z, that check fails and the

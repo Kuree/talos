@@ -57,6 +57,61 @@ bool isAssertionControlRead(Operation *operation) {
       operation);
 }
 
+struct OptionalPromotion {
+  sim::SimFuncOp source;
+  uint64_t cost;
+  uint64_t benefit;
+};
+
+OptionalPromotion estimateOptionalPromotion(sim::SimFuncOp source,
+                                            size_t rangeCount) {
+  // Count the clone and charge one access per word of the four-word
+  // reverse-index record. The benefit is the existing packed lowering's
+  // estimate of removable unknown-plane work, in scalar operations.
+  OptionalPromotion result{source, 4 * rangeCount, 0};
+  source.walk([&](Operation *op) {
+    ++result.cost;
+    if (llvm::any_of(op->getOperandTypes(), detail::containsLogic))
+      result.benefit += getUnknownPlaneWork(op);
+  });
+  return result;
+}
+
+void limitOptionalPromotions(ModuleOp module,
+                             SmallVectorImpl<OptionalPromotion> &candidates,
+                             llvm::SmallPtrSetImpl<Operation *> &eligible) {
+  uint64_t budget = schedule::getMaxInlineOperations(module);
+  uint64_t total = 0;
+  for (const auto &candidate : candidates)
+    total += candidate.cost;
+  if (total <= budget)
+    return;
+
+  // Keep the highest estimated savings per unit of growth; equal ratios
+  // retain source order. Each independent raw activation can always run its
+  // canonical four-state body and specialize narrower SSA regions locally.
+  llvm::stable_sort(candidates, [](const auto &lhs, const auto &rhs) {
+    return double(lhs.benefit) / lhs.cost > double(rhs.benefit) / rhs.cost;
+  });
+  unsigned local = 0;
+  for (auto candidate : candidates) {
+    if (candidate.benefit && candidate.cost <= budget) {
+      budget -= candidate.cost;
+      continue;
+    }
+    eligible.erase(candidate.source);
+    schedule::remove<schedule::Field::EvalConditionallyTwoState>(
+        candidate.source);
+    schedule::remove<schedule::Field::EvalLocalPromotionRanges>(
+        candidate.source);
+    ++local;
+  }
+  if (native::has<native::DebugTiming>(module))
+    llvm::errs() << "talos four-state promotion: local=" << local
+                 << " candidates=" << candidates.size() << " cost=" << total
+                 << '\n';
+}
+
 } // namespace
 /// Preserve the compact-NBA conversion proof on the operation that consumes
 /// it. Function and NBA conversion patterns may run in either order, so the
@@ -664,6 +719,14 @@ LogicalResult materializeEvalTwoStateVariants(
       locallyRuntimeFree[source.getOperation()] = runtimeFree;
       locallyCheckpointSafe[source.getOperation()] = checkpointSafe;
     }
+    // A shared runtime calendar can settle many independent computations per
+    // slot. Their cached variants compete for the same hot code and every
+    // dependency adds work to its writers even while its consumer is idle.
+    const bool budgetIndependentOwners =
+        !frontendTwoState && native::has<native::ClosedExecutable>(module) &&
+        schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+        design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Off;
+    SmallVector<OptionalPromotion> optional;
     for (sim::SimFuncOp source : sources) {
       if (!::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
               source))
@@ -799,9 +862,15 @@ LogicalResult materializeEvalTwoStateVariants(
             source, UnitAttr::get(module.getContext()));
       if (needsVariant.contains(source) &&
           (closureKnownPreserving || !orderedRanges.empty() ||
-           !closureRuntimeFree || knownOnlyPath))
+           !closureRuntimeFree || knownOnlyPath)) {
         routeEligibleSources.insert(source.getOperation());
+        if (budgetIndependentOwners && closureRuntimeFree && !knownOnlyPath &&
+            !orderedRanges.empty() && !sourceCallers.count(source))
+          optional.push_back(
+              estimateOptionalPromotion(source, orderedRanges.size()));
+      }
     }
+    limitOptionalPromotions(module, optional, routeEligibleSources);
     // Do not build a nominal two-state owner that can retain a permanently
     // four-state raw-capture leaf.  Such a leaf could stage X/Z into the shared
     // NBA accumulator while the promoted coordinator selects its two-state
