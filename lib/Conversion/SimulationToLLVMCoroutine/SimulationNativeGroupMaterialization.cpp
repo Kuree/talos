@@ -708,6 +708,18 @@ promoteGroupState(LLVM::LLVMFuncOp function,
              return window.offset < range.second && range.first < window.end;
            });
   };
+  // A predicated rank can return without executing a member. Keep a lone
+  // conditional store on its original path if acquiring the window would
+  // introduce as many unconditional publications as the source has stores.
+  bool guardedGroup =
+      schedule::has<schedule::Field::EvalRankedMembers>(function) &&
+      !schedule::has<schedule::Field::EvalDataflowCandidate>(function) &&
+      function
+          .walk([](Operation *op) {
+            return getNativeActivationEntry(op) ? WalkResult::interrupt()
+                                                : WalkResult::advance();
+          })
+          .wasInterrupted();
   SmallVector<Window *> selected;
   for (Window &window : windows) {
     uint64_t width = window.end - window.offset;
@@ -719,14 +731,15 @@ promoteGroupState(LLVM::LLVMFuncOp function,
     // A large evaluator may have thousands of blocks but only a few reaching
     // definitions for this window. The IDF bounds its SSA merge growth.
     llvm::SmallPtrSet<Block *, 32> definitions;
-    definitions.insert(window.dominatedBy ? window.dominatedBy
-                                          : &function.getBody().front());
+    Block *entry =
+        window.dominatedBy ? window.dominatedBy : &function.getBody().front();
+    definitions.insert(entry);
     bool writesOnEntry = false;
     for (Range *range : window.ranges)
       for (Operation *operation : range->operations)
         if (isNativeMemoryStore(operation)) {
           definitions.insert(operation->getBlock());
-          writesOnEntry |= operation->getBlock() == window.dominatedBy;
+          writesOnEntry |= operation->getBlock() == entry;
         }
     uint64_t relevantBoundaries =
         window.dominatedBy ? scopeExits.find(window.dominatedBy)->second.size()
@@ -745,8 +758,10 @@ promoteGroupState(LLVM::LLVMFuncOp function,
     // A window whose entry only compares old and new keeps its conditional
     // store on the change path. A write in the entry already takes effect
     // on every path through the scope.
-    if (activation && window.owners.size() < 2 && !window.scope &&
-        !writesOnEntry && window.stores <= relevantBoundaries)
+    bool preserveActivation = activation && window.owners.size() < 2 &&
+                              !(window.dominatedBy && writesOnEntry);
+    if (!window.scope && window.stores <= relevantBoundaries &&
+        (preserveActivation || (guardedGroup && !writesOnEntry)))
       continue;
     SmallVector<Block *> joins;
     if (!function.getBody().hasOneBlock()) {
