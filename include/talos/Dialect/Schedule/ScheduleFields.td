@@ -35,6 +35,9 @@ def EvalCallClosureRoot : ScheduleField<"EvalCallClosureRoot", "schedule.eval.ca
     "::mlir::UnitAttr">;
 def EvalCheckpointOnly : ScheduleField<"EvalCheckpointOnly", "schedule.eval.checkpoint_only",
     "::mlir::UnitAttr">;
+// A normal exit of a standalone eval activation that rearms this edge wait.
+def EvalRearmContinuation : ScheduleField<"EvalRearmContinuation", "schedule.eval.rearm_continuation",
+    "::mlir::IntegerAttr">;
 def EvalInlineWordImport : ScheduleField<"EvalInlineWordImport", "schedule.eval.inline_word_import",
     "::mlir::UnitAttr">;
 def EvalCheckpointRoutes : ScheduleField<"EvalCheckpointRoutes", "schedule.eval.checkpoint_routes",

@@ -97,6 +97,15 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
     if (!isa<sim::SimDPICallOp, LLVM::CallOp>(operation))
       return error() << "belongs on a DPI import or its lowered call";
     return success();
+  case Field::EvalRearmContinuation: {
+    auto site = dyn_cast<IntegerAttr>(value);
+    if (!site || !site.getType().isSignlessInteger(32) ||
+        site.getValue().isZero())
+      return error() << "requires a nonzero i32 continuation";
+    if (!isa<sim::SimReturnOp>(operation))
+      return error() << "belongs on a simulation return";
+    return success();
+  }
   case Field::EvalRole:
     if (!isa<EvalRoleAttr>(value))
       return error() << "has the wrong payload kind";

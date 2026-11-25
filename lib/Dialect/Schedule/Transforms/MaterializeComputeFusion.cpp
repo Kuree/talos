@@ -612,7 +612,12 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
     builder.setInsertionPointToEnd(mapping.lookup(source));
     for (Operation &operation : *source) {
       if (isTypedSuspend(&operation)) {
-        sim::SimReturnOp::create(builder, operation.getLoc(), ValueRange{});
+        auto ret =
+            sim::SimReturnOp::create(builder, operation.getLoc(), ValueRange{});
+        if (source == wait && isa<sim::SimSuspendEdgeOp>(&operation) &&
+            schedule::has<schedule::Field::RepeatingAlwaysWait>(&operation))
+          schedule::set<schedule::Field::EvalRearmContinuation>(
+              ret, builder.getI32IntegerAttr(activationSite.getId()));
         continue;
       }
       // LRM 13.2: a function activation cannot enable a time-controlling task.
@@ -620,7 +625,9 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
         supported = false;
         break;
       }
-      builder.clone(operation, mapping);
+      Operation *cloned = builder.clone(operation, mapping);
+      if (isa<sim::SimReturnOp>(cloned))
+        schedule::remove<schedule::Field::EvalRearmContinuation>(cloned);
     }
     if (!supported)
       break;

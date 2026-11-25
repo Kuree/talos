@@ -69,11 +69,9 @@ makeDirectFragmentBody(mlir::LLVM::LLVMFuncOp wrapper, sim::SimFuncOp body,
                        sim::SimFuncOp actor, uint32_t actorSlot,
                        uint32_t continuation,
                        const SimulationProcessFrameAnalysis &analysis);
-mlir::LogicalResult makeRuntimeCheckpointWrapper(mlir::ModuleOp module,
-                                                 sim::SimFuncOp actor,
-                                                 llvm::StringRef wrapperName,
-                                                 uint32_t actorSlot,
-                                                 uint32_t continuation);
+mlir::LogicalResult makeRuntimeCheckpointWrapper(
+    mlir::ModuleOp module, sim::SimFuncOp actor, sim::SimFuncOp idleCandidate,
+    llvm::StringRef wrapperName, uint32_t actorSlot, uint32_t continuation);
 
 } // namespace talos::detail
 

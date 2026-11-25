@@ -19,7 +19,11 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
@@ -612,11 +616,156 @@ makeDirectFragmentBody(LLVM::LLVMFuncOp wrapper, sim::SimFuncOp body,
   return success();
 }
 
-LogicalResult makeRuntimeCheckpointWrapper(ModuleOp module,
-                                           sim::SimFuncOp actor,
-                                           StringRef wrapperName,
-                                           uint32_t actorSlot,
-                                           uint32_t continuation) {
+// The generated edge has already selected this stateless, repeating
+// activation. Follow its original read-only CFG up to the first block that
+// might do work. On such a path the original process still executes the
+// entire activation, including its NBA prefix. An idle path can simply
+// return to the evaluator at this same edge (IEEE 1800-2023 4.5, 9.4.2).
+static bool guardIdleCheckpoint(sim::SimFuncOp body, LLVM::LLVMFuncOp wrapper,
+                                OpBuilder &builder, uint32_t continuation) {
+  Region &source = body.getBody();
+  Block *first = &source.front();
+  DenseSet<Value> emptyRootRecords;
+  for (auto store : first->getOps<LLVM::StoreOp>())
+    if (native::has<native::ManagedRootActivationPrologue>(store) &&
+        store.getAddr().getDefiningOp<LLVM::AllocaOp>() &&
+        store.getValue().getDefiningOp<LLVM::ZeroOp>())
+      emptyRootRecords.insert(store.getAddr());
+  auto rootScaffolding = [&](Operation *op) {
+    if (auto store = dyn_cast<LLVM::StoreOp>(op))
+      return op->getBlock() == first &&
+             emptyRootRecords.contains(store.getAddr()) &&
+             native::has<native::ManagedRootActivationPrologue>(op) &&
+             store.getValue().getDefiningOp<LLVM::ZeroOp>();
+    if (auto pop = dyn_cast<schedule::NativeManagedRootPopOp>(op))
+      return emptyRootRecords.contains(pop.getRecord());
+    return false;
+  };
+  DenseMap<Block *, unsigned> order;
+  for (auto [i, block] : llvm::enumerate(source))
+    order[&block] = i;
+  DenseSet<Block *> visited, pure;
+  SmallVector<Block *> work{first};
+  bool idle = false, checkpoint = false;
+  while (!work.empty()) {
+    Block *block = work.pop_back_val();
+    if (!visited.insert(block).second)
+      continue;
+    Operation *term = block->getTerminator();
+    bool forward = isa<cf::BranchOp, cf::CondBranchOp>(term);
+    auto ret = dyn_cast<sim::SimReturnOp>(term);
+    auto rearm =
+        ret ? schedule::get<schedule::Field::EvalRearmContinuation>(ret)
+            : IntegerAttr{};
+    bool returnsIdle = rearm && rearm.getUInt() == continuation &&
+                       (ret.getNumOperands() == 0 ||
+                        (ret.getNumOperands() == 1 &&
+                         matchPattern(ret.getOperand(0), m_Zero())));
+    bool safe = forward || returnsIdle;
+    for (Operation &op : block->getOperations()) {
+      if (llvm::any_of(op.getOperands(), [&](Value value) {
+            auto arg = dyn_cast<BlockArgument>(value);
+            return arg && arg.getOwner() == first;
+          })) {
+        safe = false;
+        break;
+      }
+      if (&op == term || rootScaffolding(&op))
+        continue;
+      // No generic loads, calls, GC polls, stores or NBA stages may be
+      // replayed. A lazy root record is still empty on every admitted path:
+      // all pushes and every store except its own initialization stop here.
+      if (auto alloc = dyn_cast<LLVM::AllocaOp>(op)) {
+        if (block == first &&
+            alloc.getArraySize().getDefiningOp<LLVM::ConstantOp>())
+          continue;
+        safe = false;
+        break;
+      }
+      if (op.getNumRegions() ||
+          !(isa<schedule::NativeStateLoadOp, LLVM::ConstantOp, LLVM::ZeroOp,
+                LLVM::GEPOp, LLVM::TruncOp, schedule::NativeHandleOffsetOp>(
+                op) ||
+            (isa<arith::ArithDialect>(op.getDialect()) &&
+             isMemoryEffectFree(&op)))) {
+        safe = false;
+        break;
+      }
+    }
+    if (!safe) {
+      checkpoint = true;
+      continue;
+    }
+    for (Block *succ : term->getSuccessors())
+      if (order[succ] <= order[block] &&
+          !schedule::has<schedule::Field::BoundedLoopLatch>(term))
+        return false;
+    pure.insert(block);
+    idle |= returnsIdle;
+    llvm::append_range(work, term->getSuccessors());
+  }
+  if (!idle || !checkpoint || !pure.contains(first))
+    return false;
+
+  IRMapping mapping;
+  Region &region = wrapper.getBody();
+  Block *handoff = new Block;
+  region.push_back(handoff);
+  for (Block &block : source) {
+    if (!pure.contains(&block))
+      continue;
+    Block *dest = &block == first ? &region.front() : new Block;
+    if (&block != first)
+      region.push_back(dest);
+    mapping.map(&block, dest);
+    if (&block != first)
+      for (BlockArgument arg : block.getArguments())
+        mapping.map(arg, dest->addArgument(arg.getType(), arg.getLoc()));
+  }
+  auto edgeArgs = [&](Block *dest, ValueRange args) {
+    SmallVector<Value> values;
+    if (pure.contains(dest))
+      for (Value v : args)
+        values.push_back(mapping.lookup(v));
+    return values;
+  };
+  auto target = [&](Block *b) {
+    return pure.contains(b) ? mapping.lookup(b) : handoff;
+  };
+  DominanceInfo dominance(body);
+  for (auto *node : llvm::depth_first(dominance.getRootNode(&source))) {
+    Block *block = node->getBlock();
+    if (!pure.contains(block))
+      continue;
+    builder.setInsertionPointToEnd(mapping.lookup(block));
+    for (Operation &op : block->without_terminator())
+      if (!rootScaffolding(&op))
+        builder.clone(op, mapping);
+    Operation *term = block->getTerminator();
+    Location loc = term->getLoc();
+    if (auto br = dyn_cast<cf::BranchOp>(term)) {
+      cf::BranchOp::create(builder, loc, target(br.getDest()),
+                           edgeArgs(br.getDest(), br.getDestOperands()));
+    } else if (auto br = dyn_cast<cf::CondBranchOp>(term)) {
+      cf::CondBranchOp::create(
+          builder, loc, mapping.lookup(br.getCondition()),
+          target(br.getTrueDest()),
+          edgeArgs(br.getTrueDest(), br.getTrueDestOperands()),
+          target(br.getFalseDest()),
+          edgeArgs(br.getFalseDest(), br.getFalseDestOperands()));
+    } else {
+      LLVM::ReturnOp::create(
+          builder, loc,
+          llvmConstant(builder, loc, builder.getI32Type(), TALOS_RT_OK));
+    }
+  }
+  builder.setInsertionPointToEnd(handoff);
+  return true;
+}
+
+LogicalResult makeRuntimeCheckpointWrapper(
+    ModuleOp module, sim::SimFuncOp actor, sim::SimFuncOp idleCandidate,
+    StringRef wrapperName, uint32_t actorSlot, uint32_t continuation) {
   OpBuilder builder(module.getContext());
   builder.setInsertionPointToEnd(module.getBody());
   Location location = actor.getLoc();
@@ -669,6 +818,11 @@ LogicalResult makeRuntimeCheckpointWrapper(ModuleOp module,
                                       {builder.getStringAttr("alwaysinline")}));
   Block *entry = wrapper.addEntryBlock(builder);
   builder.setInsertionPointToStart(entry);
+  if (idleCandidate &&
+      guardIdleCheckpoint(idleCandidate, wrapper, builder, continuation) &&
+      native::has<native::DebugTiming>(module))
+    llvm::errs() << "talos idle checkpoint guard: "
+                 << idleCandidate.getSymName() << '\n';
   LLVM::StoreOp::create(builder, location,
                         llvmConstant(builder, location, i32, actorSlot),
                         LLVM::AddressOfOp::create(builder, location, pointer,

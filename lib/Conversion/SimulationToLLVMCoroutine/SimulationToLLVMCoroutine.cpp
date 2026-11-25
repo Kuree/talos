@@ -521,6 +521,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     std::optional<bool> initialActivation;
     SmallVector<uint32_t> fragmentIDs;
     bool runtimeCheckpoint = false;
+    sim::SimFuncOp idleCandidate = {};
   };
   SmallVector<PendingEvalWrapper> pendingEvalWrappers;
   SmallVector<Attribute> checkpointRoutes;
@@ -725,9 +726,10 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       if (continuationID == 0)
         continue;
       auto bytecode = bytecodeContinuations.find(analyzed->second.operation);
-      bool runtimeCheckpoint =
+      bool mandatoryCheckpoint =
           codeUnit && runtimeCheckpointContinuations.contains(
                           {codeUnit.getUInt(), continuationID});
+      bool runtimeCheckpoint = mandatoryCheckpoint;
       runtimeCheckpoint |=
           ::talos::schedule::has<::talos::schedule::Field::EvalCheckpointOnly>(
               evalBody);
@@ -758,6 +760,32 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                                          /*initialActivation=*/false,
                                          std::move(coverage.members),
                                          /*runtimeCheckpoint=*/true});
+          // A runtime-observed writer must publish at its certified boundary.
+          // Only a standalone activation of this same stateless edge wait can
+          // return early to the generated evaluator.
+          auto owners =
+              schedule::get<schedule::Field::EvalSourceOwners>(evalBody);
+          auto owner = owners && owners.size() == 1
+                           ? dyn_cast<schedule::SourceOwnerAttr>(owners[0])
+                           : schedule::SourceOwnerAttr{};
+          if (!mandatoryCheckpoint && suspensions.size() == 1 && owner &&
+              owner.getCodeUnit() == codeUnit &&
+              owner.getContinuation().getUInt() == continuationID &&
+              (actor.getEntryKind() == sim::EntryKind::Always ||
+               actor.getEntryKind() == sim::EntryKind::AlwaysFF) &&
+              schedule::has<schedule::Field::EvalRawCaptures>(evalBody) &&
+              schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+              native::has<native::ClosedExecutable>(module) &&
+              design.getComputeGraphAttr().getVpi() ==
+                  schedule::ComputeVPIMode::Off) {
+            actor.walk([&](schedule::NativeSuspendEdgeOp edge) {
+              if (edge.getSiteAttr() &&
+                  edge.getSiteAttr().getId() == continuationID &&
+                  edge->getSuccessor(0)->getNumArguments() == 0 &&
+                  schedule::has<schedule::Field::RepeatingAlwaysWait>(edge))
+                pendingEvalWrappers.back().idleCandidate = evalBody;
+            });
+          }
         }
         continue;
       }
@@ -1108,8 +1136,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     }
     if (pending.runtimeCheckpoint
             ? failed(makeRuntimeCheckpointWrapper(
-                  module, pending.actor, pending.wrapper, pending.actorSlot,
-                  pending.continuation))
+                  module, pending.actor, pending.idleCandidate, pending.wrapper,
+                  pending.actorSlot, pending.continuation))
             : failed(makeDirectFragmentWrapper(
                   module, pending.body, pending.actor, pending.wrapper,
                   pending.actorSlot, pending.continuation, *pending.analysis,

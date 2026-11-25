@@ -117,7 +117,9 @@ static LogicalResult threadFunctionRuntimeStatuses(sim::SimFuncOp function) {
                                            localRewriter.getI32IntegerAttr(0));
     SmallVector<Value> operands(operation.getOperands());
     operands.push_back(zero);
-    sim::SimReturnOp::create(localRewriter, operation.getLoc(), operands);
+    auto replacement =
+        sim::SimReturnOp::create(localRewriter, operation.getLoc(), operands);
+    replacement->setDiscardableAttrs(operation->getDiscardableAttrDictionary());
     localRewriter.eraseOp(operation);
   }
 

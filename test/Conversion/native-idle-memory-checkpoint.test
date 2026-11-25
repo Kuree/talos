@@ -1,0 +1,39 @@
+// RUN: talos -O3 --two-state --vpi=off --mlir-verify-each --dump-ir-after=prepare-native-fragments --dump-ir-path=%t.mlirbc %S/../Driver/native-idle-memory-checkpoint.sv -o %t
+// RUN: talos-opt %t.mlirbc --verify-each | FileCheck %s
+// RUN: talos -O3 --vpi=off --mlir-verify-each --dump-ir-after=prepare-native-fragments --dump-ir-path=%t.four.mlirbc %S/../Driver/native-idle-memory-checkpoint.sv -o %t.four
+// RUN: talos-opt %t.four.mlirbc --verify-each | FileCheck %s --check-prefix=FOUR
+
+// The saved continuation identifies both the eval exit that rearms the edge
+// and the checkpoint wrapper. Only the active branch publishes the handoff.
+// CHECK: simulation.func private @{{[^ (]+}}({{.*}}schedule.eval.checkpoint_only{{.*}}schedule.eval.continuation = [[SITE:[0-9]+]] : i32
+// CHECK: simulation.return {{.*}}schedule.eval.rearm_continuation = [[SITE]] : i32
+// CHECK: llvm.func @__talos_direct_fragment_{{[0-9]+}}_[[SITE]].__talos_execute(
+// CHECK: cf.br ^[[TEST:bb[0-9]+]]
+// CHECK-NEXT: ^[[HANDOFF:bb[0-9]+]]:
+// CHECK: llvm.mlir.addressof @__talos_eval_checkpoint_callback_v1
+// CHECK: llvm.return
+// CHECK-NEXT: ^[[TEST]]:
+// CHECK: [[READY:%[0-9]+]] = schedule.state.load @__talos_state_value
+// CHECK: [[COND:%[0-9]+]] = llvm.trunc [[READY]]
+// CHECK: cf.cond_br [[COND]], ^[[HANDOFF]], ^[[IDLE:bb[0-9]+]]
+// CHECK-NEXT: ^[[IDLE]]:
+// CHECK: [[OK:%[0-9]+]] = llvm.mlir.constant(0 : i32)
+// CHECK-NEXT: llvm.return [[OK]]
+
+// In four-state mode an X/Z bit cannot take the SystemVerilog true branch
+// (12.4). Both loads belong to the guard, before selecting the handoff.
+// FOUR: simulation.func private @{{[^ (]+}}({{.*}}schedule.eval.checkpoint_only{{.*}}schedule.eval.continuation = [[SITE:[0-9]+]] : i32
+// FOUR: llvm.func @__talos_direct_fragment_{{[0-9]+}}_[[SITE]].__talos_execute(
+// FOUR: cf.br ^[[TEST:bb[0-9]+]]
+// FOUR-NEXT: ^[[WORK:bb[0-9]+]]:
+// FOUR: llvm.mlir.addressof @__talos_eval_checkpoint_callback_v1
+// FOUR: ^[[TEST]]:
+// FOUR: [[V:%[0-9]+]] = schedule.state.load @__talos_state_value
+// FOUR: [[VALUE:%[0-9]+]] = llvm.trunc [[V]]
+// FOUR: [[X:%[0-9]+]] = schedule.state.load @__talos_state_unknown
+// FOUR: [[UNKNOWN:%[0-9]+]] = llvm.trunc [[X]]
+// FOUR: [[KNOWN:%[0-9]+]] = arith.xori [[UNKNOWN]]
+// FOUR: [[ENABLED:%[0-9]+]] = arith.andi [[VALUE]], [[KNOWN]]
+// FOUR: cf.cond_br [[ENABLED]], ^[[WORK]], ^[[IDLE:bb[0-9]+]]
+// FOUR: ^[[IDLE]]:
+// FOUR: llvm.return
