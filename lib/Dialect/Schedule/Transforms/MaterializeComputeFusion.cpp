@@ -211,6 +211,12 @@ struct FusionInputIndex {
     }
   }
 
+  ArrayRef<schedule::ComputeEdgeAttr> edgesFrom(uint32_t fragment) const {
+    auto found = outgoingEdges.find(fragment);
+    return found == outgoingEdges.end() ? ArrayRef<schedule::ComputeEdgeAttr>{}
+                                       : found->second;
+  }
+
   void retargetCoverageKeepalives(sim::SimFuncOp source,
                                   sim::SimFuncOp replacement) {
     auto found = keepalives.find(source.getSymNameAttr());
@@ -2822,27 +2828,25 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     analysis::ActivationInterleavingPreparation preparation(provenance);
     analysis::ActivationInterleavingAnalysis interleavingAnalysis(preparation);
     std::optional<SmallVector<analysis::ActivationRegionStep>> interleaving;
-    DenseMap<StringAttr, unsigned> owners;
-    for (auto [index, candidate] : llvm::enumerate(candidates))
-      owners[candidate.function.getSymNameAttr()] = index;
-    bool backward = false;
-    for (Attribute attribute : graph.getEdges()) {
-      auto edge = cast<schedule::ComputeEdgeAttr>(attribute);
-      if (!combinational.isLiveSensitivityEdge(edge) ||
-          edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
-        continue;
-      auto source = cast<schedule::ComputeFragmentAttr>(
-          graph.getNodes()[edge.getSource()]);
-      auto target = cast<schedule::ComputeFragmentAttr>(
-          graph.getNodes()[edge.getTarget()]);
-      auto from = owners.find(source.getFunction().getAttr());
-      auto to = owners.find(target.getFunction().getAttr());
-      if (from != owners.end() && to != owners.end() &&
-          to->second <= from->second)
-        backward = true;
+    if (!fusion.getInterleaved()) {
+      // An unsliced kernel executes each owner once in candidate order.
+      // Check all fragments of its members, including their initial paths.
+      DenseMap<uint32_t, unsigned> owners;
+      for (auto [index, candidate] : llvm::enumerate(candidates))
+        for (uint32_t fragment :
+             inputIndex.fragments.at(candidate.function.getSymNameAttr()))
+          owners[fragment] = index;
+      for (auto [fragment, from] : owners) {
+        for (auto edge : inputIndex.edgesFrom(fragment)) {
+          if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
+            continue;
+          auto to = owners.find(edge.getTarget());
+          if (to != owners.end() && to->second <= from &&
+              combinational.isLiveSensitivityEdge(edge))
+            return bail("region: backward unsliced dependence");
+        }
+      }
     }
-    if (backward && !fusion.getInterleaved())
-      return bail("region: backward unsliced dependence");
     std::optional<SmallVector<analysis::ActivationSlice>> slices;
     if (fusion.getInterleaved()) {
       SmallVector<sim::SimFuncOp> members;
@@ -3231,6 +3235,32 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     }
   }
 
+  // Snapshots at the wait boundary already include the kernel's own
+  // publications. Every internal sensitivity edge must therefore reach a
+  // later member through its mask. Stateless kernels use effective lanes;
+  // the stateful primitive path retains every graph sensitivity.
+  auto getDownstreamMasks = [&](bool liveOnly)
+      -> std::optional<SmallVector<uint64_t>> {
+    DenseMap<uint32_t, unsigned> members;
+    for (auto [index, candidate] : llvm::enumerate(candidates))
+      members.try_emplace(candidate.fragment, index);
+    SmallVector<uint64_t> masks(candidates.size(), 0);
+    for (auto [index, candidate] : llvm::enumerate(candidates)) {
+      for (auto edge : inputIndex.edgesFrom(candidate.resumeTarget)) {
+        if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
+          continue;
+        auto member = members.find(edge.getTarget());
+        if (member == members.end() ||
+            (liveOnly && !combinational.isLiveSensitivityEdge(edge)))
+          continue;
+        if (member->second <= index)
+          return std::nullopt;
+        masks[index] |= uint64_t{1} << member->second;
+      }
+    }
+    return masks;
+  };
+
   // Preserve the established stateless primitive/general kernel shape. The
   // outlined evaluator exists solely to bound compile space for loop-carried
   // stateful primitives; adding a noinline call to the existing acyclic hot
@@ -3272,24 +3302,9 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     dirty = arith::SelectOp::create(builder, kernel.getLoc(), initialize,
                                     allDirty, dirty);
 
-    SmallVector<uint64_t> downstreamMasks(candidates.size(), 0);
-    for (Attribute attribute : graph.getEdges()) {
-      auto edge = cast<schedule::ComputeEdgeAttr>(attribute);
-      if (!combinational.isLiveSensitivityEdge(edge) ||
-          edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
-        continue;
-      for (auto [sourceIndex, source] : llvm::enumerate(candidates)) {
-        if (edge.getSource() != source.resumeTarget)
-          continue;
-        for (auto [targetIndex, target] : llvm::enumerate(candidates)) {
-          if (edge.getTarget() != target.fragment)
-            continue;
-          if (targetIndex <= sourceIndex)
-            return bail();
-          downstreamMasks[sourceIndex] |= uint64_t{1} << targetIndex;
-        }
-      }
-    }
+    auto downstreamMasks = getDownstreamMasks(/*liveOnly=*/true);
+    if (!downstreamMasks)
+      return bail();
 
     Value currentMask = dirty;
     Block *test = body;
@@ -3340,10 +3355,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         }
       }
       Value nextValue = currentMask;
-      if (downstreamMasks[candidateIndex] != 0) {
+      if ((*downstreamMasks)[candidateIndex] != 0) {
         Value downstream = arith::ConstantOp::create(
             builder, kernel.getLoc(), maskType,
-            builder.getI64IntegerAttr(downstreamMasks[candidateIndex]));
+            builder.getI64IntegerAttr((*downstreamMasks)[candidateIndex]));
         Value propagated = arith::OrIOp::create(builder, kernel.getLoc(),
                                                 currentMask, downstream);
         nextValue = arith::SelectOp::create(builder, kernel.getLoc(), changed,
@@ -3816,29 +3831,9 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   dirty = arith::SelectOp::create(builder, kernel.getLoc(), initialize,
                                   allDirty, dirty);
 
-  // One pass over the members must settle every internal sensitivity edge:
-  // the snapshots taken at the wait boundary already observe the publications
-  // this kernel performed, so a consumer that is not reactivated through the
-  // mask is never woken for them again. That holds only while every internal
-  // edge runs forward, which the topological SCC schedule guarantees. Reject
-  // the fusion rather than silently dropping a backward edge.
-  SmallVector<uint64_t> downstreamMasks(candidates.size(), 0);
-  for (Attribute attribute : graph.getEdges()) {
-    auto edge = cast<schedule::ComputeEdgeAttr>(attribute);
-    if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
-      continue;
-    for (auto [sourceIndex, source] : llvm::enumerate(candidates)) {
-      if (edge.getSource() != source.resumeTarget)
-        continue;
-      for (auto [targetIndex, target] : llvm::enumerate(candidates)) {
-        if (edge.getTarget() != target.fragment)
-          continue;
-        if (targetIndex <= sourceIndex)
-          return bail();
-        downstreamMasks[sourceIndex] |= uint64_t{1} << targetIndex;
-      }
-    }
-  }
+  auto downstreamMasks = getDownstreamMasks(/*liveOnly=*/false);
+  if (!downstreamMasks)
+    return bail();
 
   Value currentMask = dirty;
   Block *test = body;
@@ -3958,10 +3953,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     if (resultIndex + 1 != call.getNumResults())
       return bail();
     Value nextValue = currentMask;
-    if (downstreamMasks[candidateIndex] != 0) {
+    if ((*downstreamMasks)[candidateIndex] != 0) {
       Value downstream = arith::ConstantOp::create(
           builder, kernel.getLoc(), maskType,
-          builder.getI64IntegerAttr(downstreamMasks[candidateIndex]));
+          builder.getI64IntegerAttr((*downstreamMasks)[candidateIndex]));
       Value propagated = arith::OrIOp::create(builder, kernel.getLoc(),
                                               currentMask, downstream);
       nextValue = arith::SelectOp::create(builder, kernel.getLoc(), changed,

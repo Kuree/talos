@@ -1194,9 +1194,8 @@ bool CombinationalFusionAnalysis::isLiveSensitivityEdge(
   // Keep all process order and non-change event controls (4.6(a), 9.4.2).
   if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
     return true;
-  // Compute fusion asks again about every edge of the graph for each cohort
-  // it tries to materialize; the verdict never changes (see
-  // liveSensitivityEdges).
+  // Graph construction and cohort materialization can query the same edge.
+  // The liveness result is fixed for a given graph and edge.
   auto design = this->design;
   auto graph = design.getComputeGraphAttr();
   auto key = std::make_pair(Attribute(graph), Attribute(edge));

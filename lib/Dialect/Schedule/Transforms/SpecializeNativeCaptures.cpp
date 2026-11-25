@@ -2,6 +2,7 @@
 
 #include "../../../Conversion/SimulationToLLVMCoroutine/SimulationAOTPlanning.h"
 #include "../../../Conversion/SimulationToLLVMCoroutine/SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Analysis/SimulationAnalysis.h"
@@ -16,12 +17,69 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 
 using namespace mlir;
 
 namespace talos::detail {
+namespace {
+// Only function signatures can lose symbol references during direct-call
+// specialization. Cloning a context projection leaves its original symbol
+// references in place.
+class CaptureSymbolUses {
+public:
+  explicit CaptureSymbolUses(sim::SimDesignOp design) {
+    auto uses = analysis::getSymbolUsesConcurrently(&design.getBody());
+    if (!uses)
+      return;
+    for (const auto &use : *uses) {
+      StringAttr name = use.getSymbolRef().getRootReference();
+      Operation *user = use.getUser();
+      if (isa<sim::SimFuncOp>(user)) {
+        if (functionRefs[user].insert(name).second)
+          ++functionUserCounts[name];
+        continue;
+      }
+      auto [entry, first] = soleFixedUsers.try_emplace(name, user);
+      if (!first)
+        entry->second = nullptr;
+    }
+  }
+
+  bool isOnlyUse(sim::SimFuncOp callee, sim::SimCallOp call) const {
+    StringAttr name = callee.getSymNameAttr();
+    return soleFixedUsers.lookup(name) == call &&
+           functionUserCounts.lookup(name) == 0;
+  }
+
+  void signatureChanged(sim::SimFuncOp function) {
+    auto found = functionRefs.find(function);
+    if (found == functionRefs.end())
+      return;
+    // Erasing arguments can only remove references. Keep any that still
+    // occur elsewhere in the function's own attributes or type.
+    llvm::SmallDenseSet<StringAttr, 2> remaining;
+    function->getAttrDictionary().walk<WalkOrder::PreOrder>(
+        [&](SymbolRefAttr ref) {
+          StringAttr name = ref.getRootReference();
+          if (found->second.contains(name))
+            remaining.insert(name);
+          return WalkResult::skip();
+        });
+    for (StringAttr name : found->second)
+      if (!remaining.contains(name))
+        --functionUserCounts.at(name);
+    found->second = std::move(remaining);
+  }
+
+private:
+  DenseMap<StringAttr, Operation *> soleFixedUsers;
+  DenseMap<StringAttr, unsigned> functionUserCounts;
+  DenseMap<Operation *, llvm::SmallDenseSet<StringAttr, 2>> functionRefs;
+};
+} // namespace
 
 LogicalResult
 specializeNativeAOTCaptures(ModuleOp module,
@@ -137,6 +195,7 @@ specializeNativeAOTCaptures(ModuleOp module,
   // preserving direct state access when a large body stays out of line.
   SmallVector<sim::SimCallOp> calls;
   module.walk([&](sim::SimCallOp call) { calls.push_back(call); });
+  DenseMap<Operation *, CaptureSymbolUses> designUses;
   for (sim::SimCallOp call : calls) {
     if (call.getNumOperands() == 0)
       continue;
@@ -173,13 +232,8 @@ specializeNativeAOTCaptures(ModuleOp module,
     // is its sole symbol use.  Counting sim.call operations is insufficient:
     // spawn/callback/eval metadata may reference the same symbol while still
     // requiring its original signature.
-    std::optional<SymbolTable::UseRange> symbolUses =
-        SymbolTable::getSymbolUses(callee, design);
-    if (!symbolUses)
-      continue;
-    auto use = symbolUses->begin();
-    if (use == symbolUses->end() || use->getUser() != call ||
-        ++use != symbolUses->end())
+    auto &symbolUses = designUses.try_emplace(design, design).first->second;
+    if (!symbolUses.isOnlyUse(callee, call))
       continue;
 
     llvm::BitVector erase(callee.getNumArguments());
@@ -217,6 +271,7 @@ specializeNativeAOTCaptures(ModuleOp module,
                  "could not prune specialized direct-call captures"),
              failure();
     call->eraseOperands(erase);
+    symbolUses.signatureChanged(callee);
   }
   return success();
 }
