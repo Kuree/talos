@@ -6,6 +6,7 @@
 #include "talos/LLVM/FunctionRoles.h"
 #include "talos/LLVM/WideIntegerVectorization.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
 #include "llvm/IR/CFG.h"
@@ -15,6 +16,8 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
+
+#include <algorithm>
 
 using namespace llvm;
 
@@ -28,6 +31,11 @@ bool ClockedGuardLayoutPass::runOnFunction(Function &function) {
   PostDominatorTree postDominance(function);
   LoopInfo loops(dominance);
   MDBuilder metadata(function.getContext());
+  auto *entry = dyn_cast<BranchInst>(function.getEntryBlock().getTerminator());
+  Value *sample =
+      entry && entry->isConditional() ? entry->getCondition() : nullptr;
+  SmallVector<BranchInst *> diamonds;
+  unsigned trueBypasses = 0, falseBypasses = 0;
   bool changed = false;
   for (BasicBlock &block : function) {
     auto *branch = dyn_cast<BranchInst>(block.getTerminator());
@@ -51,14 +59,36 @@ bool ClockedGuardLayoutPass::runOnFunction(Function &function) {
     // the other successor continues the loop, which is not an arm.
     if (Loop *loop = loops.getLoopFor(&block); loop && !loop->contains(join))
       continue;
-    if (join == second)
-      branch->setMetadata(LLVMContext::MD_prof,
-                          metadata.createBranchWeights(1, 1000));
-    else if (join == first)
-      branch->setMetadata(LLVMContext::MD_prof,
-                          metadata.createBranchWeights(1000, 1));
-    else
+    // The same sample often guards many independent register updates. A
+    // diamond has no bypass of its own, but the other tests of the sample
+    // provide an estimate of which successor should fall through.
+    bool sameSample = sample == branch->getCondition() &&
+                      !isa<Constant>(sample) && !loops.getLoopFor(&block);
+    if (join != first && join != second) {
+      if (sameSample)
+        diamonds.push_back(branch);
       continue;
+    }
+    bool trueBypassesArm = join == first;
+    branch->setMetadata(LLVMContext::MD_prof, metadata.createBranchWeights(
+                                                  trueBypassesArm ? 1000 : 1,
+                                                  trueBypassesArm ? 1 : 1000));
+    if (sameSample) {
+      trueBypasses += trueBypassesArm;
+      falseBypasses += !trueBypassesArm;
+    }
+    changed = true;
+  }
+  // Require several bypasses with a clear majority before assigning a weight
+  // to a two-sided branch. Its actual predicate stays intact.
+  unsigned support = std::max(trueBypasses, falseBypasses);
+  unsigned dissent = std::min(trueBypasses, falseBypasses);
+  if (!diamonds.empty() && support >= 3 && support >= 3 * dissent) {
+    bool likelyTrue = trueBypasses > falseBypasses;
+    MDNode *weights =
+        metadata.createBranchWeights(likelyTrue ? 16 : 1, likelyTrue ? 1 : 16);
+    for (BranchInst *branch : diamonds)
+      branch->setMetadata(LLVMContext::MD_prof, weights);
     changed = true;
   }
   return changed;
@@ -66,11 +96,10 @@ bool ClockedGuardLayoutPass::runOnFunction(Function &function) {
 
 PreservedAnalyses ClockedGuardLayoutPass::run(Module &module,
                                               ModuleAnalysisManager &) {
+  bool changed = false;
   for (Function &function : module)
-    runOnFunction(function);
-  // Metadata only: the CFG and every value are unchanged. Branch probability
-  // and frequency analyses read the weights; codegen computes its own.
-  return PreservedAnalyses::all();
+    changed |= runOnFunction(function);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
 void registerTalosLLVMPasses(PassBuilder &builder) {

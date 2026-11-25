@@ -32,9 +32,10 @@ namespace talos {
 /// placement keeps the guard chain contiguous and moves the arms out of line.
 /// Loop back edges and exit tests, and branches whose join only returns (the
 /// other successor is then the rest of the function), keep their layout. A
-/// weight orders code and changes no instruction. Combinational kernels keep
-/// the default layout: their arms are value selections taken on most
-/// evaluations.
+/// two-sided diamond using the same entry sample can inherit the majority
+/// direction of that sample's bypass arms.
+/// Combinational kernels keep the default layout: their arms are value
+/// selections taken on most evaluations.
 struct ClockedGuardLayoutPass : llvm::PassInfoMixin<ClockedGuardLayoutPass> {
   llvm::PreservedAnalyses run(llvm::Module &module,
                               llvm::ModuleAnalysisManager &analyses);

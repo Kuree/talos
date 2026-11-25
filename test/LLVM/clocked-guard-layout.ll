@@ -1,5 +1,8 @@
 ; REQUIRES: llvm-pass-plugin
 ; RUN: %llvm_dist/bin/opt -load-pass-plugin=%pass_plugin -passes=talos-clocked-guard-layout -S %s | FileCheck %s
+; RUN: %llvm_dist/bin/opt -load-pass-plugin=%pass_plugin -passes='function(require<branch-prob>),talos-clocked-guard-layout,function(print<branch-prob>)' -disable-output %s 2>&1 | FileCheck %s --check-prefix=PROB
+; PROB: edge %entry -> %arm0 probability is {{.*}} = 0.10%
+
 
 ; In a clocked kernel body (schedule.clocked_kernel), the successor of a branch
 ; that is not its join (its immediate post-dominator) is an arm and gets the
@@ -115,9 +118,50 @@ done:
   ret i32 0
 }
 
+; Three separately guarded updates give the same sampled enable a likely
+; clear outcome. Use that evidence for its two-sided entry diamond only.
+; CHECK-LABEL: define void @repeated_sample
+; CHECK: br i1 %enable, label %left, label %right, !prof ![[CLEAR:[0-9]+]]
+; CHECK: br i1 %enable, label %again, label %leave{{$}}
+; CHECK: br i1 %enable, label %stop, label %other{{$}}
+define void @repeated_sample(i1 %enable, ptr %output) #0 {
+entry:
+  br i1 %enable, label %left, label %right
+left:
+  store volatile i8 1, ptr %output
+  br label %test1
+right:
+  store volatile i8 2, ptr %output
+  br label %test1
+test1:
+  br i1 %enable, label %update1, label %test2
+update1:
+  store volatile i8 3, ptr %output
+  br label %test2
+test2:
+  br i1 %enable, label %update2, label %test3
+update2:
+  store volatile i8 4, ptr %output
+  br label %test3
+test3:
+  br i1 %enable, label %update3, label %again
+update3:
+  store volatile i8 5, ptr %output
+  br label %again
+again:
+  br i1 %enable, label %again, label %leave
+leave:
+  br i1 %enable, label %stop, label %other
+stop:
+  ret void
+other:
+  ret void
+}
+
 attributes #0 = { "schedule.clocked_kernel" }
 
 !0 = !{!"branch_weights", i32 7, i32 3}
 ; CHECK-DAG: ![[GIVEN]] = !{!"branch_weights", i32 7, i32 3}
 ; CHECK-DAG: ![[UNLIKELY_TRUE]] = !{!"branch_weights", i32 1, i32 1000}
 ; CHECK-DAG: ![[UNLIKELY_FALSE]] = !{!"branch_weights", i32 1000, i32 1}
+; CHECK-DAG: ![[CLEAR]] = !{!"branch_weights", i32 1, i32 16}

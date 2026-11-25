@@ -1114,10 +1114,9 @@ LogicalResult optimizeLLVMModule(llvm::Module &module,
                                  : builder.buildPerModuleDefaultPipeline(level);
   passes.addPass(
       createModuleToFunctionPassAdaptor(RestoreWideIntegerCodegenPass()));
+  // Infer fallthroughs from the optimized control flow before codegen.
+  passes.addPass(ClockedGuardLayoutPass());
   passes.run(module, moduleAnalyses);
-  // Layout passes read the optimized shape of the kernels; see
-  // talos/LLVM/ClockedGuardLayout.h.
-  ClockedGuardLayoutPass().run(module, moduleAnalyses);
   // Keep scalar sharing and vectorization across updates, then bound the
   // native register allocator's view without introducing spilled SSA outputs.
   if (optLevel >= 3 && targetMachine.getTargetTriple().isAArch64())
