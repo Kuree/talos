@@ -523,6 +523,8 @@ struct DynamicEvalNBAProof {
   bool periodicWideLatch = false;
   bool coalescedWholeRoot = false;
   bool orderedWide = false;
+  // The queue is an alternative even when a fixed periodic slot was chosen.
+  bool canUseOrderedQueue = false;
   uint32_t commitRegion = UINT32_MAX;
   std::optional<unsigned> periodicRecord;
   bool exclusivePeriodicIngress = false;
@@ -950,17 +952,17 @@ proveDynamicEvalNBA(schedule::NativeNBAStageOp stage,
   // including overlapping sites and repeated executions of the same site.
   // Those cases cannot use a final-value latch, but do not need the runtime
   // NBA scheduler when the root and commit region are otherwise certified.
-  proof.orderedWide =
+  proof.canUseOrderedQueue =
       (commonDynamicRoot || chunkedPayload) &&
       root->second < proofContext.orderedRootClosed.size() &&
       proofContext.orderedRootClosed[root->second] &&
       proof.commitRegion == TALOS_RT_REGION_NBA &&
       (!mergeSafe || staticNBAPlan.roots[root->second].bit_width > 64) &&
-      !directAccumulator && !proof.periodicWideLatch &&
-      !proof.coalescedWholeRoot;
-  proof.eligible =
-      directAccumulator || proof.periodicWideLatch || proof.coalescedWholeRoot ||
-      proof.orderedWide;
+      !directAccumulator;
+  proof.orderedWide = proof.canUseOrderedQueue && !proof.periodicWideLatch &&
+                      !proof.coalescedWholeRoot;
+  proof.eligible = directAccumulator || proof.periodicWideLatch ||
+                   proof.coalescedWholeRoot || proof.orderedWide;
   return proof;
 }
 
@@ -1525,6 +1527,16 @@ FailureOr<bool> makeNativeEvalPlan(
         };
     LogicalResult valid = success();
     bool needsRuntimeFallback = false;
+    // A shared four-state barrier may already need the sparse ordered FIFO.
+    // Count the additional per-site lanes a separate unrolled commit would
+    // have to visit. A four-field slot needs an address and access for each
+    // field at staging and at commit, in addition to its two-plane update.
+    const bool sharedFourState =
+        schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+        !native::has<native::TwoState>(module);
+    llvm::DenseSet<uint64_t> fixedSites;
+    uint64_t fixedLanes = 0;
+    bool needsOrderedWide = false;
     for (sim::SimFuncOp function : evalClosure) {
       if (failed(valid))
         break;
@@ -1579,6 +1591,11 @@ FailureOr<bool> makeNativeEvalPlan(
           }
         }
         needsRuntimeFallback |= !proof->eligible;
+        needsOrderedWide |= proof->orderedWide;
+        if (sharedFourState && proof->periodicWideLatch &&
+            proof->canUseOrderedQueue &&
+            fixedSites.insert(stage.getSite()).second)
+          fixedLanes += llvm::divideCeil(stage.getWidth(), 64);
         dynamicNBAProofs.try_emplace(stage.getOperation(), std::move(*proof));
       });
     }
@@ -1586,6 +1603,26 @@ FailureOr<bool> makeNativeEvalPlan(
       return failure();
     if (needsRuntimeFallback)
       return false;
+    constexpr unsigned fourStateSlotCost = 32;
+    if (needsOrderedWide && sharedFourState &&
+        fixedLanes >
+            schedule::getMaxInlineOperations(module) / fourStateSlotCost) {
+      unsigned selected = 0;
+      for (auto &entry : dynamicNBAProofs) {
+        auto &proof = entry.second;
+        if (proof.periodicWideLatch && proof.canUseOrderedQueue) {
+          // Same target and RHS sampling. The queue is closed over every
+          // writer and retains execution order, including intermediate X/Z
+          // transitions (IEEE 1800-2023 4.6(b), 4.9.4, 10.4.2).
+          proof.periodicWideLatch = false;
+          proof.orderedWide = true;
+          ++selected;
+        }
+      }
+      if (selected && native::has<native::DebugTiming>(module))
+        llvm::errs() << "talos four-state NBA slots: ordered-sites=" << selected
+                     << " candidate-lanes=" << fixedLanes << '\n';
+    }
   }
   ::talos::schedule::set<::talos::schedule::Field::EvalGenerated>(
       module, UnitAttr::get(module.getContext()));
