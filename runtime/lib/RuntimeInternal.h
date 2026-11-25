@@ -2830,6 +2830,7 @@ struct talos_rt_context {
   // Forwarders executed by this prepared clock projection. Only the matching
   // publication may subsume their ordinary runtime activation.
   std::vector<uint32_t> nativePeriodicAliasContinuations;
+  std::vector<uint32_t> nativePeriodicAliasSlots;
   uint64_t nativePeriodicPublicationHandle = 0;
   // Derived solely from immutable installed-plan tables. Live subscriptions
   // and external overrides are still checked at every periodic re-entry.

@@ -2843,15 +2843,28 @@ static talos_rt_status preparePeriodicClock(
                       scope->indexedViewCount == aliasCount;
     if (!sharedCalendar || !aliasCount) {
       context->nativePeriodicAliasContinuations.clear();
+      context->nativePeriodicAliasSlots.clear();
     } else if (!reuseViews) {
-      context->nativePeriodicAliasContinuations.assign(
-          context->nativeScheduleActors.size(), UINT32_MAX);
+      auto &continuations = context->nativePeriodicAliasContinuations;
+      auto &slots = context->nativePeriodicAliasSlots;
+      size_t actorCount = context->nativeScheduleActors.size();
+      for (uint32_t i = 0; i != aliasCount; ++i) {
+        if (aliases[i].forwarding_actor_slot >= actorCount)
+          return TALOS_RT_INVALID_ARGUMENT;
+      }
+      // This index is consulted on signal publication. Keep its constant-time
+      // lookup, but invalidate just the previous projection at a handoff.
+      slots.reserve(aliasCount);
+      if (continuations.size() != actorCount)
+        continuations.assign(actorCount, UINT32_MAX);
+      else
+        for (uint32_t slot : slots)
+          continuations[slot] = UINT32_MAX;
+      slots.clear();
       for (uint32_t i = 0; i != aliasCount; ++i) {
         const auto &alias = aliases[i];
-        if (alias.forwarding_actor_slot >=
-            context->nativePeriodicAliasContinuations.size())
-          return TALOS_RT_INVALID_ARGUMENT;
-        context->nativePeriodicAliasContinuations[alias.forwarding_actor_slot] =
+        slots.push_back(alias.forwarding_actor_slot);
+        continuations[alias.forwarding_actor_slot] =
             alias.forwarding_continuation;
       }
     }
@@ -4187,6 +4200,8 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   talos_rt_set_design_task_filter_unlocked(context, false, 0);
   context->nativePeriodicRuntimeDeadline = UINT64_MAX;
   context->nativePeriodicClockActorSlots.clear();
+  context->nativePeriodicAliasContinuations.clear();
+  context->nativePeriodicAliasSlots.clear();
   context->nativeScheduleClockIngressPending = false;
   context->nativeScheduleCoordinatorYielded = false;
   context->nativeScheduleDirectActorSlot = UINT32_MAX;
