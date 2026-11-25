@@ -10,6 +10,7 @@
 #ifndef TALOS_LLVM_CLOCKEDGUARDLAYOUT_H
 #define TALOS_LLVM_CLOCKEDGUARDLAYOUT_H
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/IR/PassManager.h"
 
 namespace llvm {
@@ -17,6 +18,13 @@ class PassBuilder;
 } // namespace llvm
 
 namespace talos {
+
+// The suffix is a physical bit offset. The signed strength gives the
+// predicted bit (positive = one) and branch weight. The holder attribute
+// describes the pointed-to plane, never the bytes of the pointer itself.
+inline constexpr llvm::StringLiteral kNBAResetBit = "talos.nba.reset.bit.";
+inline constexpr llvm::StringLiteral kNBAResetBaseBit =
+    "talos.nba.reset.base.bit.";
 
 /// A fused clocked kernel (every function holding its code carries
 /// kClockedKernelFnAttr, see talos/LLVM/FunctionRoles.h) runs a chain of
@@ -33,7 +41,10 @@ namespace talos {
 /// Loop back edges and exit tests, and branches whose join only returns (the
 /// other successor is then the rest of the function), keep their layout. A
 /// two-sided diamond using the same entry sample can inherit the majority
-/// direction of that sample's bypass arms.
+/// direction of that sample's bypass arms. For two-sided updates, the clocked
+/// NBA analysis can also infer the usual direction from the register's
+/// deasserted reset level.
+/// Only conditions determined by those bits receive a hardware-derived hint.
 /// Combinational kernels keep the default layout: their arms are value
 /// selections taken on most evaluations.
 struct ClockedGuardLayoutPass : llvm::PassInfoMixin<ClockedGuardLayoutPass> {

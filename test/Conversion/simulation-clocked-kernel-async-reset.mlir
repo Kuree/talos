@@ -8,6 +8,9 @@
 // IMMEDIATE: simulation.suspend.any
 // IMMEDIATE: simulation.nba.enqueue
 // CHECK-LABEL: simulation.design @async_reset
+// CHECK-SAME: schedule.eval.nba_reset_roots = array<i64: 3, 1, 1024>
+// The control on the falling edge writes constants to the captured registers
+// when low. Its peer is driven by an always process with positive delays.
 // CHECK-COUNT-3: simulation.spawn @__talos_clocked_
 // CHECK-NOT: simulation.spawn @__talos_clocked_
 // CHECK: simulation.suspend.any %{{.*}}, %{{.*}} edges [1, 2] to ^{{.*}} {resume_region = 3 : i32,

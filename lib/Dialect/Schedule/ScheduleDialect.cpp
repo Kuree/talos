@@ -106,6 +106,22 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
       return error() << "belongs on a simulation return";
     return success();
   }
+  case Field::EvalNBAResetRoots: {
+    if (!isa<sim::SimDesignOp>(operation))
+      return error() << "belongs on a simulation design";
+    auto entries = dyn_cast<DenseI64ArrayAttr>(value);
+    if (!entries || entries.size() % 3)
+      return error() << "requires root, binary level and weight triples";
+    llvm::SmallDenseSet<int64_t> roots;
+    auto data = entries.asArrayRef();
+    for (size_t i = 0; i < data.size(); i += 3)
+      if (data[i] < 0 || !roots.insert(data[i]).second ||
+          (data[i + 1] != 0 && data[i + 1] != 1) || data[i + 2] < 2 ||
+          data[i + 2] > 1024)
+        return error() << "requires unique roots, binary levels and weights in "
+                          "[2, 1024]";
+    return success();
+  }
   case Field::EvalRole:
     if (!isa<EvalRoleAttr>(value))
       return error() << "has the wrong payload kind";

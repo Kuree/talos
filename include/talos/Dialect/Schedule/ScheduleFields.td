@@ -184,6 +184,10 @@ def EvalReconstructsContinuationArgs : ScheduleField<"EvalReconstructsContinuati
     "::mlir::UnitAttr">;
 def EvalRouteProofDependencies : ScheduleField<"EvalRouteProofDependencies", "schedule.eval.route_proof_dependencies",
     "::talos::schedule::RouteProofDependencyAttr">;
+// Triples of a storage/net root, its deasserted binary level and a layout
+// weight. The weight expresses confidence in normal clocked operation.
+def EvalNBAResetRoots : ScheduleField<"EvalNBAResetRoots", "schedule.eval.nba_reset_roots",
+    "::mlir::DenseI64ArrayAttr">;
 // On a function: its generated roles (see EvalRoleEnum). Read and extend it
 // through talos/Dialect/Schedule/EvalRoles.h.
 def EvalRole : ScheduleField<"EvalRole", "schedule.eval.role",

@@ -1,12 +1,14 @@
 //===- SimulationStatePlaneMaterialization.cpp - Native state globals -===//
 
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/LLVM/ClockedGuardLayout.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
 
@@ -123,6 +125,38 @@ void materializeNativeStatePlanes(ModuleOp module,
     auto global =
         LLVM::GlobalOp::create(builder, location, array, false,
                                LLVM::Linkage::Internal, name, Attribute{}, 8);
+    SmallVector<Attribute> hints;
+    for (auto design : module.getOps<sim::SimDesignOp>()) {
+      auto controls = schedule::get<schedule::Field::EvalNBAResetRoots>(design);
+      if (!controls)
+        continue;
+      auto entries = controls.asArrayRef();
+      for (size_t i = 0; i + 2 < entries.size(); i += 3) {
+        uint64_t root = entries[i];
+        constexpr auto tag = analysis::ActivationMemoryAnalysis::netRootTag;
+        bool net = root & tag;
+        auto id = root & ~tag;
+        const auto &handles = net ? layout.nets : layout.storage;
+        const auto &offsets = net ? layout.netOffsets : layout.storageOffsets;
+        auto at = offsets.find(id);
+        auto handle = handles.find(id);
+        if (at == offsets.end() || handle == handles.end())
+          continue;
+        talos_rt_stable_handle_v1 decoded{};
+        if (!talos_rt_stable_handle_decode(handle->second, &decoded))
+          continue;
+        auto *bound = layout.findBound(decoded.id);
+        if (!bound || bound->width != 1 || bound->offset != at->second)
+          continue;
+        bool high = plane == schedule::StatePlane::Value && entries[i + 1];
+        int64_t strength = high ? entries[i + 2] : -entries[i + 2];
+        hints.push_back(builder.getStrArrayAttr(
+            {(llvm::Twine(kNBAResetBit) + llvm::Twine(at->second)).str(),
+             std::to_string(strength)}));
+      }
+    }
+    if (!hints.empty())
+      global.setTargetSpecificAttrsAttr(builder.getArrayAttr(hints));
     auto *block = new Block;
     global.getInitializerRegion().push_back(block);
     builder.setInsertionPointToStart(block);

@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
+#include "talos/LLVM/ClockedGuardLayout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -239,6 +240,28 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
         return base.emitError(
             "native state base must be a private externally initialized "
             "aligned constant pointer initialized to its plane address");
+    }
+    if (auto attrs = global.getTargetSpecificAttrs()) {
+      SmallVector<Attribute> forwarded;
+      if (auto previous = base.getTargetSpecificAttrs())
+        llvm::append_range(forwarded, *previous);
+      for (Attribute attr : *attrs) {
+        auto pair = dyn_cast<ArrayAttr>(attr);
+        if (!pair || pair.size() != 2)
+          continue;
+        auto key = dyn_cast<StringAttr>(pair[0]);
+        if (!key || !key.getValue().starts_with(kNBAResetBit))
+          continue;
+        StringRef offset = key.getValue().drop_front(kNBAResetBit.size());
+        Attribute hint = builder.getArrayAttr(
+            {builder.getStringAttr(
+                 (llvm::Twine(kNBAResetBaseBit) + offset).str()),
+             pair[1]});
+        if (!llvm::is_contained(forwarded, hint))
+          forwarded.push_back(hint);
+      }
+      if (!forwarded.empty())
+        base.setTargetSpecificAttrsAttr(builder.getArrayAttr(forwarded));
     }
     bases[global.getSymNameAttr()] = {base.getSymNameAttr(),
                                       array.getNumElements()};

@@ -52,6 +52,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
@@ -205,6 +206,211 @@ bool isClockBit(Type type) {
   return isa<sim::LogicType, IntegerType>(type) &&
          sim::getPackedWidth(type) == 1u;
 }
+
+/// A one-bit synchronous control in its known binary states. The branch
+/// still evaluates its original SystemVerilog predicate for all four states.
+struct ClockedControl {
+  uint64_t root;
+  bool highOnTrue;
+};
+
+static std::optional<ClockedControl>
+getClockedControl(Value condition, const analysis::HandleFacts &facts) {
+  bool high = true;
+  if (auto truth = condition.getDefiningOp<sim::SimLogicIsTrueOp>())
+    condition = truth.getInput();
+  if (auto compare = condition.getDefiningOp<sim::SimLogicCompareOp>()) {
+    if (compare.getKind() != sim::CompareKind::CaseEq &&
+        compare.getKind() != sim::CompareKind::CaseNe)
+      return std::nullopt;
+    Value tested = compare.getLhs();
+    auto literal = compare.getRhs().getDefiningOp<sim::SimLogicConstantOp>();
+    if (!literal) {
+      tested = compare.getRhs();
+      literal = compare.getLhs().getDefiningOp<sim::SimLogicConstantOp>();
+    }
+    if (!literal || literal.getValue().getBitWidth() != 1 ||
+        !literal.getUnknown().isZero())
+      return std::nullopt;
+    high = literal.getValue().isOne() !=
+           (compare.getKind() == sim::CompareKind::CaseNe);
+    condition = tested;
+  }
+  if (auto negate = condition.getDefiningOp<sim::SimLogicUnaryOp>();
+      negate && negate.isBitwiseNegation()) {
+    high = !high;
+    condition = negate.getInput();
+  }
+  if (auto invert = condition.getDefiningOp<arith::XOrIOp>()) {
+    if (matchPattern(invert.getRhs(), m_One()))
+      condition = invert.getLhs();
+    else if (matchPattern(invert.getLhs(), m_One()))
+      condition = invert.getRhs();
+    else
+      return std::nullopt;
+    high = !high;
+  }
+
+  Value handle;
+  if (auto load = condition.getDefiningOp<sim::SimRefLoadOp>())
+    handle = load.getReference();
+  else if (auto read = condition.getDefiningOp<sim::SimNetReadOp>())
+    handle = read.getNet();
+  if (!handle || !isClockBit(condition.getType()))
+    return std::nullopt;
+  auto root = wholeRoot(handle, facts);
+  if (!root || facts.find(handle)->second.rootWidth != 1)
+    return std::nullopt;
+  return ClockedControl{*root, high};
+}
+
+static bool isResetLiteral(Value value) {
+  if (auto unflatten = value.getDefiningOp<sim::SimPackedUnflattenOp>())
+    value = unflatten.getInput();
+  if (auto literal = value.getDefiningOp<sim::SimLogicConstantOp>())
+    return literal.getUnknown().isZero();
+  return bool(value.getDefiningOp<arith::ConstantIntOp>());
+}
+
+/// A constant on the other arm (even an X literal) is not a register's data
+/// path. Follow pure expressions to a signal read; opaque calls supply no
+/// evidence for this layout heuristic.
+static bool readsRegisterData(Value value) {
+  SmallVector<Value> work{value};
+  DenseSet<Value> seen;
+  while (!work.empty()) {
+    Value current = work.pop_back_val();
+    if (!seen.insert(current).second)
+      continue;
+    Operation *op = current.getDefiningOp();
+    if (!op)
+      continue;
+    if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
+      return true;
+    if (isMemoryEffectFree(op) && !op->getNumRegions())
+      llvm::append_range(work, op->getOperands());
+  }
+  return false;
+}
+
+/// Estimate reset polarity from the sequential circuit before fusion obscures
+/// its individual register updates. A reset arm writes known constants and
+/// rearms the process. The other arm can write data to the same register.
+struct ResetLayout {
+  using Roots = llvm::SmallDenseSet<uint64_t, 4>;
+  struct Evidence {
+    Roots registers;
+    Roots otherEdges;
+  };
+  DenseMap<uint64_t, Evidence> levels[2];
+  DenseSet<uint64_t> clocks;
+
+  void observe(const Member &member, const analysis::HandleFacts &facts) {
+    if (!member.eventSignature) {
+      clocks.insert(member.clock);
+      clocks.insert(member.origin);
+      clocks.insert(member.clockChain.begin(), member.clockChain.end());
+    }
+    auto branch = dyn_cast<cf::CondBranchOp>(member.body->getTerminator());
+    if (!branch)
+      return;
+    auto control = getClockedControl(branch.getCondition(), facts);
+    if (!control)
+      return;
+    for (unsigned arm = 0; arm != 2; ++arm) {
+      Block *block = branch->getSuccessor(arm);
+      auto rearm = dyn_cast<cf::BranchOp>(block->getTerminator());
+      if (!rearm || rearm.getDest() != member.wait ||
+          block->getSinglePredecessor() != member.body)
+        continue;
+      Roots cleared;
+      for (Operation &op : block->without_terminator()) {
+        if (isMemoryEffectFree(&op) && !op.getNumRegions())
+          continue;
+        auto update = dyn_cast<sim::SimNBAEnqueueOp>(op);
+        auto root = update ? wholeStorageRoot(update.getDestination(), facts)
+                           : std::nullopt;
+        if (!root || update.getDelay() || !isResetLiteral(update.getValue())) {
+          cleared.clear();
+          break;
+        }
+        cleared.insert(*root);
+      }
+      if (cleared.empty())
+        continue;
+      bool asserted = control->highOnTrue != (arm != 0);
+      Roots data;
+      SmallVector<Block *> work{branch->getSuccessor(1 - arm)};
+      DenseSet<Block *> seen{member.wait, member.body, block};
+      while (!work.empty()) {
+        Block *other = work.pop_back_val();
+        if (!seen.insert(other).second)
+          continue;
+        for (auto update : other->getOps<sim::SimNBAEnqueueOp>()) {
+          auto root = wholeStorageRoot(update.getDestination(), facts);
+          if (root && cleared.contains(*root) && !update.getDelay() &&
+              readsRegisterData(update.getValue()))
+            data.insert(*root);
+        }
+        llvm::append_range(work, other->getSuccessors());
+      }
+      if (data.empty())
+        continue;
+      auto &evidence = levels[asserted][control->root];
+      evidence.registers.insert(data.begin(), data.end());
+      auto wait = dyn_cast<sim::SimSuspendAnyOp>(member.wait->getTerminator());
+      if (!wait)
+        continue;
+      auto assertedEdge =
+          asserted ? sim::EdgeKind::Posedge : sim::EdgeKind::Negedge;
+      for (auto [watched, edge] :
+           llvm::zip_equal(wait.getWatched(), wait.getEdges()))
+        if (wholeRoot(watched, facts) == control->root &&
+            static_cast<sim::EdgeKind>(edge) == assertedEdge)
+          for (uint64_t peer : member.eventRoots)
+            if (peer != control->root)
+              evidence.otherEdges.insert(peer);
+    }
+  }
+
+  void record(sim::SimDesignOp design,
+              llvm::function_ref<bool(uint64_t)> timedClock,
+              bool report) const {
+    SmallVector<std::tuple<uint64_t, bool, unsigned>> resets;
+    for (unsigned level = 0; level != 2; ++level)
+      for (const auto &[root, evidence] : levels[level]) {
+        if (clocks.contains(root) || timedClock(root) ||
+            levels[!level].contains(root))
+          continue;
+        bool asynchronous =
+            llvm::any_of(evidence.otherEdges, [&](uint64_t peer) {
+              return clocks.contains(peer) || timedClock(peer);
+            });
+        // A synchronous shared clear can be a normal operating mode. Its
+        // fanout supplies weaker evidence than a separately clocked async pin.
+        if (!asynchronous && evidence.registers.size() < 2)
+          continue;
+        unsigned weight = asynchronous ? 1024
+                                       : llvm::PowerOf2Ceil(std::min<size_t>(
+                                             1024, evidence.registers.size()));
+        resets.emplace_back(root, !level, weight);
+      }
+    if (resets.empty())
+      return;
+    llvm::sort(resets);
+    SmallVector<int64_t> records;
+    for (auto [root, released, weight] : resets) {
+      records.append({static_cast<int64_t>(root), released, weight});
+      if (report)
+        llvm::errs() << "talos clocked NBA control: root=" << root
+                     << " deasserted=" << released << " registers="
+                     << levels[!released].find(root)->second.registers.size()
+                     << '\n';
+    }
+    schedule::set<schedule::Field::EvalNBAResetRoots>(
+        design, DenseI64ArrayAttr::get(design.getContext(), records));
+  }
+};
 
 /// Remove the termination polls LowerUnit leaves after direct calls. Fusion
 /// eligibility excludes every scheduler-writing operation from the members
@@ -1120,6 +1326,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     return static_cast<sim::EdgeKind>(key.second & 0xff);
   };
   llvm::MapVector<GroupKey, std::vector<Member>> groups;
+  ResetLayout resetLayout;
   DenseMap<GroupKey, unsigned> readGroupSizes;
   // Multi-edge signatures get variants beyond the single-edge startup
   // variants (0..3); their low edge byte remains Change, so opposite-edge
@@ -1344,6 +1551,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
         if (root && *root == member.clock)
           member.clockReads.push_back(operation);
       });
+    resetLayout.observe(member, facts);
     collectPreamble(member);
     if (readable) {
       // Group one actual edge in Active (4.7). Preserve all source NBA
@@ -2927,6 +3135,27 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
                      std::move(inputTypes), std::move(argumentAttrs),
                      insertionSpawn});
   }
+
+  if (!plans.empty() && !readable)
+    resetLayout.record(
+        design,
+        [&](uint64_t root) {
+          auto entries = writers.find(root);
+          return entries != writers.end() &&
+                 llvm::any_of(entries->second, [&](const Writer &writer) {
+                   auto function =
+                       symbols.lookup<sim::SimFuncOp>(writer.function);
+                   return function &&
+                          function.getEntryKind() == sim::EntryKind::Always &&
+                          isPeriodic(writer.function) &&
+                          function
+                              .walk([](sim::SimSuspendDelayOp) {
+                                return WalkResult::interrupt();
+                              })
+                              .wasInterrupted();
+                 });
+        },
+        report);
 
   // 4. Build each planned kernel.
   bool changed = false;
