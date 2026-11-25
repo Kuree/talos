@@ -2,7 +2,7 @@
 // RUN: talos -O3 --two-state --vpi=off --mlir-verify-each --mlir-timing --fallback-report=%t.jsonl %s %t.o -o %t.exe 2> %t.plan
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan && FileCheck %s --check-prefix=SITE < %t.jsonl
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe 2>&1 | FileCheck %s --check-prefix=TWO
-// RUN: talos -O3 --vpi=off %s %t.o -o %t.four
+// RUN: talos -O3 --vpi=off --fallback-report=%t.four.jsonl %s %t.o -o %t.four && FileCheck %s --check-prefix=SITE < %t.four.jsonl
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.four > %t.four.out 2> %t.diag && FileCheck %s --check-prefix=DIAG < %t.diag
 // RUN: talos -O0 --native-scheduler=generic --vpi=off %s %t.o -o %t.generic
 // RUN: %t.generic | diff -u %t.four.out - && FileCheck %s --check-prefix=FOUR < %t.four.out
@@ -24,7 +24,6 @@ module native_partial_dpi_checkpoint;
   for (genvar i = 0; i < 16; ++i)
     always @(posedge clk) count[i] <= count[i] + i + 1;
   always @(*) dpi_void(count[15], doubled);
-  // SITE-DAG: "kind":"checkpoint","loc":"{{.*}}native-partial-dpi-checkpoint.sv:[[#@LINE-1]]:{{[0-9]+}}","owner":"{{[^"]+}}","reason":"checkpoint-only-activation"
   always @(posedge clk) sampled <= doubled;
   // LRM 4.9.4, 35.5.1.3 and 35.6.2. The impure import increments a C
   // counter. Capture the old inout value before the call and the updated

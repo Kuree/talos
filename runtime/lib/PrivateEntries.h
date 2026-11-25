@@ -19,6 +19,14 @@
 extern "C" {
 #endif
 
+// Generated adapters for fixed-width integral signatures. The adapter
+// keeps the descriptor ABI when an embedding client replaces the C binding.
+typedef talos_rt_status (*talos_rt_word_import_adapter)(
+    talos_rt_context *, talos_rt_import_callback_v1, void *, uint64_t *);
+talos_rt_status talos_rt_v1_import_call_words(
+    talos_rt_context *context, uint32_t importID, uint64_t signature,
+    talos_rt_word_import_adapter adapter, uint64_t *words);
+
 // Generated process spawns are already bound to a validated context. Reuse
 // its immutable design-bytecode image while retaining the public standalone
 // creation entry point for descriptors without a context.

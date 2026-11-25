@@ -19,6 +19,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
@@ -1004,6 +1005,32 @@ LogicalResult SimClassVirtualTaskCallOp::verifySymbolUses(
 }
 
 LogicalResult SimDPICallOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  if (auto adapter = dpi::get<dpi::WordAdapter>(*this)) {
+    // Native adapters live in the enclosing module, outside the SV design
+    // symbol table. Conversion recreates this link from the import signature.
+    auto module = (*this)->getParentOfType<ModuleOp>();
+    auto target = module ? dyn_cast_or_null<LLVM::LLVMFuncOp>(
+                               symbols.lookupSymbolIn(module, adapter))
+                         : LLVM::LLVMFuncOp{};
+    if (!target)
+      return emitOpError("word adapter ") << adapter
+                                          << " must reference an LLVM function";
+    auto ptr = LLVM::LLVMPointerType::get(getContext());
+    auto type = LLVM::LLVMFunctionType::get(IntegerType::get(getContext(), 32),
+                                            {ptr, ptr, ptr, ptr});
+    if (target.getFunctionType() != type || target.getCConv() != LLVM::CConv::C)
+      return emitOpError(
+          "requires an LLVM word adapter of type i32(ptr, ptr, ptr, ptr)");
+    if (getIsContext() || getIsTask() ||
+        !dpi::isWordSignature(getAbiSignature()) ||
+        dpi::get<dpi::ABISignature>(target) != getAbiSignature() ||
+        dpi::get<dpi::CIdentifier>(target) != getCIdentifierAttr() ||
+        dpi::get<dpi::LogicalInputs>(target) !=
+            IntegerAttr::get(
+                IntegerType::get(getContext(), 32),
+                getLogicalInputs().value_or(getArguments().size())))
+      return emitOpError("word adapter does not match the import signature");
+  }
   return verifyVPICallSite(*this, symbols, getIsTask());
 }
 
@@ -1040,6 +1067,10 @@ LogicalResult SimDPICallOp::verify() {
       return emitOpError("ABI signature entries must be DPI ABI attributes");
     signature.push_back(abi);
   }
+  if (schedule::has<schedule::Field::EvalInlineWordImport>(*this) &&
+      (getIsContext() || getIsTask() || !dpi::isWordSignature(getAbiSignature())))
+    return emitOpError("inline word import requires a non-context function "
+                       "with a word signature");
   ArrayAttr openLayouts = getOpenArrayLayoutsAttr();
   if (openLayouts && openLayouts.size() != signature.size())
     return emitOpError(

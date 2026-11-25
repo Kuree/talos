@@ -3,12 +3,15 @@
 #include "SimulationDPILowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeOps.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 
 #include "llvm/ADT/Twine.h"
@@ -75,13 +78,126 @@ Value makeZeroDPIPlaneStorage(OpBuilder &builder, Location location, Type type,
   return makeDPIPlaneStorage(builder, location, zero, alignment);
 }
 
+Value makeDescriptors(OpBuilder &builder, Location location,
+                      ArrayRef<DPIOperandABI> abi,
+                      ArrayRef<std::pair<Value, Value>> planes) {
+  MLIRContext *context = builder.getContext();
+  auto pointer = LLVM::LLVMPointerType::get(context);
+  if (abi.empty())
+    return LLVM::ZeroOp::create(builder, location, pointer);
+  auto i8 = builder.getI8Type(), i16 = builder.getI16Type(),
+       i32 = builder.getI32Type(), i64 = builder.getI64Type();
+  Type descriptorType = LLVM::LLVMStructType::getLiteral(
+      context, {i8, i8, i16, i32, pointer, pointer, i64});
+  Value base = entryAlloca(builder, location, descriptorType, abi.size(), 8);
+  for (auto [index, entry] : llvm::enumerate(abi)) {
+    auto [valuePlane, unknownPlane] = planes[index];
+    Value address = elementGEP(builder, location, base, descriptorType, index);
+    auto storeField = [&](uint32_t field, Value value, unsigned alignment) {
+      LLVM::StoreOp::create(
+          builder, location, value,
+          fieldGEP(builder, location, address, descriptorType, field),
+          alignment);
+    };
+    uint32_t kind =
+        isDPIOpenArray(entry)   ? TALOS_RT_DBREG_OPEN_ARRAY
+        : isDPIAggregate(entry) ? TALOS_RT_DBREG_AGGREGATE
+        : entry.category == static_cast<uint32_t>(dpi::ABIKind::String)
+            ? TALOS_RT_DBREG_STRING
+        : entry.category == static_cast<uint32_t>(dpi::ABIKind::ShortReal)
+            ? TALOS_RT_DBREG_REAL32
+        : entry.category == static_cast<uint32_t>(dpi::ABIKind::Real)
+            ? TALOS_RT_DBREG_REAL64
+        : entry.fourState ? TALOS_RT_DBREG_LOGIC
+                          : TALOS_RT_DBREG_BITS;
+    storeField(0, llvmConstant(builder, location, i8, kind), 1);
+    storeField(1,
+               llvmConstant(builder, location, i8,
+                            entry.isSigned ? TALOS_RT_DBREG_SIGNED : 0),
+               1);
+    storeField(2, llvmConstant(builder, location, i16, 0), 2);
+    uint32_t descriptorWidth =
+        (isDPIOpenArray(entry) || isDPIAggregate(entry)) ? 64 : entry.width;
+    storeField(3, llvmConstant(builder, location, i32, descriptorWidth), 4);
+    storeField(4, valuePlane, 0);
+    storeField(5, unknownPlane, 0);
+    storeField(6,
+               llvmConstant(builder, location, i64,
+                            (uint64_t{descriptorWidth} + 63) / 64),
+               8);
+  }
+  return base;
+}
+
+LogicalResult lowerWordCall(sim::SimDPICallOp op, IRRewriter &builder,
+                            ArrayRef<DPIOperandABI> abi, unsigned inputs,
+                            FlatSymbolRefAttr adapter) {
+  Location loc = op.getLoc();
+  auto i32 = builder.getI32Type(), i64 = builder.getI64Type();
+  auto ptr = LLVM::LLVMPointerType::get(builder.getContext());
+  // Each numeric formal owns a value word and, for four-state types, an
+  // adjacent unknown word. The converted call exposes these same planes.
+  SmallVector<unsigned> widths;
+  for (const auto &entry : abi) {
+    widths.push_back(entry.width);
+    if (entry.fourState)
+      widths.push_back(entry.width);
+  }
+  unsigned inputWords = inputs + llvm::count_if(abi.take_front(inputs),
+                                                [](const DPIOperandABI &entry) {
+                                                  return entry.fourState;
+                                                });
+  if (op.getArguments().size() != inputWords ||
+      op.getNumResults() != widths.size() - inputWords + 1)
+    return op.emitOpError("has inconsistent word-frame arguments or results");
+  Value words = entryAlloca(builder, loc, i64, widths.size(), 8);
+  for (auto [i, width] : llvm::enumerate(widths)) {
+    Value word = i < inputWords
+                     ? padDPIPlane(builder, loc, op.getArguments()[i], width)
+                     : llvmConstant(builder, loc, i64, 0);
+    if (!word)
+      return op.emitOpError("has an invalid DPI word operand");
+    LLVM::StoreOp::create(builder, loc, word,
+                          byteGEP(builder, loc, words, 8 * i), 8);
+  }
+  auto invoke = LLVM::CallOp::create(
+      builder, loc, TypeRange{i32},
+      getNativeRuntimeCallee(builder.getContext(),
+                             NativeRuntimeEntry::ImportCallWords),
+      ValueRange{
+          op.getRuntimeContext(),
+          llvmConstant(builder, loc, i32, op.getImportId()),
+          llvmConstant(builder, loc, i64,
+                       dpi::getSignatureHash(op.getAbiSignature(), inputs)),
+          LLVM::AddressOfOp::create(builder, loc, ptr, adapter.getValue()),
+          words});
+  if (schedule::has<schedule::Field::EvalInlineWordImport>(op))
+    schedule::set<schedule::Field::EvalInlineWordImport>(invoke,
+                                                         builder.getUnitAttr());
+  Value status = invoke.getResult();
+  SmallVector<Value> results;
+  for (unsigned i = inputWords; i < widths.size(); ++i) {
+    Value word = LLVM::LoadOp::create(builder, loc, i64,
+                                      byteGEP(builder, loc, words, i * 8), 8);
+    results.push_back(
+        widths[i] == 64
+            ? word
+            : arith::TruncIOp::create(builder, loc,
+                                      builder.getIntegerType(widths[i]), word)
+                  .getResult());
+  }
+  results.push_back(runtime::RTStatusFromBitsOp::create(
+      builder, loc, runtime::StatusType::get(builder.getContext()), status));
+  builder.replaceOp(op, results);
+  return success();
+}
+
 LogicalResult lowerNativeDPICall(sim::SimDPICallOp operation,
                                  IRRewriter &rewriter) {
   Location location = operation.getLoc();
   MLIRContext *context = operation.getContext();
   Type pointer = LLVM::LLVMPointerType::get(context);
   Type i8 = rewriter.getI8Type();
-  Type i16 = rewriter.getI16Type();
   Type i32 = rewriter.getI32Type();
   Type i64 = rewriter.getI64Type();
   Value null = LLVM::ZeroOp::create(rewriter, location, pointer);
@@ -100,6 +216,8 @@ LogicalResult lowerNativeDPICall(sim::SimDPICallOp operation,
       return failure();
     abi.push_back(*parsed);
   }
+  if (auto adapter = dpi::get<dpi::WordAdapter>(operation))
+    return lowerWordCall(operation, rewriter, abi, logicalInputs, adapter);
   ArrayAttr openLayouts = operation.getOpenArrayLayoutsAttr();
   if (!openLayouts) {
     SmallVector<Attribute> empty(signature.size(), rewriter.getUnitAttr());
@@ -548,57 +666,11 @@ LogicalResult lowerNativeDPICall(sim::SimDPICallOp operation,
     outputPlanes.emplace_back(value, unknown);
   }
 
-  Type descriptorType = LLVM::LLVMStructType::getLiteral(
-      context, {i8, i8, i16, i32, pointer, pointer, i64});
-  auto makeDescriptorArray = [&](uint64_t count) -> Value {
-    if (count == 0)
-      return null;
-    return entryAlloca(rewriter, location, descriptorType, count, 8);
-  };
-  Value inputs = makeDescriptorArray(logicalInputs);
-  Value outputs = makeDescriptorArray(logicalOutputs);
-  auto writeDescriptor = [&](Value base, uint64_t index,
-                             const DPIOperandABI &entry,
-                             std::pair<Value, Value> planes) {
-    Value address = elementGEP(rewriter, location, base, descriptorType, index);
-    auto storeField = [&](uint32_t field, Value value, unsigned alignment) {
-      LLVM::StoreOp::create(
-          rewriter, location, value,
-          fieldGEP(rewriter, location, address, descriptorType, field),
-          alignment);
-    };
-    uint32_t kind =
-        isDPIOpenArray(entry)   ? TALOS_RT_DBREG_OPEN_ARRAY
-        : isDPIAggregate(entry) ? TALOS_RT_DBREG_AGGREGATE
-        : entry.category == static_cast<uint32_t>(dpi::ABIKind::String)
-            ? TALOS_RT_DBREG_STRING
-        : entry.category == static_cast<uint32_t>(dpi::ABIKind::ShortReal)
-            ? TALOS_RT_DBREG_REAL32
-        : entry.category == static_cast<uint32_t>(dpi::ABIKind::Real)
-            ? TALOS_RT_DBREG_REAL64
-        : entry.fourState ? TALOS_RT_DBREG_LOGIC
-                          : TALOS_RT_DBREG_BITS;
-    storeField(0, llvmConstant(rewriter, location, i8, kind), 1);
-    storeField(1,
-               llvmConstant(rewriter, location, i8,
-                            entry.isSigned ? TALOS_RT_DBREG_SIGNED : 0),
-               1);
-    storeField(2, llvmConstant(rewriter, location, i16, 0), 2);
-    uint32_t descriptorWidth =
-        (isDPIOpenArray(entry) || isDPIAggregate(entry)) ? 64 : entry.width;
-    storeField(3, llvmConstant(rewriter, location, i32, descriptorWidth), 4);
-    storeField(4, planes.first, 0);
-    storeField(5, planes.second, 0);
-    storeField(6,
-               llvmConstant(rewriter, location, i64,
-                            (uint64_t{descriptorWidth} + 63) / 64),
-               8);
-  };
-  for (uint64_t index = 0; index != logicalInputs; ++index)
-    writeDescriptor(inputs, index, abi[index], inputPlanes[index]);
-  for (uint64_t index = 0; index != logicalOutputs; ++index)
-    writeDescriptor(outputs, index, abi[logicalInputs + index],
-                    outputPlanes[index]);
+  Value inputs = makeDescriptors(
+      rewriter, location, ArrayRef(abi).take_front(logicalInputs), inputPlanes);
+  Value outputs =
+      makeDescriptors(rewriter, location,
+                      ArrayRef(abi).drop_front(logicalInputs), outputPlanes);
 
   Type siteType = LLVM::LLVMStructType::getLiteral(
       context, {i32, i32, i32, i32, i64, pointer, i64, i32, i32, i64});
@@ -857,7 +929,129 @@ LogicalResult lowerNativeDPICall(sim::SimDPICallOp operation,
   return success();
 }
 
+LLVM::LLVMFuncOp makeWordAdapter(SymbolTable &symbols, LLVM::LLVMFuncOp thunk,
+                                 uint32_t id, ArrayRef<DPIOperandABI> abi,
+                                 unsigned inputs, bool specialize) {
+  OpBuilder builder(thunk.getContext());
+  std::string name = ("__talos_dpi_words_" + Twine(id)).str();
+  Location loc = thunk.getLoc();
+  auto ptr = LLVM::LLVMPointerType::get(builder.getContext());
+  auto i32 = builder.getI32Type();
+  auto type = LLVM::LLVMFunctionType::get(i32, {ptr, ptr, ptr, ptr});
+  auto fn = LLVM::LLVMFuncOp::create(builder, loc, name, type,
+                                     LLVM::Linkage::Internal);
+  symbols.insert(fn);
+  Block *entry = fn.addEntryBlock(builder);
+  Value actual = entry->getArgument(1);
+  Block *compiled = nullptr;
+  SmallVector<Block *, 2> routes;
+  if (specialize) {
+    // Only the thunk generated from this import has a known, cloneable body.
+    // Existing callback definitions or declarations use the public ABI.
+    compiled = fn.addBlock();
+    Block *replacement = fn.addBlock();
+    builder.setInsertionPointToStart(entry);
+    Value matches =
+        LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, actual,
+                             LLVM::AddressOfOp::create(builder, loc, thunk));
+    LLVM::CondBrOp::create(builder, loc, matches, compiled, replacement);
+    routes.assign({compiled, replacement});
+  } else {
+    routes.push_back(entry);
+  }
+  // Keep descriptors local to each route so LLVM can eliminate them when
+  // specializing the compiled C binding.
+  for (Block *block : routes) {
+    builder.setInsertionPointToStart(block);
+    SmallVector<std::pair<Value, Value>> planes;
+    Value null = LLVM::ZeroOp::create(builder, loc, ptr);
+    unsigned wordIndex = 0;
+    auto nextWord = [&] {
+      return byteGEP(builder, loc, entry->getArgument(3), 8 * wordIndex++);
+    };
+    for (const auto &formal : abi) {
+      Value value = nextWord();
+      planes.emplace_back(value, formal.fourState ? nextWord() : null);
+    }
+    Value in = makeDescriptors(builder, loc, abi.take_front(inputs),
+                               ArrayRef(planes).take_front(inputs));
+    Value out = makeDescriptors(builder, loc, abi.drop_front(inputs),
+                                ArrayRef(planes).drop_front(inputs));
+    SmallVector<Value> args{
+        entry->getArgument(0),
+        llvmConstant(builder, loc, i32, id),
+        in,
+        llvmConstant(builder, loc, i32, inputs),
+        out,
+        llvmConstant(builder, loc, i32, abi.size() - inputs),
+        entry->getArgument(2)};
+    if (block == compiled) {
+      // The normal thunk can be emitted in a different object partition.
+      // Specialize its body with the known descriptors before partitioning.
+      IRMapping mapping;
+      for (auto [argument, value] : llvm::zip_equal(thunk.getArguments(), args))
+        mapping.map(argument, value);
+      thunk.getBody().cloneInto(&fn.getBody(), mapping);
+      LLVM::BrOp::create(builder, loc, ValueRange{},
+                         mapping.lookup(&thunk.getBody().front()));
+    } else {
+      args.insert(args.begin(), actual);
+      auto call =
+          LLVM::CallOp::create(builder, loc, thunk.getFunctionType(), args);
+      LLVM::ReturnOp::create(builder, loc, call.getResults());
+    }
+  }
+  return fn;
+}
+
 } // namespace
+
+LogicalResult materializeDPIWordAdapters(ModuleOp module,
+                                         ArrayRef<sim::SimDPICallOp> sites,
+                                         const DenseSet<uint32_t> &generated) {
+  for (auto site : sites)
+    dpi::remove<dpi::WordAdapter>(site);
+  if (sites.empty() || !native::has<native::ClosedExecutable>(module))
+    return success();
+
+  SymbolTable symbols(module);
+  DenseMap<uint32_t, FlatSymbolRefAttr> adapters;
+  for (auto site : sites) {
+    auto signature = site.getAbiSignature();
+    if (site.getIsContext() || site.getIsTask() ||
+        !dpi::isWordSignature(signature))
+      continue;
+    auto [it, added] = adapters.try_emplace(site.getImportId());
+    if (added) {
+      auto thunk = symbols.lookup<LLVM::LLVMFuncOp>(
+          ("__talos_dpi_thunk_" + Twine(site.getImportId())).str());
+      if (!thunk)
+        return site.emitOpError("is missing its native DPI thunk");
+      SmallVector<DPIOperandABI> abi;
+      for (Attribute attr : signature) {
+        auto parsed = parseDPIOperandABI(attr, site);
+        if (failed(parsed))
+          return failure();
+        abi.push_back(*parsed);
+      }
+      auto fn = makeWordAdapter(
+          symbols, thunk, site.getImportId(), abi,
+          site.getLogicalInputs().value_or(site.getArguments().size()),
+          generated.contains(site.getImportId()));
+      dpi::set<dpi::CIdentifier>(fn, site.getCIdentifierAttr());
+      dpi::set<dpi::ABISignature>(fn, signature);
+      dpi::set<dpi::LogicalInputs>(
+          fn, IntegerAttr::get(IntegerType::get(module.getContext(), 32),
+                               site.getLogicalInputs().value_or(
+                                   site.getArguments().size())));
+      it->second = FlatSymbolRefAttr::get(fn.getSymNameAttr());
+    }
+    dpi::set<dpi::WordAdapter>(site, it->second);
+  }
+  if (!adapters.empty())
+    declareNativeRuntime(module, NativeRuntimeEntry::ImportCallWords);
+  return success();
+}
 
 LogicalResult lowerNativeDPICalls(Operation *root) {
   SmallVector<sim::SimDPICallOp> calls;

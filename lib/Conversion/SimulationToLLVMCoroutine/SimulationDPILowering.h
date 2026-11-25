@@ -9,7 +9,17 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/DenseSet.h"
+
 #include <cstdint>
+
+namespace mlir {
+class ModuleOp;
+} // namespace mlir
+
+namespace talos::sim {
+class SimDPICallOp;
+} // namespace talos::sim
 
 namespace talos::detail {
 
@@ -24,6 +34,11 @@ struct DPIOperandABI {
   bool fourState = false;
   bool isSigned = false;
 };
+
+mlir::LogicalResult
+materializeDPIWordAdapters(mlir::ModuleOp module,
+                           llvm::ArrayRef<sim::SimDPICallOp> sites,
+                           const llvm::DenseSet<uint32_t> &generated);
 
 inline mlir::FailureOr<DPIOperandABI>
 parseDPIOperandABI(mlir::Attribute attribute, mlir::Operation *operation) {

@@ -35,6 +35,8 @@ def EvalCallClosureRoot : ScheduleField<"EvalCallClosureRoot", "schedule.eval.ca
     "::mlir::UnitAttr">;
 def EvalCheckpointOnly : ScheduleField<"EvalCheckpointOnly", "schedule.eval.checkpoint_only",
     "::mlir::UnitAttr">;
+def EvalInlineWordImport : ScheduleField<"EvalInlineWordImport", "schedule.eval.inline_word_import",
+    "::mlir::UnitAttr">;
 def EvalCheckpointRoutes : ScheduleField<"EvalCheckpointRoutes", "schedule.eval.checkpoint_routes",
     "::mlir::ArrayAttr">;
 def EvalCheckpointSafe : ScheduleField<"EvalCheckpointSafe", "schedule.eval.checkpoint_safe",

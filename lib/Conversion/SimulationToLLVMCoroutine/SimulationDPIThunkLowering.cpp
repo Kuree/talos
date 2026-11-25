@@ -98,7 +98,8 @@ struct DPIThunkSpec {
   bool isTask;
 };
 
-LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec) {
+LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec,
+                                  DenseSet<uint32_t> &generated) {
   MLIRContext *context = module.getContext();
   Location location = spec.location;
   OpBuilder builder(context);
@@ -126,8 +127,15 @@ LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec) {
     abi.push_back(*parsed);
   }
 
+  auto callbackType = LLVM::LLVMFunctionType::get(
+      i32, {pointer, i32, pointer, i32, pointer, i32, pointer}, false);
   std::string thunkName = ("__talos_dpi_thunk_" + Twine(spec.importID)).str();
-  if (auto existing = module.lookupSymbol<LLVM::LLVMFuncOp>(thunkName)) {
+  if (Operation *symbol = module.lookupSymbol(thunkName)) {
+    auto existing = dyn_cast<LLVM::LLVMFuncOp>(symbol);
+    if (!existing || existing.getFunctionType() != callbackType ||
+        existing.getCConv() != LLVM::CConv::C)
+      return spec.operation->emitError(
+          "existing DPI thunk has an incompatible C callback type");
     auto cIdentifier = dpi::get<dpi::CIdentifier>(existing);
     auto signature = dpi::get<dpi::ABISignature>(existing);
     auto compatible = [](ArrayAttr lhs, ArrayAttr rhs) {
@@ -152,10 +160,9 @@ LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec) {
   }
 
   builder.setInsertionPointToStart(module.getBody());
-  auto callbackType = LLVM::LLVMFunctionType::get(
-      i32, {pointer, i32, pointer, i32, pointer, i32, pointer}, false);
   auto thunk =
       LLVM::LLVMFuncOp::create(builder, location, thunkName, callbackType);
+  generated.insert(spec.importID);
   thunk.setLinkage(LLVM::Linkage::Internal);
   dpi::set<dpi::ImportId>(thunk, builder.getI32IntegerAttr(spec.importID));
   dpi::set<dpi::CIdentifier>(thunk, spec.cIdentifier);
@@ -685,6 +692,7 @@ LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec) {
 } // namespace
 
 LogicalResult materializeDPIThunks(ModuleOp module) {
+  DenseSet<uint32_t> generated;
   SmallVector<sim::SimCodeUnitDeclOp> declarations;
   module.walk([&](sim::SimCodeUnitDeclOp declaration) {
     if (dpi::has<dpi::Import>(declaration))
@@ -707,7 +715,7 @@ LogicalResult materializeDPIThunks(ModuleOp module) {
         logicalInputs.getValue().getZExtValue(),
         dpi::has<dpi::Task>(declaration),
     };
-    if (failed(materializeDPIThunk(module, spec)))
+    if (failed(materializeDPIThunk(module, spec, generated)))
       return failure();
   }
 
@@ -723,9 +731,11 @@ LogicalResult materializeDPIThunks(ModuleOp module) {
         site.getLogicalInputs().value_or(site.getArguments().size()),
         site.getIsTask(),
     };
-    if (failed(materializeDPIThunk(module, spec)))
+    if (failed(materializeDPIThunk(module, spec, generated)))
       return failure();
   }
+  if (failed(materializeDPIWordAdapters(module, sites, generated)))
+    return failure();
   return materializeDPIExportWrappers(module);
 }
 

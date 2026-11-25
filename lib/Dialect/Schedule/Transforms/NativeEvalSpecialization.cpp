@@ -416,6 +416,14 @@ LogicalResult materializeEvalTwoStateVariants(
           checkpointSafe = false;
           return;
         }
+        // Foreign code may return X/Z for fully known arguments and may have
+        // side effects. Execute the canonical four-state activation exactly
+        // once. Never copy the call into a promotion or checkpoint predicate.
+        if (!frontendTwoState &&
+            schedule::has<schedule::Field::EvalInlineWordImport>(operation)) {
+          preserving = runtimeFree = checkpointSafe = false;
+          return;
+        }
         if (sim::isColdRuntimeCheckpoint(operation)) {
           // These operations are cold checkpoint exits.  They do not create
           // or consume persistent four-state data in the generated body, so

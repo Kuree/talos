@@ -28,6 +28,10 @@ int32_t dpi_unused(int32_t value) { return value; }
 
 void dpi_void(int32_t value, int32_t *doubled) { *doubled = value * 2; }
 
+svLogic dpi_unknown_from_bit(svBit which) {
+  return which ? sv_z : sv_x;
+}
+
 void dpi_checkpoint_step(const svLogicVecVal *source, int32_t *sum,
                          int32_t *ordinal, svLogicVecVal *echo) {
   static int32_t calls;

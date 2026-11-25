@@ -780,6 +780,8 @@ TALOS_NATIVE_RUNTIME(ImportCallNoncontext, talos_rt_v1_import_call_noncontext,
 TALOS_NATIVE_RUNTIME(ImportCallNoncontextGuarded,
                      talos_rt_v1_import_call_noncontext_guarded,
                      SIG(I32, I32, Ptr, Ptr, Ptr, I32, Ptr, I32), None)
+TALOS_NATIVE_RUNTIME(ImportCallWords, talos_rt_v1_import_call_words,
+                     SIG(I32, Ptr, I32, I64, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(InterfaceMethodInvoke, talos_rt_v1_interface_method_invoke,
                      SIG(I32, Ptr, Ptr, I64, I64, I64, Ptr, I32, Ptr, I64),
                      None)

@@ -119,3 +119,67 @@ simulation.design @duplicate {
     #dpi.scope<parent = 1, name = "top", unitFs = 1000000, precisionFs = 1000000>]}
   simulation.scope.decl 1 parent 0 hierarchy "top"
 }
+
+// -----
+
+llvm.func @wrong()
+simulation.design @bad_adapter {
+  simulation.scope.decl 0
+  simulation.code_unit.decl 1 in 0 function hierarchy "bad_adapter.call"
+  simulation.func @call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+      attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    %x = arith.constant 1 : i32
+    // expected-error @+1 {{requires an LLVM word adapter of type i32(ptr, ptr, ptr, ptr)}}
+    %s = simulation.dpi.call "f" id 17 scope 0 context %ctx : !simulation.context(%x) {
+      abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
+                                 fourState = false, isSigned = true>],
+      dpi.word_adapter = @wrong, is_context = false, is_pure = false, is_task = false,
+      source_file = "f.sv", source_line = 1 : i32, source_column = 1 : i32
+    } : (i32) -> !runtime.status
+    simulation.return
+  }
+}
+
+// -----
+
+llvm.func @wrong_abi(!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32
+simulation.design @bad_signature {
+  simulation.scope.decl 0
+  simulation.code_unit.decl 1 in 0 function hierarchy "bad_signature.call"
+  simulation.func @call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+      attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    %x = arith.constant 1 : i32
+    // expected-error @+1 {{word adapter does not match the import signature}}
+    %s = simulation.dpi.call "f" id 17 scope 0 context %ctx : !simulation.context(%x) {
+      abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
+                                 fourState = false, isSigned = true>],
+      dpi.word_adapter = @wrong_abi, is_context = false, is_pure = false, is_task = false,
+      source_file = "f.sv", source_line = 1 : i32, source_column = 1 : i32
+    } : (i32) -> !runtime.status
+    simulation.return
+  }
+}
+
+// -----
+
+// expected-error @+1 {{belongs on a DPI import or its lowered call}}
+module attributes {schedule.eval.inline_word_import} {}
+
+// -----
+
+simulation.design @context_import {
+  simulation.scope.decl 0
+  simulation.code_unit.decl 1 in 0 function hierarchy "context_import.call"
+  simulation.func @call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+      attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    %x = arith.constant 1 : i32
+    // expected-error @+1 {{inline word import requires a non-context function with a word signature}}
+    %s = simulation.dpi.call "f" id 17 scope 0 context %ctx : !simulation.context(%x) {
+      abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
+                                 fourState = false, isSigned = true>],
+      schedule.eval.inline_word_import, is_context = true, is_pure = false, is_task = false,
+      source_file = "f.sv", source_line = 1 : i32, source_column = 1 : i32
+    } : (i32) -> !runtime.status
+    simulation.return
+  }
+}

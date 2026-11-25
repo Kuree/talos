@@ -91,6 +91,10 @@ bool isPostponedDisplaySpawn(SimSpawnOp spawn) {
 }
 
 bool isColdRuntimeCheckpoint(Operation *operation) {
+  if (auto check = dyn_cast<SimStatusCheckOp>(operation))
+    if (auto call = check.getStatus().getDefiningOp<SimDPICallOp>())
+      if (schedule::has<schedule::Field::EvalInlineWordImport>(call))
+        return false;
   if (auto spawn = dyn_cast<SimSpawnOp>(operation))
     return isDeferredReportSpawn(spawn) || isPostponedDisplaySpawn(spawn);
   return isa<SimFinishOp, SimStopOp, SimFatalOp, SimProgramExitOp, SimErrorOp,

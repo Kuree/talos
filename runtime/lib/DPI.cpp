@@ -342,6 +342,31 @@ extern "C" talos_rt_status talos_rt_v1_import_call_noncontext(
              : status;
 }
 
+extern "C" talos_rt_status talos_rt_v1_import_call_words(
+    talos_rt_context *context, uint32_t importID, uint64_t signature,
+    talos_rt_word_import_adapter adapter, uint64_t *words) {
+  if (!context || !importID || !adapter || !words)
+    return TALOS_RT_INVALID_ARGUMENT;
+  auto status = guarded(context, [&] {
+    ImportBinding binding;
+    {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      auto found = context->imports.find(importID);
+      if (found == context->imports.end())
+        return talos_rt_status{TALOS_RT_TIER_UNAVAILABLE};
+      binding = found->second;
+    }
+    if (binding.abiSignature && signature && binding.abiSignature != signature)
+      return talos_rt_status{TALOS_RT_ARGUMENT_MISMATCH};
+    auto result = adapter(context, binding.callback, binding.userData, words);
+    return result == TALOS_RT_DPI_DISABLE_UNSUPPORTED
+               ? talos_rt_status{TALOS_RT_FATAL}
+               : result;
+  });
+  return context->vpiState ? talos_rt_vpi_after_client_return(context, status)
+                           : status;
+}
+
 extern "C" talos_rt_status talos_rt_v1_import_call_guarded(
     talos_rt_status priorStatus, talos_rt_context *context,
     const talos_rt_import_site_v1 *site, const talos_rt_import_input_v1 *inputs,

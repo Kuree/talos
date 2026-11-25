@@ -50,6 +50,7 @@ add_mlir_library(TalosSimulationIR
   MLIRInferIntRangeCommon
   MLIRInferIntRangeInterface
   MLIRIR
+  MLIRLLVMDialect
   MLIRMemorySlotInterfaces
   MLIRSideEffectInterfaces
   MLIRViewLikeInterface

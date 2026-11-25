@@ -3118,7 +3118,7 @@ struct talos_rt_context {
   // a later state reuses); release skips states not owned by the task.
   std::unordered_map<uint64_t, std::vector<uint32_t>> designTaskAutomaticStates;
   std::map<uint64_t, EventState> events;
-  std::unordered_map<uint32_t, ImportBinding> imports;
+  talos::runtime::FlatU64Map<ImportBinding> imports;
   std::vector<std::unique_ptr<DpiScopeHandle>> dpiScopes;
   // The immutable names are owned by the handles in dpiScopes.
   std::unordered_map<std::string_view, DpiScopeHandle *> dpiScopesByName;

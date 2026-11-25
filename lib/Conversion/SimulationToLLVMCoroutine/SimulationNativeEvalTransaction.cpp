@@ -434,6 +434,10 @@ bool pendingRuntimeTransparent(LLVM::CallOp call) {
         arguments[index].getDefiningOp<LLVM::ConstantOp>());
   };
   switch (*entry) {
+  case NativeRuntimeEntry::ImportCallWords:
+    // The sealed numeric leaf has no path from foreign code back to the
+    // model. Its only SV writes are the copy-outs following this call.
+    return schedule::has<schedule::Field::EvalInlineWordImport>(call);
   case NativeRuntimeEntry::SchedulerWideTransitionOwned:
     return arguments.size() == 8 && constant(1) && constant(2) && constant(3);
   case NativeRuntimeEntry::SchedulerStaticTransitionOwned:

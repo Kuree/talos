@@ -31,20 +31,22 @@ void DPIDialect::initialize() {
 
 LogicalResult DPIDialect::verifyOperationAttribute(Operation *operation,
                                                    NamedAttribute attribute) {
-  if (failed(discardable::verify<Import, Export, ExportBridge, ExportBody, Task,
-                                 Pure, Context, ImportId, ExportId, CIdentifier,
-                                 ScopeId, LexicalScopes, ABISignature,
-                                 AggregateLayouts, LogicalInputs, ElidedInputs,
-                                 ABIHash, ExportBridgeSymbol, ExportBodySymbol,
-                                 HasExports, TransparentExports>(operation,
-                                                                 attribute)))
+  if (failed(discardable::verify<
+             Import, Export, ExportBridge, ExportBody, Task, Pure, Context,
+             WordAdapter, ImportId, ExportId, CIdentifier, ScopeId,
+             LexicalScopes, ABISignature, AggregateLayouts, LogicalInputs,
+             ElidedInputs, ABIHash, ExportBridgeSymbol, ExportBodySymbol,
+             HasExports, TransparentExports>(operation, attribute)))
     return failure();
   StringRef name = attribute.getName().strref();
   Attribute value = attribute.getValue();
   auto error = [&]() {
     return operation->emitOpError("attribute '") << name << "' ";
   };
-  if (name == ImportId::getNameStr() || name == ExportId::getNameStr()) {
+  if (name == WordAdapter::getNameStr()) {
+    if (operation->getName().getStringRef() != "simulation.dpi.call")
+      return error() << "belongs on a DPI import call";
+  } else if (name == ImportId::getNameStr() || name == ExportId::getNameStr()) {
     const APInt &id = cast<IntegerAttr>(value).getValue();
     if (id.isZero() || id.getActiveBits() > 32)
       return error() << "must be a nonzero 32-bit identity";
@@ -83,6 +85,13 @@ LogicalResult DPIDialect::verifyOperationAttribute(Operation *operation,
       return error() << "belongs on a module";
   }
   return success();
+}
+
+bool talos::dpi::isWordSignature(ArrayAttr signature) {
+  return !signature.empty() &&
+         llvm::all_of(signature.getAsRange<ABIAttr>(), [](ABIAttr abi) {
+           return abi.getWidth() <= 64 && abi.getKind() <= ABIKind::LogicVector;
+         });
 }
 
 std::optional<int32_t> talos::dpi::getTimeExponent(uint64_t femtoseconds) {

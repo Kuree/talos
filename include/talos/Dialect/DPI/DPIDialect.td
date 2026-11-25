@@ -30,6 +30,8 @@ def DPIDialect : Dialect {
     "::mlir::UnitAttr":$task,
     "::mlir::UnitAttr":$pure,
     "::mlir::UnitAttr":$context,
+    // Native word-frame entry for this verified import call.
+    "::mlir::FlatSymbolRefAttr":$word_adapter,
     // Nonzero 32-bit identities stable across compilations of the design.
     "::mlir::IntegerAttr":$import_id,
     "::mlir::IntegerAttr":$export_id,

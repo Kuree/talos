@@ -252,6 +252,9 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
       schedule::has<schedule::Field::EvalRuntimeRoutedPublication>(call);
   using Entry = NativeRuntimeEntry;
   switch (*entry) {
+  case Entry::ImportCallWords:
+    return native::has<native::ClosedExecutable>(module) &&
+           schedule::has<schedule::Field::EvalInlineWordImport>(call);
   case Entry::StaticSpecializationGuard:
   case Entry::ObservedWriterGuardCached:
   case Entry::ObservedWriterGuard:

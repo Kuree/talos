@@ -51,6 +51,36 @@ void printEvalInventory(ArrayRef<NativeDirectFragment> owners) {
                << '\n';
 }
 
+// Inspect the complete private activation before classifying any of its calls.
+void markInlineWordImports(sim::SimFuncOp body) {
+  if (!schedule::has<schedule::Field::EvalRawCaptures>(body) ||
+      schedule::has<schedule::Field::EvalCheckpointOnly>(body))
+    return;
+  SmallVector<sim::SimDPICallOp> imports;
+  auto supported = body.walk([&](Operation *op) {
+    if (auto call = dyn_cast<sim::SimDPICallOp>(op)) {
+      if (call.getIsTask() || call.getIsContext() ||
+          !dpi::isWordSignature(call.getAbiSignature()))
+        return WalkResult::interrupt();
+      imports.push_back(call);
+    } else if (auto check = dyn_cast<sim::SimStatusCheckOp>(op)) {
+      if (!check.getStatus().getDefiningOp<sim::SimDPICallOp>())
+        return WalkResult::interrupt();
+    } else if (op != body &&
+               !isa<cf::BranchOp, cf::CondBranchOp, sim::SimRefLoadOp,
+                    sim::SimRefStoreOp, sim::SimNetReadOp,
+                    sim::SimTerminationRequestedOp, sim::SimReturnOp>(op) &&
+               (isa<CallOpInterface>(op) || !isMemoryEffectFree(op))) {
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (!supported.wasInterrupted())
+    for (auto call : imports)
+      schedule::set<schedule::Field::EvalInlineWordImport>(
+          call, UnitAttr::get(body.getContext()));
+}
+
 // A source observer can read the generated image if every input it can read
 // is published at its only store in an activation. A plain port-copy process
 // establishes this by construction. The effect graph includes writes through
@@ -396,6 +426,9 @@ LogicalResult NativePipelineAnalysis::planState() {
 }
 
 LogicalResult NativePipelineAnalysis::planActors() {
+  module.walk([](sim::SimDPICallOp call) {
+    schedule::remove<schedule::Field::EvalInlineWordImport>(call);
+  });
   if (bytecodeOnly)
     return success();
   // AOT planning only reads design symbols. Share their lookup table across
@@ -863,6 +896,20 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         managedRoots.insert(storage.getId());
     DenseMap<Operation *, std::unique_ptr<analysis::NativeHotPathReachability>>
         hotPaths;
+    // A non-context import can have foreign side effects, but cannot reenter
+    // SV or access other design state (35.5.1.3). Only use the actual
+    // generated activation, never a route probe. Keep task/managed frames,
+    // NBA prefixes, and designs with a foreign observation boundary on the
+    // ordinary checkpoint path.
+    bool inlineWordImports =
+        runtimeCalendar && !vpi.allowsRead() && !hasDPIExports &&
+        native::has<native::ClosedExecutable>(module) &&
+        !metadataDesign
+             .walk([](sim::SimDPICallOp call) {
+               return call.getIsContext() ? WalkResult::interrupt()
+                                          : WalkResult::advance();
+             })
+             .wasInterrupted();
     auto hotFor =
         [&](sim::SimFuncOp function) -> analysis::NativeHotPathReachability & {
       auto &entry = hotPaths[function];
@@ -881,6 +928,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                : sim::SimFuncOp{};
       if (!function)
         return;
+      if (inlineWordImports)
+        markInlineWordImports(function);
       bool runtimeLocal = false;
       Operation *runtimeOperation = nullptr;
       SmallVector<sim::SimFuncOp> pending{function};

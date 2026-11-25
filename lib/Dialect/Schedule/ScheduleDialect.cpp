@@ -9,6 +9,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
@@ -90,6 +91,12 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
            << attribute.getName().strref() << "' ";
   };
   switch (*field) {
+  case Field::EvalInlineWordImport:
+    if (!isa<UnitAttr>(value))
+      return error() << "has the wrong payload kind";
+    if (!isa<sim::SimDPICallOp, LLVM::CallOp>(operation))
+      return error() << "belongs on a DPI import or its lowered call";
+    return success();
   case Field::EvalRole:
     if (!isa<EvalRoleAttr>(value))
       return error() << "has the wrong payload kind";

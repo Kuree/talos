@@ -21,6 +21,7 @@ using ExportBody = DPIDialect::ExportBodyAttrHelper;
 using Task = DPIDialect::TaskAttrHelper;
 using Pure = DPIDialect::PureAttrHelper;
 using Context = DPIDialect::ContextAttrHelper;
+using WordAdapter = DPIDialect::WordAdapterAttrHelper;
 using ImportId = DPIDialect::ImportIdAttrHelper;
 using ExportId = DPIDialect::ExportIdAttrHelper;
 using CIdentifier = DPIDialect::CIdentifierAttrHelper;
@@ -46,6 +47,9 @@ using discardable::set;
 /// Stable hash of a signature's ABI entries and logical input count. Native
 /// thunks and the bytecode encoder agree on it without sharing IR.
 uint64_t getSignatureHash(mlir::ArrayAttr signature, uint64_t logicalInputs);
+
+/// Every value and unknown plane of this integral signature fits in one word.
+bool isWordSignature(mlir::ArrayAttr signature);
 
 /// Decimal exponent in seconds of an IEEE time scale from 1 fs to 100 s.
 std::optional<int32_t> getTimeExponent(uint64_t femtoseconds);
