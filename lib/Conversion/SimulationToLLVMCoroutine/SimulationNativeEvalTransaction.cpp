@@ -1364,6 +1364,37 @@ LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
   }
 
   llvm::SmallBitVector allRoots(roots.size(), true);
+  LLVM::LLVMFuncOp coldExport, coldImport;
+  auto transferAtCut = [&](OpBuilder &builder, Location loc, Value frame,
+                           bool exporting, bool share) {
+    if (!share) {
+      transfer(builder, loc, frame, roots, words, allRoots, exporting,
+               writable);
+      return;
+    }
+    // Every opaque cut transfers the same frame layout. Keep repeated cold
+    // services from replicating the per-root branches in clocked evaluators.
+    auto &helper = exporting ? coldExport : coldImport;
+    if (!helper) {
+      OpBuilder gen(context);
+      auto type = LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(context),
+                                              {frame.getType()});
+      helper =
+          LLVM::LLVMFuncOp::create(gen, loc,
+                                   exporting ? "__talos_eval_export_pending"
+                                             : "__talos_eval_import_pending",
+                                   type, LLVM::Linkage::Internal);
+      symbols.insert(helper);
+      helper.setNoInline(true);
+      helper.setPassthroughAttr(gen.getArrayAttr({gen.getStringAttr("cold")}));
+      Block *entry = helper.addEntryBlock(gen);
+      gen.setInsertionPointToStart(entry);
+      transfer(gen, loc, entry->getArgument(0), roots, words, allRoots,
+               exporting, writable);
+      LLVM::ReturnOp::create(gen, loc, ValueRange{});
+    }
+    LLVM::CallOp::create(builder, loc, helper, ValueRange{frame});
+  };
   for (auto original : originals) {
     auto core = cores.lookup(original.getOperation());
     Value frame = core.getBody().front().getArguments().back();
@@ -1688,9 +1719,15 @@ LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
         // Cold/fine/opaque execution retains the existing captured NBA ABI.
         // IEEE 1800-2023 38.15, 38.34: no private continuation is exposed to
         // foreign code.
-        transfer(builder, loc, frame, roots, words, allRoots, true, writable);
+        auto name = call.getCallee();
+        auto service = name ? getNativeRuntimeEntry(*name) : std::nullopt;
+        bool share =
+            service &&
+            (getNativeRuntimeEffects(*service) & native_runtime::Cold) &&
+            externalCuts.lookup(*name) > 1;
+        transferAtCut(builder, loc, frame, true, share);
         builder.setInsertionPointAfter(call);
-        transfer(builder, loc, frame, roots, words, allRoots, false, writable);
+        transferAtCut(builder, loc, frame, false, share);
       }
     }
 

@@ -30,21 +30,22 @@
 // CHECK: llvm.alloca
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", schedule.eval.runtime_calendar, schedule.eval.writable_vpi, schedule.eval.transaction_roots = [{root = array<i64: 1, 0, 1, 0, 32, 4294967295, 2, 1>, accumulator = @acc0, sites = array<i64: 1>}, {root = array<i64: 2, 1, 2, 0, 32, 4294967295, 2, 0>, accumulator = @acc1, sites = array<i64: 2>}, {root = array<i64: 64, 63, 64, 0, 32, 4294967295, 2, 0>, accumulator = @acc63, sites = array<i64: 3>}, {root = array<i64: 65, 64, 65, 0, 32, 4294967295, 2, 0>, accumulator = @acc64, sites = array<i64: 4>}, {root = array<i64: 128, 127, 128, 0, 32, 4294967295, 2, 0>, accumulator = @acc127, sites = array<i64: 5>}, {root = array<i64: 129, 128, 129, 0, 32, 4294967295, 2, 0>, accumulator = @acc128, sites = array<i64: 6>}, {root = array<i64: 4096, 4095, 4096, 0, 32, 4294967295, 2, 0>, accumulator = @acc4095, sites = array<i64: 7>}, {root = array<i64: 4097, 4096, 4097, 0, 32, 4294967295, 2, 0>, accumulator = @acc4096, sites = array<i64: 8>}]} {
-  llvm.mlir.global @acc0(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc1(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc63(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc64(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc127(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc128(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc4095(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @acc4096(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
-  llvm.mlir.global @__talos_aot_nba_dirty_roots_v1(dense<0> : tensor<520xi8>) : !llvm.array<520 x i8>
-  llvm.mlir.global @__talos_aot_nba_dirty_summary_v1(dense<0> : tensor<16xi8>) : !llvm.array<16 x i8>
+  llvm.mlir.global @acc0(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc1(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc63(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc64(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc127(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc128(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc4095(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @acc4096(dense<0> : tensor<136xi8>) {alignment = 8 : i64} : !llvm.array<136 x i8>
+  llvm.mlir.global @__talos_aot_nba_dirty_roots_v1(dense<0> : tensor<520xi8>) {alignment = 8 : i64} : !llvm.array<520 x i8>
+  llvm.mlir.global @__talos_aot_nba_dirty_summary_v1(dense<0> : tensor<16xi8>) {alignment = 8 : i64} : !llvm.array<16 x i8>
   llvm.mlir.global internal @__talos_current_context() : !llvm.ptr {
     %null = llvm.mlir.zero : !llvm.ptr
     llvm.return %null : !llvm.ptr
   }
   llvm.func @talos_rt_v1_scheduler_execute_aot_actor(!llvm.ptr, i32) -> i32
+  llvm.func @talos_rt_v1_scheduler_error(!llvm.ptr) -> i32
   llvm.func @talos_rt_v1_scheduler_prepare_eval_nba(!llvm.ptr, !llvm.ptr) -> i32
 
   llvm.func @capture0() {
@@ -409,6 +410,17 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %status = llvm.call @talos_rt_v1_scheduler_execute_aot_actor(%null, %slot) : (!llvm.ptr, i32) -> i32
     %zero32 = llvm.mlir.constant(0 : i32) : i32
     %cutOK = llvm.icmp "eq" %status, %zero32 : i32
+    // Each cold service sees root 4096 freshly exported with value 8. The
+    // host changes both planes. Their weighted values after import distinguish
+    // stale payloads, premature commits, and lost captures across the cuts.
+    %firstStatus = llvm.call @talos_rt_v1_scheduler_error(%null) : (!llvm.ptr) -> i32
+    %firstOK = llvm.icmp "eq" %firstStatus, %zero32 : i32
+    %firstCapture = llvm.call @consume4096() : () -> i64
+    %expectedCapture = llvm.mlir.constant(273 : i64) : i64
+    %captureOK = llvm.icmp "eq" %firstCapture, %expectedCapture : i64
+    llvm.call @capture4096() : () -> ()
+    %secondStatus = llvm.call @talos_rt_v1_scheduler_error(%null) : (!llvm.ptr) -> i32
+    %secondOK = llvm.icmp "eq" %secondStatus, %zero32 : i32
     %value0 = llvm.call @consume0() : () -> i64
     %sum0 = llvm.add %zero, %value0 : i64
     %value1 = llvm.call @consume1() : () -> i64
@@ -436,7 +448,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %empty = llvm.icmp "eq" %after, %zero : i64
     %validCut = llvm.and %queryOK, %cutOK : i1
     %validLast = llvm.and %validCut, %lastOK : i1
-    %valid = llvm.and %validLast, %empty : i1
+    %callbacksOK = llvm.and %firstOK, %secondOK : i1
+    %callbacksAndCaptureOK = llvm.and %callbacksOK, %captureOK : i1
+    %validEmpty = llvm.and %validLast, %empty : i1
+    %valid = llvm.and %validEmpty, %callbacksAndCaptureOK : i1
     %failure = llvm.mlir.constant(-1 : i64) : i64
     %result = llvm.select %valid, %sum7, %failure : i1, i64
     llvm.return %result : i64
@@ -444,7 +459,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
   llvm.func @main() -> i32 {
     %first = llvm.call @__talos_eval_dispatch_v1() : () -> i64
     %second = llvm.call @__talos_eval_dispatch_v1() : () -> i64
-    %expected = llvm.mlir.constant(292 : i64) : i64
+    // Other roots contribute 284; the last callback wrote 10 + 128 * 1.
+    %expected = llvm.mlir.constant(422 : i64) : i64
     %one = llvm.mlir.constant(1 : i32) : i32
     %zero = llvm.mlir.constant(0 : i32) : i32
     %firstOK = llvm.icmp "eq" %first, %expected : i64

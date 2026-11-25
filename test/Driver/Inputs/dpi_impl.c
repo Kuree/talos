@@ -28,6 +28,14 @@ int32_t dpi_unused(int32_t value) { return value; }
 
 void dpi_void(int32_t value, int32_t *doubled) { *doubled = value * 2; }
 
+void dpi_checkpoint_step(const svLogicVecVal *source, int32_t *sum,
+                         int32_t *ordinal, svLogicVecVal *echo) {
+  static int32_t calls;
+  *ordinal = ++calls;
+  *sum += calls;
+  echo[0] = source[0];
+}
+
 double dpi_reals(double source_value, float scale, float *rounded,
                  double *accumulated) {
   *rounded = (float)(source_value + scale);

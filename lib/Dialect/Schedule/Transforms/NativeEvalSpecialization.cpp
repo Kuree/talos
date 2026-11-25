@@ -20,6 +20,7 @@
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
@@ -1861,18 +1862,26 @@ LogicalResult materializeEvalTwoStateVariants(
         // An empty owner-level range is sound only when a path predicate
         // guards every activation.  If that predicate needs an unsupported
         // dry-run overlay, or if it proves that no activation stays in the
-        // generated closure, retain the canonical four-state route instead of
-        // advertising a vacuously promotable two-state variant.  That route
-        // keeps the runtime leaf inline, so the owner can no longer belong to
-        // a generated eval closure; record it for the scheduler decision.
+        // generated closure, retain the canonical four-state route.
         unsupportedVariantSources.insert(source.getSymName());
         ::talos::schedule::remove<schedule::metadata::evalTwoStateVariant>(
             source);
         ::talos::schedule::remove<
             ::talos::schedule::Field::EvalInheritedTwoStateCheckpoint>(source);
-        ::talos::schedule::set<
-            schedule::metadata::evalUnsupportedCheckpointOwner>(
-            source, builder.getStringAttr(source.getSymName()));
+        // The wrapper resumes the original activation, preserving preceding
+        // NBAs and DPI copy-out. Calls to a shared helper do not pass through
+        // that wrapper, so they still need the unguarded-leaf check.
+        if (rootSet.contains(source) && !sourceCallers.count(source) &&
+            schedule::has<schedule::Field::EvalCheckpointOnly>(source))
+          native::reportFallback(module, {"checkpoint",
+                                          "checkpoint-only-activation",
+                                          source.getSymName(),
+                                          source.getLoc(),
+                                          std::nullopt,
+                                          {}});
+        else
+          schedule::set<schedule::metadata::evalUnsupportedCheckpointOwner>(
+              source, builder.getStringAttr(source.getSymName()));
         variantSymbols.erase(variant);
         variantDeclaration.erase();
         continue;

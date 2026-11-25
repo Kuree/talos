@@ -1,0 +1,18 @@
+// RUN: talos -O3 --two-state --vpi=off --mlir-verify-each --dump-ir-after=schedule-specialize-native-eval --dump-ir-path=%t.mlirbc %S/../Driver/native-partial-dpi-checkpoint.sv -o %t
+// RUN: talos-opt %t.mlirbc --verify-each | FileCheck %s --implicit-check-not=schedule.eval.unsupported_checkpoint_owner
+
+// A rejected speculative variant leaves the complete activation for its
+// process to resume. Inspect the serialized specialization result, before
+// LLVM lowering erases the typed DPI results and NBA operations.
+// CHECK: simulation.func private @{{[^ (]+}}({{.*}}schedule.eval.checkpoint_only
+// CHECK: [[DOUBLED:%[0-9]+]]:2 = simulation.dpi.call "dpi_void"
+// CHECK: simulation.status.check [[DOUBLED]]#1
+// CHECK: simulation.ref.store [[DOUBLED]]#0
+// CHECK: simulation.func private @{{[^ (]+}}({{.*}}schedule.eval.checkpoint_only
+// CHECK: simulation.nba.enqueue
+// CHECK: [[STEP:%[0-9]+]]:4 = simulation.dpi.call "dpi_checkpoint_step"
+// CHECK: simulation.status.check [[STEP]]#3
+// CHECK: simulation.ref.store [[STEP]]#0
+// CHECK: simulation.ref.store [[STEP]]#1
+// CHECK: simulation.ref.store [[STEP]]#2
+// CHECK: simulation.nba.enqueue [[STEP]]#0

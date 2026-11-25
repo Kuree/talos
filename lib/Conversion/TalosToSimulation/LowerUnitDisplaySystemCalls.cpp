@@ -884,6 +884,16 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_REAL |
                              (isRealtime ? TALOS_RT_OUTPUT_ITEM_REAL_TIME : 0));
     } else if (isa<sim::StringType>((*value).getType())) {
+      // A %s operand folded from a string parameter has the same bytes as
+      // a source literal. A clocked assertion that only prints the name
+      // then needs no managed string in its suspension frame.
+      if (auto literal = value->getDefiningOp<sim::SimStringLiteralOp>();
+          literal && interpretLiteralsAsFormats && consumingSpecifier == 's') {
+        output.items.push_back(sim::SimBytesConstantOp::create(
+            builder, literal.getLoc(), literal.getValueAttr()));
+        output.flags.push_back(0);
+        continue;
+      }
       output.items.push_back(*value);
       // Unconsumed strings in a display output list are format strings just
       // like literal byte strings. A string consumed by an earlier format

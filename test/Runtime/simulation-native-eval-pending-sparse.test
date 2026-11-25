@@ -1,5 +1,8 @@
 // Execute the self-checking program of ../Conversion/simulation-native-eval-pending-sparse.mlir.
 
-// RUN: talos-opt %S/../Conversion/simulation-native-eval-pending-sparse.mlir --finalize-native-llvm | talos-translate --mlir-to-llvmir | %llvm_dist/bin/opt -passes='default<O0>' | %llc -filetype=obj -relocation-model=pic -o %t.o
-// RUN: %llvm_dist/bin/clang %t.o %S/Inputs/native-eval-pending-sparse.c -o %t.exe
-// RUN: %t.exe
+// RUN: talos-opt %S/../Conversion/simulation-native-eval-pending-sparse.mlir --verify-each --finalize-native-llvm | talos-translate --mlir-to-llvmir > %t.ll
+// RUN: %llvm_dist/bin/clang -I%source_root/runtime/include -c %S/Inputs/native-eval-pending-sparse.c -o %t.host.o
+// RUN: %llvm_dist/bin/opt -verify-each -passes='default<O0>' %t.ll | %llc -filetype=obj -relocation-model=pic -o %t.o0
+// RUN: %llvm_dist/bin/clang %t.o0 %t.host.o -o %t.ref && %t.ref
+// RUN: %llvm_dist/bin/opt -verify-each -passes='default<O3>' %t.ll | %llc -filetype=obj -relocation-model=pic -o %t.o3
+// RUN: %llvm_dist/bin/clang %t.o3 %t.host.o -o %t.opt && %t.opt

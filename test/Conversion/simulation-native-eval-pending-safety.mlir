@@ -221,12 +221,28 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
 // stays in the frame across it. Reporting a status is not one: the
 // transaction exports the capture before it and adopts it again after it,
 // as around any opaque call (IEEE 1800-2023 4.6(b), 10.4.2).
+// Repeated cold diagnostics share the transfer code but each still has its
+// own export and import, in case an error callback changes pending state.
 // CUT: talos eval pending external cut: talos_rt_v1_scheduler_report_status sites=1
 // CHECK-LABEL: llvm.func internal @work.__talos_pending(
 // CHECK-NOT: llvm.mlir.addressof @acc
 // CHECK: llvm.call @talos_rt_v1_scheduler_time(
 // CHECK: llvm.mlir.addressof @acc
 // CHECK: llvm.call @talos_rt_v1_scheduler_report_status(
+// CHECK: llvm.call @talos_rt_v1_static_nba_specialization_guard(
+// CHECK: llvm.call @[[EXPORT:__talos_eval_export_pending_[0-9]+]]([[FRAME:%[a-zA-Z0-9_]+]])
+// CHECK-NEXT: {{.*}}llvm.call @talos_rt_v1_scheduler_error(
+// CHECK-NEXT: llvm.call @[[IMPORT:__talos_eval_import_pending_[0-9]+]]([[FRAME]])
+// CHECK-NEXT: llvm.call @[[EXPORT]]([[FRAME]])
+// CHECK-NEXT: {{.*}}llvm.call @talos_rt_v1_scheduler_error(
+// CHECK-NEXT: llvm.call @[[IMPORT]]([[FRAME]])
+// CHECK: llvm.func internal @[[EXPORT]](
+// CHECK-SAME: no_inline
+// CHECK-SAME: passthrough = ["cold"]
+// CHECK: llvm.mlir.addressof @acc
+// CHECK: llvm.func internal @[[IMPORT]](
+// CHECK-SAME: no_inline
+// CHECK-SAME: passthrough = ["cold"]
 // CHECK: llvm.call @talos_rt_v1_static_nba_specialization_guard(
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", native.debug_timing, schedule.eval.runtime_calendar, schedule.eval.transaction_roots = [{root = array<i64: 1, 0, 1, 0, 32, 4294967295, 2, 0>, accumulator = @acc, sites = array<i64: 1>}]} {
   llvm.mlir.global internal @acc(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
@@ -238,6 +254,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
   }
   llvm.func @talos_rt_v1_scheduler_time(!llvm.ptr) -> i64
   llvm.func @talos_rt_v1_scheduler_report_status(!llvm.ptr, i32)
+  llvm.func @talos_rt_v1_scheduler_error(!llvm.ptr) -> i32
+  // The new helpers must not capture these existing symbol names.
+  llvm.func @__talos_eval_export_pending(i32)
+  llvm.func @__talos_eval_import_pending(i32)
   llvm.func @work(%arg: i64) -> i64 attributes {schedule.eval.call_closure_root} {
     %acc = schedule.nba.acc.address @acc : !llvm.ptr
     %one = llvm.mlir.constant(1 : i32) : i32
@@ -250,6 +270,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     %context = llvm.mlir.zero : !llvm.ptr
     %now = llvm.call @talos_rt_v1_scheduler_time(%context) : (!llvm.ptr) -> i64
     llvm.call @talos_rt_v1_scheduler_report_status(%context, %zero) : (!llvm.ptr, i32) -> ()
+    %first = llvm.call @talos_rt_v1_scheduler_error(%context) : (!llvm.ptr) -> i32
+    %second = llvm.call @talos_rt_v1_scheduler_error(%context) : (!llvm.ptr) -> i32
     %present = schedule.nba.acc.load %acc[valid] {alignment = 4 : i64, pending_root = 0 : i32} : i32
     schedule.nba.acc.store %zero, %acc[valid] {alignment = 4 : i64} : i32
     llvm.return %now : i64
