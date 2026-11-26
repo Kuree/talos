@@ -82,13 +82,14 @@ uint64_t largeKernelSegmentSize(sim::SimFuncOp function) {
   return clocked ? largeSegmentOperations : budget;
 }
 
-/// Bound local copies in a large canonical kernel or combinational fallback
-/// by both segment count and cloned operations. Prefer the greatest residual
-/// savings per copied operation. The other segments use the original body.
+/// Bound local copies in a large kernel to half of its segments, keeping the
+/// greatest residual savings. With an operation budget, also bound the cloned
+/// operations and prefer the greatest savings per copied operation. The other
+/// segments use the original body.
 void limitLargeKernelCopies(ArrayRef<LocalUnknownAnalysis::Segment> segments,
                             SmallVectorImpl<bool> &admitted,
                             const LocalUnknownAnalysis::Segmentation &partition,
-                            uint64_t budget) {
+                            std::optional<uint64_t> budget) {
   SmallVector<uint64_t> sizes(segments.size());
   for (const auto &entry : partition.segments)
     ++sizes[entry.second];
@@ -97,14 +98,17 @@ void limitLargeKernelCopies(ArrayRef<LocalUnknownAnalysis::Segment> segments,
     if (admitted[index])
       candidates.push_back(index);
   llvm::stable_sort(candidates, [&](unsigned lhs, unsigned rhs) {
+    if (!budget)
+      return segments[lhs].benefit > segments[rhs].benefit;
     return double(segments[lhs].benefit) / sizes[lhs] >
            double(segments[rhs].benefit) / sizes[rhs];
   });
   unsigned remaining = segments.size() / 2;
   for (unsigned i : candidates) {
-    if (remaining && sizes[i] <= budget) {
+    if (remaining && (!budget || sizes[i] <= *budget)) {
       --remaining;
-      budget -= sizes[i];
+      if (budget)
+        *budget -= sizes[i];
     } else {
       admitted[i] = false;
     }
@@ -1262,17 +1266,26 @@ public:
     }
     // With a whole-body known path, local combinational checks execute
     // only on its fallback. Charge them for the checks they execute there
-    // and cap duplication as for the large four-state source.
+    // and cap their count, as below.
     bool fallbackSegments =
         wholeVersioned &&
         !schedule::hasEvalRoles(function, schedule::EvalRole::ClockedKernel);
     SmallVector<bool> admissions;
     for (const auto &segment : results)
       admissions.push_back(profitable(segment, nested && !fallbackSegments));
-    if (large && (!nested || fallbackSegments))
+    // A large kernel's canonical four-state source runs whenever its
+    // variant's check fails, or always without a variant, so X/Z may reach
+    // any member's inputs there: bound its copies by count and by cloned
+    // operations. A variant's fallback runs only after the variant's own
+    // guard has passed. X/Z can then remain only in its residual reads, so
+    // its local checks usually pass; bound only the count of its copies.
+    if (large && !nested)
       limitLargeKernelCopies(results, admissions, segments.segmentation,
                              schedule::getMaxInlineOperations(
                                  function->getParentOfType<ModuleOp>()));
+    else if (fallbackSegments)
+      limitLargeKernelCopies(results, admissions, segments.segmentation,
+                             std::nullopt);
     Versioner versioner(function, analysis, *inputs);
     for (auto [index, segment] : llvm::enumerate(results)) {
       bool admitted = admissions[index];

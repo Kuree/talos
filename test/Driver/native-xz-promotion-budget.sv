@@ -9,7 +9,7 @@
 // Six independent copies share a clocked testbench with a runtime-owned fork.
 // A small code budget retains one cached proof; the other five propagate
 // both packed planes. Both plans must keep the fork's checkpoint.
-// SMALL: four-state promotion: local=5 candidates=6
+// SMALL: four-state promotion: local=5 candidates=6 cost={{[0-9]+}} inductive=0
 // SMALL: eval executor inventory: tier1=7 tier2=0 runtime_checkpoints=1
 // FULL: eval executor inventory: tier1=7 tier2=0 runtime_checkpoints=1
 // CHECK: known=00010000,01100000

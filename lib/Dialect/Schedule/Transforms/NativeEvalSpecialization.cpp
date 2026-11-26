@@ -79,7 +79,8 @@ OptionalPromotion estimateOptionalPromotion(sim::SimFuncOp source,
 
 void limitOptionalPromotions(ModuleOp module,
                              SmallVectorImpl<OptionalPromotion> &candidates,
-                             llvm::SmallPtrSetImpl<Operation *> &eligible) {
+                             llvm::SmallPtrSetImpl<Operation *> &eligible,
+                             unsigned inductiveOwners) {
   uint64_t budget = schedule::getMaxInlineOperations(module);
   uint64_t total = 0;
   for (const auto &candidate : candidates)
@@ -109,7 +110,7 @@ void limitOptionalPromotions(ModuleOp module,
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos four-state promotion: local=" << local
                  << " candidates=" << candidates.size() << " cost=" << total
-                 << '\n';
+                 << " inductive=" << inductiveOwners << '\n';
 }
 
 } // namespace
@@ -727,6 +728,7 @@ LogicalResult materializeEvalTwoStateVariants(
         schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
         design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Off;
     SmallVector<OptionalPromotion> optional;
+    unsigned inductiveOwners = 0;
     for (sim::SimFuncOp source : sources) {
       if (!::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
               source))
@@ -794,6 +796,13 @@ LogicalResult materializeEvalTwoStateVariants(
       if (closureRuntimeFree)
         for (PhysicalRange range : inductiveClosureRanges)
           selectedRanges.insert(range);
+      // Whether every range a copy would check is an inductive root. Without
+      // a known-preserving closure the copy checks the inductive roots alone.
+      bool inductiveGuard =
+          !closureKnownPreserving ||
+          llvm::all_of(closureRanges, [&](PhysicalRange range) {
+            return inductiveClosureRanges.contains(range);
+          });
       if (!closureKnownPreserving)
         closureRanges.clear();
       if (!closureKnownPreserving)
@@ -864,13 +873,23 @@ LogicalResult materializeEvalTwoStateVariants(
           (closureKnownPreserving || !orderedRanges.empty() ||
            !closureRuntimeFree || knownOnlyPath)) {
         routeEligibleSources.insert(source.getOperation());
-        if (budgetIndependentOwners && closureRuntimeFree && !knownOnlyPath &&
-            !orderedRanges.empty() && !sourceCallers.count(source))
+        // A copy that checks inductive roots alone is kept outside the budget,
+        // whatever its size: once every inductive root is known, none becomes
+        // X/Z again, so after reset its check usually stops failing and its
+        // writers have no flips to publish. A root fed by state that never
+        // becomes known can still flip and keep such a copy cold.
+        bool optionalOwner = budgetIndependentOwners && closureRuntimeFree &&
+                             !knownOnlyPath && !orderedRanges.empty() &&
+                             !sourceCallers.count(source);
+        if (optionalOwner && inductiveGuard)
+          ++inductiveOwners;
+        else if (optionalOwner)
           optional.push_back(
               estimateOptionalPromotion(source, orderedRanges.size()));
       }
     }
-    limitOptionalPromotions(module, optional, routeEligibleSources);
+    limitOptionalPromotions(module, optional, routeEligibleSources,
+                            inductiveOwners);
     // Do not build a nominal two-state owner that can retain a permanently
     // four-state raw-capture leaf.  Such a leaf could stage X/Z into the shared
     // NBA accumulator while the promoted coordinator selects its two-state

@@ -7,7 +7,7 @@
 // The independently armed guards must reject an unknown input even after a
 // previous invocation took the whole-body known path (IEEE 1800-2023 6.3.1).
 // PLAN: talos known activation whole body: step
-// PLAN: talos known activation: step segments=1/7
+// PLAN: talos known activation: step segments=3/7
 // CHECK: 00000110 00001111
 // CHECK-NEXT: 00000110 xxxxxxxx
 // CHECK-NEXT: xxxxxxxx 00001111
