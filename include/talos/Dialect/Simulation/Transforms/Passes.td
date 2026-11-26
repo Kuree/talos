@@ -49,7 +49,9 @@ def TalosSimMarkBoundedLoopsPass
     Marks every constant-induction, non-suspending CFG loop whose exit is proven
     in closed form, including loops the unroller refused to replicate because
     their trip count or body size exceeded its budget. The mark carries no
-    iteration count and changes no IR; it lets schedule-group classification
+    iteration count. The only IR change is restoring a latch block that
+    canonicalization folded away, and only where that proves a loop
+    (createProvenDedicatedLatches). The mark lets schedule-group classification
     distinguish such a loop from an unbounded control loop, which IEEE
     1800 12.7.6 describes as able to hang the event scheduler.
   }];

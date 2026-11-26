@@ -198,6 +198,12 @@ Block *materializeInitializerFunnel(const InitializerFunnel &plan,
   return header;
 }
 
+// Construction has a separate hard ceiling, not a profitability cutoff. It
+// bounds a disposable expansion even if all of it could fold away. Verilator's
+// --unroll-stmts default bounds a nest's unrolled output at 30000 AST nodes;
+// one replicated operation is about one such node.
+constexpr uint64_t maximumConstruction = 30000;
+
 std::optional<LoopNest> planNest(CFGLoop *natural, ArrayRef<BoundedLoop> bounds,
                                  const DenseSet<Operation *> &latches,
                                  uint64_t maximumSize) {
@@ -454,6 +460,26 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
   return success();
 }
 
+// The independently replicable nests of `loops`. A process resume cycle
+// contains separate activations: its nested procedural loops are independent
+// decisions, while an ordinary unbounded outer loop remains a single refused
+// nest.
+SmallVector<CFGLoop *> collectNestRoots(CFGLoopInfo &loops) {
+  SmallVector<CFGLoop *> roots;
+  auto collect = [&](CFGLoop *loop, const auto &self) -> void {
+    if (llvm::any_of(loop->getBlocks(), [](Block *block) {
+          return sim::isSuspensionOp(block->getTerminator());
+        })) {
+      for (CFGLoop *child : loop->getSubLoops())
+        self(child, self);
+    } else
+      roots.push_back(loop);
+  };
+  for (CFGLoop *loop : loops)
+    collect(loop, collect);
+  return roots;
+}
+
 class TalosSimUnrollBoundedLoopsPass
     : public impl::TalosSimUnrollBoundedLoopsPassBase<
           TalosSimUnrollBoundedLoopsPass> {
@@ -487,26 +513,7 @@ class TalosSimUnrollBoundedLoopsPass
         latches.insert(loop.latch);
       DominanceInfo dominance(function);
       CFGLoopInfo loops(dominance.getDomTree(&function.getBody()));
-      SmallVector<CFGLoop *> roots;
-      auto collect = [&](CFGLoop *loop, const auto &self) -> void {
-        // A process resume cycle contains separate activations. Its nested
-        // procedural loops are independent decisions; an ordinary unbounded
-        // outer loop remains a single refused nest.
-        if (llvm::any_of(loop->getBlocks(), [](Block *block) {
-              return sim::isSuspensionOp(block->getTerminator());
-            })) {
-          for (CFGLoop *child : loop->getSubLoops())
-            self(child, self);
-        } else
-          roots.push_back(loop);
-      };
-      for (CFGLoop *loop : loops)
-        collect(loop, collect);
-      // Construction has a separate hard ceiling, not a profitability cutoff.
-      // It bounds a disposable expansion even if all of it could fold away.
-      // Verilator's --unroll-stmts default bounds a nest's unrolled output at
-      // 30000 AST nodes; one replicated operation is about one such node.
-      constexpr uint64_t maximumConstruction = 30000;
+      SmallVector<CFGLoop *> roots = collectNestRoots(loops);
       std::optional<uint64_t> baselineCost;
       auto commitCandidate = [&](sim::SimFuncOp copy,
                                  const LoopNest &nest) -> FailureOr<bool> {
@@ -565,35 +572,7 @@ class TalosSimUnrollBoundedLoopsPass
       if (!changed)
         for (CFGLoop *natural : loops.getLoopsInPreorder()) {
           for (const auto &plan : planInitializerFunnels(natural)) {
-            // Normalize only a disposable candidate. Failed termination,
-            // SSA or profitability checks leave the original CFG unchanged.
-            IRMapping mapping;
-            OwningOpRef<sim::SimFuncOp> copy(
-                cast<sim::SimFuncOp>(function->clone(mapping)));
-            Block *header = materializeInitializerFunnel(plan, mapping);
-            auto candidateBounds =
-                analysis::analyzeBoundedLoops(copy->getBody());
-            DenseSet<Operation *> candidateLatches;
-            for (const auto &bound : candidateBounds)
-              candidateLatches.insert(bound.latch);
-            DominanceInfo candidateDominance(*copy);
-            CFGLoopInfo candidateLoops(
-                candidateDominance.getDomTree(&copy->getBody()));
-            CFGLoop *procedural = candidateLoops.getLoopFor(header);
-            if (!procedural || procedural->getHeader() != header)
-              continue;
-            auto nest = planNest(procedural, candidateBounds, candidateLatches,
-                                 // The new constant and branch coexist with
-                                 // the disposable replicated nest.
-                                 maximumConstruction - 2);
-            if (!nest)
-              continue;
-            IRMapping identity;
-            for (Block &block : copy->getBody())
-              identity.map(&block, &block);
-            if (!unrollNest(*copy, *nest, identity))
-              continue;
-            auto committed = commitCandidate(*copy, *nest);
+            auto committed = unrollFunnel(function, plan, commitCandidate);
             if (failed(committed))
               return signalPassFailure();
             if (*committed) {
@@ -604,15 +583,125 @@ class TalosSimUnrollBoundedLoopsPass
           if (changed)
             break;
         }
+      if (!changed) {
+        auto committed = unrollWithDedicatedLatches(commitCandidate);
+        if (failed(committed))
+          return signalPassFailure();
+        changed = *committed;
+      }
       if (!changed)
         break;
     }
   }
+
+private:
+  /// Replicate the nest that `plan`'s initializer funnel exposes in a
+  /// disposable copy of `source`. Normalize only that copy: failed
+  /// termination, SSA or profitability checks leave the CFG unchanged. With
+  /// `within`, only a funnelled loop containing one of those `source` blocks
+  /// is tried; the others plan as they did without them.
+  template <typename Commit>
+  FailureOr<bool> unrollFunnel(sim::SimFuncOp source,
+                               const InitializerFunnel &plan, Commit &commit,
+                               ArrayRef<Block *> within = {}) {
+    IRMapping mapping;
+    OwningOpRef<sim::SimFuncOp> copy(
+        cast<sim::SimFuncOp>(source->clone(mapping)));
+    Block *header = materializeInitializerFunnel(plan, mapping);
+    auto bounds = analysis::analyzeBoundedLoops(copy->getBody());
+    DenseSet<Operation *> latches;
+    for (const auto &bound : bounds)
+      latches.insert(bound.latch);
+    DominanceInfo dominance(*copy);
+    CFGLoopInfo loops(dominance.getDomTree(&copy->getBody()));
+    CFGLoop *procedural = loops.getLoopFor(header);
+    if (!procedural || procedural->getHeader() != header)
+      return false;
+    if (!within.empty() && llvm::none_of(within, [&](Block *block) {
+          return procedural->contains(mapping.lookup(block));
+        }))
+      return false;
+    auto nest = planNest(procedural, bounds, latches,
+                         // The new constant and branch coexist with the
+                         // disposable replicated nest.
+                         maximumConstruction - 2);
+    if (!nest)
+      return false;
+    IRMapping identity;
+    for (Block &block : copy->getBody())
+      identity.map(&block, &block);
+    if (!unrollNest(*copy, *nest, identity))
+      return false;
+    return commit(*copy, *nest);
+  }
+
+  /// A nest whose outer latch canonicalization folded into an inner loop's
+  /// exit edge, e.g. `for (i...; ++i) for (j = i + 1; ...)` after `++i` and
+  /// `i + 1` were merged, is refused for lack of a plain latch. Restore the
+  /// latches (createDedicatedLatches) on a disposable copy and try the nests
+  /// they complete there, directly or through an initializer funnel where a
+  /// process loop shares the outer header. Only a nest that then replicates
+  /// profitably is committed; otherwise the CFG is left unchanged.
+  template <typename Commit>
+  FailureOr<bool> unrollWithDedicatedLatches(Commit &commit) {
+    sim::SimFuncOp function = getOperation();
+    if (!analysis::hasConditionalBackedges(function.getBody()))
+      return false;
+    OwningOpRef<sim::SimFuncOp> latched(
+        cast<sim::SimFuncOp>(function->clone()));
+    SmallVector<cf::BranchOp> restored =
+        analysis::createDedicatedLatches(latched->getBody());
+    auto bounds = analysis::analyzeBoundedLoops(latched->getBody());
+    DenseSet<Operation *> latches;
+    for (const auto &bound : bounds)
+      latches.insert(bound.latch);
+    DominanceInfo dominance(*latched);
+    CFGLoopInfo loops(dominance.getDomTree(&latched->getBody()));
+    // Only a loop holding a restored latch can plan differently than before.
+    auto restores = [&](CFGLoop *loop) {
+      return llvm::any_of(restored, [&](cf::BranchOp latch) {
+        return loop->contains(latch->getBlock());
+      });
+    };
+    for (CFGLoop *root : collectNestRoots(loops)) {
+      if (!restores(root))
+        continue;
+      auto nest = planNest(root, bounds, latches, maximumConstruction);
+      if (!nest)
+        continue;
+      IRMapping mapping;
+      OwningOpRef<sim::SimFuncOp> copy(
+          cast<sim::SimFuncOp>((*latched)->clone(mapping)));
+      if (!unrollNest(*copy, *nest, mapping))
+        continue;
+      FailureOr<bool> committed = commit(*copy, *nest);
+      if (failed(committed) || *committed)
+        return committed;
+    }
+    SmallVector<Block *> latchBlocks;
+    for (cf::BranchOp latch : restored)
+      latchBlocks.push_back(latch->getBlock());
+    for (CFGLoop *natural : loops.getLoopsInPreorder()) {
+      if (!restores(natural))
+        continue;
+      // A process loop holds every restored latch; the funnelled procedural
+      // loop must hold one itself to plan differently than before.
+      for (const auto &plan : planInitializerFunnels(natural)) {
+        FailureOr<bool> committed =
+            unrollFunnel(*latched, plan, commit, latchBlocks);
+        if (failed(committed) || *committed)
+          return committed;
+      }
+    }
+    return false;
+  }
 };
 
 // Record the termination proof for every bounded induction loop, including the
-// ones replication refused. This changes no IR: it only stops the compute graph
-// from having to assume that a remaining CFG backedge might never exit.
+// ones replication refused. It only stops the compute graph from having to
+// assume that a remaining CFG backedge might never exit. The only IR change is
+// a split edge: a latch block restored where that proves a loop
+// (createProvenDedicatedLatches).
 class TalosSimMarkBoundedLoopsPass
     : public impl::TalosSimMarkBoundedLoopsPassBase<
           TalosSimMarkBoundedLoopsPass> {
@@ -628,7 +717,9 @@ class TalosSimMarkBoundedLoopsPass
           operation);
     });
     UnitAttr marker = UnitAttr::get(&getContext());
-    auto loops = analysis::analyzeBoundedLoops(function.getBody());
+    // A latch that canonicalization folded into an inner loop's exit edge is
+    // restored only where that proves the loop; otherwise the IR is unchanged.
+    auto loops = analysis::createProvenDedicatedLatches(function.getBody());
     for (const auto &loop : loops) {
       ::talos::schedule::set<schedule::metadata::boundedLoopLatch>(loop.latch,
                                                                    marker);

@@ -1,5 +1,6 @@
 #include "talos/Analysis/BoundedLoopAnalysis.h"
 #include "mlir/Analysis/CFGLoopInfo.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -528,7 +529,9 @@ recognizeBoundedLoopImpl(Block *header,
   // constant. Identify the latch structurally, since an invariant initializer
   // need not be a constant. The latch must stay a plain branch: a conditional
   // backedge would be a second exit that the termination argument does not
-  // cover.
+  // cover. Callers split such a backedge into its own latch block first
+  // (createDedicatedLatches); its other successor is then an ordinary early
+  // exit, which marking admits and replication refuses.
   SmallVector<Operation *, 2> entryOps;
   Value entryValue;
   cf::BranchOp entry, latch;
@@ -937,8 +940,12 @@ SmallVector<BoundedLoop, 0> analyzeActivationBoundedLoops(Region &region) {
 }
 
 bool hasFiniteControlFlow(Region &region) {
+  return hasFiniteControlFlow(region, analyzeBoundedLoops(region));
+}
+
+bool hasFiniteControlFlow(Region &region, ArrayRef<BoundedLoop> loops) {
   DenseSet<Operation *> latches;
-  for (const auto &loop : analyzeBoundedLoops(region))
+  for (const auto &loop : loops)
     latches.insert(loop.latch);
   DenseMap<Block *, unsigned> incoming;
   for (Block &block : region)
@@ -965,6 +972,109 @@ bool hasFiniteControlFlow(Region &region) {
         ready.push_back(next);
   }
   return ready.size() == incoming.size();
+}
+
+namespace {
+/// The conditional edges into candidate headers (blocks with arguments that
+/// end in cf.cond_br) that are backedges.
+SmallVector<std::pair<Block *, unsigned>>
+findConditionalBackedges(Region &region) {
+  SmallVector<std::pair<Block *, unsigned>> edges;
+  if (region.empty() || region.hasOneBlock())
+    return edges;
+  for (Block &block : region) {
+    if (!block.mightHaveTerminator())
+      continue;
+    Operation *terminator = block.getTerminator();
+    if (!isa<cf::CondBranchOp, cf::SwitchOp>(terminator))
+      continue;
+    for (unsigned index = 0, end = terminator->getNumSuccessors();
+         index != end; ++index) {
+      Block *header = terminator->getSuccessor(index);
+      if (header->getNumArguments() != 0 && header->mightHaveTerminator() &&
+          isa<cf::CondBranchOp>(header->getTerminator()))
+        edges.push_back({&block, index});
+    }
+  }
+  if (edges.empty())
+    return edges;
+  // Only a backedge needs a latch; an entry edge stays as it is.
+  DominanceInfo dominance(region.getParentOp());
+  llvm::erase_if(edges, [&](const std::pair<Block *, unsigned> &edge) {
+    return !dominance.dominates(
+        edge.first->getTerminator()->getSuccessor(edge.second), edge.first);
+  });
+  return edges;
+}
+} // namespace
+
+bool hasConditionalBackedges(Region &region) {
+  return !findConditionalBackedges(region).empty();
+}
+
+SmallVector<cf::BranchOp> createDedicatedLatches(Region &region) {
+  SmallVector<cf::BranchOp> latches;
+  OpBuilder builder(region.getContext());
+  for (auto [from, index] : findConditionalBackedges(region)) {
+    Operation *terminator = from->getTerminator();
+    Block *header = terminator->getSuccessor(index);
+    SuccessorOperands operands =
+        cast<BranchOpInterface>(terminator).getSuccessorOperands(index);
+    SmallVector<Value> forwarded(operands.getForwardedOperands());
+    auto *latch = new Block;
+    region.getBlocks().insertAfter(from->getIterator(), latch);
+    builder.setInsertionPointToEnd(latch);
+    latches.push_back(cf::BranchOp::create(builder, terminator->getLoc(),
+                                           header, forwarded));
+    operands.erase(0, forwarded.size());
+    terminator->setSuccessor(latch, index);
+  }
+  return latches;
+}
+
+void removeDedicatedLatches(ArrayRef<cf::BranchOp> latches) {
+  for (cf::BranchOp latch : latches) {
+    Block *block = latch->getBlock();
+    assert(block->hasOneUse() && &block->front() == latch.getOperation() &&
+           "not a latch made by createDedicatedLatches");
+    BlockOperand &edge = *block->getUses().begin();
+    Operation *from = edge.getOwner();
+    unsigned index = edge.getOperandNumber();
+    SmallVector<Value> forwarded(latch.getDestOperands());
+    from->setSuccessor(latch.getDest(), index);
+    cast<BranchOpInterface>(from).getSuccessorOperands(index).append(
+        forwarded);
+    block->erase();
+  }
+}
+
+SmallVector<BoundedLoop, 0> createProvenDedicatedLatches(Region &region,
+                                                         bool activation) {
+  auto analyze = [&] {
+    return activation ? analyzeActivationBoundedLoops(region)
+                      : analyzeBoundedLoops(region);
+  };
+  SmallVector<cf::BranchOp> created = createDedicatedLatches(region);
+  // A kept loop may have been proven only through the induction envelope of
+  // an enclosing loop whose latch is removed. Repeat until every remaining
+  // restored latch belongs to a loop proven on the final CFG; the set only
+  // shrinks.
+  while (true) {
+    SmallVector<BoundedLoop, 0> loops = analyze();
+    if (created.empty())
+      return loops;
+    DenseSet<Operation *> proven;
+    for (BoundedLoop &loop : loops)
+      proven.insert(loop.latch.getOperation());
+    SmallVector<cf::BranchOp> kept, unproven;
+    for (cf::BranchOp latch : created)
+      (proven.contains(latch.getOperation()) ? kept : unproven)
+          .push_back(latch);
+    if (unproven.empty())
+      return loops;
+    removeDedicatedLatches(unproven);
+    created = std::move(kept);
+  }
 }
 
 } // namespace talos::analysis

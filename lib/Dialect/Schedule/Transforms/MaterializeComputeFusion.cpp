@@ -3160,8 +3160,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       // Initial entry and every union wake execute the identical body. Retain
       // the independently derived termination certificates after splicing the
       // units; the implicit wait edge is not another procedural-loop iteration.
-      for (const auto &loop :
-           analysis::analyzeActivationBoundedLoops(kernel.getBody())) {
+      // Simplification folds latches the members' activations restored, so
+      // restore them again where they prove a loop.
+      for (const auto &loop : analysis::createProvenDedicatedLatches(
+               kernel.getBody(), /*activation=*/true)) {
         schedule::set<schedule::metadata::boundedLoopHeader>(
             loop.condition, builder.getUnitAttr());
         schedule::set<schedule::metadata::boundedLoopLatch>(

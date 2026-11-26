@@ -715,7 +715,10 @@ prepareActivation(sim::SimFuncOp function,
     reason = FailureReason::InitialResumeEquivalence;
     return prepared;
   }
-  if (!hasFiniteControlFlow(initial->getBody())) {
+  // Restore the plain latch a canonicalized nested loop may have lost, where
+  // the recognizer then proves the loop bounded.
+  if (!hasFiniteControlFlow(initial->getBody(),
+                            createProvenDedicatedLatches(initial->getBody()))) {
     reason = FailureReason::Termination;
     return prepared;
   }

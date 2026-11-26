@@ -59,5 +59,37 @@ bool hasFiniteControlFlow(mlir::Region &region);
 /// a caller applying the facts there must separately prove resume equivalence.
 llvm::SmallVector<BoundedLoop, 0>
 analyzeActivationBoundedLoops(mlir::Region &region);
+/// hasFiniteControlFlow for `loops`, the region's analyzeBoundedLoops result.
+bool hasFiniteControlFlow(mlir::Region &region,
+                          llvm::ArrayRef<BoundedLoop> loops);
+/// The recognizer requires a loop's backedge to be a plain cf.br from a latch
+/// block. Canonicalization folds a latch that holds only that branch into the
+/// branch reaching it whenever the step is computed before the latch: in
+/// `for (i...; ++i) for (j = i + 1; ...)` CSE merges `++i` with the inner
+/// initializer, so the outer backedge becomes the inner header's exit edge;
+/// `a[i + 1] = ...` in the body has the same effect, as do a `break` test or a
+/// `case` arm right before the step and a loop whose body is its header. Give
+/// every conditional (cf.cond_br or cf.switch) backedge into a candidate header
+/// (a block with arguments that ends in cf.cond_br) a block holding just that
+/// branch again. This only splits CFG edges: every path runs the same
+/// operations in the same order. Each backedge gets its own latch, so a loop
+/// with two backedges (e.g. a body ending in a one-armed `if`) still has two
+/// and stays unrecognized. Returns the latch branches created.
+llvm::SmallVector<mlir::cf::BranchOp>
+createDedicatedLatches(mlir::Region &region);
+/// Whether createDedicatedLatches would create a latch. Changes no IR.
+bool hasConditionalBackedges(mlir::Region &region);
+/// Fold latch blocks made by createDedicatedLatches back into the branch that
+/// reaches them, restoring that branch's original successor and operands.
+void removeDedicatedLatches(llvm::ArrayRef<mlir::cf::BranchOp> latches);
+/// createDedicatedLatches, keeping only latches of loops the recognizer proves
+/// bounded on the final CFG; the others are removed again, so a region without
+/// such a loop is left exactly as it was. Returns the region's bounded loops
+/// (analyzeActivationBoundedLoops when `activation`, for a region whose
+/// suspensions must be cut, else analyzeBoundedLoops). A four-state loop with
+/// an invariant (non-constant) initializer, such as `j = i + 1`, is still not
+/// proven.
+llvm::SmallVector<BoundedLoop, 0>
+createProvenDedicatedLatches(mlir::Region &region, bool activation = false);
 } // namespace talos::analysis
 #endif
