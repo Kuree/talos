@@ -112,18 +112,85 @@ void storeBulkStatePlane(ConversionPatternRewriter &rewriter, Location location,
       continuous);
 }
 
-// Copy a canonical byte buffer directly into a certified state plane. Only
-// the final partial byte needs a read/modify/write; the rest remains memcpy.
-// Continuous roots also retain their contribution for later force/release.
+/// The widest range stored piecewise at an unaligned bit offset below. A
+/// wider unaligned store keeps its runtime call, which also keeps the
+/// generated eval scheduler from running the activation inline.
+constexpr uint64_t maximumUnalignedBulkStoreBits = 4096;
+
+// Copy a canonical byte buffer directly into a certified state plane. At a
+// byte-aligned offset only the final partial byte needs a read/modify/write;
+// the rest remains memcpy. At an unaligned offset the destination is split at
+// its byte boundaries: a head inside the first byte, then pieces of up to 64
+// bits starting on byte boundaries, each read from the bits of the buffer it
+// covers. Only the head and a partial last piece read/modify/write their
+// bytes, and no two pieces share a byte. Continuous roots also retain their
+// contribution for later force/release.
 bool tryStoreBulkDirect(ConversionPatternRewriter &rewriter, Location location,
                         Value handle, Value input, uint64_t width,
                         schedule::StatePlane plane,
                         const NativeStateLayout *layout, bool assumeClean,
                         bool continuous) {
   auto range = resolveDirectStaticStateRange(handle, width, layout);
-  if (!range || range->offset % 8 || (range->guarded && !assumeClean) ||
+  if (!range || (range->guarded && !assumeClean) ||
       (continuous && range->guarded && !layout->directContinuous))
     return false;
+  if (uint64_t misalignment = range->offset % 8) {
+    if (width > maximumUnalignedBulkStoreBits)
+      return false;
+    // The buffer bits [low, low + width) of each piece.
+    SmallVector<std::pair<uint64_t, unsigned>> bounds;
+    uint64_t head = std::min<uint64_t>(width, 8 - misalignment);
+    bounds.emplace_back(0, static_cast<unsigned>(head));
+    for (uint64_t low = head; low < width; low += 64)
+      bounds.emplace_back(
+          low, static_cast<unsigned>(std::min<uint64_t>(64, width - low)));
+    // Read every piece before storing any: the input may borrow a window of
+    // the plane it is stored into.
+    SmallVector<Value> pieces;
+    for (auto [low, pieceWidth] : bounds) {
+      unsigned shift = low % 8;
+      unsigned bytes = (shift + pieceWidth + 7) / 8;
+      IntegerType loadType = rewriter.getIntegerType(bytes * 8);
+      Value piece = createLoadAt(rewriter, location, loadType, input, Value(),
+                                 low / 8, 1);
+      if (shift)
+        piece = arith::ShRUIOp::create(
+            rewriter, location, piece,
+            arith::ConstantOp::create(
+                rewriter, location, loadType,
+                rewriter.getIntegerAttr(loadType, shift)));
+      if (bytes * 8 != pieceWidth)
+        piece = LLVM::TruncOp::create(
+            rewriter, location, rewriter.getIntegerType(pieceWidth), piece);
+      pieces.push_back(piece);
+    }
+    auto storePieces = [&](schedule::StatePlane target, bool mask = false) {
+      for (auto [bound, piece] : llvm::zip_equal(bounds, pieces)) {
+        Value stored = piece;
+        if (mask) {
+          auto type = cast<IntegerType>(piece.getType());
+          stored = arith::ConstantOp::create(
+              rewriter, location, type,
+              rewriter.getIntegerAttr(type,
+                                      APInt::getAllOnes(type.getWidth())));
+        }
+        storeDirectPackedPlane(rewriter, location, stored, target,
+                               range->offset + bound.first,
+                               /*trackChange=*/false);
+      }
+    };
+    // A continuous root retains its contribution for a later release (IEEE
+    // 1800-2023 10.6.2).
+    if (continuous && layout->directContinuous) {
+      storePieces(plane == schedule::StatePlane::Unknown
+                      ? schedule::StatePlane::ContributionUnknown
+                      : schedule::StatePlane::ContributionValue);
+      if (plane == schedule::StatePlane::Value)
+        storePieces(schedule::StatePlane::ContributionMask, /*mask=*/true);
+    }
+    storePieces(plane);
+    return true;
+  }
   IntegerType i8 = rewriter.getI8Type();
   auto copy = [&](schedule::StatePlane target, bool mask = false) {
     Value destination = schedule::NativeStateWindowAddressOp::create(

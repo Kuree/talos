@@ -675,6 +675,16 @@ mlir::Value loadStatePlane(mlir::ConversionPatternRewriter &rewriter,
                            mlir::Value guardedPermission = {},
                            bool assumeClean = false,
                            const NativeStateAccessInfo *access = nullptr);
+/// Store `input` into `statePlane` at the fixed plane bit offset `bitOffset`
+/// of a direct root, merging it with the neighboring bits of its bytes unless
+/// it fills them (or its access unit). With `trackChange`, returns whether the
+/// stored bits changed; otherwise false.
+mlir::Value storeDirectPackedPlane(mlir::OpBuilder &builder,
+                                   mlir::Location location, mlir::Value input,
+                                   schedule::StatePlane statePlane,
+                                   uint64_t bitOffset, bool trackChange,
+                                   unsigned containerWidth = 0,
+                                   std::optional<PackedAccessUnit> unit = {});
 mlir::Value storeStatePlane(mlir::ConversionPatternRewriter &rewriter,
                             mlir::Location location, mlir::Value handle,
                             mlir::Value input, schedule::StatePlane plane,

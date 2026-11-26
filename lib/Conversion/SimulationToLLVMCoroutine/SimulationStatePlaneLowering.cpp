@@ -635,8 +635,8 @@ Value extractDirectPackedPlane(OpBuilder &builder, Location location,
 Value storeDirectPackedPlane(OpBuilder &builder, Location location, Value input,
                              schedule::StatePlane statePlane,
                              uint64_t bitOffset, bool trackChange,
-                             unsigned containerWidth = 0,
-                             std::optional<PackedAccessUnit> unit = {}) {
+                             unsigned containerWidth,
+                             std::optional<PackedAccessUnit> unit) {
   IntegerType inputType = cast<IntegerType>(input.getType());
   bool wholeUnit =
       containerWidth ||
