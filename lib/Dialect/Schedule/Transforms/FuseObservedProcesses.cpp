@@ -700,7 +700,7 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
           {
             OpBuilder::InsertionGuard guard(builder);
             builder.setInsertionPoint(kernel);
-            sim::SimStorageDeclOp::create(
+            auto cell = sim::SimStorageDeclOp::create(
                 builder, loc, id, scope->second,
                 allocation.getInitialValue().getType(), sim::Lifetime::Design,
                 StringAttr{}, StringAttr{},
@@ -708,6 +708,8 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
                     design.getContext(),
                     schedule::ComputeObservabilityKind::Invisible),
                 sim::VPITypeSemanticsAttr{});
+            sim::set<sim::metadata::InternalState>(cell,
+                                                   builder.getUnitAttr());
           }
           Value reference = sim::SimContextStorageOp::create(
               builder, loc, allocation.getType(),

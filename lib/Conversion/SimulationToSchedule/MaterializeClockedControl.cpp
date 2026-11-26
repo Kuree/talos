@@ -40,6 +40,39 @@ void TalosSimMaterializeClockedControlPass::runOnOperation() {
   for (auto declaration :
        design.getBody().front().getOps<sim::SimStorageDeclOp>())
     nextStorage = std::max(nextStorage, declaration.getId() + 1);
+  DenseMap<uint64_t, uint64_t> codeUnitScopes;
+  for (auto declaration :
+       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
+    codeUnitScopes[declaration.getId()] = declaration.getScopeId();
+  // The scope for state private to one process instance. The process needs
+  // one unconditional root spawn with no externally observable process
+  // handle: a shared slot is not valid for reentrant or dynamically spawned
+  // code. Its entry block receives the context that addresses the slot.
+  auto singletonScope =
+      [&](sim::SimFuncOp function) -> std::optional<uint64_t> {
+    if (function.isExternal())
+      return std::nullopt;
+    auto found = spawns.find(function.getSymNameAttr());
+    if (found == spawns.end() || found->second.size() != 1)
+      return std::nullopt;
+    sim::SimSpawnOp spawn = found->second.front();
+    auto parent = spawn->getParentOfType<sim::SimFuncOp>();
+    if (!parent || parent.getEntryKind() != sim::EntryKind::RootInitializer ||
+        spawn->getBlock() != &parent.getBody().front() ||
+        !spawn.getResult().use_empty())
+      return std::nullopt;
+    Block &entry = function.getBody().front();
+    if (entry.getNumArguments() == 0 ||
+        !isa<sim::ContextType>(entry.getArgument(0).getType()))
+      return std::nullopt;
+    std::optional<uint64_t> codeUnit = function.getCodeUnitId();
+    if (!codeUnit)
+      return std::nullopt;
+    auto scope = codeUnitScopes.find(*codeUnit);
+    if (scope == codeUnitScopes.end())
+      return std::nullopt;
+    return scope->second;
+  };
 
   for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
     if (function.isExternal() ||
@@ -48,22 +81,10 @@ void TalosSimMaterializeClockedControlPass::runOnOperation() {
              function)) ||
         ::talos::schedule::has<schedule::metadata::clockedControl>(function))
       continue;
-    auto found = spawns.find(function.getSymNameAttr());
-    if (found == spawns.end() || found->second.size() != 1)
-      continue;
-    sim::SimSpawnOp spawn = found->second.front();
-    auto parent = spawn->getParentOfType<sim::SimFuncOp>();
-    // One unconditional root spawn, with no externally observable process
-    // handle. A shared slot is not valid for reentrant/dynamically spawned
-    // code.
-    if (!parent || parent.getEntryKind() != sim::EntryKind::RootInitializer ||
-        spawn->getBlock() != &parent.getBody().front() ||
-        !spawn.getResult().use_empty())
+    std::optional<uint64_t> scope = singletonScope(function);
+    if (!scope)
       continue;
     Block &entry = function.getBody().front();
-    if (entry.getNumArguments() == 0 ||
-        !isa<sim::ContextType>(entry.getArgument(0).getType()))
-      continue;
     SmallVector<sim::SimSuspendEdgeOp> waits;
     bool supported = true;
     function.walk([&](Operation *operation) {
@@ -99,24 +120,19 @@ void TalosSimMaterializeClockedControlPass::runOnOperation() {
     }
     if (!supported || !hasState)
       continue;
-    std::optional<uint64_t> scope;
-    for (auto declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
-      if (function.getCodeUnitId() == declaration.getId())
-        scope = declaration.getScopeId();
-    if (!scope)
-      continue;
 
     OpBuilder declarationBuilder(function);
     auto makeSlot = [&](Type type) -> uint64_t {
       uint64_t id = nextStorage++;
-      sim::SimStorageDeclOp::create(
+      auto slotDeclaration = sim::SimStorageDeclOp::create(
           declarationBuilder, function.getLoc(), id, *scope, type,
           sim::Lifetime::Design, StringAttr{}, StringAttr{},
           schedule::ComputeObservabilityKindAttr::get(
               design.getContext(),
               schedule::ComputeObservabilityKind::Invisible),
           sim::VPITypeSemanticsAttr{});
+      sim::set<sim::metadata::InternalState>(
+          slotDeclaration, declarationBuilder.getUnitAttr());
       return id;
     };
     // Rematerialize immutable handles at each access rather than threading
@@ -199,6 +215,95 @@ void TalosSimMaterializeClockedControlPass::runOnOperation() {
     }
     ::talos::schedule::set<schedule::metadata::clockedControl>(
         function, builder.getUnitAttr());
+  }
+
+  // IEEE 1800-2023 9.2.1: an initial procedure executes once, and its
+  // activity ceases when its statement has finished. A native eval activation
+  // runs from the procedure's wait on every change of what it waits on, also
+  // before the procedure first reaches the wait and after it has finished. A
+  // procedure with one signal wait that can finish therefore keeps a private
+  // live bit, set before the wait and cleared where the procedure finishes.
+  // Its continuation runs only while the bit is set, that is while the
+  // procedure waits; otherwise it returns at once and changes nothing.
+  for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
+    if (function.isExternal() ||
+        function.getEntryKind() != sim::EntryKind::Initial ||
+        ::talos::schedule::has<schedule::metadata::clockedControl>(function) ||
+        ::talos::schedule::has<schedule::Field::InitialLiveSlot>(function))
+      continue;
+    std::optional<uint64_t> scope = singletonScope(function);
+    if (!scope)
+      continue;
+    Block &entry = function.getBody().front();
+    Operation *wait = nullptr;
+    unsigned suspensions = 0;
+    SmallVector<sim::SimReturnOp> returns;
+    function.walk([&](Operation *operation) {
+      if (sim::isSuspensionOp(operation)) {
+        ++suspensions;
+        wait = operation;
+      }
+      if (auto finish = dyn_cast<sim::SimReturnOp>(operation))
+        returns.push_back(finish);
+    });
+    // The signal waits a native eval activation can start from
+    // (MaterializeComputeFusion.cpp, isEvalDirectWait).
+    if (suspensions != 1 || returns.empty() ||
+        !isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+             sim::SimSuspendAnyOp, sim::SimSuspendObserveOp>(wait) ||
+        wait->getParentRegion() != &function.getBody() ||
+        wait->getNumSuccessors() != 1)
+      continue;
+
+    OpBuilder builder(function);
+    Location location = function.getLoc();
+    Type bit = builder.getI1Type();
+    uint64_t live = nextStorage++;
+    auto liveDeclaration = sim::SimStorageDeclOp::create(
+        builder, location, live, *scope, bit, sim::Lifetime::Design,
+        StringAttr{}, StringAttr{},
+        schedule::ComputeObservabilityKindAttr::get(
+            design.getContext(), schedule::ComputeObservabilityKind::Invisible),
+        sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(liveDeclaration,
+                                           builder.getUnitAttr());
+    auto liveReference = [&](OpBuilder &at, Location loc) -> Value {
+      return sim::SimContextStorageOp::create(
+          at, loc, sim::RefType::get(design.getContext(), bit),
+          entry.getArgument(0), live);
+    };
+    auto storeLive = [&](Operation *before, bool value) {
+      OpBuilder at(before);
+      Value constant =
+          arith::ConstantOp::create(at, before->getLoc(), at.getBoolAttr(value));
+      sim::SimRefStoreOp::create(at, before->getLoc(), constant,
+                                 liveReference(at, before->getLoc()));
+    };
+    for (sim::SimReturnOp finish : returns)
+      storeLive(finish, false);
+    storeLive(wait, true);
+    // The wait resumes into a guard that passes the continuation operands on.
+    Block *continuation = wait->getSuccessor(0);
+    auto *guard = new Block;
+    function.getBody().getBlocks().insert(Region::iterator(continuation),
+                                          guard);
+    SmallVector<Value> forwarded;
+    for (BlockArgument argument : continuation->getArguments())
+      forwarded.push_back(
+          guard->addArgument(argument.getType(), argument.getLoc()));
+    wait->setSuccessor(guard, 0);
+    auto *finished = new Block;
+    function.getBody().push_back(finished);
+    OpBuilder guardBuilder = OpBuilder::atBlockEnd(guard);
+    Value isLive = sim::SimRefLoadOp::create(
+        guardBuilder, wait->getLoc(), bit,
+        liveReference(guardBuilder, wait->getLoc()));
+    cf::CondBranchOp::create(guardBuilder, wait->getLoc(), isLive,
+                             continuation, forwarded, finished, ValueRange{});
+    guardBuilder.setInsertionPointToEnd(finished);
+    sim::SimReturnOp::create(guardBuilder, location, ValueRange{});
+    ::talos::schedule::set<schedule::Field::InitialLiveSlot>(
+        function, guardBuilder.getI64IntegerAttr(live));
   }
 }
 } // namespace

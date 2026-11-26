@@ -141,7 +141,7 @@ void TalosSimVerifyComputeGraphPass::runOnOperation() {
   auto checkObservability = [&](auto descriptor) {
     std::optional<schedule::ComputeObservabilityKind> actual =
         descriptor.getObservability();
-    if (!actual || *actual != derived->observability) {
+    if (!actual || *actual != derived->observabilityOf(descriptor)) {
       descriptor.emitOpError(
           "observability does not match compute-graph VPI mode");
       invalid = true;

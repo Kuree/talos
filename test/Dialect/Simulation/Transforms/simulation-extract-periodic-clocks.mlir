@@ -19,7 +19,7 @@
 // EXTRACT: simulation.nba.enqueue
 // EXTRACT: simulation.ref.store
 // EXTRACT: simulation.ref.store
-// EXTRACT: simulation.storage.decl 9 in 0 : i1 design {observability = 0 : i32}
+// EXTRACT: simulation.storage.decl 9 in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
 // EXTRACT-LABEL: simulation.func private @__talos_periodic_tick_
 // EXTRACT: simulation.time.constant 8
 // EXTRACT: simulation.suspend.delay

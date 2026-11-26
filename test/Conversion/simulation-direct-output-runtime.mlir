@@ -14,9 +14,9 @@
 // Ordinary stdout snapshots remain inside the clock-group evaluator. Prints
 // must not replay NBA effects or execute in dry-run promotion probes. Only
 // the deliberate reset/finish runtime work leaves the generated evaluator.
-// STATE: simulation.storage.decl 2 in 0 : i32 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 4 in 0 : i64 design {observability = 0 : i32}
+// STATE: simulation.storage.decl 2 in 0 : i32 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 4 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
 // STATE-LABEL: simulation.func @z_consumer
 // STATE-SAME: schedule.clocked_control
 // STATE: simulation.ref.store

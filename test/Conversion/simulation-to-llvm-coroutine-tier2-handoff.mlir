@@ -58,11 +58,26 @@ module attributes {
         #schedule.fragment<id = 5, function = @reset, block = 1,
           region = active, action = suspend_change, tier = native, cost = 1,
           lane = 0, twoState = true, effects = [
+            #schedule.effect<effect = write, resource = storage,
+              target = descriptor, descriptor = 1, formal = 0, low = 0,
+              width = 1, dynamic = false, deferred = false, trigger = none>,
             #schedule.effect<effect = watch, resource = storage,
               target = descriptor, descriptor = 0, formal = 0, low = 0,
               width = 1, dynamic = false, deferred = false,
               trigger = change>]>,
         #schedule.fragment<id = 6, function = @reset, block = 2,
+          region = active, action = continue, tier = native, cost = 1,
+          lane = 0, twoState = true, effects = [
+            #schedule.effect<effect = read, resource = storage,
+              target = descriptor, descriptor = 1, formal = 0, low = 0,
+              width = 1, dynamic = false, deferred = false, trigger = none>]>,
+        #schedule.fragment<id = 7, function = @reset, block = 3,
+          region = active, action = terminate, tier = native, cost = 1,
+          lane = 0, twoState = true, effects = [
+            #schedule.effect<effect = write, resource = storage,
+              target = descriptor, descriptor = 1, formal = 0, low = 0,
+              width = 1, dynamic = false, deferred = false, trigger = none>]>,
+        #schedule.fragment<id = 8, function = @reset, block = 4,
           region = active, action = terminate, tier = native, cost = 1,
           lane = 0, twoState = true, effects = []>],
       edges = [],
@@ -82,6 +97,10 @@ module attributes {
           #schedule.group<fragments = [5], schedule = acyclic,
             feedback = []>,
           #schedule.group<fragments = [6], schedule = acyclic,
+            feedback = []>,
+          #schedule.group<fragments = [7], schedule = acyclic,
+            feedback = []>,
+          #schedule.group<fragments = [8], schedule = acyclic,
             feedback = []>]>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
@@ -95,6 +114,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "scc.reset"
     simulation.code_unit.decl 5 in 0 fork hierarchy "scc.negative_commit"
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
+    simulation.storage.decl 1 in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
@@ -116,20 +136,36 @@ module attributes {
 
     // The loop-carried continuation makes this a finite Tier-3 bootstrap
     // owner. It must be drained before periodic handoff, not represented by a
-    // null executor in the closed Tier-1/Tier-2 coordinator.
+    // null executor in the closed Tier-1/Tier-2 coordinator. Its live bit, as
+    // talos-sim-materialize-clocked-control writes it before graph
+    // construction, keeps a wake after it finished inert (IEEE 1800-2023
+    // 9.2.1).
     simulation.func @reset(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64},
         %remaining: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64,
+                    schedule.initial_live_slot = 1 : i64} {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %state to ^done(%remaining : i1)
+      %true = arith.constant true
+      %set = simulation.context.storage %ctx[1] : !simulation.ref<i1>
+      simulation.ref.store %true to %set : i1, !simulation.ref<i1>
+      simulation.suspend.change %state to ^guard(%remaining : i1)
           {site = #schedule.continuation<id = 3>} :
           !simulation.ref<!simulation.logic<1>>
+    ^guard(%carried: i1):
+      %read = simulation.context.storage %ctx[1] : !simulation.ref<i1>
+      %live = simulation.ref.load %read : !simulation.ref<i1> -> i1
+      cf.cond_br %live, ^done(%carried : i1), ^finished
     ^done(%ignored: i1):
+      %false = arith.constant false
+      %clear = simulation.context.storage %ctx[1] : !simulation.ref<i1>
+      simulation.ref.store %false to %clear : i1, !simulation.ref<i1>
+      simulation.return
+    ^finished:
       simulation.return
     }
 

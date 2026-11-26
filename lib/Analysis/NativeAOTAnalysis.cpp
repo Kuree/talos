@@ -1755,13 +1755,24 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       if (schedule::has<schedule::Field::ClockedControl>(function))
         return;
       bool signalWait = false, readsState = false;
+      // The live bit is the procedure's own internal state
+      // (MaterializeClockedControl.cpp): no other process, VPI or dump
+      // accesses it.
+      IntegerAttr liveSlot =
+          schedule::get<schedule::Field::InitialLiveSlot>(function);
       for (Block &block : function.getBody()) {
         auto fragment = fragmentsByBlock.find(&block);
         if (fragment == fragmentsByBlock.end())
           continue;
         for (Attribute raw : fragment->second.getEffects()) {
           auto effect = cast<schedule::ComputeEffectAttr>(raw);
-          readsState |= effect.getEffect() == schedule::ComputeEffectKind::Read;
+          bool ownLiveBit =
+              liveSlot &&
+              effect.getResource() == schedule::ComputeResourceKind::Storage &&
+              effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
+              effect.getDescriptor() == liveSlot.getUInt();
+          readsState |= effect.getEffect() == schedule::ComputeEffectKind::Read &&
+                        !ownLiveBit;
         }
       }
       function.walk([&](Operation *op) {

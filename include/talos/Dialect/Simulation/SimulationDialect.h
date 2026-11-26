@@ -716,6 +716,7 @@ using DefaultTriregStrength =
 using VpiDefinitionName = TalosSimulationDialect::VpiDefinitionNameAttrHelper;
 using VpiIdentityDelegated =
     TalosSimulationDialect::VpiIdentityDelegatedAttrHelper;
+using InternalState = TalosSimulationDialect::InternalStateAttrHelper;
 using VpiBoxType = TalosSimulationDialect::VpiBoxTypeAttrHelper;
 using VpiSourceTypeIdentity =
     TalosSimulationDialect::VpiSourceTypeIdentityAttrHelper;

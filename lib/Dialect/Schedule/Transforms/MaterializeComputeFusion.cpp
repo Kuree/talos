@@ -480,6 +480,20 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   if (suspensionCount != 1 || !wait || wait->getTerminator() == nullptr ||
       !isEvalDirectWait(wait->getTerminator()) || wait->getNumSuccessors() != 1)
     return success();
+  // IEEE 1800-2023 9.2.1: an eval activation runs on every change of what its
+  // wait watches. An initial procedure that can finish must keep the
+  // activations after that inert: with its live bit, with a clocked control's
+  // retired phase, or as an arming copy, which changes nothing when it runs
+  // again.
+  if (eventDrivenInitial &&
+      !::talos::schedule::has<::talos::schedule::Field::InitialLiveSlot>(
+          function) &&
+      !::talos::schedule::has<schedule::metadata::clockedControl>(function) &&
+      !::talos::schedule::has<::talos::schedule::Field::ArmingCopy>(function) &&
+      function
+          .walk([](sim::SimReturnOp) { return WalkResult::interrupt(); })
+          .wasInterrupted())
+    return success();
 
   Block *activation = wait->getSuccessor(0);
   for (sim::SimSpawnOp spawn : activation->getOps<sim::SimSpawnOp>()) {

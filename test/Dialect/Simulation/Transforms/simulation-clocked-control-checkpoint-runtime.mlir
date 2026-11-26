@@ -5,9 +5,9 @@
 // A checkpointing actor precedes the clock-control owner in dispatch order.
 // An early checkpoint must leave that direct owner's pending edge visible to
 // the callback's same-slot coordinator, without replaying completed owners.
-// STATE: simulation.storage.decl 2 in 0 : i32 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 4 in 0 : i64 design {observability = 0 : i32}
+// STATE: simulation.storage.decl 2 in 0 : i32 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 4 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
 // STATE-LABEL: simulation.func @z_consumer
 // STATE-SAME: schedule.clocked_control
 // STATE: simulation.ref.store

@@ -2738,6 +2738,13 @@ LogicalResult validateComputeGraphStructure(sim::SimDesignOp design,
   return success();
 }
 
+schedule::ComputeObservabilityKind
+ComputeGraphResult::observabilityOf(Operation *declaration) const {
+  return sim::has<sim::metadata::InternalState>(declaration)
+             ? schedule::ComputeObservabilityKind::Invisible
+             : observability;
+}
+
 FailureOr<ComputeGraphResult> deriveComputeGraph(sim::SimDesignOp design,
                                                  ComputeGraphOptions options) {
   FailureOr<StateDomainAnalysis> stateDomains =

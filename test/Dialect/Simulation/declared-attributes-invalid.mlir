@@ -182,3 +182,8 @@ simulation.design @malformed_wave_view {
   // expected-error @+1 {{attribute 'simulation.postponed_waveform_alias' requires a nonnegative source ID and bit offset}}
   simulation.storage.decl 0 in 0 : !simulation.logic<8> design {simulation.postponed_waveform_alias = array<i64: 0, -1>}
 }
+
+// -----
+
+// expected-error @+1 {{attribute 'simulation.internal_state' belongs on a storage declaration}}
+func.func private @misplaced_internal_state() attributes {simulation.internal_state}

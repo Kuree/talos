@@ -346,12 +346,14 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     // scope, 0 before time zero (6.8).
     int64_t id = nextStorage++;
     builder.setInsertionPoint(function);
-    sim::SimStorageDeclOp::create(
+    auto armedDeclaration = sim::SimStorageDeclOp::create(
         builder, location, id, declaration.getScopeId(), bit,
         sim::Lifetime::Design, StringAttr{}, StringAttr{},
         schedule::ComputeObservabilityKindAttr::get(
             context, schedule::ComputeObservabilityKind::Invisible),
         sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(armedDeclaration,
+                                           UnitAttr::get(context));
 
     // The root binds it and passes it to both processes.
     builder.setInsertionPointToStart(&root.getBody().front());
@@ -386,6 +388,7 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     }
     design.getBody().front().getOperations().insertAfter(
         Block::iterator(function), arming);
+    schedule::set<schedule::Field::ArmingCopy>(arming, UnitAttr::get(context));
 
     // A design-storage capture, like the block's other variables.
     DictionaryAttr armedAttrs = builder.getDictionaryAttr(

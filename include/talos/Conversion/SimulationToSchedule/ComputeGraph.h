@@ -47,6 +47,12 @@ struct ComputeGraphResult {
   ::llvm::MapVector<::mlir::Operation *, schedule::TimingSiteAttr> timings;
   ::llvm::MapVector<::mlir::Operation *, schedule::NBASiteAttr> nbaSites;
   ::llvm::MapVector<::mlir::Operation *, schedule::EventSiteAttr> eventSites;
+
+  /// The observability of a storage or net declaration: the VPI mode's, except
+  /// for internal state, which is outside the design database and so never
+  /// reachable through VPI.
+  schedule::ComputeObservabilityKind
+  observabilityOf(::mlir::Operation *declaration) const;
 };
 
 /// Derive the whole late schedule from executable `simulation` SSA. This is a

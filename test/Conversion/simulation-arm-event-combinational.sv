@@ -14,7 +14,7 @@
 // CHECK-NEXT: %[[PRIVATE:.+]] = simulation.random.initialization_enter %arg0 {scope = 4 : i64}
 // CHECK-NEXT: simulation.spawn @[[UNIT]].$arm(%arg0, {{.*}}, %[[ARMED]])
 // CHECK-NEXT: simulation.random.initialization_leave %arg0, %[[PRIVATE]]
-// CHECK: simulation.storage.decl [[ID]] in {{[0-9]+}} : i1 design {observability = 0 : i32}
+// CHECK: simulation.storage.decl [[ID]] in {{[0-9]+}} : i1 design {observability = 0 : i32, simulation.internal_state}
 // CHECK: simulation.func private @[[UNIT]](
 // CHECK-SAME: schedule.armed_combinational
 // CHECK-NEXT: cf.br ^[[GUARD:bb[0-9]+]]

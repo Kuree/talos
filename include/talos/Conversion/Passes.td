@@ -673,12 +673,19 @@ def TalosSimExtractPeriodicClocksPass
 def TalosSimMaterializeClockedControlPass
     : Pass<"talos-sim-materialize-clocked-control",
            "talos::sim::SimDesignOp"> {
-  let summary = "Make singleton initial clock-control state explicit";
+  let summary = "Make singleton initial clock-control and liveness state explicit";
   let description = [{
     Coalesces same-edge waits in a statically spawned initial process into one
     dispatch boundary. Scalar continuation operands and the resume phase live
     in private design storage shared by native evaluation and coroutine fallback.
     Startup side effects remain in the canonical process entry.
+
+    A statically spawned initial process with one signal wait that can finish
+    gets a private live bit, set before the wait and cleared where it
+    finishes, and its continuation runs only while the bit is set. A native
+    eval activation of the continuation before the wait or after the process
+    has finished then changes nothing (IEEE 1800-2023 9.2.1). All of this
+    state is internal: VPI and waveform dumps do not see it.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

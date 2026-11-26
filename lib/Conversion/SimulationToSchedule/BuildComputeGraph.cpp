@@ -242,10 +242,10 @@ void TalosSimBuildComputeGraphPass::runOnOperation() {
 
   for (sim::SimStorageDeclOp storage :
        design.getBody().front().getOps<sim::SimStorageDeclOp>())
-    storage.setObservability(derived->observability);
+    storage.setObservability(derived->observabilityOf(storage));
   for (sim::SimNetDeclOp net :
        design.getBody().front().getOps<sim::SimNetDeclOp>())
-    net.setObservability(derived->observability);
+    net.setObservability(derived->observabilityOf(net));
 
   design.setComputeGraphAttr(derived->graph);
 }

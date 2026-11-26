@@ -632,6 +632,11 @@ def TalosSimulationDialect : Dialect {
     // storage remains in the execution layout but is omitted from the VPI
     // object inventory.
     "::mlir::FlatSymbolRefAttr":$vpi_identity_delegated,
+    // Storage: control state a pass introduced, not a variable of the design.
+    // It stays in the execution layout, but the design database omits it, so
+    // neither VPI (IEEE 1800-2023 37.17) nor a waveform dump (21.7.1.2) names,
+    // reads or writes it.
+    "::mlir::UnitAttr":$internal_state,
     // Original untyped-mailbox argument: exact immutable box type identity.
     "::mlir::FlatSymbolRefAttr":$vpi_box_type,
     // Exact frontend enum identity retained solely to reconnect a value object

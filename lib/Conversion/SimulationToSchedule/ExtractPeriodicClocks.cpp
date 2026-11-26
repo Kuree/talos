@@ -183,12 +183,14 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     Type bit = builder.getI1Type();
     Type referenceType = sim::RefType::get(design.getContext(), bit);
     uint64_t storage = nextStorage++;
-    sim::SimStorageDeclOp::create(
+    auto stateDeclaration = sim::SimStorageDeclOp::create(
         builder, loc, storage, scope->second, bit, sim::Lifetime::Design,
         StringAttr{}, StringAttr{},
         schedule::ComputeObservabilityKindAttr::get(
             design.getContext(), schedule::ComputeObservabilityKind::Invisible),
         sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(stateDeclaration,
+                                           builder.getUnitAttr());
     while (scopes.contains(nextCodeUnit))
       ++nextCodeUnit;
     uint64_t codeUnit = nextCodeUnit++;

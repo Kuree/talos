@@ -839,6 +839,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiCellInstance, metadata::VpiDefDelayMode,
       metadata::DefaultDecayTime, metadata::DefaultTriregStrength,
       metadata::VpiDefinitionName, metadata::VpiIdentityDelegated,
+      metadata::InternalState,
       metadata::VpiBoxType, metadata::VpiSourceTypeIdentity, metadata::VpiTop,
       metadata::DumpportsScope, metadata::DynamicCastEnumValues,
       metadata::DynamicCastTask, metadata::EnumFormatNames,
@@ -869,6 +870,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
     if (alias.size() != 2 || alias[0] < 0 || alias[1] < 0)
       return error() << "requires a nonnegative source ID and bit offset";
   }
+  if (name == InternalState::getNameStr() && !isa<SimStorageDeclOp>(operation))
+    return error() << "belongs on a storage declaration";
   if (name == VpiExpressionIdentifier::getNameStr() &&
       !isa<SimVPIRelationDeclOp>(operation))
     return error() << "requires an exact expression leaf relation";

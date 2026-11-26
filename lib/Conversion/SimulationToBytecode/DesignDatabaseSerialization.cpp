@@ -1051,6 +1051,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                          !owner->second.getStatementScopeIdAttr(),
                          enumConstant});
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
+      if (sim::has<sim::metadata::InternalState>(storage))
+        continue;
       if (!isReflectableType(storage.getType()) &&
           !classStaticStorage.contains(storage.getId())) {
         if (includeStatements && hasFixedReflectionMetadata(storage)) {

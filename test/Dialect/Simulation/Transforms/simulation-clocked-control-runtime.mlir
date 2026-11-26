@@ -6,9 +6,9 @@
 
 // Two same-edge counted phases are internal control, not external disturbance.
 // Cold startup must run once; the second phase exceeds the bootstrap budget.
-// STATE: simulation.storage.decl 1 in 0 : i32 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 2 in 0 : i64 design {observability = 0 : i32}
-// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32}
+// STATE: simulation.storage.decl 1 in 0 : i32 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 2 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
 // STATE-LABEL: simulation.func @consumer
 // STATE-SAME: schedule.clocked_control
 // STATE: simulation.ref.store

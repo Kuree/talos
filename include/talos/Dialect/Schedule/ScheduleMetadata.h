@@ -137,6 +137,8 @@ inline bool pinsOperationBoundary(Field field) {
   case Field::ProgramOwnerId:
   case Field::ConcurrentCancel:
   case Field::ArmedCombinational:
+  case Field::ArmingCopy:
+  case Field::InitialLiveSlot:
   case Field::ConcurrentAbort:
   case Field::ConcurrentCancelLevelTrue:
   case Field::ConcurrentAbortLevelTrue:
