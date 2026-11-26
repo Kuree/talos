@@ -1691,10 +1691,17 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
         fragmentsOf[fragment.getFunction().getAttr()].push_back(fragment);
     // Observers of at least one root that only held-state observers see.
     DenseMap<StringAttr, bool> heldCache;
+    // An armed `always @(list)` block (ArmEventCombinational.cpp) stays an
+    // opaque observer, as it was before it was armed. Its arming copy waits on
+    // the same list, so the roots it waits on stay observed anyway, and as a
+    // held-state observer it would also take the roots it reads without
+    // waiting on them (9.4.2) into its cone.
     auto isHeld = [&](StringAttr name) {
       auto [found, inserted] = heldCache.try_emplace(name, false);
       if (inserted && !isTransparent(name))
-        if (auto function = symbols.lookup<sim::SimFuncOp>(name))
+        if (auto function = symbols.lookup<sim::SimFuncOp>(name);
+            function &&
+            !schedule::has<schedule::Field::ArmedCombinational>(function))
           found->second = combinational.isHeldStateObserver(function);
       return found->second;
     };

@@ -1193,6 +1193,19 @@ static void buildTalosToSimulationPipelineImpl(
         std::move(primitiveGraphOptions)));
   }
   if (optLevel > 0) {
+    if (optLevel >= 3 && vpiMode == "off") {
+      // IEEE 1800-2023 9.4.2: reshape `always @(list)` blocks body-first
+      // with an armed bit, so that clocked kernel fusion sees the armed
+      // blocks and their arming copies, and statement planning can schedule
+      // them.
+      designManager.addPass(createTalosSimArmEventCombinationalPass());
+      TalosSimBuildComputeGraphPassOptions armedGraphOptions;
+      armedGraphOptions.workers = workers;
+      armedGraphOptions.vpi = vpiMode.str();
+      armedGraphOptions.pruneEffectFree = true;
+      designManager.addPass(createTalosSimBuildCurrentComputeGraphPass(
+          std::move(armedGraphOptions)));
+    }
     if ((vpiMode == "off" || (closedModel && vpiMode == "read")) &&
         clockedKernels != "off") {
       // IEEE 1800-2023 4.3/4.5/4.7: run each clock edge's processes as one
@@ -1220,17 +1233,6 @@ static void buildTalosToSimulationPipelineImpl(
           std::move(observedGraphOptions)));
     }
     if (optLevel >= 3) {
-      if (vpiMode == "off") {
-        // IEEE 1800-2023 9.4.2: reshape `always @(list)` blocks body-first
-        // with an armed bit, so statement planning can schedule them.
-        designManager.addPass(createTalosSimArmEventCombinationalPass());
-        TalosSimBuildComputeGraphPassOptions armedGraphOptions;
-        armedGraphOptions.workers = workers;
-        armedGraphOptions.vpi = vpiMode.str();
-        armedGraphOptions.pruneEffectFree = true;
-        designManager.addPass(createTalosSimBuildCurrentComputeGraphPass(
-            std::move(armedGraphOptions)));
-      }
       PlanCombinationalStatementsPassOptions statementOptions;
       statementOptions.componentSections = true;
       designManager.addPass(

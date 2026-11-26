@@ -29,8 +29,9 @@
 // value. Whether a body may join a fused combinational activation (complete
 // sensitivity, idempotence, ...) is left to the statement planner, which sees
 // the result as a body-first activation (schedule.armed_combinational).
-// Requires VPI off, since `armed` and the arming process are not source
-// objects.
+// The pass runs before clocked kernel fusion, which treats the armed block and
+// its arming copy as observers of the list. Requires VPI off, since `armed`
+// and the arming process are not source objects.
 //
 //===----------------------------------------------------------------------===//
 
