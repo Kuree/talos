@@ -5,14 +5,16 @@
 
 // A concurrent assertion is an Observed-region process that forks its failure
 // report (IEEE 1800-2023 16.14.1), and the global-clock always_ff stages an NBA
-// (4.4). The Active always_ff lacks a direct body for its global clock and
-// forces fallback. The assertion resumes in Observed under runtime ownership.
-// TRACE: partial eval disabled: fanout owner without a direct body
-// Only the Active owner is missing from the generated closure.
-// FALLBACK: talos fallback: {"detail":"continuation={{[0-9]+}}","kind":"eval-disabled","loc":"{{.*}}.sv:25:3","owner":"{{unit_[0-9]+}}","reason":"fanout-owner-without-direct-body"}
+// (4.4). Talos currently lowers @($global_clock) like a clocking block event,
+// whose waiter resumes after the Observed region (14.10), although 14.14 and
+// 16.5.2 make it the clocking event itself, here @(posedge clk). Generated
+// evaluation runs no such resumption, so the always_ff stays runtime-owned
+// like the assertion, no generated executor remains, and Auto keeps the
+// generic scheduler.
+// TRACE: partial eval disabled: no generated executor
 // FALLBACK-NOT: "reason":"fanout-owner-without-direct-body"
-// The design-wide outcome: Auto keeps the generic scheduler.
-// FALLBACK: talos fallback: {"detail":"bytecode-fanout-owner","kind":"aot-disabled","loc":"{{.*}}","reason":"partial-auto-fallback"}
+// FALLBACK: talos fallback: {"kind":"eval-disabled","loc":"{{.*}}","reason":"no-generated-executor"}
+// FALLBACK: talos fallback: {"detail":"no-executor-demand","kind":"aot-disabled","loc":"{{.*}}","reason":"partial-auto-fallback"}
 // FALLBACK-NOT: talos fallback:
 // TRACE-NOT: partial eval ownership failed
 // CHECK-NOT: __talos_eval_dispatch_v1

@@ -63,6 +63,13 @@ bool isCovergroupClockingSamplerActor(sim::SimFuncOp function);
 /// runtime process, which the runtime retires when it finishes.
 bool isUnguardedFinishingWaiter(sim::SimFuncOp function);
 
+/// IEEE 1800-2023 4.4.2.2, 4.4.2.3: generated evaluation executes an
+/// activation in the Active region, or in Inactive for a deferred one. Whether
+/// `wait` resumes its process there. A wait that resumes in a later region
+/// keeps the generic scheduler, such as a wait on a clocking block event,
+/// which resumes in the first Active region after the Observed region (14.10).
+bool resumesInEvalRegion(mlir::Operation *wait);
+
 /// Graph cost withheld from native scheduling by one boundary reason.
 ///
 /// A fragment can touch several reasons, so `cost` and `fragments` may overlap

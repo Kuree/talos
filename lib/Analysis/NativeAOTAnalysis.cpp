@@ -356,6 +356,12 @@ bool isUnguardedFinishingWaiter(sim::SimFuncOp function) {
   return finishes && suspensions == 1 && signalWaits == 1;
 }
 
+bool resumesInEvalRegion(Operation *wait) {
+  auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
+  return !region || region.getValue() == sim::EventRegion::Active ||
+         region.getValue() == sim::EventRegion::Inactive;
+}
+
 bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
   if (!function ||
       SymbolTable::getSymbolVisibility(function) !=

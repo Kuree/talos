@@ -11,6 +11,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
+#include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationAnalysis.h"
@@ -142,16 +143,21 @@ bool assertionInputsAreCopies(
 bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
   if (actor.getHomeRegion() == sim::EventRegion::Reactive)
     return true;
-  if (actor.getHomeRegion() != sim::EventRegion::Observed)
-    return false;
+  // A wait without a resume region resumes in its process's home region. No
+  // generated body runs a continuation that resumes outside Active and
+  // Inactive (analysis::resumesInEvalRegion), such as a wait on a clocking
+  // block event in an Active process (IEEE 1800-2023 14.10).
+  bool observedHome = actor.getHomeRegion() == sim::EventRegion::Observed;
   bool matched = false;
   for (Block &block : actor.getBody()) {
     Operation *wait = block.getTerminator();
     auto site = wait->getAttrOfType<schedule::ContinuationSiteAttr>("site");
     if (!site || site.getId() != continuation)
       continue;
-    auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
-    if (region && region.getValue() != sim::EventRegion::Observed)
+    bool runtime = wait->getAttrOfType<sim::EventRegionAttr>("resume_region")
+                       ? !analysis::resumesInEvalRegion(wait)
+                       : observedHome;
+    if (!runtime)
       return false;
     matched = true;
   }
