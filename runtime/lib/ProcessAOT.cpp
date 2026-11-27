@@ -2471,7 +2471,7 @@ static talos_rt_status preparePeriodicClock(
       return false;
     };
     while (!sharedCalendar && missingPeriodicFanoutActive()) {
-      if (periodicBootstrapSteps++ == maxPeriodicBootstrapSteps) {
+      if (periodicBootstrapSteps == maxPeriodicBootstrapSteps) {
         if (context->signalDiagnosticsEnabled)
           std::fprintf(stderr, "talos-periodic-reject=fanout-bootstrap\n");
         return TALOS_RT_TIER_UNAVAILABLE;
@@ -2488,10 +2488,27 @@ static talos_rt_status preparePeriodicClock(
       if (nextTime == UINT64_MAX || nextTime <= context->schedulerTime)
         return TALOS_RT_INVALID_CONTINUATION;
       talos_rt_dump_slot_unlocked(context);
-      context->schedulerTime = nextTime;
+      // IEEE 1800-2023 4.4, 4.5: time advances to the next nonempty time slot.
+      // Runtime work due before the next edge, such as another process's
+      // delay, runs in its own slot with every clock unchanged. No clock's
+      // own deadline is earlier: the query skips a stale delay entry, and a
+      // current one is at least nextTime.
+      uint64_t runtimeDeadline = nextPeriodicRuntimeDeadlineUnlocked(context);
+      context->schedulerTime = std::min(nextTime, runtimeDeadline);
       status = enterSchedulerTimeSlotUnlocked(context);
       if (status != TALOS_RT_OK)
         return status;
+      if (runtimeDeadline < nextTime) {
+        status = drainNativeAOTCurrentSlotUnlocked(context);
+        if (status != TALOS_RT_OK)
+          return status;
+        if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
+          return TALOS_RT_TIER_UNAVAILABLE;
+        continue;
+      }
+      // The step limit counts clock edges. The slots between them hold work
+      // that any scheduler runs.
+      ++periodicBootstrapSteps;
 
       struct MissingActivation {
         uint32_t node;
@@ -2519,6 +2536,10 @@ static talos_rt_status preparePeriodicClock(
         if (clock.half_period > UINT64_MAX - clockProcess.wakeTime)
           return TALOS_RT_OUT_OF_RESOURCES;
         clockProcess.wakeTime += clock.half_period;
+        // Keep the generic calendar current too: the deadline query above
+        // reads it, and a bootstrap that gives up hands the clock back to the
+        // generic scheduler, which wakes it only from that heap.
+        indexScheduledProcessDelayUnlocked(context, clockProcess);
         setNativeAOTDeadlineUnlocked(context, clock.actor_slot,
                                      clockProcess.wakeTime);
         if (clock.coverage_point_count && !clock.coverage_points)
