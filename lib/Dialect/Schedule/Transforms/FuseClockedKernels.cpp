@@ -103,6 +103,8 @@ private:
                           "kernel NBA roots kept on the NBA region"};
   Statistic directSites{this, "direct-sites",
                         "NBA statements replaced by direct stores"};
+  Statistic gatedRoots{this, "gated-roots",
+                       "NBA roots stored directly only in one arming state"};
 };
 
 /// Snapshots copy the root once per activation. Wider roots keep their NBA.
@@ -1177,25 +1179,6 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     }
   }
 
-  CombinationalFusionAnalysis combinational(
-      design, provenance,
-      ActivationMemoryAnalysis::DependencyMode::ReachingValues);
-  const llvm::DenseSet<uint64_t> &glitchInsensitive =
-      combinational.getGlitchInsensitiveStorage();
-  // Diagnostics: roots refused as observed, by the observer that exposes them.
-  DenseMap<StringAttr, unsigned> observedRootsBy;
-  DenseMap<StringAttr, bool> transparentCache;
-  auto isTransparent = [&](StringAttr name) {
-    auto [found, inserted] = transparentCache.try_emplace(name, false);
-    if (inserted)
-      if (auto function = symbols.lookup<sim::SimFuncOp>(name))
-        found->second =
-            combinational
-                .analyze(function, provenance, /*interleaved=*/true, nullptr,
-                         /*finalValuesOnly=*/true)
-                .has_value();
-    return found->second;
-  };
 
   // 1. Clock alias classes: roots connected by proven copies, which change
   // in exactly the phases of their source.
@@ -1617,186 +1600,264 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
   }
 
   // Transparent combinational processes: the roots each one waits on and
-  // the roots it writes.
-  std::vector<ConeAnalysis::Process> combinationalProcesses;
-  {
-    DenseMap<StringAttr, unsigned> index;
-    for (auto &[root, list] : watchers)
-      for (StringAttr watcher : list)
-        if (isTransparent(watcher)) {
-          auto [found, inserted] =
-              index.try_emplace(watcher, combinationalProcesses.size());
-          if (inserted)
-            combinationalProcesses.push_back(
-                {symbols.lookup<sim::SimFuncOp>(watcher), {}, {}});
-          combinationalProcesses[found->second].watched.push_back(root);
-        }
-    for (auto &[root, list] : writers)
-      for (const Writer &write : list)
-        if (auto found = index.find(write.function); found != index.end())
-          combinationalProcesses[found->second].written.push_back(root);
-    // A process can publish several independent outputs. Access to one must
-    // expose only the inputs that can affect that publication (LRM 4.3), not
-    // every root on its union wait. Include every intermediate publication;
-    // the separate glitch-insensitivity certificate decides what can be hidden.
-    for (ConeAnalysis::Process &process : combinationalProcesses) {
-      auto body = combinational.analyze(process.function, provenance,
-                                        /*interleaved=*/true, nullptr,
-                                        /*finalValuesOnly=*/true);
-      if (!body || !body->structured)
-        continue;
-      const auto &memory = body->structured->getMemory();
-      if (!memory.hasValueDependencies())
-        continue;
-      process.precise = true;
-      DenseSet<std::pair<uint64_t, uint64_t>> seen;
-      for (const auto &[operation, publications] : memory.getPublications())
-        for (const auto &publication : publications)
-          for (const auto &input : publication.inputs) {
-            auto edge = std::pair{input.root, publication.output.root};
-            if (seen.insert(edge).second)
-              process.dependencies.push_back(edge);
-          }
-    }
-  }
-
-  // Held-state observers: change-triggered combinational activations that
-  // keep some output between activations, such as a `case` whose selector
-  // matches no item (12.5); see isHeldStateObserver for the kinds admitted.
-  // Seeing a direct store before the NBA region can change what such an
-  // observer holds, so a root they watch is not glitch-insensitive. The
-  // exception is a root whose observers are all quiescent for the kernel (see
-  // planRoots). An observer's cone is the set of written roots that reach its
-  // inputs through transparent processes and the held-state observers
-  // collected here; any other writer of a cone root is checked as a writer.
+  // the roots it writes. Held-state observers: change-triggered combinational
+  // activations that keep some output between activations (see below).
+  //
+  // Both describe the observers a kernel's direct stores must stay invisible
+  // to, in one model of the design. In the design as it is, an armed
+  // `always @(list)` block and its arming copy are opaque observers of the
+  // list until the block's first event. Once every armed block has seen it
+  // (ArmEventCombinational), each runs as an always_comb with that list would
+  // and every arming copy has ended (IEEE 1800-2023 9.4.2). A design with
+  // armed blocks gets a second model of that state, which a kernel relies on
+  // only while the design's arming counter equals its number of armed blocks.
   struct HeldCone {
     SmallVector<uint64_t> roots;
     /// Held-state observers writing a root of the cone, itself included.
     SmallVector<StringAttr> observers;
   };
-  DenseMap<StringAttr, HeldCone> heldCones;
-  DenseMap<uint64_t, SmallVector<StringAttr>> heldObserversOf;
-  DenseMap<StringAttr, SmallVector<uint32_t>> heldBlocks;
-  DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>> fragmentsOf;
-  // The processes exposure follows: with held-state observers in play, an
-  // activation reading a held observer's output also sees its inputs early.
-  std::vector<ConeAnalysis::Process> exposureProcesses = combinationalProcesses;
-  const DenseSet<uint64_t> &heldInsensitive =
-      combinational.getHeldStateInsensitiveStorage();
-  if (llvm::any_of(heldInsensitive, [&](uint64_t root) {
-        return !glitchInsensitive.contains(root);
-      })) {
-    for (Attribute attribute : nodes)
-      if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
-        fragmentsOf[fragment.getFunction().getAttr()].push_back(fragment);
-    // Observers of at least one root that only held-state observers see.
-    DenseMap<StringAttr, bool> heldCache;
-    // An armed `always @(list)` block (ArmEventCombinational.cpp) stays an
-    // opaque observer, as it was before it was armed. Its arming copy waits on
-    // the same list, so the roots it waits on stay observed anyway, and as a
-    // held-state observer it would also take the roots it reads without
-    // waiting on them (9.4.2) into its cone.
-    auto isHeld = [&](StringAttr name) {
-      auto [found, inserted] = heldCache.try_emplace(name, false);
-      if (inserted && !isTransparent(name))
-        if (auto function = symbols.lookup<sim::SimFuncOp>(name);
-            function &&
-            !schedule::has<schedule::Field::ArmedCombinational>(function))
-          found->second = combinational.isHeldStateObserver(function);
+  struct ObserverModel {
+    std::unique_ptr<CombinationalFusionAnalysis> combinational;
+    const DenseSet<uint64_t> *glitchInsensitive = nullptr;
+    const DenseSet<uint64_t> *heldInsensitive = nullptr;
+    DenseMap<StringAttr, bool> transparentCache;
+    std::function<bool(StringAttr)> isTransparent;
+    /// Whether a process has ended in this model: an arming copy, once its
+    /// block is armed.
+    std::function<bool(StringAttr)> hasEnded;
+    std::vector<ConeAnalysis::Process> combinationalProcesses;
+    std::vector<ConeAnalysis::Process> exposureProcesses;
+    DenseMap<StringAttr, HeldCone> heldCones;
+    DenseMap<uint64_t, SmallVector<StringAttr>> heldObserversOf;
+    DenseMap<StringAttr, SmallVector<uint32_t>> heldBlocks;
+    DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>>
+        fragmentsOf;
+    // Diagnostics: roots refused as observed, by the observer that exposes
+    // them.
+    DenseMap<StringAttr, unsigned> observedRootsBy;
+  };
+  // Across kernels and models, for held-state observers (planRoots): the
+  // functions a kernel stores a root of some held cone for, and the writers a
+  // kernel's proof relied on to execute after its members, keeping their
+  // NBAs. One function in both would apply some NBA early that a proof assumed
+  // late. Kernels in different arming states can run in one phase, so the two
+  // models share them.
+  DenseSet<StringAttr> heldStorers, trailingWriters;
+  auto buildModel = [&](ObserverModel &model, bool assumeArmed) {
+    model.combinational = std::make_unique<CombinationalFusionAnalysis>(
+        design, provenance,
+        ActivationMemoryAnalysis::DependencyMode::ReachingValues,
+        CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
+        /*schedulingReadOnlyActivations=*/false, assumeArmed);
+    CombinationalFusionAnalysis &combinational = *model.combinational;
+    model.glitchInsensitive = &combinational.getGlitchInsensitiveStorage();
+    const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
+    model.isTransparent = [&symbols, &provenance, &model](StringAttr name) {
+      auto [found, inserted] = model.transparentCache.try_emplace(name, false);
+      if (inserted)
+        if (auto function = symbols.lookup<sim::SimFuncOp>(name))
+          found->second = model.combinational
+                              ->analyze(function, provenance,
+                                        /*interleaved=*/true, nullptr,
+                                        /*finalValuesOnly=*/true)
+                              .has_value();
       return found->second;
     };
-    llvm::SetVector<StringAttr> held;
-    for (auto &[root, list] : watchers)
-      if (heldInsensitive.contains(root) && !glitchInsensitive.contains(root))
+    model.hasEnded = [&symbols, assumeArmed](StringAttr name) {
+      if (!assumeArmed)
+        return false;
+      auto function = symbols.lookup<sim::SimFuncOp>(name);
+      return function && schedule::has<schedule::Field::ArmingCopy>(function);
+    };
+    auto &isTransparent = model.isTransparent;
+    auto &combinationalProcesses = model.combinationalProcesses;
+    auto &exposureProcesses = model.exposureProcesses;
+    auto &heldCones = model.heldCones;
+    auto &heldObserversOf = model.heldObserversOf;
+    auto &heldBlocks = model.heldBlocks;
+    auto &fragmentsOf = model.fragmentsOf;
+    {
+      DenseMap<StringAttr, unsigned> index;
+      for (auto &[root, list] : watchers)
         for (StringAttr watcher : list)
-          if (isHeld(watcher))
-            held.insert(watcher);
-    SmallVector<StringAttr> ordered(held.begin(), held.end());
-    llvm::sort(ordered, [](StringAttr a, StringAttr b) {
-      return a.getValue() < b.getValue();
-    });
-    // Every read and watch is an input: a read the observer does not wait on
-    // still decides what it holds. An unresolved one leaves its cone open.
-    DenseMap<StringAttr, SetVector<uint64_t>> inputs;
-    DenseSet<StringAttr> open;
-    for (Attribute attribute : nodes) {
-      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
-      if (!fragment)
-        continue;
-      StringAttr name = fragment.getFunction().getAttr();
-      if (!held.contains(name))
-        continue;
-      heldBlocks[name].push_back(fragment.getBlock());
-      for (auto effect :
-           fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
-        if (effect.getTarget() == schedule::ComputeTargetKind::Local ||
-            (effect.getEffect() != schedule::ComputeEffectKind::Read &&
-             effect.getEffect() != schedule::ComputeEffectKind::Watch))
+          if (isTransparent(watcher)) {
+            auto [found, inserted] =
+                index.try_emplace(watcher, combinationalProcesses.size());
+            if (inserted)
+              combinationalProcesses.push_back(
+                  {symbols.lookup<sim::SimFuncOp>(watcher), {}, {}});
+            combinationalProcesses[found->second].watched.push_back(root);
+          }
+      for (auto &[root, list] : writers)
+        for (const Writer &write : list)
+          if (auto found = index.find(write.function); found != index.end())
+            combinationalProcesses[found->second].written.push_back(root);
+      // A process can publish several independent outputs. Access to one must
+      // expose only the inputs that can affect that publication (LRM 4.3), not
+      // every root on its union wait. Include every intermediate publication;
+      // the separate glitch-insensitivity certificate decides what can be hidden.
+      for (ConeAnalysis::Process &process : combinationalProcesses) {
+        auto body = combinational.analyze(process.function, provenance,
+                                          /*interleaved=*/true, nullptr,
+                                          /*finalValuesOnly=*/true);
+        if (!body || !body->structured)
           continue;
-        if (std::optional<SmallVector<uint64_t>> roots =
-                effectRoots(name, effect))
-          inputs[name].insert(roots->begin(), roots->end());
-        else
-          open.insert(name);
-      }
-    }
-    DenseMap<StringAttr, SmallVector<uint64_t>> heldWrites;
-    for (auto &[root, list] : writers)
-      for (const Writer &write : list)
-        if (held.contains(write.function))
-          heldWrites[write.function].push_back(root);
-    // A change can make a transparent process run and publish again, even
-    // where no published value depends on it, and the held-state observer
-    // then evaluates again. Its cone therefore follows every watch to every
-    // write, as the glitch-insensitivity fixpoint does, not value
-    // dependencies alone.
-    std::vector<ConeAnalysis::Process> coneProcesses = combinationalProcesses;
-    for (ConeAnalysis::Process &process : coneProcesses) {
-      process.precise = false;
-      process.dependencies.clear();
-    }
-    for (StringAttr name : ordered)
-      coneProcesses.push_back({symbols.lookup<sim::SimFuncOp>(name),
-                               inputs[name].takeVector(),
-                               heldWrites.lookup(name)});
-    SmallVector<uint64_t> writtenRoots;
-    for (auto &[root, list] : writers)
-      writtenRoots.push_back(root);
-    llvm::sort(writtenRoots);
-    // An unresolved read may observe any root, so no root is then known to
-    // reach only bounded cones.
-    ArrayRef<ConeAnalysis::Process> heldProcesses =
-        open.empty()
-            ? ArrayRef(coneProcesses).drop_front(combinationalProcesses.size())
-            : ArrayRef<ConeAnalysis::Process>();
-    for (const ConeAnalysis::Process &process : heldProcesses) {
-      StringAttr name = sim::SimFuncOp(process.function).getSymNameAttr();
-      DataFlowSolver solver;
-      solver.load<ConeAnalysis>(design.getOperation(), coneProcesses,
-                                process.watched,
-                                ConeAnalysis::Direction::Sources);
-      if (process.watched.empty() || failed(solver.initializeAndRun(design))) {
-        heldCones.clear();
-        heldObserversOf.clear();
-        break;
-      }
-      HeldCone &cone = heldCones[name];
-      DenseSet<StringAttr> observers{name};
-      cone.observers.push_back(name);
-      for (uint64_t root : writtenRoots) {
-        if (!ConeAnalysis::contains(solver, design.getOperation(), root))
+        const auto &memory = body->structured->getMemory();
+        if (!memory.hasValueDependencies())
           continue;
-        cone.roots.push_back(root);
-        heldObserversOf[root].push_back(name);
-        for (const Writer &write : writers.lookup(root))
-          if (held.contains(write.function) &&
-              observers.insert(write.function).second)
-            cone.observers.push_back(write.function);
+        process.precise = true;
+        DenseSet<std::pair<uint64_t, uint64_t>> seen;
+        for (const auto &[operation, publications] : memory.getPublications())
+          for (const auto &publication : publications)
+            for (const auto &input : publication.inputs) {
+              auto edge = std::pair{input.root, publication.output.root};
+              if (seen.insert(edge).second)
+                process.dependencies.push_back(edge);
+            }
       }
     }
-    if (!heldCones.empty())
-      llvm::append_range(exposureProcesses, heldProcesses);
+
+    // Held-state observers: change-triggered combinational activations that
+    // keep some output between activations, such as a `case` whose selector
+    // matches no item (12.5); see isHeldStateObserver for the kinds admitted.
+    // Seeing a direct store before the NBA region can change what such an
+    // observer holds, so a root they watch is not glitch-insensitive. The
+    // exception is a root whose observers are all quiescent for the kernel (see
+    // planRoots). An observer's cone is the set of written roots that reach its
+    // inputs through transparent processes and the held-state observers
+    // collected here; any other writer of a cone root is checked as a writer.
+    // The processes exposure follows: with held-state observers in play, an
+    // activation reading a held observer's output also sees its inputs early.
+    exposureProcesses = combinationalProcesses;
+    model.heldInsensitive = &combinational.getHeldStateInsensitiveStorage();
+    const DenseSet<uint64_t> &heldInsensitive = *model.heldInsensitive;
+    if (llvm::any_of(heldInsensitive, [&](uint64_t root) {
+          return !glitchInsensitive.contains(root);
+        })) {
+      for (Attribute attribute : nodes)
+        if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
+          fragmentsOf[fragment.getFunction().getAttr()].push_back(fragment);
+      // Observers of at least one root that only held-state observers see.
+      DenseMap<StringAttr, bool> heldCache;
+      // An armed `always @(list)` block (ArmEventCombinational.cpp) stays an
+      // opaque observer, as it was before it was armed. Its arming copy waits on
+      // the same list, so the roots it waits on stay observed anyway, and as a
+      // held-state observer it would also take the roots it reads without
+      // waiting on them (9.4.2) into its cone.
+      auto isHeld = [&](StringAttr name) {
+        auto [found, inserted] = heldCache.try_emplace(name, false);
+        if (inserted && !isTransparent(name))
+          if (auto function = symbols.lookup<sim::SimFuncOp>(name);
+              function &&
+              !schedule::has<schedule::Field::ArmedCombinational>(function))
+            found->second = combinational.isHeldStateObserver(function);
+        return found->second;
+      };
+      llvm::SetVector<StringAttr> held;
+      for (auto &[root, list] : watchers)
+        if (heldInsensitive.contains(root) && !glitchInsensitive.contains(root))
+          for (StringAttr watcher : list)
+            if (isHeld(watcher))
+              held.insert(watcher);
+      SmallVector<StringAttr> ordered(held.begin(), held.end());
+      llvm::sort(ordered, [](StringAttr a, StringAttr b) {
+        return a.getValue() < b.getValue();
+      });
+      // Every read and watch is an input: a read the observer does not wait on
+      // still decides what it holds. An unresolved one leaves its cone open.
+      DenseMap<StringAttr, SetVector<uint64_t>> inputs;
+      DenseSet<StringAttr> open;
+      for (Attribute attribute : nodes) {
+        auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+        if (!fragment)
+          continue;
+        StringAttr name = fragment.getFunction().getAttr();
+        if (!held.contains(name))
+          continue;
+        heldBlocks[name].push_back(fragment.getBlock());
+        for (auto effect :
+             fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+          if (effect.getTarget() == schedule::ComputeTargetKind::Local ||
+              (effect.getEffect() != schedule::ComputeEffectKind::Read &&
+               effect.getEffect() != schedule::ComputeEffectKind::Watch))
+            continue;
+          if (std::optional<SmallVector<uint64_t>> roots =
+                  effectRoots(name, effect))
+            inputs[name].insert(roots->begin(), roots->end());
+          else
+            open.insert(name);
+        }
+      }
+      DenseMap<StringAttr, SmallVector<uint64_t>> heldWrites;
+      for (auto &[root, list] : writers)
+        for (const Writer &write : list)
+          if (held.contains(write.function))
+            heldWrites[write.function].push_back(root);
+      // A change can make a transparent process run and publish again, even
+      // where no published value depends on it, and the held-state observer
+      // then evaluates again. Its cone therefore follows every watch to every
+      // write, as the glitch-insensitivity fixpoint does, not value
+      // dependencies alone.
+      std::vector<ConeAnalysis::Process> coneProcesses = combinationalProcesses;
+      for (ConeAnalysis::Process &process : coneProcesses) {
+        process.precise = false;
+        process.dependencies.clear();
+      }
+      for (StringAttr name : ordered)
+        coneProcesses.push_back({symbols.lookup<sim::SimFuncOp>(name),
+                                 inputs[name].takeVector(),
+                                 heldWrites.lookup(name)});
+      SmallVector<uint64_t> writtenRoots;
+      for (auto &[root, list] : writers)
+        writtenRoots.push_back(root);
+      llvm::sort(writtenRoots);
+      // An unresolved read may observe any root, so no root is then known to
+      // reach only bounded cones.
+      ArrayRef<ConeAnalysis::Process> heldProcesses =
+          open.empty()
+              ? ArrayRef(coneProcesses).drop_front(combinationalProcesses.size())
+              : ArrayRef<ConeAnalysis::Process>();
+      for (const ConeAnalysis::Process &process : heldProcesses) {
+        StringAttr name = sim::SimFuncOp(process.function).getSymNameAttr();
+        DataFlowSolver solver;
+        solver.load<ConeAnalysis>(design.getOperation(), coneProcesses,
+                                  process.watched,
+                                  ConeAnalysis::Direction::Sources);
+        if (process.watched.empty() || failed(solver.initializeAndRun(design))) {
+          heldCones.clear();
+          heldObserversOf.clear();
+          break;
+        }
+        HeldCone &cone = heldCones[name];
+        DenseSet<StringAttr> observers{name};
+        cone.observers.push_back(name);
+        for (uint64_t root : writtenRoots) {
+          if (!ConeAnalysis::contains(solver, design.getOperation(), root))
+            continue;
+          cone.roots.push_back(root);
+          heldObserversOf[root].push_back(name);
+          for (const Writer &write : writers.lookup(root))
+            if (held.contains(write.function) &&
+                observers.insert(write.function).second)
+              cone.observers.push_back(write.function);
+        }
+      }
+      if (!heldCones.empty())
+        llvm::append_range(exposureProcesses, heldProcesses);
+    }
+  };
+  ObserverModel real;
+  buildModel(real, /*assumeArmed=*/false);
+  std::unique_ptr<ObserverModel> armed;
+  DenseI64ArrayAttr armingCounter =
+      schedule::get<schedule::Field::ArmingCounter>(design);
+  if (armingCounter && armingCounter.size() == 2) {
+    armed = std::make_unique<ObserverModel>();
+    buildModel(*armed, /*assumeArmed=*/true);
   }
+  // The model that decides a kernel's shape: the state an armed design runs
+  // in once every block is armed.
+  ObserverModel &primary = armed ? *armed : real;
 
   // IEEE 1800-2023 20.2 and 9.2.3: `$finish` ends the simulation at once,
   // and final procedures then read the state with no remaining scheduled
@@ -1902,11 +1963,6 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     SmallVector<sim::EdgeKind, 2> edges;
   };
   DenseMap<StringAttr, MultiEdgeEvents> multiEdgeMembers;
-  // Across kernels, for held-state observers (planRoots): the functions a
-  // kernel stores a root of some held cone for, and the writers a kernel's
-  // proof relied on to execute after its members, keeping their NBAs. One
-  // function in both would apply some NBA early that a proof assumed late.
-  DenseSet<StringAttr> heldStorers, trailingWriters;
   for (auto &[key, members] : groups)
     for (const Member &member : members) {
       if (!member.eventSignature)
@@ -2119,7 +2175,9 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
   struct Plan {
     GroupKey key;
     std::vector<Member> *members;
-    DenseSet<uint64_t> eligibleRoots;
+    /// The roots the kernel stores directly in some state of the design,
+    /// those it stores once every armed block is armed, and those before.
+    DenseSet<uint64_t> eligibleRoots, openRoots, closedRoots;
     bool deferred = false;
     SmallVector<unsigned> sequence;
     unsigned waitMember = 0;
@@ -2487,7 +2545,8 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     };
     auto changedAfter = [&](uint64_t root) { return changedIn(window, root); };
     // Returns why this kernel cannot be deferred, or an empty string.
-    auto analyzeDeferral = [&, &members = members]() -> StringRef {
+    auto analyzeDeferral = [&, &members =
+                                   members](const ObserverModel &model) -> StringRef {
       // An Inactive event of the phase (a zero or variable delay) and what it
       // wakes run in a later iteration than the original members, so they
       // may run before the deferred kernel only if it reads nothing they
@@ -2538,7 +2597,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
       for (Member &member : members) {
         llvm::append_range(windowConfig.changed, member.writes);
         for (uint64_t root : member.nbaWrites)
-          if (glitchInsensitive.contains(root))
+          if (model.glitchInsensitive->contains(root))
             windowConfig.changed.push_back(root);
         if (member.unresolvedUpdate)
           windowConfig.changed.push_back(AfterRoot::anyRoot);
@@ -2555,10 +2614,21 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     // The roots one kernel mode may store directly. `mayFollow` holds for
     // every activation that may run between the kernel and its NBA region.
     enum class Mode { Immediate, Deferred };
-    auto planRoots = [&, &members = members](Mode mode,
-                                             llvm::StringMap<uint64_t> &reasons,
-                                             DenseSet<StringAttr> &trailing)
+    auto planRoots = [&, &members = members](
+                         ObserverModel &model, Mode mode,
+                         llvm::StringMap<uint64_t> &reasons,
+                         DenseSet<StringAttr> &trailing)
         -> std::optional<DenseSet<uint64_t>> {
+      CombinationalFusionAnalysis &combinational = *model.combinational;
+      const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
+      const DenseSet<uint64_t> &heldInsensitive = *model.heldInsensitive;
+      auto &isTransparent = model.isTransparent;
+      auto &exposureProcesses = model.exposureProcesses;
+      auto &heldCones = model.heldCones;
+      auto &heldObserversOf = model.heldObserversOf;
+      auto &heldBlocks = model.heldBlocks;
+      auto &fragmentsOf = model.fragmentsOf;
+      auto &observedRootsBy = model.observedRootsBy;
       auto refuse = [&](StringRef reason) { ++reasons[reason]; };
       bool deferred = mode == Mode::Deferred;
       // A kernel whose edge cannot occur at time zero runs in no time-zero
@@ -2580,7 +2650,8 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
         if (auto function = symbols.lookup<sim::SimFuncOp>(name))
           if (function.getEntryKind() == sim::EntryKind::Final)
             continue;
-        if (!mayFollow(name, fragment.getBlock()) || isTransparent(name))
+        if (!mayFollow(name, fragment.getBlock()) || isTransparent(name) ||
+            model.hasEnded(name))
           continue;
         for (auto effect :
              fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
@@ -2975,16 +3046,21 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     if (readable)
       immediate.emplace();
     else if (singleClockSource)
-      immediate =
-          planRoots(Mode::Immediate, immediateReasons, immediateTrailing);
+      immediate = planRoots(primary, Mode::Immediate, immediateReasons,
+                            immediateTrailing);
     if (!readable && defer && deferrable.contains(&members) &&
         (!immediate ||
          immediateReasons.count("root accessed by event activation") ||
          immediateReasons.count("root writers"))) {
-      if (StringRef blocker = analyzeDeferral(); !blocker.empty())
+      // A deferred kernel resumes in Inactive in both models.
+      StringRef blocker = analyzeDeferral(primary);
+      if (blocker.empty() && armed)
+        blocker = analyzeDeferral(real);
+      if (!blocker.empty())
         reject(("deferral: " + blocker).str());
       else
-        deferred = planRoots(Mode::Deferred, deferredReasons, deferredTrailing);
+        deferred = planRoots(primary, Mode::Deferred, deferredReasons,
+                             deferredTrailing);
     }
     bool useDeferred =
         deferred && (!immediate || deferred->size() > immediate->size());
@@ -3000,16 +3076,36 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     for (auto &[reason, total] :
          useDeferred ? deferredReasons : immediateReasons)
       rejections[reason] += total;
-    DenseSet<uint64_t> eligibleRoots =
+    auto recordHeldProof = [&](ObserverModel &model,
+                               const DenseSet<uint64_t> &roots,
+                               const DenseSet<StringAttr> &trailing) {
+      for (StringAttr writer : trailing)
+        trailingWriters.insert(writer);
+      for (uint64_t root : roots)
+        if (model.heldObserversOf.count(root))
+          for (const Writer &write : writers.lookup(root))
+            if (write.kind == schedule::ComputeEffectKind::NBA &&
+                memberNames.contains(write.function))
+              heldStorers.insert(write.function);
+    };
+    DenseSet<uint64_t> openRoots =
         std::move(useDeferred ? *deferred : *immediate);
-    for (StringAttr writer : useDeferred ? deferredTrailing : immediateTrailing)
-      trailingWriters.insert(writer);
-    for (uint64_t root : eligibleRoots)
-      if (heldObserversOf.count(root))
-        for (const Writer &write : writers.lookup(root))
-          if (write.kind == schedule::ComputeEffectKind::NBA &&
-              memberNames.contains(write.function))
-            heldStorers.insert(write.function);
+    recordHeldProof(primary, openRoots,
+                    useDeferred ? deferredTrailing : immediateTrailing);
+    // Until every block is armed, the design as it is decides which roots
+    // the kernel stores directly, in the same mode (see ObserverModel).
+    DenseSet<uint64_t> closedRoots = openRoots;
+    if (armed) {
+      llvm::StringMap<uint64_t> unarmedReasons;
+      DenseSet<StringAttr> unarmedTrailing;
+      std::optional<DenseSet<uint64_t>> unarmed =
+          planRoots(real, useDeferred ? Mode::Deferred : Mode::Immediate,
+                    unarmedReasons, unarmedTrailing);
+      closedRoots = unarmed ? std::move(*unarmed) : DenseSet<uint64_t>();
+      recordHeldProof(real, closedRoots, unarmedTrailing);
+    }
+    DenseSet<uint64_t> eligibleRoots = openRoots;
+    eligibleRoots.insert(closedRoots.begin(), closedRoots.end());
 
     // Kernel order: readers of an eligible root before its NBA writers;
     // otherwise keep the existing schedule order, including between writers
@@ -3137,7 +3233,8 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
       reject("incompatible captures");
       continue;
     }
-    plans.push_back({key, &members, std::move(eligibleRoots), useDeferred,
+    plans.push_back({key, &members, std::move(eligibleRoots),
+                     std::move(openRoots), std::move(closedRoots), useDeferred,
                      std::move(sequence), waitMember, std::move(operands),
                      std::move(inputTypes), std::move(argumentAttrs),
                      insertionSpawn});
@@ -3697,18 +3794,87 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
       if (!lateReads[index].empty() || opaqueLate.test(index))
         if (!snapshots.count(index) && !delayed.test(index))
           unsupported.set(index);
-    // The held-state proof (planRoots) assumed every root of a held cone the
-    // plan admits is stored. If one keeps its NBA here, every other one keeps
-    // its NBA too: a member could otherwise store one and keep another, which
-    // the proof's single reference order forbids (4.6(b)). Kept NBAs are the
-    // reference itself.
-    if (llvm::any_of(llvm::enumerate(rootList), [&](auto entry) {
-          return unsupported.test(entry.index()) &&
-                 heldObserversOf.count(entry.value());
-        }))
+    // The roots the kernel stores directly once every armed block is armed,
+    // and before (see ObserverModel). The held-state proof (planRoots) of each
+    // model assumed every root of a held cone its plan admits is stored. If
+    // one keeps its NBA here, every other one keeps its NBA too in that model:
+    // a member could otherwise store one and keep another, which the proof's
+    // single reference order forbids (4.6(b)). Kept NBAs are the reference
+    // itself.
+    auto directIn = [&](const ObserverModel &model,
+                        const DenseSet<uint64_t> &planned) {
+      llvm::BitVector direct(rootList.size());
       for (auto [index, root] : llvm::enumerate(rootList))
-        if (heldObserversOf.count(root))
-          unsupported.set(index);
+        if (planned.contains(root) && !unsupported.test(index))
+          direct.set(index);
+      if (llvm::any_of(llvm::enumerate(rootList), [&](auto entry) {
+            return planned.contains(entry.value()) &&
+                   unsupported.test(entry.index()) &&
+                   model.heldObserversOf.count(entry.value());
+          }))
+        for (auto [index, root] : llvm::enumerate(rootList))
+          if (model.heldObserversOf.count(root))
+            direct.reset(index);
+      return direct;
+    };
+    llvm::BitVector openDirect = directIn(primary, plan.openRoots);
+    llvm::BitVector closedDirect = directIn(real, plan.closedRoots);
+    // A root stored early in only one state branches at each of its NBA
+    // statements on whether every armed block is armed, which the activation
+    // reads once from the arming counter. Without the counter, the kernel
+    // stores what the design as it is admits, which holds in every state; an
+    // intersection of the two plans could split a held cone.
+    Value kernelContext;
+    for (BlockArgument argument : entry.getArguments())
+      if (isa<sim::ContextType>(argument.getType()))
+        kernelContext = argument;
+    if (!kernelContext || !armingCounter)
+      openDirect = closedDirect;
+    llvm::BitVector gated = openDirect;
+    gated ^= closedDirect;
+    for (unsigned index = 0; index != rootList.size(); ++index)
+      if (!openDirect.test(index) && !closedDirect.test(index))
+        unsupported.set(index);
+    // Whether every armed block is armed in this activation: the arming
+    // counter changes only between activations (ArmEventCombinational.cpp).
+    Value open;
+    if (gated.any()) {
+      OpBuilder gateBuilder(activation->getTerminator());
+      Type count = gateBuilder.getI32Type();
+      Value counter = sim::SimContextStorageOp::create(
+          gateBuilder, location, sim::RefType::get(design.getContext(), count),
+          kernelContext,
+          gateBuilder.getI64IntegerAttr(armingCounter.asArrayRef()[0]));
+      Value armedBlocks =
+          sim::SimRefLoadOp::create(gateBuilder, location, count, counter);
+      open = arith::CmpIOp::create(
+          gateBuilder, location, arith::CmpIPredicate::eq, armedBlocks,
+          arith::ConstantOp::create(
+              gateBuilder, location,
+              gateBuilder.getI32IntegerAttr(armingCounter.asArrayRef()[1])));
+      gatedRoots += gated.count();
+    }
+    // Splits the block of `site` so that it runs only in the state in which
+    // its root keeps its NBA; returns a builder for the block that runs in
+    // the other state instead.
+    auto splitOnArming = [&](Operation *site, unsigned root) {
+      Block *head = site->getBlock();
+      Block *kept = head->splitBlock(site);
+      Block *rest = kept->splitBlock(std::next(Block::iterator(site)));
+      auto *direct = new Block;
+      kernel.getBody().getBlocks().insert(Region::iterator(rest), direct);
+      bool whenOpen = openDirect.test(root);
+      OpBuilder branch = OpBuilder::atBlockEnd(head);
+      cf::CondBranchOp::create(branch, site->getLoc(), open,
+                               whenOpen ? direct : kept, ValueRange{},
+                               whenOpen ? kept : direct, ValueRange{});
+      branch.setInsertionPointToEnd(kept);
+      cf::BranchOp::create(branch, site->getLoc(), rest);
+      branch.setInsertionPointToEnd(direct);
+      auto toRest = cf::BranchOp::create(branch, site->getLoc(), rest);
+      branch.setInsertionPoint(toRest);
+      return branch;
+    };
     builder.setInsertionPoint(activation->getTerminator());
     for (auto &[index, snapshot] : snapshots) {
       Value base = snapshot.base;
@@ -3751,14 +3917,20 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
             delayed.test(event.root))
           continue;
         auto enqueue = cast<sim::SimNBAEnqueueOp>(event.operation);
-        OpBuilder storeBuilder(enqueue);
+        bool both = !gated.test(event.root);
+        OpBuilder storeBuilder = both ? OpBuilder(enqueue)
+                                      : splitOnArming(enqueue, event.root);
         auto store = sim::SimRefStoreOp::create(storeBuilder, enqueue.getLoc(),
                                                 enqueue.getValue(),
                                                 enqueue.getDestination());
         // The store performs the NBA update early (4.5, 10.4.2).
         schedule::set<schedule::Field::EvalNbaEquivalentStore>(
             store, storeBuilder.getUnitAttr());
-        enqueue.erase();
+        if (both)
+          enqueue.erase();
+        else if (openDirect.test(event.root))
+          schedule::set<schedule::Field::PreArmingNba>(
+              enqueue, storeBuilder.getUnitAttr());
         ++directSites;
       }
     delayed.reset(unsupported);
@@ -3769,10 +3941,24 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
       auto flagReference = sim::RefType::get(builder.getContext(), flagType);
       Value unset = arith::ConstantOp::create(builder, location,
                                               builder.getBoolAttr(false));
-      // Every path that ends the activation commits first.
+      // Every path that ends the activation commits first, including the
+      // blocks that splitting sites on the arming state created.
       Block *commit = new Block;
       kernel.getBody().push_back(commit);
-      for (Block *block : blocks)
+      SmallVector<Block *> ending;
+      {
+        SmallVector<Block *> pending{activation};
+        DenseSet<Block *> seen;
+        while (!pending.empty()) {
+          Block *block = pending.pop_back_val();
+          if (block == wait || block == commit || !seen.insert(block).second)
+            continue;
+          ending.push_back(block);
+          for (Block *successor : block->getSuccessors())
+            pending.push_back(successor);
+        }
+      }
+      for (Block *block : ending)
         for (BlockOperand &successor :
              block->getTerminator()->getBlockOperands())
           if (successor.get() == wait)
@@ -3799,8 +3985,10 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
           for (Value operand : view->getOperands())
             if (operand != cast<ViewLikeOpInterface>(view).getViewSource())
               capture(operand);
+        bool both = !gated.test(site.root);
         {
-          OpBuilder siteBuilder(site.enqueue);
+          OpBuilder siteBuilder = both ? OpBuilder(site.enqueue)
+                                       : splitOnArming(site.enqueue, site.root);
           for (auto &[value, slot] : slots)
             sim::SimRefStoreOp::create(siteBuilder, siteLocation, value, slot);
           Value set = arith::ConstantOp::create(siteBuilder, siteLocation,
@@ -3841,7 +4029,11 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
             store, commitBuilder.getUnitAttr());
         cf::BranchOp::create(commitBuilder, siteLocation, next);
         commitBuilder.setInsertionPointToEnd(next);
-        site.enqueue.erase();
+        if (both)
+          site.enqueue.erase();
+        else if (openDirect.test(site.root))
+          schedule::set<schedule::Field::PreArmingNba>(
+              site.enqueue, commitBuilder.getUnitAttr());
         ++delayedSites;
       }
       cf::BranchOp::create(commitBuilder, location, wait);
@@ -3857,14 +4049,17 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
           ++delayedRoots;
       }
     }
-    if (report)
+    if (report) {
       llvm::errs() << "talos clocked kernel: " << kernel.getSymName()
                    << " members=" << count << " eligible=" << rootList.size()
                    << " retained=" << unsupported.count()
                    << " snapshots=" << snapshots.size()
                    << " deferred=" << plan.deferred
-                   << " delayed=" << delayed.count()
-                   << " clock_reads=" << redirectedClockReads << '\n';
+                   << " delayed=" << delayed.count();
+      if (gated.any())
+        llvm::errs() << " gated=" << gated.count();
+      llvm::errs() << " clock_reads=" << redirectedClockReads << '\n';
+    }
   }
   if (report) {
     for (auto &[reason, total] : rejections)
@@ -3875,7 +4070,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
     for (auto unit : design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
       hierarchies[unit.getId()] = unit.getHierarchicalName();
     SmallVector<std::pair<unsigned, StringAttr>> observers;
-    for (auto &[observer, total] : observedRootsBy)
+    for (auto &[observer, total] : primary.observedRootsBy)
       observers.emplace_back(total, observer);
     llvm::sort(observers, [](const auto &a, const auto &b) {
       return std::make_pair(b.first, a.second.getValue()) <
@@ -3889,8 +4084,9 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
         if (IntegerAttr unit = function.getCodeUnitIdAttr())
           hierarchy = hierarchies.lookup(unit.getInt());
         CombinationalFusionFailure failure;
-        if (!combinational.analyze(function, provenance, /*interleaved=*/true,
-                                   &failure, /*finalValuesOnly=*/true))
+        if (!primary.combinational->analyze(function, provenance,
+                                            /*interleaved=*/true, &failure,
+                                            /*finalValuesOnly=*/true))
           reason = failure.getMessage();
       }
       llvm::errs() << "talos clocked kernel observed roots: observer="

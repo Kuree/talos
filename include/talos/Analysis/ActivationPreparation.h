@@ -31,6 +31,11 @@ struct ActivationPreparationOptions {
   /// The original symbol table for a detached modeled function; otherwise
   /// callees resolve in the function's parent.
   mlir::Operation *symbols = nullptr;
+  /// Model an armed `always @(list)` block (ArmEventCombinational) after its
+  /// first event: its guard load (`schedule.arming_guard`) reads 1, so its
+  /// body runs on every activation (IEEE 1800-2023 9.4.2). A view built this
+  /// way describes the block only once it is armed.
+  bool assumeArmed = false;
 };
 using ActivationFrontierTrace =
     llvm::function_ref<void(llvm::StringRef, mlir::Value)>;

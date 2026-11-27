@@ -109,13 +109,17 @@ public:
   /// ordering. An unchanged-input proof alone cannot move their inputs across
   /// an NBA or Inactive boundary (IEEE 1800-2023 4.4, 10.4.2).
   enum class ObservationContext { RegionBoundary, ConvexActivation };
+  /// With `assumeArmed`, the analysis describes the design once every armed
+  /// `always @(list)` block has seen its first event (ArmEventCombinational):
+  /// each armed block runs its body on every activation, and each arming copy
+  /// has ended, so it observes nothing (IEEE 1800-2023 9.4.2).
   CombinationalFusionAnalysis(
       sim::SimDesignOp design,
       const analysis::HandleDataflowAnalysis &provenance,
       analysis::ActivationMemoryAnalysis::DependencyMode mode =
           analysis::ActivationMemoryAnalysis::DependencyMode::Accesses,
       ObservationContext observations = ObservationContext::RegionBoundary,
-      bool schedulingReadOnlyActivations = false);
+      bool schedulingReadOnlyActivations = false, bool assumeArmed = false);
   std::optional<CombinationalFusionBody>
   analyze(sim::SimFuncOp function,
           const analysis::HandleDataflowAnalysis &provenance,
@@ -172,6 +176,11 @@ public:
   /// worker per process, so that a serial visit afterwards finds each built.
   /// A no-op off the main thread.
   void prepareActivations() const;
+  analysis::ActivationPreparationOptions preparation() const {
+    analysis::ActivationPreparationOptions options;
+    options.assumeArmed = assumeArmed;
+    return options;
+  }
   const analysis::ActivationMemoryAnalysis *
   getCompleteFootprint(sim::SimFuncOp function) const;
   using RepeatableInputs =
@@ -230,6 +239,7 @@ private:
   /// For a sensitive root: the observer outside the closure that exposes it.
   mutable llvm::DenseMap<uint64_t, mlir::StringAttr> glitchObservers;
   analysis::ActivationMemoryAnalysis::DependencyMode dependencyMode;
+  bool assumeArmed = false;
   mutable llvm::DenseMap<mlir::Operation *,
                          std::unique_ptr<analysis::ActivationRegionAnalysis>>
       activations;

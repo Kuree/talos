@@ -16,6 +16,7 @@
 #include "talos/Analysis/BoundedLoopAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -109,7 +110,8 @@ OwningOpRef<sim::SimFuncOp>
 cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
                 IRMapping &mapping, ActivationPreparationOptions::Trace trace,
                 ActivationPreparationOptions::ControlFlow control,
-                const ControlActivationAnalysis *controlActivations) {
+                const ControlActivationAnalysis *controlActivations,
+                bool assumeArmed) {
   auto copy = cast<sim::SimFuncOp>(source->clone(mapping));
   OwningOpRef<sim::SimFuncOp> owner(copy);
   DenseSet<Operation *> initialEffects;
@@ -217,6 +219,21 @@ cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
     cf::BranchOp::create(builder, source.getLoc(),
                          mapping.lookup(suspend->getSuccessor(0)), arguments);
     entryTerminator->erase();
+  }
+  if (assumeArmed) {
+    // An armed block's guard reads its set bit; canonicalization below
+    // removes the skipped path.
+    SmallVector<sim::SimRefLoadOp> guards;
+    copy.walk([&](sim::SimRefLoadOp load) {
+      if (schedule::has<schedule::Field::ArmingGuard>(load))
+        guards.push_back(load);
+    });
+    for (sim::SimRefLoadOp guard : guards) {
+      OpBuilder guardBuilder(guard);
+      guard.getResult().replaceAllUsesWith(arith::ConstantOp::create(
+          guardBuilder, guard.getLoc(), guardBuilder.getBoolAttr(true)));
+      guard.erase();
+    }
   }
   IRRewriter rewriter(copy.getContext());
   (void)eraseUnreachableBlocks(rewriter, copy.getBody());
@@ -706,10 +723,12 @@ prepareActivation(sim::SimFuncOp function,
   IRMapping initialMap, resumeMap;
   auto initial =
       cloneActivation(function, suspension, false, initialMap, options.trace,
-                      options.controlFlow, options.controls);
+                      options.controlFlow, options.controls,
+                      options.assumeArmed);
   auto resumed =
       cloneActivation(function, suspension, true, resumeMap, options.trace,
-                      options.controlFlow, options.controls);
+                      options.controlFlow, options.controls,
+                      options.assumeArmed);
   if (!initial || !resumed ||
       !equivalentActivations(initial.get(), resumed.get())) {
     reason = FailureReason::InitialResumeEquivalence;

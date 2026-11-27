@@ -370,8 +370,7 @@ def ConcurrentCancel : ScheduleField<"ConcurrentCancel", "schedule.concurrent_ca
 def ArmedCombinational : ScheduleField<"ArmedCombinational", "schedule.armed_combinational", "::mlir::UnitAttr">;
 // The one-shot initial copy of an armed block that sets its bit at the
 // block's first event and then ends. Nothing clears the bit, so running the
-// copy again stores the value the bit holds, which is no update event
-// (IEEE 1800-2023 4.3, 9.4.2), and changes nothing.
+// copy again finds it set and changes nothing (IEEE 1800-2023 9.4.2).
 def ArmingCopy : ScheduleField<"ArmingCopy", "schedule.arming_copy", "::mlir::UnitAttr">;
 // IEEE 1800-2023 9.2.1: the storage descriptor of the private bit of an
 // initial procedure that can finish after its one signal wait. The procedure
@@ -379,6 +378,15 @@ def ArmingCopy : ScheduleField<"ArmingCopy", "schedule.arming_copy", "::mlir::Un
 // continuation returns at once while the bit is clear, so an activation after
 // it has finished does nothing (talos-sim-materialize-clocked-control).
 def InitialLiveSlot : ScheduleField<"InitialLiveSlot", "schedule.initial_live_slot", "::mlir::IntegerAttr">;
+// The load of an armed block's bit that decides whether its body runs.
+def ArmingGuard : ScheduleField<"ArmingGuard", "schedule.arming_guard", "::mlir::UnitAttr">;
+// On a design: the storage descriptor of the counter of armed blocks that
+// have seen their first event, and the number of armed blocks. Every block is
+// armed once the counter equals that number.
+def ArmingCounter : ScheduleField<"ArmingCounter", "schedule.arming_counter", "::mlir::DenseI64ArrayAttr">;
+// An NBA of a clocked kernel's cold body, which runs only before every armed
+// block is armed: no steady-state activation stages it.
+def PreArmingNba : ScheduleField<"PreArmingNba", "schedule.pre_arming_nba", "::mlir::UnitAttr">;
 def ConcurrentAbort : ScheduleField<"ConcurrentAbort", "schedule.concurrent_abort", "::mlir::UnitAttr">;
 def ConcurrentCancelLevelTrue : ScheduleField<"ConcurrentCancelLevelTrue", "schedule.concurrent_cancel_level_true", "::mlir::UnitAttr">;
 def ConcurrentAbortLevelTrue : ScheduleField<"ConcurrentAbortLevelTrue", "schedule.concurrent_abort_level_true", "::mlir::UnitAttr">;

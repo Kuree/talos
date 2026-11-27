@@ -143,10 +143,15 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
            failure();
   for (const talos_rt_static_nba_site &site : plan.sites)
     plan.siteRoots.try_emplace(site.site, site.root);
+  llvm::DenseSet<uint64_t> steadySites;
   module.walk([&](sim::SimNBAEnqueueOp enqueue) {
     schedule::NBASiteAttr site = enqueue.getSiteAttr();
     if (!site)
       return;
+    (::talos::schedule::has<::talos::schedule::Field::PreArmingNba>(enqueue)
+         ? plan.preArmingSites
+         : steadySites)
+        .insert(site.getId());
     auto origin =
         ::talos::schedule::get<::talos::schedule::Field::EvalOriginNbaSite>(
             enqueue);
@@ -155,6 +160,8 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     if (auto width = nativeStateWidth(enqueue.getValue().getType()))
       plan.siteWidths.try_emplace(site.getId(), *width);
   });
+  for (uint64_t site : steadySites)
+    plan.preArmingSites.erase(site);
 
   sim::SimDesignOp design;
   module.walk([&](sim::SimDesignOp candidate) {

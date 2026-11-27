@@ -1770,6 +1770,12 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   if (hasPostActiveWork && result.reasons.empty() && scheduler &&
       (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
        scheduler.getValue() == schedule::NativeSchedulerMode::Auto)) {
+    // Internal control state (simulation.internal_state) that no NBA writes.
+    llvm::DenseSet<uint64_t> internalStorage;
+    module.walk([&](sim::SimStorageDeclOp storage) {
+      if (sim::has<sim::metadata::InternalState>(storage))
+        internalStorage.insert(storage.getId());
+    });
     module.walk([&](sim::SimFuncOp function) {
       if (function.getEntryKind() != sim::EntryKind::Initial)
         return;
@@ -1780,22 +1786,35 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       bool signalWait = false, readsState = false;
       // The live bit is the procedure's own internal state
       // (MaterializeClockedControl.cpp): no other process, VPI or dump
-      // accesses it.
+      // accesses it. An arming copy reads its block's armed bit and the
+      // arming counter (ArmEventCombinational.cpp), internal state passed to
+      // it that only arming copies write; reading either later leaves a block
+      // or a clocked kernel unarmed for longer, which is the conservative
+      // state.
       IntegerAttr liveSlot =
           schedule::get<schedule::Field::InitialLiveSlot>(function);
+      llvm::SmallDenseSet<uint64_t, 2> armingState;
+      if (schedule::has<schedule::Field::ArmingCopy>(function))
+        for (unsigned index = 0; index != function.getNumArguments(); ++index)
+          if (auto descriptor = function.getArgAttrOfType<IntegerAttr>(
+                  index, sim::metadata::DescriptorId::getNameStr()))
+            if (internalStorage.contains(descriptor.getUInt()))
+              armingState.insert(descriptor.getUInt());
       for (Block &block : function.getBody()) {
         auto fragment = fragmentsByBlock.find(&block);
         if (fragment == fragmentsByBlock.end())
           continue;
         for (Attribute raw : fragment->second.getEffects()) {
           auto effect = cast<schedule::ComputeEffectAttr>(raw);
-          bool ownLiveBit =
-              liveSlot &&
+          bool storage =
               effect.getResource() == schedule::ComputeResourceKind::Storage &&
-              effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
-              effect.getDescriptor() == liveSlot.getUInt();
+              effect.getTarget() == schedule::ComputeTargetKind::Descriptor;
+          bool ownLiveBit = storage && liveSlot &&
+                            effect.getDescriptor() == liveSlot.getUInt();
+          bool ownArmingState =
+              storage && armingState.contains(effect.getDescriptor());
           readsState |= effect.getEffect() == schedule::ComputeEffectKind::Read &&
-                        !ownLiveBit;
+                        !ownLiveBit && !ownArmingState;
         }
       }
       function.walk([&](Operation *op) {

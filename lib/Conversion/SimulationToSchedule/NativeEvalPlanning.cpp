@@ -1917,8 +1917,10 @@ resolveNativeEvalPlan(ModuleOp module,
           writers->second,
           {},
           {}};
+      bool preArming = true;
       for (const auto &site : staticNBAPlan.sites)
         if (site.root == index) {
+          preArming &= staticNBAPlan.preArmingSites.contains(site.site);
           auto origin = staticNBAPlan.siteSemanticOrigins.find(site.site);
           planned.sites.push_back(
               origin == staticNBAPlan.siteSemanticOrigins.end()
@@ -1929,6 +1931,7 @@ resolveNativeEvalPlan(ModuleOp module,
       planned.sites.erase(
           std::unique(planned.sites.begin(), planned.sites.end()),
           planned.sites.end());
+      planned.preArming = preArming && !planned.sites.empty();
       bool covered = llvm::all_of(planned.writerFragments, [&](uint32_t id) {
         bool found = false;
         bool matched = false;

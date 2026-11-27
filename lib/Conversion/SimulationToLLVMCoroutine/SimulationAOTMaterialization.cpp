@@ -6487,19 +6487,20 @@ FailureOr<bool> makeNativeEvalPlan(
                                  root.writerFragments.end());
     SmallVector<int64_t> owners(root.owners.begin(), root.owners.end());
     SmallVector<int64_t> sites(root.sites.begin(), root.sites.end());
-    transactionRoots.push_back(DictionaryAttr::get(
-        context,
-        {builder.getNamedAttr("root", DenseI64ArrayAttr::get(context, entry)),
-         builder.getNamedAttr(
-             "accumulator",
-             FlatSymbolRefAttr::get(
-                 context, staticNBAPlan.generatedAccumulators[root.root])),
-         builder.getNamedAttr("writers",
-                              DenseI64ArrayAttr::get(context, writers)),
-         builder.getNamedAttr("owners",
-                              DenseI64ArrayAttr::get(context, owners)),
-         builder.getNamedAttr("sites",
-                              DenseI64ArrayAttr::get(context, sites))}));
+    SmallVector<NamedAttribute> fields{
+        builder.getNamedAttr("root", DenseI64ArrayAttr::get(context, entry)),
+        builder.getNamedAttr(
+            "accumulator",
+            FlatSymbolRefAttr::get(
+                context, staticNBAPlan.generatedAccumulators[root.root])),
+        builder.getNamedAttr("writers",
+                             DenseI64ArrayAttr::get(context, writers)),
+        builder.getNamedAttr("owners", DenseI64ArrayAttr::get(context, owners)),
+        builder.getNamedAttr("sites", DenseI64ArrayAttr::get(context, sites))};
+    if (root.preArming)
+      fields.push_back(
+          builder.getNamedAttr("pre_arming", builder.getUnitAttr()));
+    transactionRoots.push_back(DictionaryAttr::get(context, fields));
   }
   if (!transactionRoots.empty())
     schedule::set<schedule::Field::EvalTransactionRoots>(

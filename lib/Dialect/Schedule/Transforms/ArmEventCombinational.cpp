@@ -29,9 +29,20 @@
 // value. Whether a body may join a fused combinational activation (complete
 // sensitivity, idempotence, ...) is left to the statement planner, which sees
 // the result as a body-first activation (schedule.armed_combinational).
-// The pass runs before clocked kernel fusion, which treats the armed block and
-// its arming copy as observers of the list. Requires VPI off, since `armed`
-// and the arming process are not source objects.
+//
+// When it sets the bit, each arming copy also counts its block in one more
+// invisible variable, the number of blocks that have seen their first event,
+// recorded on the design with the number of armed blocks
+// (schedule.arming_counter). A copy that finds its bit set already changes
+// nothing, so running it again would be harmless. Once the two
+// are equal every arming copy has ended and every armed block runs exactly as
+// an always_comb with its list would. Clocked kernel fusion, which runs after
+// this pass and otherwise treats the blocks and their copies as observers of
+// their lists, reads the counter to choose code that relies on that. The
+// counter changes only when some arming write does and selects only between
+// implementations that agree in that state, so it is not observable either.
+// Requires VPI off, since `armed`, the counter and the arming processes are
+// not source objects.
 //
 //===----------------------------------------------------------------------===//
 
@@ -335,6 +346,38 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
   OpBuilder builder(context);
   Type bit = builder.getI1Type();
   Type bitRef = sim::RefType::get(context, bit);
+  Type countType = builder.getI32Type();
+  Type countRef = sim::RefType::get(context, countType);
+
+  // The counter of armed blocks that have seen their first event: an
+  // invisible two-state design variable, 0 before time zero (6.8), in the
+  // scope of the first block.
+  int64_t counterId = nextStorage++;
+  Value counterRef;
+  {
+    sim::SimFuncOp first = candidates.front().first;
+    builder.setInsertionPoint(first);
+    auto counterDeclaration = sim::SimStorageDeclOp::create(
+        builder, first.getLoc(), counterId,
+        codeUnitDecls.lookup(first.getCodeUnitIdAttr().getUInt()).getScopeId(),
+        countType, sim::Lifetime::Design, StringAttr{}, StringAttr{},
+        schedule::ComputeObservabilityKindAttr::get(
+            context, schedule::ComputeObservabilityKind::Invisible),
+        sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(counterDeclaration,
+                                           UnitAttr::get(context));
+    builder.setInsertionPointToStart(&root.getBody().front());
+    counterRef = sim::SimContextStorageOp::create(
+                     builder, first.getLoc(), countRef,
+                     root.getBody().front().getArgument(0),
+                     builder.getI64IntegerAttr(counterId))
+                     .getResult();
+  }
+  DictionaryAttr counterAttrs = builder.getDictionaryAttr(
+      {builder.getNamedAttr("simulation.capture_kind",
+                            builder.getI32IntegerAttr(3)),
+       builder.getNamedAttr("simulation.descriptor_id",
+                            builder.getI64IntegerAttr(counterId))});
   unsigned rewritten = 0;
   for (auto [function, waitOp] : candidates) {
     sim::SimSpawnOp spawn = spawns.lookup(function.getSymNameAttr()).front();
@@ -400,9 +443,15 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
       if (failed(process.insertArgument(process.getNumArguments(), bitRef,
                                         armedAttrs, location)))
         return signalPassFailure();
+    // The arming copy also receives the counter.
+    if (failed(arming.insertArgument(arming.getNumArguments(), countRef,
+                                     counterAttrs, location)))
+      return signalPassFailure();
     auto withArmed = [&](sim::SimFuncOp callee) {
       SmallVector<Value> operands(spawn.getOperands());
       operands.push_back(armedRef);
+      if (callee == arming)
+        operands.push_back(counterRef);
       return sim::SimSpawnOp::create(builder, location,
                                      callee.getSymNameAttr(), operands,
                                      ArrayAttr{}, ArrayAttr{});
@@ -424,18 +473,40 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     }
     spawn.erase();
 
-    // The arming copy: ^wait resumes into a block that sets `armed` and ends.
+    // The arming copy: ^wait resumes into a block that, if the block is not
+    // armed yet, sets `armed` and counts the block, and then ends. The copy is
+    // idempotent: running it again only reads `armed`.
     {
       Region &body = arming.getBody();
       Operation *wait = getLeadingEventWait(arming);
       Block *set = new Block;
+      Block *counting = new Block;
+      Block *done = new Block;
       body.push_back(set);
+      body.push_back(counting);
+      body.push_back(done);
+      Value armedArgument = arming.getArgument(arming.getNumArguments() - 2);
+      Value counter = arming.getArgument(arming.getNumArguments() - 1);
       OpBuilder setBuilder = OpBuilder::atBlockEnd(set);
+      Value wasArmed =
+          sim::SimRefLoadOp::create(setBuilder, location, bit, armedArgument)
+              .getResult();
+      cf::CondBranchOp::create(setBuilder, location, wasArmed, done,
+                               ValueRange{}, counting, ValueRange{});
+      setBuilder.setInsertionPointToEnd(counting);
       Value one = arith::ConstantOp::create(setBuilder, location,
                                             setBuilder.getBoolAttr(true));
-      sim::SimRefStoreOp::create(setBuilder, location, one,
-                                 arming.getArgument(arming.getNumArguments() -
-                                                    1));
+      sim::SimRefStoreOp::create(setBuilder, location, one, armedArgument);
+      Value armedBlocks =
+          sim::SimRefLoadOp::create(setBuilder, location, countType, counter)
+              .getResult();
+      Value next = arith::AddIOp::create(
+          setBuilder, location, armedBlocks,
+          arith::ConstantOp::create(setBuilder, location,
+                                    setBuilder.getI32IntegerAttr(1)));
+      sim::SimRefStoreOp::create(setBuilder, location, next, counter);
+      cf::BranchOp::create(setBuilder, location, done);
+      setBuilder.setInsertionPointToEnd(done);
       sim::SimReturnOp::create(setBuilder, location, ValueRange{});
       wait = rebuildWait(wait, ValueRange{}, set);
       // The copy waits once; it is not the wait of a repeating always loop.
@@ -444,7 +515,7 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
       SmallVector<Block *> dead;
       for (Block &block : body)
         if (&block != &body.front() && &block != wait->getBlock() &&
-            &block != set)
+            &block != set && &block != counting && &block != done)
           dead.push_back(&block);
       for (Block *block : dead)
         block->dropAllDefinedValueUses();
@@ -462,9 +533,11 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
       Block *guard = new Block;
       body.getBlocks().insertAfter(Region::iterator(wait), guard);
       OpBuilder guardBuilder = OpBuilder::atBlockEnd(guard);
-      Value isArmed =
-          sim::SimRefLoadOp::create(guardBuilder, location, bit, armed)
-              .getResult();
+      auto guardLoad =
+          sim::SimRefLoadOp::create(guardBuilder, location, bit, armed);
+      schedule::set<schedule::Field::ArmingGuard>(guardLoad,
+                                                  UnitAttr::get(context));
+      Value isArmed = guardLoad.getResult();
       // The wait's continuation operands come from the entry, which
       // dominates the guard; the guard passes them on to the body.
       SmallVector<Value> carried(splitWait(waitOp).second);
@@ -477,6 +550,9 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     }
     ++rewritten;
   }
+  schedule::set<schedule::Field::ArmingCounter>(
+      design, DenseI64ArrayAttr::get(
+                  context, {counterId, static_cast<int64_t>(rewritten)}));
   if (report)
     llvm::errs() << "talos armed event combinational: blocks=" << rewritten
                  << '\n';

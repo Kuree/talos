@@ -466,9 +466,11 @@ CombinationalFusionAnalysis::CombinationalFusionAnalysis(
     sim::SimDesignOp design,
     const analysis::HandleDataflowAnalysis &provenanceAnalysis,
     analysis::ActivationMemoryAnalysis::DependencyMode mode,
-    ObservationContext observations, bool schedulingReadOnlyActivations)
+    ObservationContext observations, bool schedulingReadOnlyActivations,
+    bool assumeArmed)
     : observationContext(observations), design(design),
-      provenance(&provenanceAnalysis), dependencyMode(mode) {
+      provenance(&provenanceAnalysis), dependencyMode(mode),
+      assumeArmed(assumeArmed) {
   auto graph = design.getComputeGraphAttr();
   // Full foreign mutation needs a range-scoped invalidation route for this
   // idempotent kernel. Existing externally driven evaluators retain their
@@ -667,8 +669,8 @@ void CombinationalFusionAnalysis::prepareActivations() const {
       design.getContext(), functions.size(), [&](size_t index) {
         if (isComputeBodyFusionEligible(functions[index], *provenance))
           built[index] = std::make_unique<analysis::ActivationRegionAnalysis>(
-              analysis::prepareActivation(functions[index]), *provenance,
-              dependencyMode);
+              analysis::prepareActivation(functions[index], preparation()),
+              *provenance, dependencyMode);
       });
   for (auto [function, activation] : llvm::zip_equal(functions, built))
     if (activation)
@@ -717,7 +719,8 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
     auto &activation = activations[function];
     if (!activation)
       activation = std::make_unique<analysis::ActivationRegionAnalysis>(
-          analysis::prepareActivation(function), analysis, dependencyMode);
+          analysis::prepareActivation(function, preparation()), analysis,
+          dependencyMode);
     if (!activation->isValid()) {
       CombinationalFusionFailure failure{Reason::Activation,
                                          activation->getFailureReason()};
@@ -1455,6 +1458,12 @@ DenseSet<uint64_t> CombinationalFusionAnalysis::computeGlitchInsensitiveStorage(
               schedule::ComputeResourceKind::Net, net.getId()))
         result.insert(*root);
   }
+  // An arming copy has ended once its block is armed (9.4.2).
+  DenseSet<StringAttr> endedCopies;
+  if (assumeArmed)
+    for (auto function : design.getOps<sim::SimFuncOp>())
+      if (schedule::has<schedule::Field::ArmingCopy>(function))
+        endedCopies.insert(function.getSymNameAttr());
   // Waiting processes per root; a wait on an unresolved resource could
   // observe any storage.
   DenseMap<uint64_t, SmallVector<StringAttr>> watchers;
@@ -1483,6 +1492,8 @@ DenseSet<uint64_t> CombinationalFusionAnalysis::computeGlitchInsensitiveStorage(
         result.clear();
         return result;
       }
+      if (endedCopies.contains(fragment.getFunction().getAttr()))
+        continue;
       auto ranges =
           getSchedulingWatchRanges(fragment.getFunction().getAttr(), effect);
       if (!ranges || !ranges->empty())

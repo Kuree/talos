@@ -282,6 +282,9 @@ struct NativeEvalTransactionRoot {
   llvm::SmallVector<uint32_t> writerFragments;
   llvm::SmallVector<uint32_t> owners;
   llvm::SmallVector<uint64_t> sites;
+  /// Every site is in a clocked kernel's cold body, which runs only before
+  /// every armed block is armed (schedule.pre_arming_nba).
+  bool preArming = false;
 };
 struct NativeEvalTransactionPlan {
   schedule::ComputeGraphAttr sourceGraph;

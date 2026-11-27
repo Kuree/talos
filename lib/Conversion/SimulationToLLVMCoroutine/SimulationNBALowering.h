@@ -37,6 +37,9 @@ struct NativeStaticNBAPlan {
   // like independently ordered NBA statements.
   llvm::DenseMap<uint64_t, uint64_t> siteSemanticOrigins;
   llvm::DenseMap<uint64_t, uint64_t> siteWidths;
+  // Sites only a clocked kernel's cold body stages, which runs only before
+  // every armed block is armed (schedule.pre_arming_nba).
+  llvm::DenseSet<uint64_t> preArmingSites;
   // Constant in-range targets certified by handle dataflow at every copy of
   // the site. A missing entry retains the captured dynamic destination.
   llvm::DenseMap<uint64_t, uint64_t> siteFixedOffsets;
