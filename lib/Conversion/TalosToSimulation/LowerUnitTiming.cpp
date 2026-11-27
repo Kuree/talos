@@ -27,13 +27,16 @@ namespace talos::simlowering {
 /// program process in Reactive. The region is the running process's, so a
 /// task resumes in its caller's. An assertion monitor sharing this lowering
 /// keeps its Reactive resumption.
-static sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
+static bool isProcedureHome(sim::SimFuncOp function) {
   sim::EventRegion home = function.getHomeRegion();
-  bool procedure =
-      home == sim::EventRegion::Active || home == sim::EventRegion::Reactive;
+  return home == sim::EventRegion::Active || home == sim::EventRegion::Reactive;
+}
+
+static sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
   return sim::EventRegionAttr::get(function.getContext(),
-                                   procedure ? sim::EventRegion::PostObserved
-                                             : sim::EventRegion::Reactive);
+                                   isProcedureHome(function)
+                                       ? sim::EventRegion::PostObserved
+                                       : sim::EventRegion::Reactive);
 }
 
 FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
@@ -517,6 +520,25 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         children.front()->hasAttr(clockingBlockEventAttrName);
     bool clockingBlockEvent =
         virtualClockingBlockEvent || staticClockingBlockEvent;
+    // IEEE 1800-2023 14.14, 16.5.2: $global_clock names the event expression
+    // of the effective global clocking declaration, a clocking event like any
+    // other, not that block's clocking block event (14.10). A procedure that
+    // waits on it resumes as one waiting on that expression does, in its own
+    // region, and the wait is an occurrence of that edge.
+    auto globalClockCall =
+        dyn_cast<semantic::SVCallExpressionOp>(children.front());
+    bool globalClockEvent = staticClockingBlockEvent && globalClockCall &&
+                            globalClockCall.getCalleeName() == "$global_clock" &&
+                            isProcedureHome(function);
+    auto clockingResume = [&] {
+      return globalClockEvent ? sim::EventRegionAttr{}
+                              : getPostObservedResume(function);
+    };
+    auto recordClockingOccurrence = [&](Value clock, sim::EdgeKind edge) {
+      clockingEventContinuations[continuation] =
+          globalClockEvent ? ClockingOccurrence{clock, {}, edge, false}
+                           : ClockingOccurrence{clock, {}, edge};
+    };
     bool virtualClockingIff =
         children.front()->hasAttr("virtual_interface_clock_event_has_iff");
     bool staticClockingIff =
@@ -570,9 +592,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           builder, location, observerValues, 1,
           ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
           ArrayRef<int32_t>{0}, schedule::ContinuationSiteAttr{},
-          getPostObservedResume(function), continuation);
-      clockingEventContinuations[continuation] = {*handle, {},
-                                                  sim::EdgeKind::Change};
+          clockingResume(), continuation);
+      recordClockingOccurrence(*handle, sim::EdgeKind::Change);
       return success();
     }
     if (clockingBlockEvent && (virtualClockingIff || staticClockingIff) &&
@@ -699,9 +720,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       sim::SimSuspendObserveOp::create(
           builder, location, observerValues, 1,
           ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{0},
-          schedule::ContinuationSiteAttr{}, getPostObservedResume(function),
-          continuation);
-      clockingEventContinuations[continuation] = {*handle, {}, edge};
+          schedule::ContinuationSiteAttr{}, clockingResume(), continuation);
+      recordClockingOccurrence(*handle, edge);
       return success();
     }
     if (!event.getHasIff() && isa<sim::ManagedRefType>((*handle).getType())) {
@@ -738,12 +758,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
     if (!event.getHasIff()) {
-      sim::EventRegionAttr resume = clockingBlockEvent
-                                        ? getPostObservedResume(function)
-                                        : sim::EventRegionAttr{};
+      sim::EventRegionAttr resume =
+          clockingBlockEvent ? clockingResume() : sim::EventRegionAttr{};
       emitDirect(*handle, edge, continuation, continuationOperands, resume);
       if (clockingBlockEvent)
-        clockingEventContinuations[continuation] = {*handle, {}, edge};
+        recordClockingOccurrence(*handle, edge);
       else
         // IEEE 1800-2017 14.16 makes coincidence with the clocking event, not
         // the syntax used to wait for it, what decides when a synchronous
@@ -759,7 +778,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // the process resumes there, not at the clock edge. The condition adds no
     // sensitivity. Another process woken by the same event that changes the
     // condition before this one resumes is not yet accounted for.
-    if (clockingBlockEvent) {
+    if (clockingBlockEvent && !globalClockEvent) {
       auto addCarrier = [&] {
         Block *block = addBlock();
         for (Value operand : continuationOperands)
@@ -770,8 +789,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       Block *check = addCarrier();
       cf::BranchOp::create(builder, location, wait, continuationOperands);
       setCurrent(wait);
-      emitDirect(*handle, edge, check, wait->getArguments(),
-                 getPostObservedResume(function));
+      emitDirect(*handle, edge, check, wait->getArguments(), clockingResume());
       setCurrent(check);
       FailureOr<Value> enabled = [&]() -> FailureOr<Value> {
         llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
@@ -787,7 +805,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       cf::CondBranchOp::create(builder, location, *enabled, continuation,
                                check->getArguments(), wait,
                                check->getArguments());
-      clockingEventContinuations[continuation] = {*handle, {}, edge};
+      recordClockingOccurrence(*handle, edge);
       return success();
     }
     FailureOr<Value> condition = lowerExpression(children[1], true);

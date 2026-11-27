@@ -26,10 +26,13 @@ module attributes {
   }
 }
 
-// A $global_clock use has the same event behavior as its resolved clocking
-// declaration: the declared edge and post-Observed resumption win over the
-// call expression's surface event type and the enclosing event's change edge.
+// IEEE 1800-2023 14.14, 16.5.2: $global_clock names the event expression of
+// its resolved global clocking declaration. The declared edge wins over the
+// call expression's surface event type and the enclosing event's change edge,
+// and the procedure resumes as it would on that expression, in its own region,
+// not after the Observed region as on the clocking block event (14.10). A
+// wait with no resume region starts its attribute list with the schedule
+// markers.
 // CHECK: simulation.context.storage
-// CHECK: simulation.suspend.edge posedge
-// CHECK-SAME: resume_region = 9 : i32
+// CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} {schedule.procedural_event_wait
 // CHECK-NOT: talos.sv.
