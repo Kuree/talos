@@ -33,7 +33,7 @@ module attributes {
       %clock = simulation.context.storage %ctx[0]
           : !simulation.ref<!simulation.logic<1>>
       %current = simulation.clocking_output.current posedge %clock width 1
-          descriptor 0
+          descriptors [0]
           : !simulation.ref<!simulation.logic<1>>
       simulation.return
     }

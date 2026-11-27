@@ -3161,15 +3161,17 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   Value synchronizationPredicate =
       currentOccurrence ? *currentOccurrence : Value{};
   std::optional<unsigned> trackedClockWidth;
-  std::optional<uint64_t> trackedClockDescriptor;
+  SmallVector<int64_t> trackedClockDescriptors;
   bool trackRuntimeOccurrence = false;
-  // IEEE 1800-2017 14.16 uses the current clocking event when a zero-skew
+  // IEEE 1800-2023 14.16 uses the current clocking event when a zero-skew
   // drive executes anywhere in that event's time step. Static CFG provenance
   // handles direct @(cb) continuations above. For an indirect wakeup in the
-  // same slot, register the exact descriptor in the root initializer and let
-  // the outlined helper query its sparse occurrence history before waiting.
-  if (!currentOccurrence && !virtualInterface && !hasIff && !cycleDelay &&
-      !distinctEdgeSkew) {
+  // same slot, or a wakeup on the clocking event itself through a virtual
+  // interface, whose clock is not known statically, register the clock in the
+  // root initializer and let the outlined helper query its sparse occurrence
+  // history before waiting. Through a virtual interface the clock is the
+  // clock member of whichever instance the handle selects, so register each.
+  if (!currentOccurrence && !hasIff && !cycleDelay && !distinctEdgeSkew) {
     Type clockElement;
     if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
       clockElement = reference.getElementType();
@@ -3177,15 +3179,42 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
       clockElement = net.getElementType();
     trackedClockWidth =
         clockElement ? sim::getPackedWidth(clockElement) : std::nullopt;
-    auto clockPath =
-        destination->getAttrOfType<StringAttr>(clockingEventPathAttrName);
-    auto descriptor = clockPath ? descriptorIDs.find(clockPath.getValue())
-                                : descriptorIDs.end();
-    if (trackedClockWidth && *trackedClockWidth != 0 && clockPath &&
-        descriptor != descriptorIDs.end()) {
-      trackedClockDescriptor = descriptor->second;
-      trackRuntimeOccurrence = true;
+    if (virtualInterface) {
+      auto interfaceType =
+          virtualInterfaceHandle
+              ? dyn_cast<sim::VirtualInterfaceType>(
+                    virtualInterfaceHandle.getType())
+              : sim::VirtualInterfaceType{};
+      auto member = destination->getAttrOfType<StringAttr>(
+          "virtual_interface_clock_member");
+      if (interfaceType && member) {
+        ensureVirtualInterfaceInventory();
+        std::string key = (Twine(interfaceType.getInterfaceName().getValue()) +
+                           "\n" + member.getValue())
+                              .str();
+        const VirtualMemberTargets *targets = nullptr;
+        if (auto found = virtualInterfaceStorageMembers.find(key);
+            found != virtualInterfaceStorageMembers.end())
+          targets = &found->second;
+        else if (auto found = virtualInterfaceNetMembers.find(key);
+                 found != virtualInterfaceNetMembers.end())
+          targets = &found->second;
+        if (targets)
+          for (auto [scope, descriptor] : *targets) {
+            (void)scope;
+            trackedClockDescriptors.push_back(
+                static_cast<int64_t>(descriptor));
+          }
+      }
+    } else if (auto clockPath = destination->getAttrOfType<StringAttr>(
+                   clockingEventPathAttrName)) {
+      if (auto descriptor = descriptorIDs.find(clockPath.getValue());
+          descriptor != descriptorIDs.end())
+        trackedClockDescriptors.push_back(
+            static_cast<int64_t>(descriptor->second));
     }
+    trackRuntimeOccurrence = trackedClockWidth && *trackedClockWidth != 0 &&
+                             !trackedClockDescriptors.empty();
   }
   struct ObserverPlan {
     FlatSymbolRefAttr evaluator;
@@ -3580,7 +3609,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
       Value current = sim::SimClockingOutputCurrentOp::create(
           entryBuilder, location, entry.getArgument(2),
           static_cast<sim::EdgeKind>(baseSignalEdge), *trackedClockWidth,
-          *trackedClockDescriptor);
+          trackedClockDescriptors);
       cf::CondBranchOp::create(entryBuilder, location, current, afterOccurrence,
                                wait);
     } else

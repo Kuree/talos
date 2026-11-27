@@ -6777,7 +6777,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         Value occurred = sim::SimClockingOutputCurrentOp::create(
             builder, location, *clockReference,
             static_cast<sim::EdgeKind>(event.getEdgeKind()), *width,
-            descriptor->second);
+            ArrayRef<int64_t>{static_cast<int64_t>(descriptor->second)});
         current =
             current ? arith::OrIOp::create(builder, location, current, occurred)
                           .getResult()

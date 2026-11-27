@@ -122,20 +122,24 @@ public:
           invalid = true;
           return;
         }
-        Attribute key = ArrayAttr::get(
-            design.getContext(),
-            {TypeAttr::get(type),
-             IntegerAttr::get(IntegerType::get(design.getContext(), 64),
-                              current.getDescriptor()),
-             IntegerAttr::get(IntegerType::get(design.getContext(), 64),
-                              current.getWidth()),
-             IntegerAttr::get(IntegerType::get(design.getContext(), 32),
-                              static_cast<uint32_t>(current.getEdge()))});
-        if (!clockingOutputTrackerKeys.insert(key).second)
-          return;
-        clockingOutputTrackers.push_back({type, current.getDescriptor(),
-                                          current.getWidth(), current.getEdge(),
-                                          current.getLoc()});
+        // A query through a virtual interface may name the clock of any
+        // instance; track each one from time zero (IEEE 1800-2023 14.16).
+        for (int64_t descriptor : current.getDescriptors()) {
+          Attribute key = ArrayAttr::get(
+              design.getContext(),
+              {TypeAttr::get(type),
+               IntegerAttr::get(IntegerType::get(design.getContext(), 64),
+                                descriptor),
+               IntegerAttr::get(IntegerType::get(design.getContext(), 64),
+                                current.getWidth()),
+               IntegerAttr::get(IntegerType::get(design.getContext(), 32),
+                                static_cast<uint32_t>(current.getEdge()))});
+          if (!clockingOutputTrackerKeys.insert(key).second)
+            continue;
+          clockingOutputTrackers.push_back(
+              {type, static_cast<uint64_t>(descriptor), current.getWidth(),
+               current.getEdge(), current.getLoc()});
+        }
       });
       auto plan =
           ::talos::schedule::get<::talos::schedule::Field::ClockedSamplePlan>(

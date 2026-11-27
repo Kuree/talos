@@ -281,6 +281,15 @@ LogicalResult SimEventSnapshotMaskOp::verify() {
   return success();
 }
 
+LogicalResult SimClockingOutputCurrentOp::verify() {
+  if (getDescriptors().empty())
+    return emitOpError("requires at least one tracked clock descriptor");
+  if (llvm::any_of(getDescriptors(),
+                   [](int64_t descriptor) { return descriptor < 0; }))
+    return emitOpError("clock descriptors must be non-negative");
+  return success();
+}
+
 LogicalResult SimEventSnapshotFlushOp::verify() {
   auto function = (*this)->getParentOfType<SimFuncOp>();
   if (!function || function.getEntryKind() == EntryKind::Observer)

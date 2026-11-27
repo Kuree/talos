@@ -6465,11 +6465,20 @@ def SimClockingOutputCurrentOp : SimOp<"clocking_output.current", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "test for a matching clocking-output event in this time slot";
+  let description = [{
+    Whether `clock` had `edge` in the current time slot. `descriptors` names
+    the static storage or nets `clock` can be: one for a static clocking
+    block, and the clock member of every instance of the interface for one
+    selected through a virtual interface. Each one is tracked from time zero
+    (`clocking_output.track`), so the query sees an event that happened before
+    it in the slot.
+  }];
   let arguments = (ins AnyType:$clock, SimEdgeKind:$edge, I64Attr:$width,
-                       I64Attr:$descriptor);
+                       DenseI64ArrayAttr:$descriptors);
   let results = (outs I1:$current);
-  let assemblyFormat = "$edge $clock `width` $width `descriptor` $descriptor "
+  let assemblyFormat = "$edge $clock `width` $width `descriptors` $descriptors "
                        "attr-dict `:` type($clock)";
+  let hasVerifier = 1;
 }
 
 def SimWaitOrderFailedOp
