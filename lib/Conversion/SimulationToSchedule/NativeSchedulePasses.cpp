@@ -843,7 +843,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             !schedule::has<schedule::Field::EvalBody>(actor) &&
             (!delay.getResumeRegion() ||
              delay.getResumeRegion() == sim::EventRegion::Inactive);
-        hasInactiveDelay |= !ranked && !runtimeFrameDelay;
+        // A zero wait for this time step's clocking block event resumes
+        // after the Observed region, so no Inactive region intervenes
+        // (1800-2023 14.10, 14.11). The runtime owns it (hasRuntimeRegionWait).
+        bool lateResume = constant && !analysis::resumesInEvalRegion(delay);
+        hasInactiveDelay |= !ranked && !runtimeFrameDelay && !lateResume;
         if (detailedTiming && explainedDelays++ < 3)
           llvm::errs() << "talos eval runtime-calendar delay: actor="
                        << delay->getParentOfType<sim::SimFuncOp>().getSymName()

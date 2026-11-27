@@ -48,6 +48,9 @@
 // CHECK-NOT: simulation.suspend
 // CHECK: simulation.return
 
+// The zero waits of ##0 resume after the Observed region, so no Inactive
+// region intervenes (4.4, 4.5): the shared calendar may still own the design.
+// PLAN: talos eval runtime-calendar eligibility: {{.*}} inactive-delay=0 {{.*}} eligible=1
 // No eval body runs the always (unit_7) whose ##0 resumes after the Observed
 // region, so the runtime owns its posedge wait too, while the always_ff keeps
 // its generated owner.
