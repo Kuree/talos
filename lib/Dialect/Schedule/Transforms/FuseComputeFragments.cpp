@@ -1,6 +1,7 @@
 //===- FuseComputeFragments.cpp - Plan static AOT execution batches ------===//
 
 #include "ComputeFusion.h"
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -226,8 +227,15 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
     return scope->second;
   };
 
-  using FusionKey = std::pair<Attribute, uint64_t>;
+  // A cohort shares the watched edge, the instance scope when bodies fuse,
+  // and the region its waiters resume in (IEEE 1800-2023 4.5, 14.10): a wait
+  // on an edge that resumes after the Observed region, such as on a clocking
+  // block event, or in Inactive, wakes its process in another region than an
+  // Active waiter of the same edge. No resume region means the home region,
+  // which is Active for every candidate.
+  using FusionKey = std::tuple<Attribute, uint64_t, uint32_t>;
   llvm::MapVector<FusionKey, SmallVector<FusionCandidate>> bySensitivity;
+  analysis::ComputeGraphBlockIndex graphBlocks;
   for (auto [index, attribute] : llvm::enumerate(nodes)) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment || fragment.getId() != index ||
@@ -259,6 +267,13 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
       continue;
 
     sim::SimFuncOp function = lookupFunction(fragment.getFunction());
+    auto resumeRegion = static_cast<uint32_t>(sim::EventRegion::Active);
+    if (Block *block = function ? graphBlocks.lookup(function,
+                                                     fragment.getBlock())
+                                : nullptr)
+      if (auto region = block->getTerminator()->getAttrOfType<
+                        sim::EventRegionAttr>("resume_region"))
+        resumeRegion = static_cast<uint32_t>(region.getValue());
     if (primitiveOnly &&
         (!function || function.getEntryKind() != sim::EntryKind::Continuous ||
          !::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
@@ -288,7 +303,8 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
       continue;
     }
 
-    bySensitivity[{sensitivity, bodyFusion ? *instanceScope : 0}].push_back(
+    bySensitivity[{sensitivity, bodyFusion ? *instanceScope : 0, resumeRegion}]
+        .push_back(
         {static_cast<int64_t>(index), resume->second, 0, functionEntry->second,
          function.getOperation(), bodyFusion ? *instanceScope : 0});
   }
@@ -296,7 +312,16 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
   SmallVector<Attribute> fusions;
   uint32_t id = 0;
   for (auto &[key, candidates] : bySensitivity) {
-    Attribute sensitivity = key.first;
+    Attribute sensitivity = std::get<0>(key);
+    // A fusion takes one wait of each process, so the waits of a process that
+    // waits twice on the key would fall in two fusions, and its actor would
+    // own fanout in both. It joins no fusion under this key.
+    DenseMap<Operation *, unsigned> waitsPerFunction;
+    for (const FusionCandidate &candidate : candidates)
+      ++waitsPerFunction[candidate.function];
+    llvm::erase_if(candidates, [&](const FusionCandidate &candidate) {
+      return waitsPerFunction.lookup(candidate.function) > 1;
+    });
     if (candidates.size() < 2)
       continue;
     // Body fusion chooses a stable, legal Active ordering for this cohort;
