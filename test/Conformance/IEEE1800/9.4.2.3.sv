@@ -1,12 +1,22 @@
 // CLAUSE: sequence iff
-// SINCE: 0.1.0
+// SINCE: 0.3.0
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
-// Pins 9.4.2.3: the edge at t=1 (en=0) is ignored and the process wakes only at t=3.
-// CHECK: WOKE t=3
+// Pins 9.4.2.3: the edge at t=1 (en=0) is ignored and the process wakes only at t=3. On a
+// clocking block event the iff gates the event alone, so it still wakes after the Observed
+// region (14.10), once the nonblocking update of that edge has happened. The condition is
+// read when that event occurs, so en2, set by the nonblocking update of the t=1 edge, holds.
+// CHECK-DAG: WOKE t=3
+// CHECK-DAG: CB t=3 q=2
+// CHECK-DAG: CB2 t=1
 
 module top;
-  bit clk, en;
+  bit clk, en, en2; int q;
+  clocking cb @(posedge clk); endclocking
+  always @(posedge clk) q <= q + 1;
+  always @(posedge clk) en2 <= 1;
+  initial begin @(cb iff en2); $display("CB2 t=%0t", $time); end
   initial begin @(posedge clk iff en); $display("WOKE t=%0t", $time); end
+  initial begin @(cb iff en); $display("CB t=%0t q=%0d", $time, q); end
   initial begin #1 clk = 1; #1 clk = 0; en = 1; #1 clk = 1; #1; end
 endmodule

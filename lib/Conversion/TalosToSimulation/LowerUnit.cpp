@@ -664,8 +664,14 @@ UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
   auto matches = [&](const ClockingOccurrence &occurrence) {
     if (clock && occurrence.clock != clock)
       return false;
+    // A clocking block event on the same clock is this clocking block's event
+    // too unless one is a posedge and the other a negedge (IEEE 1800-2023
+    // 14.10, 14.11, 14.16).
     if (occurrence.fromClockingBlock)
-      return true;
+      return !edge || !((occurrence.edge == sim::EdgeKind::Posedge &&
+                         *edge == sim::EdgeKind::Negedge) ||
+                        (occurrence.edge == sim::EdgeKind::Negedge &&
+                         *edge == sim::EdgeKind::Posedge));
     // A plain event control names a signal, not a clocking block, so it stands
     // in for the block's event only when it is the very same edge of the very
     // same signal.

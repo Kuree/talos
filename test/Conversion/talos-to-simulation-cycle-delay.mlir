@@ -71,18 +71,19 @@ module {
   }
 }
 
-// IEEE 1800-2017 14.11: the leading zero count has no clocking event behind
+// IEEE 1800-2023 14.11: the leading zero count has no clocking event behind
 // it, so it waits for one; one, constant-many, and dynamic-many each need only
-// one static suspension site, all resuming after Observed.
+// one static suspension site, all resuming after Observed. A dynamic count of
+// zero is a ##0: after the delay before it, it waits for the next clocking
+// block event too, so the drive after it runs in that event's time step on
+// every path and its helper needs neither a predicate nor a wait (14.16).
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_output.31
-// CHECK-SAME: %arg3: i1
 // CHECK-SAME: home_region = 10 : i32
-// CHECK: cf.cond_br %arg3
-// CHECK: simulation.suspend.edge posedge
+// CHECK-NOT: simulation.suspend
 // CHECK: simulation.nba.enqueue
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-COUNT-4: simulation.suspend.edge posedge {{.*}}resume_region = 9 : i32
+// CHECK-COUNT-5: simulation.suspend.edge posedge {{.*}}resume_region = 9 : i32
 
 // STRUCT-LABEL: simulation.func private @unit_0(
 // The constant three-cycle delay is a counter loop, not three unrolled waits.
@@ -93,7 +94,7 @@ module {
 // STRUCT-DAG: simulation.ref.load
 // STRUCT-DAG: arith.cmpi sgt
 // STRUCT-DAG: cf.cond_br
-// STRUCT-DAG: simulation.spawn @unit_0.$clocking_output.31({{.*}}) : {{.*}}, i1
+// STRUCT-DAG: simulation.spawn @unit_0.$clocking_output.31({{.*}}) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
 // STRUCT-NOT: talos.sv.
 
 // An intra-assignment ## retains its pre-delay RHS and does not add another

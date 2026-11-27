@@ -571,7 +571,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
           ArrayRef<int32_t>{0}, schedule::ContinuationSiteAttr{},
           getPostObservedResume(function), continuation);
-      clockingEventContinuations[continuation] = {*handle, {}};
+      clockingEventContinuations[continuation] = {*handle, {},
+                                                  sim::EdgeKind::Change};
       return success();
     }
     if (clockingBlockEvent && (virtualClockingIff || staticClockingIff) &&
@@ -674,7 +675,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{0},
           schedule::ContinuationSiteAttr{}, getPostObservedResume(function),
           continuation);
-      clockingEventContinuations[continuation] = {*handle, {}};
+      clockingEventContinuations[continuation] = {*handle, {}, edge};
       return success();
     }
     if (staticClockingBlockEvent && staticClockingIff) {
@@ -700,7 +701,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{0},
           schedule::ContinuationSiteAttr{}, getPostObservedResume(function),
           continuation);
-      clockingEventContinuations[continuation] = {*handle, {}};
+      clockingEventContinuations[continuation] = {*handle, {}, edge};
       return success();
     }
     if (!event.getHasIff() && isa<sim::ManagedRefType>((*handle).getType())) {
@@ -742,7 +743,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                         : sim::EventRegionAttr{};
       emitDirect(*handle, edge, continuation, continuationOperands, resume);
       if (clockingBlockEvent)
-        clockingEventContinuations[continuation] = {*handle, {}};
+        clockingEventContinuations[continuation] = {*handle, {}, edge};
       else
         // IEEE 1800-2017 14.16 makes coincidence with the clocking event, not
         // the syntax used to wait for it, what decides when a synchronous
@@ -752,6 +753,43 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
 
+    // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
+    // occurs with the iff condition true. A clocking block event occurs in
+    // the Observed region (14.10), so the condition is read after it, once
+    // the process resumes there, not at the clock edge. The condition adds no
+    // sensitivity. Another process woken by the same event that changes the
+    // condition before this one resumes is not yet accounted for.
+    if (clockingBlockEvent) {
+      auto addCarrier = [&] {
+        Block *block = addBlock();
+        for (Value operand : continuationOperands)
+          block->addArgument(operand.getType(), location);
+        return block;
+      };
+      Block *wait = addCarrier();
+      Block *check = addCarrier();
+      cf::BranchOp::create(builder, location, wait, continuationOperands);
+      setCurrent(wait);
+      emitDirect(*handle, edge, check, wait->getArguments(),
+                 getPostObservedResume(function));
+      setCurrent(check);
+      FailureOr<Value> enabled = [&]() -> FailureOr<Value> {
+        llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
+            observedDependencies, nullptr);
+        llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
+        FailureOr<Value> value = lowerExpression(children[1]);
+        if (failed(value))
+          return failure();
+        return truthValue(*value, location);
+      }();
+      if (failed(enabled))
+        return failure();
+      cf::CondBranchOp::create(builder, location, *enabled, continuation,
+                               check->getArguments(), wait,
+                               check->getArguments());
+      clockingEventContinuations[continuation] = {*handle, {}, edge};
+      return success();
+    }
     FailureOr<Value> condition = lowerExpression(children[1], true);
     if (failed(condition))
       return failure();
@@ -803,6 +841,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
     ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
         suspend, builder.getUnitAttr());
+    // 9.4.2.3: the iff condition only gates the event. Resuming here is an
+    // occurrence of the edge, as for the form without one (14.16).
+    clockingEventContinuations[continuation] = {*handle, {}, edge, false};
     return success();
   }
 
@@ -1227,9 +1268,9 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
       lowerReferencedValue(control, clockPath.getValue(), /*lvalue=*/true);
   if (failed(clock))
     return failure();
-  std::optional<Value> incomingOccurrence = getCurrentClockingOccurrence(
-      current, *clock, static_cast<sim::EdgeKind>(eventEdge.getValue()),
-      hasIff);
+  auto clockingEdge = static_cast<sim::EdgeKind>(eventEdge.getValue());
+  std::optional<Value> incomingOccurrence =
+      getCurrentClockingOccurrence(current, *clock, clockingEdge, hasIff);
 
   Value primaryObserver;
   Value conditionObserver;
@@ -1299,17 +1340,30 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     }
   }
 
+  // IEEE 1800-2023 14.11: a ##0 continues without suspension once the
+  // clocking block event has occurred in this time step, and otherwise
+  // suspends until it occurs. That event is triggered in the Observed region
+  // (14.10). It has occurred when this point is reached unconditionally from
+  // @(cb) or ##, or from the clocking event itself in a program, whose
+  // processes resume in Reactive after it (24.3.1); a clock the program drives
+  // itself is not told apart. A module process woken by the clocking event
+  // itself, such as @(posedge clk), runs before the Observed region: it waits
+  // for the clocking block event of this time step, which resumes it after
+  // that region. Without an occurrence it waits for the next clocking event.
+  bool unconditionalOccurrence = incomingOccurrence && !*incomingOccurrence;
+  bool blockEventOccurred =
+      unconditionalOccurrence &&
+      (function.getHomeRegion() == sim::EventRegion::Reactive ||
+       getCurrentClockingOccurrence(current, *clock, clockingEdge,
+                                    /*clockingBlockOnly=*/true));
   bool zeroCount = constantCount && constantCount->isZero();
-  if (zeroCount && incomingOccurrence && !*incomingOccurrence) {
-    // IEEE 1800-2017 14.11: a ##0 whose clocking event has already occurred in
-    // this time step continues without suspension. Reaching here from that
-    // event unconditionally is what makes it already occurred, so preserve the
-    // occurrence rather than crossing a boundary.
+  if (zeroCount && blockEventOccurred) {
+    // Preserve the occurrence rather than cross a boundary.
     timingBoundaryContinuations.erase(continuation);
     cf::BranchOp::create(builder, location, continuation, continuationOperands);
     return success();
   }
-  if (hasIff) {
+  if (hasIff && !(zeroCount && unconditionalOccurrence)) {
     FailureOr<Value> primary = bindObserver(children[1]);
     FailureOr<Value> condition = bindObserver(children[2]);
     if (failed(primary) || failed(condition))
@@ -1317,28 +1371,47 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     primaryObserver = *primary;
     conditionObserver = *condition;
   }
-  if (zeroCount) {
-    // IEEE 1800-2017 14.11: otherwise the ##0 suspends until the clocking
-    // event occurs. A conditional occurrence takes the fall-through only on
-    // the paths that arrived through the event; either way the continuation
-    // then runs inside it.
-    Block *wait = current;
+  // Emit a ##0 at the end of `from`. Every path reaches the continuation
+  // after the clocking block event of this time step.
+  auto emitZeroCycle = [&](Block *from) -> LogicalResult {
+    OpBuilder zeroBuilder = OpBuilder::atBlockEnd(from);
+    if (blockEventOccurred) {
+      cf::BranchOp::create(zeroBuilder, location, continuation,
+                           continuationOperands);
+      return success();
+    }
+    if (unconditionalOccurrence) {
+      Value zero = sim::SimTimeConstantOp::create(
+          zeroBuilder, location, sim::TimeType::get(function.getContext()),
+          zeroBuilder.getI64IntegerAttr(0));
+      sim::SimSuspendDelayOp::create(
+          zeroBuilder, location, zero, schedule::TimingSiteAttr{},
+          continuationOperands, schedule::ContinuationSiteAttr{},
+          getPostObservedResume(function), continuation);
+      return success();
+    }
+    // A conditional occurrence continues only on the paths that arrived
+    // through the clocking block event.
+    Block *wait = from;
     if (incomingOccurrence && *incomingOccurrence) {
       wait = addBlock();
-      cf::CondBranchOp::create(builder, location, *incomingOccurrence,
+      cf::CondBranchOp::create(zeroBuilder, location, *incomingOccurrence,
                                continuation, continuationOperands, wait,
                                ValueRange{});
     }
     OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
-    if (failed(emitClockWait(waitBuilder, continuation, continuationOperands)))
+    return emitClockWait(waitBuilder, continuation, continuationOperands);
+  };
+  if (zeroCount) {
+    if (failed(emitZeroCycle(current)))
       return failure();
-    clockingEventContinuations[continuation] = {*clock, {}};
+    clockingEventContinuations[continuation] = {*clock, {}, clockingEdge};
     return success();
   }
   if (constantCount && constantCount->isOne()) {
     if (failed(emitClockWait(builder, continuation, continuationOperands)))
       return failure();
-    clockingEventContinuations[continuation] = {*clock, {}};
+    clockingEventContinuations[continuation] = {*clock, {}, clockingEdge};
     return success();
   }
 
@@ -1369,8 +1442,6 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                                          ? arith::CmpIPredicate::sgt
                                          : arith::CmpIPredicate::ne,
                                      count, zero);
-    if (!incomingOccurrence || *incomingOccurrence)
-      continuation->addArgument(builder.getI1Type(), location);
   }
 
   Block *wait = addBlock();
@@ -1386,21 +1457,12 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   if (constantCount) {
     cf::BranchOp::create(builder, location, wait, initialWaitOperands);
   } else {
-    if (continuation->getNumArguments() == continuationOperands.size()) {
-      cf::CondBranchOp::create(builder, location, positive, wait,
-                               initialWaitOperands, continuation,
-                               continuationOperands);
-    } else {
-      Value didNotWait = incomingOccurrence && *incomingOccurrence
-                             ? *incomingOccurrence
-                             : arith::ConstantOp::create(
-                                   builder, location, builder.getI1Type(),
-                                   builder.getBoolAttr(false));
-      SmallVector<Value> zeroOperands(continuationOperands);
-      zeroOperands.push_back(didNotWait);
-      cf::CondBranchOp::create(builder, location, positive, wait,
-                               initialWaitOperands, continuation, zeroOperands);
-    }
+    // A count of zero is a ##0 (14.11).
+    Block *zeroCycle = addBlock();
+    cf::CondBranchOp::create(builder, location, positive, wait,
+                             initialWaitOperands, zeroCycle, ValueRange{});
+    if (failed(emitZeroCycle(zeroCycle)))
+      return failure();
   }
 
   OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
@@ -1420,27 +1482,9 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   SmallVector<Value> nextWaitOperands{remaining};
   llvm::append_range(nextWaitOperands, resume->getArguments().drop_front());
   ValueRange finalOperands = resume->getArguments().drop_front();
-  if (constantCount) {
-    cf::CondBranchOp::create(resumeBuilder, location, more, wait,
-                             nextWaitOperands, continuation, finalOperands);
-    clockingEventContinuations[continuation] = {*clock, {}};
-  } else {
-    if (continuation->getNumArguments() == continuationOperands.size()) {
-      cf::CondBranchOp::create(resumeBuilder, location, more, wait,
-                               nextWaitOperands, continuation, finalOperands);
-      clockingEventContinuations[continuation] = {*clock, {}};
-    } else {
-      Value didWait = arith::ConstantOp::create(
-          resumeBuilder, location, builder.getI1Type(),
-          resumeBuilder.getBoolAttr(true));
-      SmallVector<Value> waitedOperands(finalOperands);
-      waitedOperands.push_back(didWait);
-      cf::CondBranchOp::create(resumeBuilder, location, more, wait,
-                               nextWaitOperands, continuation, waitedOperands);
-      clockingEventContinuations[continuation] = {
-          *clock, continuation->getArgument(continuationOperands.size())};
-    }
-  }
+  cf::CondBranchOp::create(resumeBuilder, location, more, wait,
+                           nextWaitOperands, continuation, finalOperands);
+  clockingEventContinuations[continuation] = {*clock, {}, clockingEdge};
   return success();
 }
 
@@ -1659,9 +1703,16 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                  semantic::SVEventListControlOp>(control)) {
     if (failed(emitEventSuspend(control, continuation)))
       return failure();
-    if (control == topLevelAlwaysControl)
+    if (control == topLevelAlwaysControl) {
+      // A wait that rereads an iff condition after resuming (9.4.2.3) ends
+      // in that check, whose only predecessor ends in the wait.
+      Operation *wait = current->getTerminator();
+      if (!sim::isSuspensionOp(wait))
+        if (Block *suspended = current->getSinglePredecessor())
+          wait = suspended->getTerminator();
       ::talos::schedule::set<schedule::metadata::repeatingAlwaysWait>(
-          current->getTerminator(), builder.getUnitAttr());
+          wait, builder.getUnitAttr());
+    }
   } else {
     unsupported(control) << " (timing control)";
     return failure();

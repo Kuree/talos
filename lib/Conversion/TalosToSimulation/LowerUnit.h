@@ -1163,9 +1163,11 @@ private:
     ::mlir::Value clock;
     /// Null means that every path into the block is clock-synchronized.
     ::mlir::Value predicate;
-    /// The edge the block was reached on. Only consulted for an occurrence a
-    /// plain event control established, where the edge is what decides whether
-    /// the process is coincident with a clocking block's event.
+    /// The edge the block was reached on. For an occurrence a plain event
+    /// control established, the edge decides whether the process is coincident
+    /// with a clocking block's event. For a clocking block's own event, a
+    /// posedge is not a negedge block's event, or the reverse; Change matches
+    /// any.
     sim::EdgeKind edge = sim::EdgeKind::Change;
     /// Whether @(clocking_block) or ## established the occurrence, rather than
     /// a plain event control that happens to name the same signal and edge.

@@ -146,22 +146,30 @@ bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
   // A wait without a resume region resumes in its process's home region. No
   // generated body runs a continuation that resumes outside Active and
   // Inactive (analysis::resumesInEvalRegion), such as a wait on a clocking
-  // block event in an Active process (IEEE 1800-2023 14.10).
+  // block event in an Active process (IEEE 1800-2023 14.10). Nor does one run
+  // any other continuation of an Active process with such a wait, such as for
+  // `@(posedge clk); ##0` (14.11): an eval body starts from the one wait of
+  // its process (MaterializeComputeFusion.cpp). The runtime owns them all.
   bool observedHome = actor.getHomeRegion() == sim::EventRegion::Observed;
-  bool matched = false;
+  bool matched = false, runtime = true, late = false;
   for (Block &block : actor.getBody()) {
     Operation *wait = block.getTerminator();
     auto site = wait->getAttrOfType<schedule::ContinuationSiteAttr>("site");
-    if (!site || site.getId() != continuation)
+    if (!site)
       continue;
-    bool runtime = wait->getAttrOfType<sim::EventRegionAttr>("resume_region")
-                       ? !analysis::resumesInEvalRegion(wait)
-                       : observedHome;
-    if (!runtime)
-      return false;
+    bool explicitRegion =
+        static_cast<bool>(wait->getAttrOfType<sim::EventRegionAttr>(
+            "resume_region"));
+    late |= explicitRegion && !analysis::resumesInEvalRegion(wait);
+    if (site.getId() != continuation)
+      continue;
+    runtime &=
+        explicitRegion ? !analysis::resumesInEvalRegion(wait) : observedHome;
     matched = true;
   }
-  return matched;
+  return matched &&
+         (runtime ||
+          (late && actor.getHomeRegion() == sim::EventRegion::Active));
 }
 
 /// How a wait of an initial procedure belongs to its finite bootstrap prefix
