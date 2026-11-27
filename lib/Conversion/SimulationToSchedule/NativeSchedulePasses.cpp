@@ -1048,7 +1048,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 sim::SimRandomBoundedOp, sim::SimRandomSeedOp,
                 sim::SimRandomStateOp, sim::SimRandomSetStateOp,
                 sim::SimProcessCurrentOp, sim::SimProcessRandomStateOp,
-                sim::SimProcessSetRandomStateOp>(operation);
+                sim::SimProcessSetRandomStateOp, sim::SimEventTriggerOp>(
+                operation);
             if (!requiresRuntime && !hotFor(current).canExecute(operation))
               return;
             // Dynamic stores without a direct-lowering certificate use
