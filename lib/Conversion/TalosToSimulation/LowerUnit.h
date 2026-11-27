@@ -962,6 +962,16 @@ private:
   getCurrentClockingOccurrence(::mlir::Block *block, ::mlir::Value clock = {},
                                std::optional<sim::EdgeKind> edge = std::nullopt,
                                bool clockingBlockOnly = false) const;
+  // Whether every path into `block` comes, without a suspension between, from
+  // a plain event control on exactly `clock` and `edge` -- the clocking event
+  // itself, not a clocking block's event (IEEE 1800-2023 14.10).
+  bool isWokenByClockingEventOnly(::mlir::Block *block, ::mlir::Value clock,
+                                  sim::EdgeKind edge) const;
+  // The descriptor and packed width under which the runtime tracks `clock`,
+  // the clock of a static clocking event named by `path`, from time zero
+  // (IEEE 1800-2023 14.10, 14.16), or nullopt when it cannot.
+  std::optional<std::pair<int64_t, unsigned>>
+  getTrackedClock(::mlir::Value clock, ::mlir::StringAttr path) const;
   void emitBranch(::mlir::Block *destination);
   void emitControlLeaves(size_t first, ::mlir::Location location);
   bool hasVPIFrameInstrumentation() const;
@@ -1176,6 +1186,15 @@ private:
   ::llvm::DenseMap<::mlir::Block *, ClockingOccurrence>
       clockingEventContinuations;
   ::llvm::DenseSet<::mlir::Block *> timingBoundaryContinuations;
+  // Whether emitEventSuspend lowers a procedural event control, which may
+  // become more than one wait, rather than an assertion's clock, whose single
+  // wait the caller then gives the monitor's resume region.
+  bool proceduralEventControl = false;
+  // The occurrence that every path into `block` reaches, as
+  // getCurrentClockingOccurrence reports it, among those `matches` accepts.
+  std::optional<::mlir::Value> findClockingOccurrence(
+      ::mlir::Block *block,
+      ::llvm::function_ref<bool(const ClockingOccurrence &)> matches) const;
   bool coverageBlockEventStarted = false;
   ::llvm::DenseMap<::mlir::Operation *, semantic::SVCovergroupBodySymbolOp>
       covergroupOptionBodies;

@@ -648,6 +648,15 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                                   {reg(plan, op.getCurrent())},
                                   static_cast<uint32_t>(op.getEdge()));
   }
+  if (auto op = dyn_cast<sim::SimClockingBlockEventPendingOp>(operation)) {
+    uint32_t width = emitU64Constant(plan, op.getWidth());
+    if (width == kInvalidRegister)
+      return op.emitOpError("cannot encode clocking block event width");
+    return emitIntrinsicRegisters(plan, kIntrinsicClockingBlockEventPending,
+                                  {reg(plan, op.getClock()), width},
+                                  {reg(plan, op.getPending())},
+                                  static_cast<uint32_t>(op.getEdge()));
+  }
   if (auto op = dyn_cast<sim::SimNoChangeUpdateOp>(operation)) {
     return emitIntrinsic(plan, kIntrinsicNoChangeUpdate,
                          {op.getMask(), op.getStartOffset(), op.getEndOffset()},

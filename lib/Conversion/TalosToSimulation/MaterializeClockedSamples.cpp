@@ -114,7 +114,7 @@ public:
          design.getBody().front().getOps<sim::SimFuncOp>()) {
       if (function.getEntryKind() == sim::EntryKind::RootInitializer)
         root = function;
-      function.walk([&](sim::SimClockingOutputCurrentOp current) {
+      auto trackClock = [&](auto current) {
         Type type = current.getClock().getType();
         if (!isa<sim::RefType, sim::NetType>(type)) {
           current.emitError(
@@ -140,6 +140,11 @@ public:
               {type, static_cast<uint64_t>(descriptor), current.getWidth(),
                current.getEdge(), current.getLoc()});
         }
+      };
+      function.walk(
+          [&](sim::SimClockingOutputCurrentOp current) { trackClock(current); });
+      function.walk([&](sim::SimClockingBlockEventPendingOp pending) {
+        trackClock(pending);
       });
       auto plan =
           ::talos::schedule::get<::talos::schedule::Field::ClockedSamplePlan>(

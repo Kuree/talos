@@ -1382,6 +1382,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_REGISTER = UINT32_C(0x00010256),
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_MASK = UINT32_C(0x00010257),
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_FLUSH = UINT32_C(0x00010258),
+  TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING = UINT32_C(0x00010259),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4959,6 +4960,14 @@ talos_rt_status talos_rt_v1_clocking_output_track(talos_rt_context *context,
 uint32_t talos_rt_v1_clocking_output_current(talos_rt_context *context,
                                              uint64_t stable_id,
                                              uint64_t bit_width, uint32_t edge);
+// Nonzero when the tracked edge occurred at the current numeric time and the
+// scheduler has not yet left the active region set since it: the clocking
+// block event of that edge, triggered in the Observed region (IEEE 1800-2023
+// 14.10), is still to come in this time step.
+uint32_t talos_rt_v1_clocking_block_event_pending(talos_rt_context *context,
+                                                  uint64_t stable_id,
+                                                  uint64_t bit_width,
+                                                  uint32_t edge);
 uint32_t talos_rt_v1_scheduler_wait_order_failed(talos_rt_context *context);
 // Consume one finalized clock-occurrence cohort for the active logical
 // process and exact compiler site. Zero means no complete cohort is pending.

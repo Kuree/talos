@@ -181,6 +181,37 @@ public:
   }
 };
 
+class ClockingBlockEventPendingConversion final
+    : public OpConversionPattern<sim::SimClockingBlockEventPendingOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimClockingBlockEventPendingOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getClock().size() != 1)
+      return failure();
+    Location location = operation.getLoc();
+    Value pending =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::ClockingBlockEventPending),
+            ValueRange{
+                loadCurrentRuntimeContext(rewriter, location),
+                adaptor.getClock().front(),
+                llvmConstant(rewriter, location, rewriter.getI64Type(),
+                             operation.getWidth()),
+                llvmConstant(rewriter, location, rewriter.getI32Type(),
+                             static_cast<uint32_t>(operation.getEdge()))})
+            .getResult();
+    rewriter.replaceOpWithNewOp<LLVM::TruncOp>(operation, rewriter.getI1Type(),
+                                               pending);
+    return success();
+  }
+};
+
 class WaitOrderFailedConversion final
     : public OpConversionPattern<sim::SimWaitOrderFailedOp> {
 public:
@@ -274,7 +305,8 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                                            TypeConverter &converter) {
   patterns.add<EventCreateConversion, EventTriggerConversion,
                EventTriggeredConversion, ClockingOutputTrackConversion,
-               ClockingOutputCurrentConversion, WaitOrderFailedConversion,
+               ClockingOutputCurrentConversion,
+               ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
                ClockOccurrenceConsumeConversion, NoChangeUpdateConversion,
                EventEqualConversion>(converter, patterns.getContext());
 }

@@ -35,14 +35,19 @@ module attributes {
       %current = simulation.clocking_output.current posedge %clock width 1
           descriptors [0]
           : !simulation.ref<!simulation.logic<1>>
+      %pending = simulation.clocking_block_event.pending posedge %clock width 1
+          descriptors [0]
+          : !simulation.ref<!simulation.logic<1>>
       simulation.return
     }
   }
 }
 
-// The two operations remain executable in the closed bytecode legality set.
+// The operations remain executable in the closed bytecode legality set.
 // CHECK: intrinsic {{.*}} id=0x0001024d inputs=2 outputs=0 flags=1
 // CHECK: intrinsic {{.*}} id=0x0001024e inputs=2 outputs=1 flags=1
+// CHECK: intrinsic {{.*}} id=0x00010259 inputs=2 outputs=1 flags=1
 
 // NATIVE: llvm.call @talos_rt_v1_clocking_output_track
 // NATIVE: llvm.call @talos_rt_v1_clocking_output_current
+// NATIVE: llvm.call @talos_rt_v1_clocking_block_event_pending

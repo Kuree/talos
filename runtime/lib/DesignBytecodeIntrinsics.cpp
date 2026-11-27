@@ -4195,7 +4195,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return sentinel(
         0, talos_rt_v1_clock_occurrence_consume(context, signature.flags));
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK:
-  case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT: {
+  case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT:
+  case TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING: {
     Layout clock = layoutAt(image, frame.function, inputRegister(0));
     auto width = scalar(1);
     if (clock.kind != TALOS_RT_DBREG_HANDLE || !width || *width == 0)
@@ -4206,6 +4207,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (signature.id == TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK)
       return talos_rt_v1_clocking_output_track(context, stable, *width,
                                                signature.flags);
+    if (signature.id == TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING)
+      return sentinel(0, talos_rt_v1_clocking_block_event_pending(
+                             context, stable, *width, signature.flags));
     return sentinel(0, talos_rt_v1_clocking_output_current(
                            context, stable, *width, signature.flags));
   }

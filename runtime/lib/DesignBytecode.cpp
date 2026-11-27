@@ -7415,6 +7415,10 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       if (found->postObserved &&
           found->queuedRegion == TALOS_RT_REGION_OBSERVED)
         talos_rt_promote_post_observed_resumptions_unlocked(context);
+      // Observed work comes with its clocking block event (IEEE 1800-2023
+      // 14.10, 14.13), so a process it wakes runs after that event.
+      else if (!foundUrgent && found->queuedRegion == TALOS_RT_REGION_OBSERVED)
+        ++context->observedRegionEpoch;
       task = std::move(context->scheduledDesignTasks[selectedIndex]);
       if (!context->schedulerRunningFinals &&
           isReactiveSchedulerRegion(task.queuedRegion))

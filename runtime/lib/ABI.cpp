@@ -2004,6 +2004,8 @@ ABI_FUNCTION(talos_rt_v1_clocking_output_track,
                                  uint32_t));
 ABI_FUNCTION(talos_rt_v1_clocking_output_current,
              uint32_t (*)(talos_rt_context *, uint64_t, uint64_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_clocking_block_event_pending,
+             uint32_t (*)(talos_rt_context *, uint64_t, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_wait_order_failed,
              uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_clock_occurrence_consume,

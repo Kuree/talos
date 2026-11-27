@@ -255,6 +255,8 @@ inline void setSchedulerDrainingReactive(talos_rt_context *context,
   if (context->schedulerDrainingReactive == draining)
     return;
   context->schedulerDrainingReactive = draining;
+  if (draining)
+    ++context->observedRegionEpoch;
   // Both native and bytecode ready caches depend on region eligibility.
   if (++context->schedulerSelectionGeneration == 0)
     context->schedulerSelectionGeneration = 1;

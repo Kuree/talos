@@ -454,6 +454,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT &&
+      signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING &&
       signature.id != TALOS_RT_INTRINSIC_V1_NOCHANGE_UPDATE &&
       signature.id != TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED &&
@@ -711,10 +712,11 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags != 0 && site.inputCount == 0 &&
            site.outputCount == 1 && bits(output(0), 64);
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK:
-    return signature.flags <= 2 && site.inputCount == 2 &&
+    return signature.flags <= TALOS_RT_WAIT_EDGE_BOTH && site.inputCount == 2 &&
            site.outputCount == 0 && handle(input(0)) && bits(input(1), 64);
   case TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT:
-    return signature.flags <= 2 && site.inputCount == 2 &&
+  case TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING:
+    return signature.flags <= TALOS_RT_WAIT_EDGE_BOTH && site.inputCount == 2 &&
            site.outputCount == 1 && handle(input(0)) && bits(input(1), 64) &&
            bits(output(0), 1);
   case TALOS_RT_INTRINSIC_V1_NOCHANGE_UPDATE:

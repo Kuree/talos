@@ -1129,6 +1129,8 @@ promotePostObservedProcess(talos_rt_context &context, uint64_t token) {
 
 void talos_rt_promote_post_observed_resumptions_unlocked(
     talos_rt_context *context) {
+  // The active region set ended; the Observed region was processed.
+  ++context->observedRegionEpoch;
   std::vector<uint64_t> &pending = context->postObservedResumptions;
   size_t kept = 0;
   bool promoted = false;
@@ -6423,6 +6425,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
             context->scheduledProcesses[selectedIndex];
         bool afterObserved = candidate.postObserved &&
                              candidate.queuedRegion == TALOS_RT_REGION_OBSERVED;
+        // Observed work, such as a clocking block's samples, comes with its
+        // clocking block event (IEEE 1800-2023 14.10, 14.13), so a process it
+        // wakes runs after that event.
+        if (!candidate.urgent && !afterObserved &&
+            candidate.queuedRegion == TALOS_RT_REGION_OBSERVED)
+          ++context->observedRegionEpoch;
         // A Reactive home follows what the same promotion returns to Active.
         if (afterObserved && candidate.homeRegion != TALOS_RT_REGION_ACTIVE) {
           talos_rt_promote_post_observed_resumptions_unlocked(context);

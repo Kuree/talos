@@ -656,27 +656,10 @@ Block *UnitLowering::addBlock() {
   return block;
 }
 
-std::optional<Value>
-UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
-                                           std::optional<sim::EdgeKind> edge,
-                                           bool clockingBlockOnly) const {
+std::optional<Value> UnitLowering::findClockingOccurrence(
+    Block *block,
+    llvm::function_ref<bool(const ClockingOccurrence &)> matches) const {
   DenseSet<Block *> visiting;
-  auto matches = [&](const ClockingOccurrence &occurrence) {
-    if (clock && occurrence.clock != clock)
-      return false;
-    // A clocking block event on the same clock is this clocking block's event
-    // too unless one is a posedge and the other a negedge (IEEE 1800-2023
-    // 14.10, 14.11, 14.16).
-    if (occurrence.fromClockingBlock)
-      return !edge || !((occurrence.edge == sim::EdgeKind::Posedge &&
-                         *edge == sim::EdgeKind::Negedge) ||
-                        (occurrence.edge == sim::EdgeKind::Negedge &&
-                         *edge == sim::EdgeKind::Posedge));
-    // A plain event control names a signal, not a clocking block, so it stands
-    // in for the block's event only when it is the very same edge of the very
-    // same signal.
-    return !clockingBlockOnly && clock && edge && occurrence.edge == *edge;
-  };
   std::function<std::optional<Value>(Block *)> reachesOccurrence =
       [&](Block *candidate) -> std::optional<Value> {
     if (auto occurrence = clockingEventContinuations.find(candidate);
@@ -698,7 +681,15 @@ UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
     }
     std::optional<Value> common;
     for (Block *predecessor : predecessors) {
-      std::optional<Value> occurrence = reachesOccurrence(predecessor);
+      // Resuming from a suspension other than a recorded occurrence, such as
+      // a level wait, a join or a task call, may be in a later time step or
+      // region. Only a control boundary continues without yielding.
+      Operation *terminator = predecessor->getTerminator();
+      std::optional<Value> occurrence =
+          terminator && sim::isSuspensionOp(terminator) &&
+                  !isa<sim::SimControlBoundaryOp>(terminator)
+              ? std::nullopt
+              : reachesOccurrence(predecessor);
       if (!occurrence || (common && *common != *occurrence)) {
         visiting.erase(candidate);
         return std::nullopt;
@@ -709,6 +700,39 @@ UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
     return common;
   };
   return reachesOccurrence(block);
+}
+
+std::optional<Value>
+UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
+                                           std::optional<sim::EdgeKind> edge,
+                                           bool clockingBlockOnly) const {
+  return findClockingOccurrence(block, [&](const ClockingOccurrence
+                                               &occurrence) {
+    if (clock && occurrence.clock != clock)
+      return false;
+    // A clocking block event on the same clock is this clocking block's event
+    // too unless one is a posedge and the other a negedge (IEEE 1800-2023
+    // 14.10, 14.11, 14.16).
+    if (occurrence.fromClockingBlock)
+      return !edge || !((occurrence.edge == sim::EdgeKind::Posedge &&
+                         *edge == sim::EdgeKind::Negedge) ||
+                        (occurrence.edge == sim::EdgeKind::Negedge &&
+                         *edge == sim::EdgeKind::Posedge));
+    // A plain event control names a signal, not a clocking block, so it stands
+    // in for the block's event only when it is the very same edge of the very
+    // same signal.
+    return !clockingBlockOnly && clock && edge && occurrence.edge == *edge;
+  });
+}
+
+bool UnitLowering::isWokenByClockingEventOnly(Block *block, Value clock,
+                                              sim::EdgeKind edge) const {
+  std::optional<Value> wake =
+      findClockingOccurrence(block, [&](const ClockingOccurrence &occurrence) {
+        return !occurrence.fromClockingBlock && occurrence.clock == clock &&
+               occurrence.edge == edge;
+      });
+  return wake && !*wake;
 }
 
 void UnitLowering::setCurrent(Block *block) {

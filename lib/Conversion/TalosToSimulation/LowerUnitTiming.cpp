@@ -32,11 +32,45 @@ static bool isProcedureHome(sim::SimFuncOp function) {
   return home == sim::EventRegion::Active || home == sim::EventRegion::Reactive;
 }
 
+/// Whether `function` is a procedure itself, not a subroutine or a fork
+/// child, so that it runs in its home region. Subroutine code runs in the
+/// region of the thread that calls it, Reactive when a program calls a task
+/// of a module (IEEE 1800-2023 24.3.1).
+static bool isProcedure(sim::SimFuncOp function) {
+  switch (function.getEntryKind()) {
+  case sim::EntryKind::Initial:
+  case sim::EntryKind::Always:
+  case sim::EntryKind::AlwaysComb:
+  case sim::EntryKind::AlwaysFF:
+  case sim::EntryKind::AlwaysLatch:
+    return true;
+  default:
+    return false;
+  }
+}
+
 static sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
   return sim::EventRegionAttr::get(function.getContext(),
                                    isProcedureHome(function)
                                        ? sim::EventRegion::PostObserved
                                        : sim::EventRegion::Reactive);
+}
+
+std::optional<std::pair<int64_t, unsigned>>
+UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
+  if (!clock || !path)
+    return std::nullopt;
+  Type element;
+  if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
+    element = reference.getElementType();
+  else if (auto net = dyn_cast<sim::NetType>(clock.getType()))
+    element = net.getElementType();
+  std::optional<unsigned> width =
+      element ? sim::getPackedWidth(element) : std::nullopt;
+  auto descriptor = descriptorIDs.find(path.getValue());
+  if (!width || *width == 0 || descriptor == descriptorIDs.end())
+    return std::nullopt;
+  return std::pair{static_cast<int64_t>(descriptor->second), *width};
 }
 
 FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
@@ -674,6 +708,65 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                  children.front()->getAttrOfType<semantic::EdgeKindAttr>(
                      clockingEventEdgeAttrName))
       edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
+    // IEEE 1800-2023 14.10, 15.5.2: a clocking block event is triggered in
+    // the Observed region after the active region set of its clocking event,
+    // and wakes a process that executed @(cb) before then. A module procedure
+    // woken on every path by that clocking event itself runs before then, so
+    // this time step's block event is still to come: it waits for that one,
+    // for zero time, not for the next edge. When every path comes after the
+    // block event it waits for the next edge; otherwise the runtime tells, as
+    // in a task, which may run in the Reactive region of a program (24.3.1).
+    bool staticBlockEvent = proceduralEventControl &&
+                            staticClockingBlockEvent && !globalClockEvent &&
+                            isProcedureHome(function) &&
+                            !isa<sim::EventType>((*handle).getType());
+    bool blockEventPending =
+        staticBlockEvent && isProcedure(function) &&
+        function.getHomeRegion() == sim::EventRegion::Active &&
+        isWokenByClockingEventOnly(current, *handle, edge);
+    std::optional<Value> blockEventPassed =
+        staticBlockEvent ? getCurrentClockingOccurrence(
+                               current, *handle, edge,
+                               /*clockingBlockOnly=*/true)
+                         : std::nullopt;
+    std::optional<std::pair<int64_t, unsigned>> trackedBlockClock =
+        staticBlockEvent && !blockEventPending &&
+                !(blockEventPassed && !*blockEventPassed)
+            ? getTrackedClock(*handle,
+                              children.front()->getAttrOfType<StringAttr>(
+                                  clockingEventPathAttrName))
+            : std::nullopt;
+    auto emitZeroWait = [&](Block *successor, ValueRange operands,
+                            sim::EventRegionAttr region) {
+      Value zero = sim::SimTimeConstantOp::create(
+          builder, location, sim::TimeType::get(function.getContext()),
+          builder.getI64IntegerAttr(0));
+      sim::SimSuspendDelayOp::create(builder, location, zero,
+                                     schedule::TimingSiteAttr{}, operands,
+                                     schedule::ContinuationSiteAttr{}, region,
+                                     successor);
+    };
+    // Branch to the pending block event of this time step, waited for by
+    // `waitPending`, or else to what `waitNext` emits.
+    auto emitBlockEventDispatch = [&](llvm::function_ref<void()> waitPending,
+                                      llvm::function_ref<void()> waitNext) {
+      if (blockEventPending)
+        return waitPending();
+      if (trackedBlockClock) {
+        Block *pendingBlock = addBlock();
+        Block *nextBlock = addBlock();
+        SmallVector<int64_t> descriptors{trackedBlockClock->first};
+        Value pending = sim::SimClockingBlockEventPendingOp::create(
+            builder, location, *handle, edge, trackedBlockClock->second,
+            descriptors);
+        cf::CondBranchOp::create(builder, location, pending, pendingBlock,
+                                 ValueRange{}, nextBlock, ValueRange{});
+        setCurrent(pendingBlock);
+        waitPending();
+        setCurrent(nextBlock);
+      }
+      waitNext();
+    };
     if (virtualClockingBlockEvent && virtualClockingIff) {
       SmallVector<Operation *> clockingChildren =
           getChildren(virtualClockingAccess);
@@ -760,7 +853,18 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     if (!event.getHasIff()) {
       sim::EventRegionAttr resume =
           clockingBlockEvent ? clockingResume() : sim::EventRegionAttr{};
-      emitDirect(*handle, edge, continuation, continuationOperands, resume);
+      if (clockingBlockEvent)
+        emitBlockEventDispatch(
+            [&] {
+              emitZeroWait(continuation, continuationOperands,
+                           clockingResume());
+            },
+            [&] {
+              emitDirect(*handle, edge, continuation, continuationOperands,
+                         resume);
+            });
+      else
+        emitDirect(*handle, edge, continuation, continuationOperands, resume);
       if (clockingBlockEvent)
         recordClockingOccurrence(*handle, edge);
       else
@@ -773,25 +877,44 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     }
 
     // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
-    // occurs with the iff condition true. A clocking block event occurs in
-    // the Observed region (14.10), so the condition is read after it, once
-    // the process resumes there, not at the clock edge. The condition adds no
-    // sensitivity. Another process woken by the same event that changes the
-    // condition before this one resumes is not yet accounted for.
-    if (clockingBlockEvent && !globalClockEvent) {
+    // occurs with the iff condition true, and the condition is evaluated when
+    // the event expression occurs. A clocking block event occurs in the
+    // Observed region (14.10), where no design process runs, so the process
+    // resumes there to read the condition, then waits for zero time to run
+    // after that region like @(cb). The condition adds no sensitivity.
+    // A condition that reads a clocking variable reads the sample the block
+    // takes in that region before it triggers its event (14.13), and a
+    // process resuming there is not ordered after the samplers. It reads such
+    // a condition after the region instead, where another process woken by
+    // the same event may have run first.
+    if (proceduralEventControl && clockingBlockEvent && !globalClockEvent) {
       auto addCarrier = [&] {
         Block *block = addBlock();
         for (Value operand : continuationOperands)
           block->addArgument(operand.getType(), location);
         return block;
       };
+      bool readsSample = false;
+      children[1]->walk([&](Operation *operation) {
+        readsSample |= operation->hasAttr(clockingAccessDirectionAttrName);
+      });
+      sim::EventRegionAttr checkRegion =
+          readsSample ? clockingResume()
+                      : sim::EventRegionAttr::get(function.getContext(),
+                                                  sim::EventRegion::Observed);
       Block *wait = addCarrier();
       Block *check = addCarrier();
-      cf::BranchOp::create(builder, location, wait, continuationOperands);
+      Block *enabled = addCarrier();
+      emitBlockEventDispatch(
+          [&] { emitZeroWait(check, continuationOperands, checkRegion); },
+          [&] {
+            cf::BranchOp::create(builder, location, wait,
+                                 continuationOperands);
+          });
       setCurrent(wait);
-      emitDirect(*handle, edge, check, wait->getArguments(), clockingResume());
+      emitDirect(*handle, edge, check, wait->getArguments(), checkRegion);
       setCurrent(check);
-      FailureOr<Value> enabled = [&]() -> FailureOr<Value> {
+      FailureOr<Value> condition = [&]() -> FailureOr<Value> {
         llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
             observedDependencies, nullptr);
         llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
@@ -800,12 +923,20 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           return failure();
         return truthValue(*value, location);
       }();
-      if (failed(enabled))
+      if (failed(condition))
         return failure();
-      cf::CondBranchOp::create(builder, location, *enabled, continuation,
+      cf::CondBranchOp::create(builder, location, *condition, enabled,
                                check->getArguments(), wait,
                                check->getArguments());
+      setCurrent(enabled);
+      if (readsSample)
+        cf::BranchOp::create(builder, location, continuation,
+                             enabled->getArguments());
+      else
+        emitZeroWait(continuation, enabled->getArguments(), clockingResume());
       recordClockingOccurrence(*handle, edge);
+      // The wait on the edge is the one an always repeats.
+      setCurrent(wait);
       return success();
     }
     FailureOr<Value> condition = lowerExpression(children[1], true);
@@ -922,6 +1053,14 @@ UnitLowering::lowerClockingEventMonitor(ArrayRef<Operation *> roots) {
   Block *trigger = addBlock();
   if (failed(emitEventSuspend(roots.front(), trigger)))
     return failure();
+  // IEEE 1800-2023 14.10: the clocking block event is triggered in the
+  // Observed region, after every process of the active region set that waits
+  // for it this time step has done so (15.5.2). The monitor resumes there.
+  auto observed = sim::EventRegionAttr::get(function.getContext(),
+                                            sim::EventRegion::Observed);
+  for (Block &block : function.getBody())
+    if (!block.empty() && sim::isSuspensionOp(&block.back()))
+      block.back().setAttr("resume_region", observed);
   setCurrent(trigger);
   sim::SimEventTriggerOp::create(builder, location, event, Value{},
                                  builder.getBoolAttr(false),
@@ -1157,6 +1296,8 @@ LogicalResult UnitLowering::emitCountedEventListSuspend(
 LogicalResult
 UnitLowering::emitRepeatedEventSuspend(Operation *control, Block *continuation,
                                        ValueRange continuationOperands) {
+  // `repeat (n) @(...)` is procedural code only.
+  llvm::SaveAndRestore<bool> procedural(proceduralEventControl, true);
   Location location = getSemanticLocation(control);
   SmallVector<Operation *> children = getChildren(control);
   if (!isa<semantic::SVRepeatedEventControlOp>(control) ||
@@ -1361,19 +1502,25 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   // IEEE 1800-2023 14.11: a ##0 continues without suspension once the
   // clocking block event has occurred in this time step, and otherwise
   // suspends until it occurs. That event is triggered in the Observed region
-  // (14.10). It has occurred when this point is reached unconditionally from
-  // @(cb) or ##, or from the clocking event itself in a program, whose
-  // processes resume in Reactive after it (24.3.1); a clock the program drives
-  // itself is not told apart. A module process woken by the clocking event
-  // itself, such as @(posedge clk), runs before the Observed region: it waits
-  // for the clocking block event of this time step, which resumes it after
-  // that region. Without an occurrence it waits for the next clocking event.
+  // (14.10). It has occurred when every path here comes from @(cb) or ##. A
+  // module procedure woken on every path by the clocking event itself, such
+  // as @(posedge clk), runs before that region: it waits for this time step's
+  // clocking block event, for zero time, resuming after the region.
+  // Otherwise the runtime tells: after a task call or a level wait, in a
+  // task, which runs in its caller's region, or in a program, whose clock may
+  // be a design signal that has passed the Observed region already or one
+  // the program drives itself (24.3.1). Without the clocking event in this
+  // time step, the ##0 waits for the next one.
   bool unconditionalOccurrence = incomingOccurrence && !*incomingOccurrence;
   bool blockEventOccurred =
       unconditionalOccurrence &&
-      (function.getHomeRegion() == sim::EventRegion::Reactive ||
-       getCurrentClockingOccurrence(current, *clock, clockingEdge,
-                                    /*clockingBlockOnly=*/true));
+      getCurrentClockingOccurrence(current, *clock, clockingEdge,
+                                   /*clockingBlockOnly=*/true);
+  bool plainWake = !hasIff && isProcedure(function) &&
+                   function.getHomeRegion() == sim::EventRegion::Active &&
+                   isWokenByClockingEventOnly(current, *clock, clockingEdge);
+  std::optional<std::pair<int64_t, unsigned>> trackedClock =
+      hasIff ? std::nullopt : getTrackedClock(*clock, clockPath);
   bool zeroCount = constantCount && constantCount->isZero();
   if (zeroCount && blockEventOccurred) {
     // Preserve the occurrence rather than cross a boundary.
@@ -1381,7 +1528,7 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     cf::BranchOp::create(builder, location, continuation, continuationOperands);
     return success();
   }
-  if (hasIff && !(zeroCount && unconditionalOccurrence)) {
+  if (hasIff) {
     FailureOr<Value> primary = bindObserver(children[1]);
     FailureOr<Value> condition = bindObserver(children[2]);
     if (failed(primary) || failed(condition))
@@ -1389,6 +1536,15 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     primaryObserver = *primary;
     conditionObserver = *condition;
   }
+  auto emitPendingWait = [&](OpBuilder &waitBuilder) {
+    Value zero = sim::SimTimeConstantOp::create(
+        waitBuilder, location, sim::TimeType::get(function.getContext()),
+        waitBuilder.getI64IntegerAttr(0));
+    sim::SimSuspendDelayOp::create(
+        waitBuilder, location, zero, schedule::TimingSiteAttr{},
+        continuationOperands, schedule::ContinuationSiteAttr{},
+        getPostObservedResume(function), continuation);
+  };
   // Emit a ##0 at the end of `from`. Every path reaches the continuation
   // after the clocking block event of this time step.
   auto emitZeroCycle = [&](Block *from) -> LogicalResult {
@@ -1398,15 +1554,31 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                            continuationOperands);
       return success();
     }
-    if (unconditionalOccurrence) {
-      Value zero = sim::SimTimeConstantOp::create(
-          zeroBuilder, location, sim::TimeType::get(function.getContext()),
-          zeroBuilder.getI64IntegerAttr(0));
-      sim::SimSuspendDelayOp::create(
-          zeroBuilder, location, zero, schedule::TimingSiteAttr{},
-          continuationOperands, schedule::ContinuationSiteAttr{},
-          getPostObservedResume(function), continuation);
+    if (plainWake) {
+      emitPendingWait(zeroBuilder);
       return success();
+    }
+    if (trackedClock) {
+      Block *pendingBlock = addBlock();
+      Block *settled = addBlock();
+      Block *next = addBlock();
+      SmallVector<int64_t> descriptors{trackedClock->first};
+      Value pending = sim::SimClockingBlockEventPendingOp::create(
+          zeroBuilder, location, *clock, clockingEdge, trackedClock->second,
+          descriptors);
+      cf::CondBranchOp::create(zeroBuilder, location, pending, pendingBlock,
+                               ValueRange{}, settled, ValueRange{});
+      OpBuilder pendingBuilder = OpBuilder::atBlockEnd(pendingBlock);
+      emitPendingWait(pendingBuilder);
+      OpBuilder settledBuilder = OpBuilder::atBlockEnd(settled);
+      Value occurred = sim::SimClockingOutputCurrentOp::create(
+          settledBuilder, location, *clock, clockingEdge,
+          trackedClock->second, descriptors);
+      cf::CondBranchOp::create(settledBuilder, location, occurred,
+                               continuation, continuationOperands, next,
+                               ValueRange{});
+      OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
+      return emitClockWait(nextBuilder, continuation, continuationOperands);
     }
     // A conditional occurrence continues only on the paths that arrived
     // through the clocking block event.
@@ -1719,6 +1891,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       return failure();
   } else if (isa<semantic::SVSignalEventControlOp,
                  semantic::SVEventListControlOp>(control)) {
+    llvm::SaveAndRestore<bool> procedural(proceduralEventControl, true);
     if (failed(emitEventSuspend(control, continuation)))
       return failure();
     if (control == topLevelAlwaysControl) {

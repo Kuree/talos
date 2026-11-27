@@ -307,10 +307,12 @@ bool appendClockOccurrenceSubscriptionUnlocked(
   return true;
 }
 
+// A clocking event may be any edge of its clock, also `edge` (both), IEEE
+// 1800-2023 9.4.2, 14.10.
 bool validClockingOutputEdge(uint32_t edge) {
   return edge == TALOS_RT_WAIT_EDGE_CHANGE ||
          edge == TALOS_RT_WAIT_EDGE_POSEDGE ||
-         edge == TALOS_RT_WAIT_EDGE_NEGEDGE;
+         edge == TALOS_RT_WAIT_EDGE_NEGEDGE || edge == TALOS_RT_WAIT_EDGE_BOTH;
 }
 
 void eraseClockOccurrenceSubscriptionsUnlocked(talos_rt_context *context,
@@ -542,6 +544,28 @@ talos_rt_v1_clocking_output_current(talos_rt_context *context,
     return found != context->clockOccurrences->clockingOutputs.end() &&
            found->second && found->second->clockingOutputSeen &&
            found->second->lastClockingOutputTime == context->schedulerTime;
+  }
+  TALOS_RT_CATCH_ALL { return 0; }
+}
+
+extern "C" uint32_t
+talos_rt_v1_clocking_block_event_pending(talos_rt_context *context,
+                                         uint64_t stableID, uint64_t bitWidth,
+                                         uint32_t edge) {
+  if (!context || stableID == UINT64_MAX || bitWidth == 0 ||
+      !validClockingOutputEdge(edge))
+    return 0;
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    if (!context->clockOccurrences)
+      return 0;
+    ClockingOutputOccurrenceKey key{stableID, bitWidth, edge};
+    auto found = context->clockOccurrences->clockingOutputs.find(key);
+    return found != context->clockOccurrences->clockingOutputs.end() &&
+           found->second && found->second->clockingOutputSeen &&
+           found->second->lastClockingOutputTime == context->schedulerTime &&
+           found->second->lastClockingOutputEpoch ==
+               context->observedRegionEpoch;
   }
   TALOS_RT_CATCH_ALL { return 0; }
 }

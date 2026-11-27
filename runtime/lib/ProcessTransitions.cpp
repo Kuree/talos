@@ -832,6 +832,7 @@ bool recordClockOccurrenceUnlocked(
   if (subscription.waiterToken == 0) {
     subscription.clockingOutputSeen = true;
     subscription.lastClockingOutputTime = context->schedulerTime;
+    subscription.lastClockingOutputEpoch = context->observedRegionEpoch;
     return true;
   }
   bool native = subscription.native;
@@ -1781,6 +1782,7 @@ bool recordStaticClockingOutputOccurrencesUnlocked(
       subscription->lastExaminedSequence = sequence;
       subscription->clockingOutputSeen = true;
       subscription->lastClockingOutputTime = context->schedulerTime;
+      subscription->lastClockingOutputEpoch = context->observedRegionEpoch;
     }
     return true;
   };
@@ -4329,16 +4331,29 @@ static void schedulerStaticTransition(talos_rt_context *context,
                          (uint8_t{1} << TALOS_RT_WAIT_EDGE_BOTH);
   uint64_t posedge = 0;
   uint64_t negedge = 0;
-  if (context->exactEvents ||
-      (edgeKinds & (posedgeKinds | negedgeKinds)) != 0) {
+  bool everyEdge = context->exactEvents || context->clockOccurrences;
+  if (everyEdge || (edgeKinds & (posedgeKinds | negedgeKinds)) != 0) {
     uint64_t oldZero = ~oldUnknown & ~oldValue & widthMask;
     uint64_t oldOne = ~oldUnknown & oldValue & widthMask;
     uint64_t newZero = ~newUnknown & ~newValue & widthMask;
     uint64_t newOne = ~newUnknown & newValue & widthMask;
-    if (context->exactEvents || (edgeKinds & posedgeKinds) != 0)
+    if (everyEdge || (edgeKinds & posedgeKinds) != 0)
       posedge = ((oldZero & ~newZero) | (oldUnknown & newOne)) & widthMask;
-    if (context->exactEvents || (edgeKinds & negedgeKinds) != 0)
+    if (everyEdge || (edgeKinds & negedgeKinds) != 0)
       negedge = ((oldOne & ~newOne) | (oldUnknown & newZero)) & widthMask;
+  }
+  // A clocking tracker records every edge of its clock, whoever writes it, so
+  // that ##0, @(cb) and zero-skew drives can tell whether the clocking event
+  // occurred in this time step (IEEE 1800-2023 14.10, 14.11, 14.16). It is not
+  // part of the generated fanout, so record it here too.
+  if (context->clockOccurrences) {
+    uint64_t sequence = 0;
+    if (!recordStaticClockingOutputOccurrencesUnlocked(
+            context, handle, bitWidth,
+            reinterpret_cast<const uint8_t *>(&changed),
+            reinterpret_cast<const uint8_t *>(&posedge),
+            reinterpret_cast<const uint8_t *>(&negedge), 0, sequence))
+      return;
   }
   if (context->exactEvents &&
       !publishCovergroupClockTransitionUnlocked(

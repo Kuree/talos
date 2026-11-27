@@ -1362,6 +1362,8 @@ struct ClockOccurrenceSubscription {
   // a suspend.clock_set waiter. It records only matching numeric time and is
   // queried by zero-skew output helpers in the same time slot.
   uint64_t lastClockingOutputTime = 0;
+  // context->observedRegionEpoch when that edge was recorded.
+  uint64_t lastClockingOutputEpoch = 0;
   // Clause 31.5 state exists only for a noncanonical descriptor subscription.
   // Six standard transition classes fit in the frozen edge word; three packed
   // feature-local planes retain value, unknown, and initialization without
@@ -3157,6 +3159,11 @@ struct talos_rt_context {
   // IEEE 1800-2023 4.5: finish the Reactive through Re-NBA iteration
   // before returning to Active. Retain this cursor across scheduler reentry.
   bool schedulerDrainingReactive = false;
+  // Counts the times the scheduler left the active region set for the
+  // Observed region and those after it (IEEE 1800-2023 4.5): selecting
+  // Observed work, promoting the Post-Observed resumptions, or draining the
+  // reactive region set.
+  uint64_t observedRegionEpoch = 0;
   // Termination polls only observe this monotonic latch; they do not publish
   // or consume other context state. Keep it atomic so polling needs neither
   // a context transaction nor the scheduler mutex. Associated finish status

@@ -281,13 +281,21 @@ LogicalResult SimEventSnapshotMaskOp::verify() {
   return success();
 }
 
-LogicalResult SimClockingOutputCurrentOp::verify() {
-  if (getDescriptors().empty())
-    return emitOpError("requires at least one tracked clock descriptor");
-  if (llvm::any_of(getDescriptors(),
-                   [](int64_t descriptor) { return descriptor < 0; }))
-    return emitOpError("clock descriptors must be non-negative");
+static LogicalResult verifyTrackedClockDescriptors(Operation *op,
+                                                   ArrayRef<int64_t> clocks) {
+  if (clocks.empty())
+    return op->emitOpError("requires at least one tracked clock descriptor");
+  if (llvm::any_of(clocks, [](int64_t descriptor) { return descriptor < 0; }))
+    return op->emitOpError("clock descriptors must be non-negative");
   return success();
+}
+
+LogicalResult SimClockingOutputCurrentOp::verify() {
+  return verifyTrackedClockDescriptors(*this, getDescriptors());
+}
+
+LogicalResult SimClockingBlockEventPendingOp::verify() {
+  return verifyTrackedClockDescriptors(*this, getDescriptors());
 }
 
 LogicalResult SimEventSnapshotFlushOp::verify() {

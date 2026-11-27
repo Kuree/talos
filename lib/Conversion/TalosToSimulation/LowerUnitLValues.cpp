@@ -11,6 +11,7 @@
 #include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
 #include <cmath>
@@ -4615,6 +4616,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     nested.expressionCaptures[clonedCount] = entry.getArgument(*repeatArgument);
   }
   Block *continuation = nested.addBlock();
+  nested.proceduralEventControl = true;
   LogicalResult suspended =
       repeated ? nested.emitRepeatedEventSuspend(clonedControl, continuation)
                : nested.emitEventSuspend(clonedControl, continuation);
@@ -4795,6 +4797,7 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
                                           continuationOperands)))
         return failure();
     } else {
+      llvm::SaveAndRestore<bool> procedural(proceduralEventControl, true);
       if (failed(emitEventSuspend(control, continuation, continuationOperands)))
         return failure();
       setCurrent(continuation);
@@ -4860,6 +4863,7 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
                                         ValueRange{*value})))
       return failure();
   } else {
+    llvm::SaveAndRestore<bool> procedural(proceduralEventControl, true);
     if (failed(emitEventSuspend(control, continuation, ValueRange{*value})))
       return failure();
     setCurrent(continuation);

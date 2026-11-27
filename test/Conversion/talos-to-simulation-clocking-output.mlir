@@ -146,10 +146,12 @@ module {
 // CHECK: {{^ *}}^[[DRIVE]]
 // CHECK: simulation.nba.enqueue
 
+// The @(cb) after the first drive asks whether this time step's clocking block
+// event is still to come (IEEE 1800-2023 14.10): then it waits for that one,
+// for zero time, else for the next clock edge. Both resume after Observed.
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.spawn @unit_0.$clocking_output.25
-// CHECK: simulation.suspend.edge posedge
-// CHECK-SAME: resume_region = 9 : i32
+// CHECK: simulation.clocking_block_event.pending posedge
 // CHECK: simulation.spawn @unit_0.$clocking_output.35
 // CHECK: simulation.spawn @unit_0.$clocking_output.41
 // CHECK: simulation.spawn @unit_0.$clocking_output.47
@@ -157,6 +159,10 @@ module {
 // CHECK: simulation.spawn @unit_0.$clocking_output.75
 // CHECK-NOT: simulation.suspend
 // CHECK: simulation.ref.store
+// CHECK: simulation.suspend.delay
+// CHECK-SAME: resume_region = 9 : i32
+// CHECK: simulation.suspend.edge posedge
+// CHECK-SAME: resume_region = 9 : i32
 // CHECK-NOT: talos.sv.
 
 // INOUT: simulation.func private @unit_0.$clocking_output.25
