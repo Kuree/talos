@@ -55,6 +55,14 @@ bool isRuntimeClockCoordinator(sim::SimFuncOp function);
 /// process body.
 bool isCovergroupClockingSamplerActor(sim::SimFuncOp function);
 
+/// IEEE 1800-2023 9.2.1: an initial procedure that can finish after its one
+/// signal wait, with nothing that keeps a generated eval activation run after
+/// it finished inert: no live bit (talos-sim-materialize-clocked-control), no
+/// clocked control's retired phase, and not an arming copy, which only sets a
+/// bit that nothing clears. No eval body runs such a procedure; it stays a
+/// runtime process, which the runtime retires when it finishes.
+bool isUnguardedFinishingWaiter(sim::SimFuncOp function);
+
 /// Graph cost withheld from native scheduling by one boundary reason.
 ///
 /// A fragment can touch several reasons, so `cost` and `fragments` may overlap

@@ -432,17 +432,6 @@ bool isEvalDirectWait(Operation *operation) {
           resumesInActiveRegion(operation));
 }
 
-bool isTypedSuspend(Operation *operation) {
-  return isa<
-      sim::SimSuspendDelayOp, sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-      sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
-      sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-      sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
-      sim::SimSuspendObserveOp, sim::SimSuspendForeverOp,
-      sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp>(
-      operation);
-}
-
 /// Extract a nonsuspending resumed activation at a typed wait. The original
 /// actor retains bootstrap and coroutine semantics; immutable capture values
 /// and private scratch are reconstructed only with explicit dataflow proofs.
@@ -471,7 +460,7 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   Block *wait = nullptr;
   unsigned suspensionCount = 0;
   function.walk([&](Operation *operation) {
-    if (!isTypedSuspend(operation))
+    if (!sim::isTypedSuspensionOp(operation))
       return;
     ++suspensionCount;
     if (isEvalDirectWait(operation))
@@ -484,15 +473,8 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   // wait watches. An initial procedure that can finish must keep the
   // activations after that inert: with its live bit, with a clocked control's
   // retired phase, or as an arming copy, which changes nothing when it runs
-  // again.
-  if (eventDrivenInitial &&
-      !::talos::schedule::has<::talos::schedule::Field::InitialLiveSlot>(
-          function) &&
-      !::talos::schedule::has<schedule::metadata::clockedControl>(function) &&
-      !::talos::schedule::has<::talos::schedule::Field::ArmingCopy>(function) &&
-      function
-          .walk([](sim::SimReturnOp) { return WalkResult::interrupt(); })
-          .wasInterrupted())
+  // again. NativeAOTAnalysis withholds the others from native scheduling.
+  if (eventDrivenInitial && analysis::isUnguardedFinishingWaiter(function))
     return success();
 
   Block *activation = wait->getSuccessor(0);
@@ -625,7 +607,7 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   for (Block *source : activationBlocks) {
     builder.setInsertionPointToEnd(mapping.lookup(source));
     for (Operation &operation : *source) {
-      if (isTypedSuspend(&operation)) {
+      if (sim::isTypedSuspensionOp(&operation)) {
         auto ret =
             sim::SimReturnOp::create(builder, operation.getLoc(), ValueRange{});
         if (source == wait && isa<sim::SimSuspendEdgeOp>(&operation) &&
@@ -662,7 +644,7 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
     liveIns.emplace_back(&operand, operand.get());
   for (Block *source : activationBlocks)
     for (Operation &operation : *source) {
-      if (isTypedSuspend(&operation))
+      if (sim::isTypedSuspensionOp(&operation))
         continue;
       operation.walk([&](Operation *nested) {
         Operation *cloned = mapping.lookup(nested);
@@ -1918,7 +1900,8 @@ promotePrivateStaticTemporaries(sim::SimFuncOp function,
     if (rootStores.size() == 1)
       definitions.push_back(rootStores.front().getOperation());
   analysis::MustDefinitionAnalysis activationDefinitions(
-      function, definitions, [](Operation *op) { return isTypedSuspend(op); });
+      function, definitions,
+      [](Operation *op) { return sim::isTypedSuspensionOp(op); });
 
   uint64_t promoted = 0;
   for (auto &[descriptor, rootStores] : stores) {
@@ -4119,7 +4102,7 @@ FailureOr<sim::SimFuncOp> materializeFusion(
     }
     unsigned suspensionCount = 0;
     function.walk([&](Operation *operation) {
-      suspensionCount += isTypedSuspend(operation);
+      suspensionCount += sim::isTypedSuspensionOp(operation);
     });
     if (suspensionCount != 1)
       return rejectEval("multiple suspensions");

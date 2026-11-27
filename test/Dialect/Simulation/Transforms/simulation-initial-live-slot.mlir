@@ -6,8 +6,8 @@
 // wait and cleared where it finishes, and its continuation runs only while the
 // bit is set. The eval scheduler may wake its body after it finished; the bit
 // makes that wake do nothing. The bit is internal state, which neither VPI nor
-// a waveform dump sees. Runtime behavior is checked in
-// test/Driver/native-initial-finishes-after-wait.sv.
+// a waveform dump sees. SystemVerilog shapes and their eval owners are
+// checked in test/Conversion/simulation-initial-*.sv.
 
 // STATE: simulation.storage.decl [[LIVE:[0-9]+]] in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
 // STATE-LABEL: simulation.func @once(

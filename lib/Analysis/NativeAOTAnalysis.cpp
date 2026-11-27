@@ -333,6 +333,29 @@ bool isNegativeTimingDelayMonitor(sim::SimFuncOp function) {
   return spawn && isNegativeTimingDelayMonitorSpawn(spawn, target);
 }
 
+bool isUnguardedFinishingWaiter(sim::SimFuncOp function) {
+  if (!function || function.isExternal() ||
+      function.getEntryKind() != sim::EntryKind::Initial ||
+      schedule::has<schedule::Field::InitialLiveSlot>(function) ||
+      schedule::has<schedule::Field::ClockedControl>(function) ||
+      schedule::has<schedule::Field::ArmingCopy>(function))
+    return false;
+  // The shape a generated eval body starts from (MaterializeComputeFusion.cpp):
+  // one typed suspension, a signal wait. Its resume region is not checked: a
+  // wait that resumes outside Active gets no eval body either, so withholding
+  // it costs nothing.
+  unsigned suspensions = 0, signalWaits = 0;
+  bool finishes = false;
+  function.walk([&](Operation *operation) {
+    suspensions += sim::isTypedSuspensionOp(operation);
+    signalWaits += isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                       sim::SimSuspendAnyOp, sim::SimSuspendObserveOp>(
+        operation);
+    finishes |= isa<sim::SimReturnOp>(operation);
+  });
+  return finishes && suspensions == 1 && signalWaits == 1;
+}
+
 bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
   if (!function ||
       SymbolTable::getSymbolVisibility(function) !=
@@ -1793,6 +1816,23 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       }
     });
   }
+  // IEEE 1800-2023 9.2.1: no eval body runs an initial procedure whose eval
+  // activations could run after it finished (MaterializeComputeFusion.cpp).
+  if (scheduler &&
+      (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
+       scheduler.getValue() == schedule::NativeSchedulerMode::Auto))
+    module.walk([&](sim::SimFuncOp function) {
+      if (!isUnguardedFinishingWaiter(function) ||
+          bytecodeActors.contains(function.getOperation()))
+        return;
+      constexpr StringLiteral reason =
+          "initial procedure finishes after a signal wait without a live bit";
+      result.runtimeOwnedFanoutActors.insert(function.getOperation());
+      bytecodeActors.insert(function.getOperation());
+      result.reasons.emplace_back(reason);
+      noteReason(actorReasons[function.getOperation()], internReason(reason));
+      onlyConcurrentColdBoundaries = false;
+    });
   uint32_t slot = 0;
   if (!dynamicActors.contains(root.getOperation()) &&
       !bytecodeActors.contains(root.getOperation()))

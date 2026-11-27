@@ -110,6 +110,9 @@ materializeKnownZero(::mlir::OpBuilder &builder, ::mlir::Location location,
 
 /// Whether an operation transfers execution to a scheduler continuation.
 bool isSuspensionOp(::mlir::Operation *operation);
+/// Whether an operation is a `simulation.suspend.*` wait: a suspension other
+/// than a task call, process control or a control boundary.
+bool isTypedSuspensionOp(::mlir::Operation *operation);
 
 /// Whether a suspension always ends the activation and returns control to the
 /// scheduler before the process resumes. Task calls, joins, and blocking

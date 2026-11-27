@@ -52,6 +52,15 @@ using namespace mlir;
 
 namespace talos::sim {
 
+bool isTypedSuspensionOp(Operation *operation) {
+  return isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
+             SimSuspendEdgeIffOp, SimSuspendLevelOp, SimSuspendAnyOp,
+             SimSuspendEventOp, SimSuspendEventOrderOp, SimSuspendMailboxOp,
+             SimSuspendSemaphoreOp, SimSuspendObserveOp, SimSuspendForeverOp,
+             SimSuspendAwaitOp, SimSuspendJoinOp, SimSuspendChildrenOp>(
+      operation);
+}
+
 bool isSuspensionOp(Operation *operation) {
   return isa<
       SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,

@@ -1,13 +1,16 @@
 // RUN: talos-opt %s --test-talos-simulation-to-native -o %t.mlir 2> %t.trace
-// RUN: FileCheck %s --check-prefix=TRACE --implicit-check-not='talos eval owner: {{.*}}actor=5 ' < %t.trace
+// RUN: FileCheck %s --check-prefix=TRACE < %t.trace
 // RUN: FileCheck %s --check-prefix=GROUP < %t.mlir
-// A -> runtime-only B -> C also has an A -> C shortcut. The stateful B has
-// no generated ready bit. Its virtual boundary must still separate A and C.
+// A -> runtime-only B -> C also has an A -> C shortcut. B is an initial
+// procedure that can finish after its wait and has no live bit here (IEEE
+// 1800-2023 9.2.1), so it stays a runtime process with no generated ready bit.
+// Its virtual boundary must still separate A and C.
 // B's initial prefix writes A's gate. Keeping that prefix distinct from its
 // resumed body avoids inventing a cyclic component around A.
 // A retains its executor because B observes its publications. The trace must
 // nevertheless retain A -> B -> C; removing virtual projection fails here.
-// TRACE: talos eval owner: bit=0 actor=6 {{.*}}group=-
+// TRACE: talos native withheld actor: {{.*}}simulation-ranked-virtual-boundary.mlir":[[# @LINE + 76]]:5) reason=initial procedure finishes after a signal wait without a live bit
+// TRACE: talos eval owner: bit=0 actor=5 {{.*}}group=-
 // TRACE: talos eval runtime boundary: component=[[PREFIX:[0-9]+]] body=<runtime:step2:0>
 // TRACE-NEXT: talos eval component: owner=4294967295 component=[[PREFIX]] {{.*}}cyclic=0 successors=[[A:[0-9]+]],
 // TRACE-NEXT: talos eval component: owner=0 component=[[A]] {{.*}}cyclic=0 successors=[[B:[0-9]+]], [[C:[0-9]+]],
