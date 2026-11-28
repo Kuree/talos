@@ -277,6 +277,10 @@ void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
 struct ExecutionState {
   static constexpr size_t kMaxFrameCount = 1026;
   uint32_t callDepth = 0;
+  /// A process control or a callee killed the process this execution runs
+  /// for (IEEE 1800-2023 9.7). Its TERMINATE action says so; other
+  /// terminations, such as one after $finish, leave this unset.
+  bool killedCurrent = false;
   std::array<Frame *, kMaxFrameCount> frames;
 };
 
@@ -4513,6 +4517,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             0};
         break;
       case TALOS_RT_PROCESS_CONTROL_KILL_CURRENT:
+        state.killedCurrent = true;
         *action = {
             TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
         break;
@@ -5026,6 +5031,11 @@ talos_rt_status talos_rt_execute_design_observer(
                                              &action, state, nullptr);
     if (status != TALOS_RT_OK)
       return status;
+    // The expression killed the process it is evaluated for (IEEE 1800-2023
+    // 9.7). That process is waiting, not running, so nothing terminates it
+    // here: report the kill, as native evaluation does, instead of a value.
+    if (state.killedCurrent)
+      return TALOS_RT_PROCESS_KILLED_CURRENT;
     Layout result = layoutAt(image, function, function.argumentCount);
     Logic evaluated = readLogic(frame.data, result);
     std::fill(value, value + outputLimbs, 0);

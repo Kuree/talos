@@ -402,6 +402,21 @@ InlineLegality getInlineLegality(SimCallOp call, SimFuncOp callee,
     return InlineLegality::NotDefinedFunction;
   if (calleeLegality != InlineLegality::Legal)
     return calleeLegality;
+  // An observer entry, which the runtime evaluates for a wait expression, may
+  // not hold process control (SimProcessControlOp::verify). The control stays
+  // in the called function, whose callable lowering asks the runtime (IEEE
+  // 1800-2023 9.7).
+  if (caller.getEntryKind() == EntryKind::Observer &&
+      callee.getBody()
+          .walk([](Operation *operation) {
+            if (isa<SimFuncOp>(operation))
+              return WalkResult::skip();
+            return isa<SimProcessControlOp>(operation)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted())
+    return InlineLegality::ObserverProcessControl;
   if (hasUnknownInlineMetadata(call) ||
       hasUnknownInlineBoundaryMetadata(call.getArgAttrsAttr()) ||
       hasUnknownInlineBoundaryMetadata(call.getResAttrsAttr()) ||
@@ -445,6 +460,8 @@ StringRef getInlineLegalityReason(InlineLegality legality) {
     return "call boundary contains unknown simulation metadata";
   case InlineLegality::VPIFrameActivation:
     return "callee owns an observable procedural activation";
+  case InlineLegality::ObserverProcessControl:
+    return "an observer entry cannot hold the callee's process control";
   }
   llvm_unreachable("unknown simulation inline legality");
 }

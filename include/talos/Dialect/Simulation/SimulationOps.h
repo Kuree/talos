@@ -61,6 +61,7 @@ enum class InlineLegality {
   UnfrozenDisplayScope,
   UnknownBoundaryMetadata,
   VPIFrameActivation,
+  ObserverProcessControl,
 };
 
 bool hasLateInlineMetadata(SimDesignOp design);
