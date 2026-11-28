@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/disable-block-computed-wait.sv -o %t
+// RUN: %t | FileCheck %S/disable-block-computed-wait.sv --implicit-check-not=FAIL
+
+// The bytecode tier of disable-block-computed-wait.sv: a design task resumes
+// after a disabled block with the values its boundary checkpointed (IEEE
+// 1800-2023 9.6.2).

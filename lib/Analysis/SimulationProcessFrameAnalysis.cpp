@@ -3,6 +3,7 @@
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 
 #include "talos/Analysis/SimulationStorageAnalysis.h"
@@ -11,6 +12,7 @@
 #include "talos/Runtime/StableHash.h"
 
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Dominance.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -215,10 +217,38 @@ SimulationProcessFrameAnalysis::create(sim::SimFuncOp function,
   for (Operation *operation : suspensionOps)
     continuationBlocks.insert(operation->getSuccessor(0));
 
+  // A control boundary checkpoints its resume operands for as long as its
+  // body runs: a disable from another process resumes the block's exit with
+  // them (IEEE 1800-2023 9.6.2). The continuation of a suspension inside the
+  // body is resident at the same time, so the two never share a lane.
+  DenseMap<Block *, SmallVector<Block *>> laneConflicts;
+  SmallVector<Operation *> boundaries;
+  for (Operation *operation : suspensionOps)
+    if (isa<sim::SimControlBoundaryOp, schedule::NativeControlBoundaryOp>(
+            operation))
+      boundaries.push_back(operation);
+  if (!boundaries.empty()) {
+    DominanceInfo dominance(function);
+    for (Operation *boundary : boundaries) {
+      Block *resume = boundary->getSuccessor(0);
+      Block *body = boundary->getSuccessor(1);
+      for (Operation *operation : suspensionOps) {
+        Block *continuation = operation->getSuccessor(0);
+        if (operation == boundary || continuation == resume ||
+            !dominance.dominates(body, operation->getBlock()))
+          continue;
+        laneConflicts[resume].push_back(continuation);
+        laneConflicts[continuation].push_back(resume);
+      }
+    }
+  }
+
   // Exactly one semantic continuation is resident while a serial process is
-  // suspended. Greedily color successor arguments into compatible liveness
-  // lanes. A lane may be reused by distinct continuation targets, but managed
-  // roots and managed references must never alias ordinary bits.
+  // suspended, besides the resume continuations of the control boundaries it
+  // is inside. Greedily color successor arguments into compatible liveness
+  // lanes. A lane may be reused by distinct continuation targets that are
+  // never resident together, but managed roots and managed references must
+  // never alias ordinary bits.
   struct ContinuationLane {
     uint64_t planeSize = 0;
     uint32_t alignment = 1;
@@ -237,6 +267,11 @@ SimulationProcessFrameAnalysis::create(sim::SimFuncOp function,
   DenseMap<Block *, SmallVector<unsigned>> continuationLaneAssignments;
   for (Block *block : continuationBlocks) {
     SmallVector<bool> used(lanes.size(), false);
+    for (Block *resident : laneConflicts.lookup(block))
+      if (auto colored = continuationLaneAssignments.find(resident);
+          colored != continuationLaneAssignments.end())
+        for (unsigned lane : colored->second)
+          used[lane] = true;
     auto &assignments = continuationLaneAssignments[block];
     assignments.reserve(block->getNumArguments());
     for (BlockArgument argument : block->getArguments()) {
