@@ -3,7 +3,9 @@
 
 // Net snapshots with ordinary formats do not carry net handles into the
 // direct output ABI. Literal v and escaped %%v are not strength queries.
-// Real strength queries and user-file channels retain the runtime ABI.
+// Real strength queries retain the runtime ABI. Any other channel only appends
+// to its stream (IEEE 1800-2023 21.3.1), so a user channel, constant or held
+// in a variable, uses the direct ABI as well.
 // Disabling state specialization must preserve this domain-independent split.
 // CHECK-LABEL: llvm.func @safe.__talos_eval_body
 // CHECK-NOT: llvm.call @talos_rt_v1_display(
@@ -12,8 +14,8 @@
 // CHECK-NOT: llvm.call @talos_rt_v1_eval_display(
 // CHECK: llvm.call @talos_rt_v1_display(
 // CHECK-LABEL: llvm.func @channel.__talos_eval_body
-// CHECK-NOT: llvm.call @talos_rt_v1_eval_display(
-// CHECK: llvm.call @talos_rt_v1_display(
+// CHECK-NOT: llvm.call @talos_rt_v1_display(
+// CHECK: llvm.call @talos_rt_v1_eval_display(
 // An immediate assertion's $error only latches the final status (IEEE
 // 1800-2023 20.10), so its report stays in the generated body instead of
 // becoming a checkpoint leaf with path probes.

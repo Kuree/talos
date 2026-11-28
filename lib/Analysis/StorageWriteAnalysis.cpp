@@ -308,15 +308,18 @@ NoBarrierAnalysis::NoBarrierAnalysis(
 }
 
 // A private generated activation may print snapshots without scheduling a
-// process or consulting canonical design state. Keep dynamic formats, managed
-// values, user file channels and strength queries on the checkpoint route.
+// process or consulting canonical design state. Its channel may be any value:
+// $fwrite and $fdisplay to a file descriptor or a multichannel descriptor only
+// append to that channel's stream at the call (IEEE 1800-2023 21.3.1, 21.3.2),
+// and the evaluator writes them like the runtime display. Keep dynamic
+// formats, managed values, strength queries and the $monitor/$fmonitor
+// callback, whose output depends on the monitor's state (21.2.3), on the
+// checkpoint route.
 static bool isDirectOutputDisplay(sim::SimDisplayOp display) {
-  auto descriptor =
-      display.getDescriptor().getDefiningOp<arith::ConstantIntOp>();
-  if (!descriptor ||
-      (uint32_t(descriptor.value()) != 1 &&
-       uint32_t(descriptor.value()) != 0x80000002u) ||
-      !display.getScopeAttr())
+  if (!display.getScopeAttr())
+    return false;
+  if (auto function = display->getParentOfType<sim::SimFuncOp>();
+      function && sim::has<sim::metadata::PersistentMonitor>(function))
     return false;
   constexpr uint32_t allowed =
       TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_OMITTED |

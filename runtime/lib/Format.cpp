@@ -1441,13 +1441,15 @@ extern "C" talos_rt_status talos_rt_v1_string_output_format(
   });
 }
 
+// A generated activation's display: argument snapshots only, never the
+// $monitor callback (21.2.3), so no monitor state is consulted or changed.
+// Channels follow talos_rt_v1_display for any other process.
 extern "C" talos_rt_status
 talos_rt_v1_eval_display(talos_rt_context *context, uint32_t descriptor,
                          uint32_t appendNewline, talos_rt_radix defaultRadix,
                          const talos_rt_arg_v1 *items, uint64_t itemCount,
                          const talos_rt_format_env_v1 *environment) {
-  if (!context || (descriptor != 1 && descriptor != 0x80000002u) ||
-      (itemCount != 0 && !items))
+  if (!context || (itemCount != 0 && !items))
     return TALOS_RT_INVALID_ARGUMENT;
   for (uint64_t i = 0; i != itemCount; ++i)
     if (items[i].kind != TALOS_RT_ARG_LOGIC &&
@@ -1468,9 +1470,19 @@ talos_rt_v1_eval_display(talos_rt_context *context, uint32_t descriptor,
     reportFormatWarnings(context, warnings);
     if (appendNewline)
       output.push_back('\n');
+    // An MCD with no selected bits writes nowhere (21.3.1).
+    if (descriptor == 0)
+      return TALOS_RT_OK;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    return writeUnlocked(context, descriptor, output.data(), output.size(),
-                         nullptr);
+    talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
+                                            output.size(), nullptr);
+    if (written != TALOS_RT_INVALID_HANDLE)
+      return written;
+    // 21.3.4 leaves output to a channel that is not open undefined. Report it
+    // and carry on, as talos_rt_v1_display does.
+    std::fprintf(stderr, "warning: output descriptor %u is not open\n",
+                 descriptor);
+    return TALOS_RT_OK;
   });
 }
 

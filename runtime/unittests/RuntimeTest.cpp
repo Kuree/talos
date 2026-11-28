@@ -2147,10 +2147,36 @@ TEST_F(RuntimeTest, EvalDisplayWritesDiagnosticSnapshotsToStandardError) {
   EXPECT_FALSE(context->schedulerFinishRequested);
 }
 
-TEST_F(RuntimeTest, EvalDisplayRejectsRuntimeOwnedArgumentsAndChannels) {
-  EXPECT_EQ(talos_rt_v1_eval_display(context, 2, 0, TALOS_RT_RADIX_DECIMAL,
-                                     nullptr, 0, nullptr),
-            TALOS_RT_INVALID_ARGUMENT);
+TEST_F(RuntimeTest, EvalDisplayWritesFileChannelsLikeDisplay) {
+  TempDirectory temporary;
+  uint32_t descriptor = open(temporary.file("eval.txt"), "w+");
+  std::string text = "line";
+  talos_rt_arg_v1 item = stringArg(text, TALOS_RT_ARG_FORMAT_STRING);
+  ASSERT_EQ(talos_rt_v1_eval_display(context, descriptor, 1,
+                                     TALOS_RT_RADIX_DECIMAL, &item, 1, nullptr),
+            TALOS_RT_OK);
+  // An MCD with no channel bits writes nowhere (IEEE 1800-2023 21.3.1).
+  ASSERT_EQ(talos_rt_v1_eval_display(context, 0, 1, TALOS_RT_RADIX_DECIMAL,
+                                     &item, 1, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_rewind(context, descriptor), TALOS_RT_OK);
+  char bytes[16]{};
+  uint64_t read = 0;
+  ASSERT_EQ(
+      talos_rt_v1_file_read(context, descriptor, bytes, sizeof(bytes), &read),
+      TALOS_RT_OK);
+  EXPECT_EQ(std::string(bytes, static_cast<size_t>(read)), "line\n");
+  EXPECT_EQ(talos_rt_v1_file_close(context, descriptor), TALOS_RT_OK);
+  // 21.3.4: a channel that is not open is reported, not fatal.
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(talos_rt_v1_eval_display(context, descriptor, 1,
+                                     TALOS_RT_RADIX_DECIMAL, &item, 1, nullptr),
+            TALOS_RT_OK);
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("is not open"),
+            std::string::npos);
+}
+
+TEST_F(RuntimeTest, EvalDisplayRejectsRuntimeOwnedArguments) {
   for (uint32_t kind :
        {TALOS_RT_ARG_NET, TALOS_RT_ARG_MANAGED_STRING,
         TALOS_RT_ARG_MANAGED_CONTAINER, TALOS_RT_ARG_MANAGED_OBJECT,
