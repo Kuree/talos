@@ -2385,9 +2385,25 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
             diagnostic << "]";
           }
         if (nativeScheduler != schedule::NativeSchedulerMode::Auto &&
-            !certifiedRuntimeNBAFallback)
-          return module.emitError("eval exact owner miss: " + detail),
-                 failure();
+            !certifiedRuntimeNBAFallback) {
+          // Name the process and the wait no generated body resumes it at.
+          Location location = module.getLoc();
+          if (entry.actor_slot < actorsBySlot.size())
+            if (sim::SimFuncOp actor = actorsBySlot[entry.actor_slot]) {
+              location = actor.getLoc();
+              actor.walk([&](Operation *operation) {
+                auto site = operation->getAttrOfType<
+                    schedule::ContinuationSiteAttr>("site");
+                if (site && site.getId() == entry.continuation)
+                  location = operation->getLoc();
+              });
+            }
+          InFlightDiagnostic error = emitError(
+              location, "process cannot enter the eval schedule: no generated "
+                        "eval body resumes it at this wait");
+          error.attachNote() << "eval exact owner miss: " << detail;
+          return failure();
+        }
         if (detailedTiming)
           llvm::errs()
               << (certifiedRuntimeNBAFallback

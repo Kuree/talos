@@ -41,4 +41,5 @@ endmodule
 // independently of O0 code generation. Explicitly disabling those passes still
 // rejects missing ownership instead of silently weakening the eval contract.
 // EVAL: define {{.*}}@__talos_eval_dispatch_v1(
-// EVAL-DIAG: error: eval exact owner miss:
+// EVAL-DIAG: native-aot-scheduler.sv":[[# @LINE - 31]]:12): error: process cannot enter the eval schedule: no generated eval body resumes it at this wait
+// EVAL-DIAG-NEXT: note: eval exact owner miss:
