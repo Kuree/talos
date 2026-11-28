@@ -111,7 +111,7 @@ cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
                 IRMapping &mapping, ActivationPreparationOptions::Trace trace,
                 ActivationPreparationOptions::ControlFlow control,
                 const ControlActivationAnalysis *controlActivations,
-                bool assumeArmed) {
+                bool assumeArmed, bool omitReportEpochs) {
   auto copy = cast<sim::SimFuncOp>(source->clone(mapping));
   OwningOpRef<sim::SimFuncOp> owner(copy);
   DenseSet<Operation *> initialEffects;
@@ -237,6 +237,28 @@ cloneActivation(sim::SimFuncOp source, Operation *suspend, bool resume,
   }
   IRRewriter rewriter(copy.getContext());
   (void)eraseUnreachableBlocks(rewriter, copy.getBody());
+  if (omitReportEpochs) {
+    // Without the unreachable blocks, an edge that never runs (the resumption
+    // in the initial view) no longer hides the root of an epoch reference.
+    // Canonicalization below removes the epoch reads left without a use.
+    DenseSet<uint64_t> epochs;
+    copy.walk([&](sim::SimDeferredEnqueueOp enqueue) {
+      if (auto storage = sim::get<sim::metadata::DeferredEpochStorage>(enqueue))
+        epochs.insert(storage.getValue().getZExtValue());
+    });
+    SemanticValueRootAnalysis roots(copy);
+    SmallVector<sim::SimRefStoreOp> writes;
+    copy.walk([&](sim::SimRefStoreOp store) {
+      auto storage = roots.lookup(store.getReference())
+                         .getDefiningOp<sim::SimContextStorageOp>();
+      if (storage && epochs.contains(storage.getId()))
+        writes.push_back(store);
+    });
+    for (sim::SimRefStoreOp write : writes) {
+      initialEffects.erase(write);
+      write.erase();
+    }
+  }
   // Suspension threading can introduce forwarding cycles through loop
   // headers. Collapse their proven SSA identities before structuring, so a
   // stable reference does not become a loop-carried region result.
@@ -724,11 +746,11 @@ prepareActivation(sim::SimFuncOp function,
   auto initial =
       cloneActivation(function, suspension, false, initialMap, options.trace,
                       options.controlFlow, options.controls,
-                      options.assumeArmed);
+                      options.assumeArmed, options.omitReportEpochs);
   auto resumed =
       cloneActivation(function, suspension, true, resumeMap, options.trace,
                       options.controlFlow, options.controls,
-                      options.assumeArmed);
+                      options.assumeArmed, options.omitReportEpochs);
   if (!initial || !resumed ||
       !equivalentActivations(initial.get(), resumed.get())) {
     reason = FailureReason::InitialResumeEquivalence;

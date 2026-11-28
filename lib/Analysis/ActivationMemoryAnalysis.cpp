@@ -2031,6 +2031,15 @@ private:
         if (isa<sim::SimTimeNowOp, sim::SimAssertionEnabledOp, sim::SimErrorOp,
                 sim::SimCoveragePointHitOp>(op))
           return success();
+        // A deferred assertion report is queued with captured values; it
+        // matures in the Observed region and is reported in the Reactive
+        // region, both after Active (IEEE 1800-2023 16.4.1). Its flush epoch
+        // is ordinary storage above.
+        if (isa<sim::SimDeferredEnqueueOp>(op))
+          return success();
+        if (auto spawn = dyn_cast<sim::SimSpawnOp>(op);
+            spawn && sim::isDeferredReportSpawn(spawn))
+          return success();
         if (auto display = dyn_cast<sim::SimDisplayOp>(op)) {
           constexpr uint32_t valueFlags =
               TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_OMITTED |

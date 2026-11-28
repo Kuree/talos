@@ -175,3 +175,129 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     }
   }
 }
+
+// -----
+
+// A deferred assertion report (16.4.1) is queued with captured values and
+// reported in the Observed region, and the resumption's own report flush
+// (16.4.2) only advances the process's epoch: neither stops the plan, even
+// with the epoch reference forwarded through block arguments. The flush stays
+// on the edge from the original event control and on the re-run after the
+// handoff, which resumes the always_comb on a change of its inputs (16.4.2).
+// TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=0 alternatives=1
+// TRACE-NEXT: talos Active re-arm interleaving realized: whole-body re-arm
+// LOWER-LABEL: design @deferred_report_comb
+// LOWER-LABEL: simulation.func @first(
+// LOWER: {{^ +}}^[[FLUSH:bb[0-9]+]](%[[EPOCH:[0-9]+]]: !simulation.ref<i32>
+// LOWER-NEXT: simulation.ref.load %[[EPOCH]]
+// LOWER: arith.andi
+// LOWER: simulation.assert.deferred_enqueue 7
+// LOWER: simulation.spawn @report
+// LOWER: simulation.suspend.delay
+// LOWER-NOT: simulation.ref.store
+// LOWER: cf.cond_br %{{.*}}, ^[[FLUSH]](
+// LOWER: simulation.suspend.any {{.*}} to ^[[FLUSH]] {
+!bit = !simulation.logic<1>
+!ref = !simulation.ref<!bit>
+module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
+  simulation.design @deferred_report_comb {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !bit design
+    simulation.storage.decl 1 in 0 : !bit design
+    simulation.storage.decl 2 in 0 : !bit design
+    simulation.storage.decl 3 in 0 : i1 design
+    simulation.storage.decl 4 in 0 : i1 design
+    simulation.storage.decl 5 in 0 : i32 design
+    simulation.code_unit.decl 1 in 0 always_comb hierarchy "loop.first"
+    simulation.code_unit.decl 2 in 0 always_comb hierarchy "loop.second"
+    simulation.code_unit.decl 3 in 0 fork hierarchy "loop.report"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+      %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
+      %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
+      simulation.return
+    }
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+      %request = simulation.context.storage %ctx[0] : !ref
+      %select = simulation.context.storage %ctx[1] : !ref
+      %feedback = simulation.context.storage %ctx[2] : !ref
+      %enable = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
+      %epoch = simulation.context.storage %ctx[5] : !simulation.ref<i32>
+      %zero = simulation.logic.constant false, false : !bit
+      %one = simulation.logic.constant true, false : !bit
+      %c0 = arith.constant 0 : i32
+      %c1 = arith.constant 1 : i32
+      cf.br ^body(%epoch : !simulation.ref<i32>)
+    ^flush(%resumed: !simulation.ref<i32>):
+      %old = simulation.ref.load %resumed : !simulation.ref<i32> -> i32
+      %low = arith.andi %old, %c1 : i32
+      %pending = arith.cmpi ne, %low, %c0 : i32
+      cf.cond_br %pending, ^bump(%resumed : !simulation.ref<i32>), ^body(%resumed : !simulation.ref<i32>)
+    ^bump(%flushed: !simulation.ref<i32>):
+      %next = arith.addi %old, %c1 : i32
+      simulation.ref.store %next to %flushed : i32, !simulation.ref<i32>
+      cf.br ^body(%flushed : !simulation.ref<i32>)
+    ^body(%queue: !simulation.ref<i32>):
+      simulation.ref.store %zero to %request : !bit, !ref
+      simulation.ref.store %zero to %select : !bit, !ref
+      %ticket = simulation.assert.deferred_enqueue 7 {simulation.deferred_epoch_storage = 5 : i64}
+      %was = simulation.ref.load %queue : !simulation.ref<i32> -> i32
+      %armed = arith.ori %was, %c1 : i32
+      simulation.ref.store %armed to %queue : i32, !simulation.ref<i32>
+      %reporter = simulation.spawn @report(%ctx, %ticket, %armed) : !simulation.context, i64, i32 -> !simulation.process
+      %enabled = simulation.ref.load %enable : !simulation.ref<i1> -> i1
+      cf.cond_br %enabled, ^request, ^check
+    ^request:
+      simulation.ref.store %one to %request : !bit, !ref
+      cf.br ^check
+    ^check:
+      %fed = simulation.ref.load %feedback : !ref -> !bit
+      %fed_true = simulation.logic.is_true %fed : !bit
+      cf.cond_br %fed_true, ^chosen, ^join
+    ^chosen:
+      %chosen = simulation.ref.load %choose : !simulation.ref<i1> -> i1
+      cf.cond_br %chosen, ^select, ^join
+    ^select:
+      simulation.ref.store %one to %select : !bit, !ref
+      cf.br ^join
+    ^join:
+      simulation.suspend.any %enable, %choose, %feedback, %queue edges [0, 0, 0] to ^flush : !simulation.ref<i1>, !simulation.ref<i1>, !ref, !simulation.ref<i32>
+    }
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64, home_region = 16 : i32} {
+      %epoch = simulation.context.storage %ctx[5] : !simulation.ref<i32>
+      %mature = simulation.assert.deferred_mature %ticket : i64
+      %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
+      %same = arith.cmpi eq, %current, %captured : i32
+      %valid = arith.andi %mature, %same : i1
+      cf.cond_br %valid, ^report, ^done
+    ^report:
+      %text = simulation.bytes.constant "deferred report"
+      %stdout = arith.constant -2147483647 : i32
+      simulation.display %ctx to %stdout(%text) newline = true radix = <decimal> flags = [0] {scope = "loop.report"} : !simulation.bytes
+      cf.br ^done
+    ^done:
+      simulation.return
+    }
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+      %request = simulation.context.storage %ctx[0] : !ref
+      %feedback = simulation.context.storage %ctx[2] : !ref
+      %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
+      %zero = simulation.logic.constant false, false : !bit
+      %one = simulation.logic.constant true, false : !bit
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %feedback : !bit, !ref
+      %requested = simulation.ref.load %request : !ref -> !bit
+      %test = simulation.logic.is_true %requested : !bit
+      cf.cond_br %test, ^set, ^other
+    ^other:
+      %chosen = simulation.ref.load %choose : !simulation.ref<i1> -> i1
+      cf.cond_br %chosen, ^set, ^join
+    ^set:
+      simulation.ref.store %one to %feedback : !bit, !ref
+      cf.br ^join
+    ^join:
+      simulation.suspend.any %request, %choose edges [0, 0] to ^body : !ref, !simulation.ref<i1>
+    }
+  }
+}

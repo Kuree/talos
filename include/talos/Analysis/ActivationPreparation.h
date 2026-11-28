@@ -36,6 +36,13 @@ struct ActivationPreparationOptions {
   /// body runs on every activation (IEEE 1800-2023 9.4.2). A view built this
   /// way describes the block only once it is armed.
   bool assumeArmed = false;
+  /// Model the activation without its deferred assertion report epoch (IEEE
+  /// 1800-2023 16.4.2): the view omits the epoch's writes, the arm that marks
+  /// a queued report pending and the flush on each resumption, which only
+  /// advances an epoch that is even at time zero. Only the process and its
+  /// report evaluators read the epoch, so the view still orders every design
+  /// access; only a consumer that keeps the original executor may use it.
+  bool omitReportEpochs = false;
 };
 using ActivationFrontierTrace =
     llvm::function_ref<void(llvm::StringRef, mlir::Value)>;

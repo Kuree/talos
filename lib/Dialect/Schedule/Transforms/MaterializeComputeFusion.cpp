@@ -5323,7 +5323,9 @@ void materializeRearmInterleavings(sim::SimDesignOp design) {
     // A re-arm plan keeps every body and its reports intact and in statement
     // order (4.6(a)); it only orders the existing executors (4.7). An
     // ordering footprint therefore suffices, as for an always_comb that
-    // reports with $display or an immediate assertion.
+    // reports with $display or an immediate or deferred assertion, whose
+    // report epoch (16.4.2) the body keeps advancing.
+    preparation.omitReportEpochs = true;
     auto activation = std::make_unique<analysis::ActivationRegionAnalysis>(
         analysis::prepareActivation(function, preparation), handles,
         analysis::ActivationMemoryAnalysis::DependencyMode::OrderingAccesses);
