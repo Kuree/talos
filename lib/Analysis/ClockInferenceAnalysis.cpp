@@ -260,10 +260,16 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     llvm::SmallPtrSet<Operation *, 16> outlinedBodies;
     SymbolTable symbols(design);
     ClassDispatchAnalysis dispatch(design);
-    for (sim::SimFuncOp actor : design.getOps<sim::SimFuncOp>())
+    for (sim::SimFuncOp actor : design.getOps<sim::SimFuncOp>()) {
       if (auto body = schedule::get<schedule::Field::EvalBody>(actor))
         if (Operation *function = symbols.lookup(body.getValue()))
           outlinedBodies.insert(function);
+      if (auto handoffs = schedule::get<schedule::Field::EvalHandoffBodies>(actor))
+        for (Attribute handoff : handoffs)
+          if (Operation *function =
+                  symbols.lookup(cast<FlatSymbolRefAttr>(handoff).getValue()))
+            outlinedBodies.insert(function);
+    }
     DenseMap<Operation *, SmallVector<Operation *>> callees;
     SmallVector<Operation *> initialEntries, runtimeEntries;
     for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>()) {

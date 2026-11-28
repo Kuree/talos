@@ -146,6 +146,10 @@ def observed_kernels_EQ : Joined<["--"], "observed-kernels=">,
   Group<Compilation_Group>, MetaVarName<"<on|off>">,
   Values<"on,off">,
   HelpText<"Resume each clock edge's Observed waiters, such as concurrent assertions, as one process (default: on)">;
+def active_handoffs_EQ : Joined<["--"], "active-handoffs=">,
+  Group<Compilation_Group>, MetaVarName<"<eval|runtime>">,
+  Values<"eval,runtime">,
+  HelpText<"Run compiler-selected Active handoffs between combinational processes in the generated evaluator or in the runtime scheduler (default: eval)">;
 def forward_copies_EQ : Joined<["--"], "forward-copies=">,
   Group<Compilation_Group>, MetaVarName<"<on|off|census>">,
   Values<"on,off,census">,

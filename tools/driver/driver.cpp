@@ -1271,6 +1271,13 @@ static int executeCompilation(const InputArgList &args,
                     "'; expected on or off");
     valid = false;
   }
+  StringRef activeHandoffs =
+      args.getLastArgValue(OPT_active_handoffs_EQ, "eval");
+  if (activeHandoffs != "eval" && activeHandoffs != "runtime") {
+    emitDriverError(Twine("unsupported active handoffs '") + activeHandoffs +
+                    "'; expected eval or runtime");
+    valid = false;
+  }
   if (const Arg *coverage = args.getLastArg(OPT_coverage, OPT_coverage_EQ)) {
     if (coverage->getOption().matches(OPT_coverage_EQ)) {
       SmallVector<StringRef> metrics;
@@ -1679,7 +1686,8 @@ static int executeCompilation(const InputArgList &args,
           // outputs must retain their open-world host mutation contract.
           /*closedModel=*/native && targetName == "native" && !emitObject &&
               !emitLLVM && optLevel > 0,
-          /*observedKernels=*/observedKernels == "on");
+          /*observedKernels=*/observedKernels == "on",
+          /*evalHandoffs=*/activeHandoffs == "eval");
     if (failed(passManager.run(*module)) || failed(verify(*module)))
       return 1;
   }

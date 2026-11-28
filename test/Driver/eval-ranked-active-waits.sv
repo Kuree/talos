@@ -1,4 +1,4 @@
-// RUN: talos -O3 --vpi=off --native-scheduler=eval --nba-queue=generic --mlir-timing %s -o %t 2> %t.plan && FileCheck %s --check-prefix=PLAN < %t.plan
+// RUN: talos -O3 --vpi=off --native-scheduler=eval --nba-queue=generic --active-handoffs=runtime --mlir-timing %s -o %t 2> %t.plan && FileCheck %s --check-prefix=PLAN < %t.plan
 // RUN: %t > %t.out && FileCheck %s < %t.out
 // RUN: talos -O0 --execution-tier=bytecode %s -o %t.ref && %t.ref | diff -u %t.out -
 // RUN: talos -O3 --vpi=off --native-scheduler=eval %s -o %t.clocked && %t.clocked | diff -u %t.out -
@@ -13,6 +13,8 @@ module top;
 
   // Both Active processes publish intermediate zeroes. A handoff may run
   // an armed peer between statements in source order (1800-2023 4.6–4.7).
+  // The first build runs the handoff in the runtime's ranked selection; the
+  // others run it in the generated evaluator.
   always_comb begin
     seen_right = right;
     left = 0;

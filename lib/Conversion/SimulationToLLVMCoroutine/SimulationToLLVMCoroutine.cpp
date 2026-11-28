@@ -524,6 +524,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     sim::SimFuncOp idleCandidate = {};
   };
   SmallVector<PendingEvalWrapper> pendingEvalWrappers;
+  // The peer actor slots of each actor with Active handoffs.
+  DenseMap<Operation *, SmallVector<uint32_t>> handoffPeerSlots;
   SmallVector<Attribute> checkpointRoutes;
   if (!enabled || !design)
     return result;
@@ -715,7 +717,63 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
               evalBody);
       uint32_t continuationID = 0;
       ArrayRef<ProcessSuspension> suspensions = frameAnalysis.getSuspensions();
-      if (suspensions.size() == 1)
+      bool handoffActor =
+          schedule::has<schedule::Field::EvalHandoffBodies>(actor);
+      // The body resumes at the actor's one event wait. Every other
+      // suspension is a handoff, continued by its own eval body at the
+      // handoff's current site.
+      SmallVector<uint32_t> eventWaitSites;
+      SmallVector<std::pair<uint32_t, FlatSymbolRefAttr>> handoffSites;
+      if (handoffActor)
+        actor.walk([&](Operation *operation) {
+          schedule::ContinuationSiteAttr site;
+          if (auto delay = dyn_cast<schedule::NativeSuspendDelayOp>(operation)) {
+            auto body = schedule::get<schedule::Field::EvalHandoffBody>(delay);
+            if (!body || !delay.getSiteAttr())
+              return;
+            handoffSites.emplace_back(delay.getSiteAttr().getId(), body);
+            ArrayAttr order =
+                schedule::get<schedule::Field::ActivePreemptionAfter>(delay);
+            if (!order)
+              order =
+                  schedule::get<schedule::Field::ActivePreemptionRuns>(delay);
+            if (!order)
+              return;
+            SmallVector<uint32_t> &peers = handoffPeerSlots[actor];
+            for (Attribute raw : order) {
+              auto name = dyn_cast<FlatSymbolRefAttr>(raw);
+              auto peer = name ? designSymbols.lookup<sim::SimFuncOp>(
+                                     name.getValue())
+                               : sim::SimFuncOp{};
+              std::optional<uint32_t> slot =
+                  peer ? actorSlotFor(peer) : std::nullopt;
+              // A peer without an AOT actor slot has no generated owner. The
+              // native pipeline already fell back to the generic scheduler
+              // then (specializeEval); planning checks it again.
+              uint32_t value = slot ? *slot : UINT32_MAX;
+              if (value != *actorSlot && !llvm::is_contained(peers, value))
+                peers.push_back(value);
+            }
+            return;
+          }
+          if (auto suspend = dyn_cast<schedule::NativeSuspendChangeOp>(operation))
+            site = suspend.getSiteAttr();
+          else if (auto suspend =
+                       dyn_cast<schedule::NativeSuspendEdgeOp>(operation))
+            site = suspend.getSiteAttr();
+          else if (auto suspend =
+                       dyn_cast<schedule::NativeSuspendAnyOp>(operation))
+            site = suspend.getSiteAttr();
+          else if (auto suspend =
+                       dyn_cast<schedule::NativeSuspendObserveOp>(operation))
+            site = suspend.getSiteAttr();
+          if (site)
+            eventWaitSites.push_back(site.getId());
+        });
+      if (handoffActor) {
+        if (eventWaitSites.size() == 1)
+          continuationID = eventWaitSites.front();
+      } else if (suspensions.size() == 1)
         continuationID = suspensions.front().continuationID;
       else if (continuation && continuation.getInt() > 0 &&
                static_cast<uint64_t>(continuation.getInt()) <= UINT32_MAX &&
@@ -849,6 +907,43 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
            std::move(twoStateWrapper), *actorSlot, continuationID,
            &frameAnalysis,
            /*initialActivation=*/false, std::move(coverage.members)});
+      // Each handoff continuation is an eval owner of the same actor, at the
+      // handoff's current site (MaterializeComputeFusion,
+      // materializeHandoffEvalBodies).
+      if (handoffActor) {
+        llvm::SmallDenseSet<uint32_t, 4> continued;
+        for (auto [siteID, bodyRef] : handoffSites) {
+          if (!continued.insert(siteID).second)
+            continue;
+          sim::SimFuncOp body =
+              designSymbols.lookup<sim::SimFuncOp>(bodyRef.getValue());
+          if (!body)
+            return actor.emitOpError("references a missing handoff body");
+          ::talos::schedule::set<::talos::schedule::Field::EvalContinuation>(
+              body, IntegerAttr::get(IntegerType::get(context, 32), siteID));
+          std::string bodyWrapper =
+              (Twine("__talos_direct_fragment_") + Twine(*actorSlot) + "_" +
+               Twine(siteID) + ".__talos_execute")
+                  .str();
+          sim::SimFuncOp bodyTwoState;
+          std::string bodyTwoStateWrapper;
+          if (auto variant = ::talos::schedule::get<
+                  schedule::metadata::evalTwoStateVariant>(body)) {
+            bodyTwoState =
+                designSymbols.lookup<sim::SimFuncOp>(variant.getValue());
+            if (!bodyTwoState)
+              return body.emitOpError("references a missing two-state body");
+            bodyTwoStateWrapper = bodyWrapper + ".two_state";
+          }
+          ContinuationFragmentCoverage bodyCoverage =
+              fragmentCoverageFor(actor, siteID);
+          pendingEvalWrappers.push_back(
+              {body, bodyTwoState, actor, std::move(bodyWrapper),
+               std::move(bodyTwoStateWrapper), *actorSlot, siteID,
+               &frameAnalysis,
+               /*initialActivation=*/false, std::move(bodyCoverage.members)});
+        }
+      }
       continue;
     }
     struct CurrentDirectWait {
@@ -1290,6 +1385,16 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
          pending.runtimeCheckpoint,
          inactiveResumptions.contains(
              {pending.actor.getOperation(), pending.continuation})});
+    if (ArrayAttr handoffs =
+            ::talos::schedule::get<::talos::schedule::Field::EvalHandoffBodies>(
+                pending.actor);
+        handoffs && !pending.runtimeCheckpoint) {
+      result.back().handoffActor = true;
+      result.back().handoffContinuation = llvm::is_contained(
+          handoffs, FlatSymbolRefAttr::get(pending.body.getSymNameAttr()));
+      llvm::append_range(result.back().handoffPeerSlots,
+                         handoffPeerSlots.lookup(pending.actor));
+    }
   }
   if (!checkpointRoutes.empty())
     ::talos::schedule::set<schedule::metadata::evalCheckpointRoutes>(

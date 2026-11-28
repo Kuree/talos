@@ -97,6 +97,35 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
     if (!isa<sim::SimDPICallOp, LLVM::CallOp>(operation))
       return error() << "belongs on a DPI import or its lowered call";
     return success();
+  case Field::EvalHandoffContinuation:
+    if (!isa<FlatSymbolRefAttr>(value))
+      return error() << "requires a body symbol";
+    if (!isa<sim::SimReturnOp>(operation))
+      return error() << "belongs on a simulation return";
+    return success();
+  case Field::EvalHandoffBody:
+    if (!isa<FlatSymbolRefAttr>(value))
+      return error() << "requires a body symbol";
+    if (!isa<sim::SimSuspendDelayOp, NativeSuspendDelayOp>(operation))
+      return error() << "belongs on a delay suspension";
+    return success();
+  case Field::EvalHandoffEnd:
+    if (!isa<FlatSymbolRefAttr>(value))
+      return error() << "requires a body symbol";
+    if (!isa<sim::SimReturnOp>(operation))
+      return error() << "belongs on a simulation return";
+    return success();
+  case Field::EvalHandoffBodies: {
+    auto bodies = dyn_cast<ArrayAttr>(value);
+    if (!bodies || bodies.empty() ||
+        !llvm::all_of(bodies, [](Attribute body) {
+          return isa<FlatSymbolRefAttr>(body);
+        }))
+      return error() << "requires a nonempty array of body symbols";
+    if (!isa<sim::SimFuncOp>(operation))
+      return error() << "belongs on a simulation function";
+    return success();
+  }
   case Field::EvalRearmContinuation: {
     auto site = dyn_cast<IntegerAttr>(value);
     if (!site || !site.getType().isSignlessInteger(32) ||

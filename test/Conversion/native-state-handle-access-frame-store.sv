@@ -1,9 +1,9 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' --mlir-print-ir-after=prepare-native-fragments -o %t.mlir 2> %t.fragments
+// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval active-handoffs=runtime' --mlir-print-ir-after=prepare-native-fragments -o %t.mlir 2> %t.fragments
 // RUN: FileCheck %s --check-prefix=TYPED < %t.fragments
 // RUN: FileCheck %s --check-prefix=CALL < %t.mlir
 
-// The first always_comb runs as a ranked process across the clock's Active
-// handoff, and its indexed part-select write has no fixed root, so native
+// The first always_comb runs as a ranked runtime process across the clock's
+// Active handoff (active-handoffs=runtime), and its indexed part-select write has no fixed root, so native
 // lowering writes it as one frame store: both planes of the four bits change
 // before the single value-change publication (IEEE 1800-2023 9.4.2, 11.5.1),
 // and the contribution is kept for a release (10.6.2). AOT planning leaves it

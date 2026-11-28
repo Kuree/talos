@@ -1,4 +1,6 @@
 #include "../../../Conversion/SimulationToSchedule/NativePipeline.h"
+#include "../../../Conversion/SimulationToLLVMCoroutine/SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -63,6 +65,93 @@ LogicalResult NativePipelineAnalysis::specializeEval() {
                                              aotActorSlotsByCodeUnit)))
     return failure();
   markTiming("schedule ranks, roots, and two-state variants");
+
+  // Active handoff bodies (MaterializeComputeFusion) left their actor and its
+  // peers out of the runtime's ranked selection (NativeAOTAnalysis), so the
+  // generated evaluator must own every part of it: the actor's first body and
+  // each continuation at generated owners, and every peer at an owner. A part
+  // that became a runtime checkpoint would run the handoff in the canonical
+  // process without that order (IEEE 1800-2023 4.7). Only the generic
+  // scheduler can then keep it; packed lowering has not yet emitted static
+  // NBA staging, so that fallback is still possible here.
+  if (evalScheduler && useAOT && metadataDesign) {
+    SymbolTable designSymbols(metadataDesign);
+    auto ownedBody = [&](FlatSymbolRefAttr reference) {
+      auto body = reference
+                      ? designSymbols.lookup<sim::SimFuncOp>(reference.getValue())
+                      : sim::SimFuncOp{};
+      return body &&
+             !::talos::schedule::has<::talos::schedule::Field::EvalCheckpointOnly>(
+                 body) &&
+             !::talos::schedule::has<evalRuntimeNBARequiredAttr>(body) &&
+             !::talos::schedule::has<
+                 schedule::metadata::evalUnsupportedCheckpointOwner>(body);
+    };
+    sim::SimFuncOp broken;
+    for (sim::SimFuncOp actor :
+         metadataDesign.getBody().front().getOps<sim::SimFuncOp>()) {
+      ArrayAttr handoffs =
+          ::talos::schedule::get<::talos::schedule::Field::EvalHandoffBodies>(
+              actor);
+      if (!handoffs)
+        continue;
+      bool holds =
+          aotActorSlotFor(actor) &&
+          !aotEligibility.getRuntimeCheckpointActors().contains(actor) &&
+          aotBytecodeContinuations.lookup(actor).empty() &&
+          ownedBody(
+              ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor)) &&
+          llvm::all_of(handoffs, [&](Attribute handoff) {
+            return ownedBody(cast<FlatSymbolRefAttr>(handoff));
+          });
+      actor.walk([&](sim::SimSuspendDelayOp delay) {
+        ArrayAttr order =
+            ::talos::schedule::get<::talos::schedule::Field::ActivePreemptionAfter>(
+                delay);
+        if (!order)
+          order = ::talos::schedule::get<
+              ::talos::schedule::Field::ActivePreemptionRuns>(delay);
+        if (!order)
+          return;
+        for (Attribute raw : order) {
+          auto name = dyn_cast<FlatSymbolRefAttr>(raw);
+          auto peer = name ? designSymbols.lookup<sim::SimFuncOp>(name.getValue())
+                           : sim::SimFuncOp{};
+          holds &= peer && aotActorSlotFor(peer) &&
+                   (::talos::schedule::has<::talos::schedule::Field::EvalBody>(
+                        peer) ||
+                    ::talos::schedule::has<
+                        ::talos::schedule::Field::EvalFusionGroup>(peer) ||
+                    ::talos::schedule::has<schedule::metadata::nativeRegionBody>(
+                        peer));
+        }
+      });
+      if (!holds) {
+        broken = actor;
+        break;
+      }
+    }
+    if (broken) {
+      if (detailedTiming)
+        llvm::errs() << "partial eval disabled: an Active handoff of "
+                     << broken.getSymName()
+                     << " has a part outside the generated evaluator\n";
+      native::reportFallback(module, {"eval-disabled", "active-handoff-part",
+                                      broken.getSymName(), broken.getLoc(),
+                                      std::nullopt, {}});
+      useAOT = false;
+      evalScheduler = false;
+      stateLayout->transitionHandlesExact = false;
+      stateLayout->transitionHandles.clear();
+      staticControl = false;
+      staticFanout = false;
+      staticNBA = false;
+      cleanSuperstep = false;
+      staticEvalIsland = false;
+      aotBytecodeContinuations.clear();
+      return success();
+    }
+  }
 
   // An owner that keeps an unguarded runtime leaf cannot join a generated
   // eval closure (see planOwnership). In a partial Auto design the remaining

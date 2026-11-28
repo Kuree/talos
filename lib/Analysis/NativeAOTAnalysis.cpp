@@ -763,6 +763,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     // activation (1800-2023 4.7). Its frame and re-arm check belong to the
     // canonical process. The named peers must participate in the same
     // ranked Active selection as the interrupted process.
+    // With eval bodies for each handoff continuation, the generated evaluator
+    // realizes the same suspension and ranked resumption itself.
+    if (schedule::has<schedule::Field::EvalHandoffBodies>(function))
+      continue;
     for (const auto &preemption : preemptions[index]) {
       sim::SimSuspendDelayOp delay = preemption.first;
       ArrayAttr order = preemption.second;

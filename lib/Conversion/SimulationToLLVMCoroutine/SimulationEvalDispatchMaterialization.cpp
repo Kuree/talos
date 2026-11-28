@@ -1158,6 +1158,25 @@ materializeNativeEvalDispatch(ModuleOp module,
   auto emitOwnerExecution = [&](unsigned recordIndex,
                                 const talos_rt_native_merged_fragment &record,
                                 const OwnerTargets &targets) {
+    // A member of an Active handoff's ranked selection waits while a lower-
+    // ranked member is pending: the runtime ran them in rank order, peers
+    // between the interrupted body and its continuation (IEEE 1800-2023 4.7).
+    // Its bit stays set, and the dispatcher reaches the lower bit first.
+    if (recordIndex < plan.handoffPredecessorMasks.size() &&
+        !plan.handoffPredecessorMasks[recordIndex].isZero()) {
+      Value pending =
+          maskedReadyWords(builder, location, ingressSet,
+                           plan.handoffPredecessorMasks[recordIndex]);
+      Block *run = new Block;
+      targets.body->push_back(run);
+      cf::CondBranchOp::create(
+          builder, location,
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                pending,
+                                llvmConstant(builder, location, i64, 0)),
+          targets.dispatch, ValueRange{}, run, ValueRange{});
+      builder.setInsertionPointToStart(run);
+    }
     if (readyLayout.hasSummaries() && !supersedingRecords[record.bit].empty()) {
       Value parents;
       if (plan.writableVPI) {
@@ -1252,21 +1271,25 @@ materializeNativeEvalDispatch(ModuleOp module,
         executorSymbols.lookup<LLVM::LLVMFuncOp>(executors[recordIndex]);
     auto twoStateExecutor = executorSymbols.lookup<LLVM::LLVMFuncOp>(
         mergedTwoStateExecutors[recordIndex]);
+    auto executorsHave = [&](schedule::Field field) {
+      return (executor && ::talos::schedule::has(executor, field)) ||
+             (twoStateExecutor &&
+              ::talos::schedule::has(twoStateExecutor, field));
+    };
     bool convergenceOwner =
-        (executor &&
-         ::talos::schedule::has<schedule::metadata::evalTier2Convergence>(
-             executor)) ||
-        (twoStateExecutor &&
-         ::talos::schedule::has<schedule::metadata::evalTier2Convergence>(
-             twoStateExecutor));
+        executorsHave(schedule::metadata::evalTier2Convergence);
     // A convergence owner consumes its old dirty bit before executing. Any
     // transition published by the activation then remains queued and drives
     // another local fixpoint iteration. Non-convergence owners retain the
     // clock-kernel rule below, which suppresses their implicit self fanout.
+    // A handoff continuation's owner has no fanout; consuming it first keeps
+    // a handoff back to itself queued (IEEE 1800-2023 4.7).
     const APInt &subsumedOwnerMask = ownerSubsumptionMasks[recordIndex];
     APInt consumed = subsumedOwnerMask;
     consumed.setBit(record.bit);
-    if (convergenceOwner)
+    bool consumeFirst =
+        convergenceOwner || executorsHave(schedule::Field::EvalHandoffOwner);
+    if (consumeFirst)
       clearIngressMask(consumed);
     Value executeStatus;
     if (!mergedTwoStateExecutors[recordIndex].empty()) {
@@ -1323,9 +1346,9 @@ materializeNativeEvalDispatch(ModuleOp module,
                           ValueRange{targets.context})
                           .getResult();
     }
-    if (!convergenceOwner)
+    if (!consumeFirst)
       clearIngressMask(consumed);
-    else if (subsumedOwnerMask != 0) {
+    else if (convergenceOwner && subsumedOwnerMask != 0) {
       Value queuedMembers =
           maskedReadyWords(builder, location, ingressSet, subsumedOwnerMask);
       Value membersPending = arith::CmpIOp::create(

@@ -243,25 +243,33 @@ LogicalResult materializeEvalTwoStateVariants(
     IntegerAttr codeUnit = function.getCodeUnitIdAttr();
     if (!codeUnit || !actorSlots.contains(codeUnit.getUInt()))
       continue;
-    auto body =
-        ::talos::schedule::get<::talos::schedule::Field::EvalBody>(function);
-    if (!body)
-      continue;
-    sim::SimFuncOp target =
-        variantSymbols.lookup<sim::SimFuncOp>(body.getValue());
-    // Observer entry points are invoked independently by the runtime, outside
-    // the generated eval coordinator's Tier-2 handoff. Keep their canonical
-    // four-state body instead of manufacturing a coordinator-owned route that
-    // has no valid initialization boundary.
-    if (!target ||
-        !::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
-            target) ||
-        ::talos::schedule::has<::talos::schedule::Field::EvalInductiveTwoState>(
-            target) ||
-        target.getEntryKind() == sim::EntryKind::Observer)
-      continue;
-    if (rootSet.insert(target.getOperation()).second)
-      roots.push_back(target);
+    // An actor's eval bodies: its activation entry and the continuations of
+    // its Active handoffs, which execute under owners of their own.
+    SmallVector<FlatSymbolRefAttr> bodies;
+    if (auto body =
+            ::talos::schedule::get<::talos::schedule::Field::EvalBody>(function))
+      bodies.push_back(body);
+    if (auto handoffs = ::talos::schedule::get<
+            ::talos::schedule::Field::EvalHandoffBodies>(function))
+      for (Attribute handoff : handoffs)
+        bodies.push_back(cast<FlatSymbolRefAttr>(handoff));
+    for (FlatSymbolRefAttr body : bodies) {
+      sim::SimFuncOp target =
+          variantSymbols.lookup<sim::SimFuncOp>(body.getValue());
+      // Observer entry points are invoked independently by the runtime,
+      // outside the generated eval coordinator's Tier-2 handoff. Keep their
+      // canonical four-state body instead of manufacturing a coordinator-owned
+      // route that has no valid initialization boundary.
+      if (!target ||
+          !::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
+              target) ||
+          ::talos::schedule::has<
+              ::talos::schedule::Field::EvalInductiveTwoState>(target) ||
+          target.getEntryKind() == sim::EntryKind::Observer)
+        continue;
+      if (rootSet.insert(target.getOperation()).second)
+        roots.push_back(target);
+    }
   }
 
   SmallVector<sim::SimFuncOp> sources;

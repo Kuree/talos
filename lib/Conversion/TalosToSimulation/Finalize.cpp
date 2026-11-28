@@ -548,6 +548,10 @@ struct TalosToSimulationPipelineOptions
       llvm::cl::desc("substitute single-driver continuous assignments into "
                      "their readers: on, off, or census"),
       llvm::cl::init("on")};
+  Option<bool> evalHandoffs{
+      *this, "eval-handoffs",
+      llvm::cl::desc("give processes with Active handoffs eval bodies"),
+      llvm::cl::init(true)};
 };
 
 /// The executable boundary is defined by the operations that may remain, not
@@ -889,7 +893,7 @@ static void buildTalosToSimulationPipelineImpl(
     uint32_t optLevel, StringRef staticSpecialization, bool earlySymbolDCE,
     StringRef clockedKernels, bool instrumentVPIFrames, StringRef forwardCopies,
     bool enableUPF, bool pruneVPIInventory, bool closedModel,
-    bool observedKernels) {
+    bool observedKernels, bool evalHandoffs) {
   TalosSimPreparePassOptions prepareOptions;
   prepareOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
   // Source inventory may outlive executable code. Only a VPI profile needs
@@ -1177,6 +1181,7 @@ static void buildTalosToSimulationPipelineImpl(
     // optimization level. O3 performs it with the later statement-SCC plan;
     // lower levels use this existing materialization boundary.
     materializeOptions.interleaveRearms = optLevel < 3;
+    materializeOptions.handoffBodies = evalHandoffs;
     designManager.addPass(createTalosSimMaterializeComputeFusionPass(
         std::move(materializeOptions)));
     if (optLevel < 3) {
@@ -1240,6 +1245,7 @@ static void buildTalosToSimulationPipelineImpl(
       TalosSimMaterializeComputeFusionPassOptions materializeOptions;
       materializeOptions.materializeEvalBodies = false;
       materializeOptions.interleaveRearms = true;
+      materializeOptions.handoffBodies = evalHandoffs;
       designManager.addPass(createTalosSimMaterializeComputeFusionPass(
           std::move(materializeOptions)));
       TalosSimThreadSuspensionPassOptions preemptionFrames;
@@ -1257,7 +1263,10 @@ static void buildTalosToSimulationPipelineImpl(
     bodyFusionOptions.bodyFusion = true;
     designManager.addPass(
         createTalosSimFuseComputeFragmentsPass(std::move(bodyFusionOptions)));
-    designManager.addPass(createTalosSimMaterializeComputeFusionPass());
+    TalosSimMaterializeComputeFusionPassOptions finalMaterializeOptions;
+    finalMaterializeOptions.handoffBodies = evalHandoffs;
+    designManager.addPass(createTalosSimMaterializeComputeFusionPass(
+        std::move(finalMaterializeOptions)));
     // The first inliner runs before graph construction. Body materialization
     // then creates new hot callers and new specialization opportunities, so
     // run the same identity-preserving simulation inliner once more before
@@ -1306,11 +1315,12 @@ void buildTalosToSimulationPipeline(
     OpPassManager &manager, uint32_t workers, StringRef vpiMode,
     uint32_t optLevel, StringRef staticSpecialization, bool earlySymbolDCE,
     StringRef clockedKernels, StringRef forwardCopies, bool enableUPF,
-    bool pruneVPIInventory, bool closedModel, bool observedKernels) {
+    bool pruneVPIInventory, bool closedModel, bool observedKernels,
+    bool evalHandoffs) {
   buildTalosToSimulationPipelineImpl(
       manager, workers, vpiMode, optLevel, staticSpecialization, earlySymbolDCE,
       clockedKernels, false, forwardCopies, enableUPF, pruneVPIInventory,
-      closedModel, observedKernels);
+      closedModel, observedKernels, evalHandoffs);
 }
 
 void buildTalosToSimulationPipeline(OpPassManager &manager) {
@@ -1343,7 +1353,8 @@ void registerTalosToSimulationPipeline() {
             options.instrumentVPIFrames.getValue(),
             options.forwardCopies.getValue(), options.upf.getValue(),
             /*pruneVPIInventory=*/false, /*closedModel=*/false,
-            options.observedKernels.getValue());
+            options.observedKernels.getValue(),
+            options.evalHandoffs.getValue());
       });
 }
 

@@ -38,6 +38,28 @@ def EvalCheckpointOnly : ScheduleField<"EvalCheckpointOnly", "schedule.eval.chec
 // A normal exit of a standalone eval activation that rearms this edge wait.
 def EvalRearmContinuation : ScheduleField<"EvalRearmContinuation", "schedule.eval.rearm_continuation",
     "::mlir::IntegerAttr">;
+// An exit of an eval activation at a compiler-selected Active handoff (see
+// ActivePreemptionAfter): the actor is suspended, and the eval body named here,
+// for the handoff's continuation, runs later in the same Active region.
+def EvalHandoffContinuation : ScheduleField<"EvalHandoffContinuation", "schedule.eval.handoff_continuation",
+    "::mlir::FlatSymbolRefAttr">;
+// On a handoff of the source actor: the eval body for its continuation. The
+// continuation's site may be renumbered; this keeps the body's identity.
+def EvalHandoffBody : ScheduleField<"EvalHandoffBody", "schedule.eval.handoff_body",
+    "::mlir::FlatSymbolRefAttr">;
+// The exit at the original wait of an activation entered at a handoff
+// continuation: the actor waits again, and the wakes the actor's eval body
+// named here received while the actor was suspended are discarded.
+def EvalHandoffEnd : ScheduleField<"EvalHandoffEnd", "schedule.eval.handoff_end",
+    "::mlir::FlatSymbolRefAttr">;
+// The eval bodies of an actor's handoff continuations, besides its EvalBody.
+def EvalHandoffBodies : ScheduleField<"EvalHandoffBodies", "schedule.eval.handoff_bodies",
+    "::mlir::ArrayAttr">;
+// The executor of a handoff continuation's owner. The owner has no other wake,
+// and is consumed before it runs, so its body's handoff back to the same
+// continuation (a repeated virtual re-arm) stays queued.
+def EvalHandoffOwner : ScheduleField<"EvalHandoffOwner", "schedule.eval.handoff_owner",
+    "::mlir::UnitAttr">;
 def EvalInlineWordImport : ScheduleField<"EvalInlineWordImport", "schedule.eval.inline_word_import",
     "::mlir::UnitAttr">;
 def EvalCheckpointRoutes : ScheduleField<"EvalCheckpointRoutes", "schedule.eval.checkpoint_routes",

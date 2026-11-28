@@ -422,139 +422,28 @@ bool isEvalDirectWait(Operation *operation) {
           analysis::resumesInEvalRegion(operation));
 }
 
-/// Extract a nonsuspending resumed activation at a typed wait. The original
-/// actor retains bootstrap and coroutine semantics; immutable capture values
-/// and private scratch are reconstructed only with explicit dataflow proofs.
-LogicalResult
-materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
-                              CodeUnitIndex &codeUnits, sim::SimFuncOp function,
-                              const DenseSet<uint64_t> &controlTargets,
-                              bool foreignControl, bool guardedReadControls) {
-  if (function.isExternal() ||
-      ::talos::schedule::has<::talos::schedule::Field::EvalBody>(function) ||
-      ::talos::schedule::has<::talos::schedule::Field::EvalBorrowedCaptures>(
-          function))
-    return success();
-  bool portMethod = function.getEntryKind() == sim::EntryKind::PortInput ||
-                    function.getEntryKind() == sim::EntryKind::PortOutput;
-  bool eventDrivenInitial = function.getEntryKind() == sim::EntryKind::Initial;
-  bool combinationalProcedure =
-      function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-      function.getEntryKind() == sim::EntryKind::AlwaysLatch;
-  bool generatedRegionBody =
-      ::talos::schedule::has<schedule::metadata::nativeRegionBody>(function);
-  if (!isSupportedEntryKind(function.getEntryKind()) &&
-      function.getEntryKind() != sim::EntryKind::Continuous && !portMethod &&
-      !eventDrivenInitial && !generatedRegionBody && !combinationalProcedure)
-    return success();
-  Block *wait = nullptr;
-  unsigned suspensionCount = 0;
-  function.walk([&](Operation *operation) {
-    if (!sim::isTypedSuspensionOp(operation))
-      return;
-    ++suspensionCount;
-    if (isEvalDirectWait(operation))
-      wait = operation->getBlock();
-  });
-  if (suspensionCount != 1 || !wait || wait->getTerminator() == nullptr ||
-      !isEvalDirectWait(wait->getTerminator()) || wait->getNumSuccessors() != 1)
-    return success();
-  // IEEE 1800-2023 9.2.1: an eval activation runs on every change of what its
-  // wait watches. An initial procedure that can finish must keep the
-  // activations after that inert: with its live bit, with a clocked control's
-  // retired phase, or as an arming copy, which changes nothing when it runs
-  // again. NativeAOTAnalysis withholds the others from native scheduling.
-  if (eventDrivenInitial && analysis::isUnguardedFinishingWaiter(function))
-    return success();
+/// How an eval activation clone ends at one typed suspension of its source.
+/// The builder is at the end of the clone of the suspension's block; `remap`
+/// gives the body's value for a source value the suspension uses.
+using EvalActivationEnd = llvm::function_ref<void(
+    Operation *suspension, OpBuilder &builder,
+    llvm::function_ref<Value(Value)> remap)>;
 
-  Block *activation = wait->getSuccessor(0);
-  for (sim::SimSpawnOp spawn : activation->getOps<sim::SimSpawnOp>()) {
-    sim::SimFuncOp target = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
-    // IEEE 1800-2017 31.9.1 transport monitors must hand this activation to
-    // the generic scheduler so the one-shot commit registers its calendar
-    // delay before AOT may advance time.  Cloning the activation as an eval
-    // body would both bypass that boundary and duplicate the certified spawn.
-    if (analysis::isNegativeTimingDelayMonitorSpawn(spawn, target))
-      return success();
-  }
+/// Clone the activation of `function` that starts at `activation` into
+/// `evalBody`, whose entry block holds the function's arguments. The clone
+/// follows the CFG up to every typed suspension, where `endActivation` builds
+/// the exit. `entryOperands` are the activation block's operands: values of
+/// `function`, rematerialized from immutable captures, or values already built
+/// in the body's entry block. Fails when the activation enables a task or a
+/// live-in cannot be rematerialized; the caller then discards `evalBody`.
+/// `recreated` receives the activation-local slots the clone recreates.
+static LogicalResult
+cloneEvalActivation(sim::SimFuncOp function, sim::SimFuncOp evalBody,
+                    Block *activation, ValueRange entryOperands,
+                    EvalActivationEnd endActivation,
+                    SmallVectorImpl<sim::SimRefAllocOp> &recreated) {
   Block &sourceEntry = function.getBody().front();
-  SmallString<48> evalBase;
-  (function.getSymName() + ".__talos_eval_body").toVector(evalBase);
-  unsigned evalCounter = 0;
-  SmallString<48> evalName = SymbolTable::generateSymbolName<48>(
-      evalBase,
-      [&](StringRef candidate) { return symbols.lookup(candidate) != nullptr; },
-      evalCounter);
-  OpBuilder builder = OpBuilder::atBlockEnd(&design.getBody().front());
-  uint64_t evalScope = codeUnits.getScope(function).value_or(0);
-  uint64_t evalCodeUnit = codeUnits.allocate(evalScope);
-  sim::SimCodeUnitDeclOp evalDeclaration = sim::SimCodeUnitDeclOp::create(
-      builder, function.getLoc(), evalCodeUnit, evalScope,
-      sim::EntryKind::Function, builder.getStringAttr(evalName),
-      builder.getStringAttr("generated native eval body"),
-      builder.getUnitAttr());
-  SmallVector<NamedAttribute> evalAttributes{builder.getNamedAttr(
-      "code_unit_id", builder.getI64IntegerAttr(evalCodeUnit))};
-  SmallVector<DictionaryAttr> argumentAttrs;
-  for (BlockArgument argument : sourceEntry.getArguments())
-    argumentAttrs.push_back(function.getArgAttrDict(argument.getArgNumber()));
-  sim::SimFuncOp evalBody = sim::SimFuncOp::create(
-      builder, function.getLoc(), evalName,
-      FunctionType::get(design.getContext(),
-                        function.getFunctionType().getInputs(), TypeRange{}),
-      sim::EntryKind::Function, evalAttributes, argumentAttrs);
-  symbols.insert(evalBody);
-  schedule::inheritEvalRoles(function, evalBody);
-  schedule::addEvalRoles(evalBody, schedule::EvalRole::EvalBody);
-  // Every path that abandons the clone below erases both halves: a code-unit
-  // declaration naming a body that was never materialized would outlive the
-  // rejection and describe a symbol the design does not contain.
-  auto abandon = [&] {
-    symbols.erase(evalBody);
-    codeUnits.erase(evalDeclaration.getId());
-    evalDeclaration.erase();
-  };
-  ::talos::schedule::set<::talos::schedule::Field::EvalBorrowedCaptures>(
-      evalBody, builder.getUnitAttr());
-  ::talos::schedule::set<::talos::schedule::Field::EvalRawCaptures>(
-      evalBody, builder.getUnitAttr());
-  if (auto owners =
-          ::talos::schedule::get<::talos::schedule::Field::EvalSourceOwners>(
-              function))
-    ::talos::schedule::set<::talos::schedule::Field::EvalSourceOwners>(evalBody,
-                                                                       owners);
-  if (auto group =
-          ::talos::schedule::get<::talos::schedule::Field::EvalFusionGroup>(
-              function))
-    ::talos::schedule::set<::talos::schedule::Field::EvalFusionGroup>(evalBody,
-                                                                      group);
-  schedule::ContinuationSiteAttr activationSite;
-  if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait->getTerminator()))
-    activationSite = suspend.getSiteAttr();
-  else if (auto suspend =
-               dyn_cast<sim::SimSuspendEdgeOp>(wait->getTerminator()))
-    activationSite = suspend.getSiteAttr();
-  else if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(wait->getTerminator()))
-    activationSite = suspend.getSiteAttr();
-  else if (auto suspend =
-               dyn_cast<sim::SimSuspendObserveOp>(wait->getTerminator()))
-    activationSite = suspend.getSiteAttr();
-  if (!activationSite || activationSite.getId() == 0) {
-    abandon();
-    return success();
-  }
-  ::talos::schedule::set<::talos::schedule::Field::EvalContinuation>(
-      evalBody, builder.getI32IntegerAttr(activationSite.getId()));
-  // Carry a typed source identity from the first eval-body clone onward.
-  // Later body/module-instance fusion can then combine continuations without
-  // preserving graph-generation-specific fragment ordinals.
-  if (IntegerAttr codeUnit = function.getCodeUnitIdAttr())
-    ::talos::schedule::set<::talos::schedule::Field::EvalSourceOwners>(
-        evalBody, builder.getArrayAttr({schedule::SourceOwnerAttr::get(
-                      builder.getContext(), codeUnit,
-                      builder.getI32IntegerAttr(activationSite.getId()))}));
-  SymbolTable::setSymbolVisibility(evalBody, SymbolTable::Visibility::Private);
-
+  OpBuilder builder(evalBody.getContext());
   IRMapping mapping;
   Block &evalEntry = evalBody.getBody().front();
   for (auto [source, destination] :
@@ -571,13 +460,12 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
     if (source == &sourceEntry || !seen.insert(source).second)
       continue;
     activationBlocks.push_back(source);
-    if (source != wait)
+    if (!source->mightHaveTerminator() ||
+        !sim::isTypedSuspensionOp(source->getTerminator()))
       llvm::append_range(pending, source->getSuccessors());
   }
-  if (activationBlocks.empty()) {
-    abandon();
-    return success();
-  }
+  if (activationBlocks.empty())
+    return failure();
   for (Block *source : activationBlocks) {
     Block *destination = new Block;
     evalBody.getBody().push_back(destination);
@@ -594,16 +482,12 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   // must not affect SSA forwarding, and a definition that dominates a use in
   // the coroutine may stop dominating it once the suspension edge is cut.
   bool supported = true;
+  SmallVector<Operation *> suspensions;
   for (Block *source : activationBlocks) {
     builder.setInsertionPointToEnd(mapping.lookup(source));
     for (Operation &operation : *source) {
       if (sim::isTypedSuspensionOp(&operation)) {
-        auto ret =
-            sim::SimReturnOp::create(builder, operation.getLoc(), ValueRange{});
-        if (source == wait && isa<sim::SimSuspendEdgeOp>(&operation) &&
-            schedule::has<schedule::Field::RepeatingAlwaysWait>(&operation))
-          schedule::set<schedule::Field::EvalRearmContinuation>(
-              ret, builder.getI32IntegerAttr(activationSite.getId()));
+        suspensions.push_back(&operation);
         continue;
       }
       // LRM 13.2: a function activation cannot enable a time-controlling task.
@@ -618,20 +502,16 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
     if (!supported)
       break;
   }
-  if (!supported) {
-    abandon();
-    return success();
-  }
-  auto forwarded = cast<BranchOpInterface>(wait->getTerminator())
-                       .getSuccessorOperands(0)
-                       .getForwardedOperands();
+  if (!supported)
+    return failure();
   builder.setInsertionPointToEnd(&evalEntry);
   auto entryBranch = cf::BranchOp::create(
-      builder, function.getLoc(), mapping.lookup(activation), forwarded);
+      builder, function.getLoc(), mapping.lookup(activation), entryOperands);
   DominanceInfo dominance(evalBody);
   SmallVector<std::pair<OpOperand *, Value>> liveIns;
   for (OpOperand &operand : entryBranch->getOpOperands())
-    liveIns.emplace_back(&operand, operand.get());
+    if (operand.get().getParentRegion() != &evalBody.getBody())
+      liveIns.emplace_back(&operand, operand.get());
   for (Block *source : activationBlocks)
     for (Operation &operation : *source) {
       if (sim::isTypedSuspensionOp(&operation))
@@ -651,7 +531,6 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
 
   DenseMap<Value, Value> rematerialized;
   DenseSet<Value> visiting;
-  SmallVector<sim::SimRefAllocOp> recreated;
   builder.setInsertionPointToStart(&evalEntry);
   auto materialize = [&](Value value, auto &materialize) -> Value {
     value = valueRoots.lookup(value);
@@ -725,12 +604,125 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   };
   for (auto [operand, original] : liveIns) {
     Value mapped = materialize(original, materialize);
-    if (!mapped) {
-      abandon();
-      return success();
-    }
+    if (!mapped)
+      return failure();
     operand->set(mapped);
   }
+  // The exits are built once every block and live-in is in place, so they may
+  // use any value of the activation.
+  bool remapped = true;
+  auto remap = [&](Value value) -> Value {
+    if (Value mapped = mapping.lookupOrNull(value);
+        mapped && mapped.getParentRegion() == &evalBody.getBody())
+      return mapped;
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(entryBranch);
+    Value materialized = materialize(value, materialize);
+    remapped &= static_cast<bool>(materialized);
+    return materialized;
+  };
+  for (Operation *suspension : suspensions) {
+    builder.setInsertionPointToEnd(mapping.lookup(suspension->getBlock()));
+    endActivation(suspension, builder, remap);
+  }
+  return success(remapped);
+}
+
+/// An eval body and its code-unit declaration while it is being built. Every
+/// path that gives up on the clone erases both halves: a code-unit declaration
+/// naming a body that was never materialized would outlive the rejection and
+/// describe a symbol the design does not contain.
+struct EvalBodyShell {
+  sim::SimFuncOp body;
+  sim::SimCodeUnitDeclOp declaration;
+
+  void discard(SymbolTable &symbols, CodeUnitIndex &codeUnits) {
+    symbols.erase(body);
+    codeUnits.erase(declaration.getId());
+    declaration.erase();
+  }
+};
+
+/// Create an empty private eval body for an activation of `function`, with
+/// its argument list, a code unit of its own and the inherited eval metadata.
+static EvalBodyShell createEvalBodyShell(sim::SimDesignOp design,
+                                         SymbolTable &symbols,
+                                         CodeUnitIndex &codeUnits,
+                                         sim::SimFuncOp function) {
+  Block &sourceEntry = function.getBody().front();
+  SmallString<48> evalBase;
+  (function.getSymName() + ".__talos_eval_body").toVector(evalBase);
+  unsigned evalCounter = 0;
+  SmallString<48> evalName = SymbolTable::generateSymbolName<48>(
+      evalBase,
+      [&](StringRef candidate) { return symbols.lookup(candidate) != nullptr; },
+      evalCounter);
+  OpBuilder builder = OpBuilder::atBlockEnd(&design.getBody().front());
+  uint64_t evalScope = codeUnits.getScope(function).value_or(0);
+  uint64_t evalCodeUnit = codeUnits.allocate(evalScope);
+  sim::SimCodeUnitDeclOp evalDeclaration = sim::SimCodeUnitDeclOp::create(
+      builder, function.getLoc(), evalCodeUnit, evalScope,
+      sim::EntryKind::Function, builder.getStringAttr(evalName),
+      builder.getStringAttr("generated native eval body"),
+      builder.getUnitAttr());
+  SmallVector<NamedAttribute> evalAttributes{builder.getNamedAttr(
+      "code_unit_id", builder.getI64IntegerAttr(evalCodeUnit))};
+  SmallVector<DictionaryAttr> argumentAttrs;
+  for (BlockArgument argument : sourceEntry.getArguments())
+    argumentAttrs.push_back(function.getArgAttrDict(argument.getArgNumber()));
+  sim::SimFuncOp evalBody = sim::SimFuncOp::create(
+      builder, function.getLoc(), evalName,
+      FunctionType::get(design.getContext(),
+                        function.getFunctionType().getInputs(), TypeRange{}),
+      sim::EntryKind::Function, evalAttributes, argumentAttrs);
+  symbols.insert(evalBody);
+  schedule::inheritEvalRoles(function, evalBody);
+  schedule::addEvalRoles(evalBody, schedule::EvalRole::EvalBody);
+  ::talos::schedule::set<::talos::schedule::Field::EvalBorrowedCaptures>(
+      evalBody, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::EvalRawCaptures>(
+      evalBody, builder.getUnitAttr());
+  if (auto owners =
+          ::talos::schedule::get<::talos::schedule::Field::EvalSourceOwners>(
+              function))
+    ::talos::schedule::set<::talos::schedule::Field::EvalSourceOwners>(evalBody,
+                                                                       owners);
+  if (auto group =
+          ::talos::schedule::get<::talos::schedule::Field::EvalFusionGroup>(
+              function))
+    ::talos::schedule::set<::talos::schedule::Field::EvalFusionGroup>(evalBody,
+                                                                      group);
+  return {evalBody, evalDeclaration};
+}
+
+/// Name the source continuation an eval body resumes.
+static void setEvalBodyContinuation(sim::SimFuncOp function,
+                                    sim::SimFuncOp evalBody,
+                                    uint32_t continuation) {
+  Builder builder(evalBody.getContext());
+  ::talos::schedule::set<::talos::schedule::Field::EvalContinuation>(
+      evalBody, builder.getI32IntegerAttr(continuation));
+  // Carry a typed source identity from the first eval-body clone onward.
+  // Later body/module-instance fusion can then combine continuations without
+  // preserving graph-generation-specific fragment ordinals.
+  if (IntegerAttr codeUnit = function.getCodeUnitIdAttr())
+    ::talos::schedule::set<::talos::schedule::Field::EvalSourceOwners>(
+        evalBody, builder.getArrayAttr({schedule::SourceOwnerAttr::get(
+                      builder.getContext(), codeUnit,
+                      builder.getI32IntegerAttr(continuation))}));
+  SymbolTable::setSymbolVisibility(evalBody, SymbolTable::Visibility::Private);
+}
+
+/// Finish a cloned eval body: elide its private named-block controls, record
+/// value roots and check that recreated activation-local slots are reset before
+/// every read. Returns false when the body must be discarded.
+static bool finishEvalBody(sim::SimDesignOp design, sim::SimFuncOp function,
+                           sim::SimFuncOp evalBody,
+                           const DenseSet<uint64_t> &controlTargets,
+                           bool foreignControl, bool guardedReadControls,
+                           ArrayRef<sim::SimRefAllocOp> recreated,
+                           bool reconstructsContinuation) {
+  Builder builder(evalBody.getContext());
   // The source frame keeps its named-block activations at any observable
   // cut. On the guarded read path, a call-free arithmetic always_comb has
   // no point of foreign reentry: a subscribed store executes in the original
@@ -785,14 +777,581 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
                                                        builder.getUnitAttr());
   analysis::propagateActivationValueRoots(evalBody);
   analysis::LocalStorageAnalysis locals(evalBody);
-  if (!locals.areResetBeforeReads(recreated)) {
-    abandon();
-    return success();
-  }
-  if (!forwarded.empty())
+  if (!locals.areResetBeforeReads(recreated))
+    return false;
+  if (reconstructsContinuation)
     schedule::set<schedule::Field::EvalReconstructsContinuation>(
         evalBody, builder.getUnitAttr());
   preserveEvalNBASiteOrigins(evalBody);
+  return true;
+}
+
+/// A compiler-selected Active handoff (materializeRearmInterleavings): a zero
+/// delay that suspends the activation and returns the rest of it to the Active
+/// region, after the handoff's peers (IEEE 1800-2023 4.7).
+static bool isActiveHandoff(Operation *operation) {
+  auto delay = dyn_cast<sim::SimSuspendDelayOp>(operation);
+  return delay &&
+         (schedule::has<schedule::Field::ActivePreemptionAfter>(delay) ||
+          schedule::has<schedule::Field::ActivePreemptionRuns>(delay)) &&
+         delay.getResumeRegion() == sim::EventRegion::Active;
+}
+
+/// The continuation site of an eval activation's typed wait.
+static schedule::ContinuationSiteAttr getWaitSite(Operation *wait) {
+  if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait))
+    return suspend.getSiteAttr();
+  if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(wait))
+    return suspend.getSiteAttr();
+  if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(wait))
+    return suspend.getSiteAttr();
+  if (auto suspend = dyn_cast<sim::SimSuspendObserveOp>(wait))
+    return suspend.getSiteAttr();
+  return {};
+}
+
+/// Eval bodies for an actor whose activation contains compiler-selected Active
+/// handoffs. A handoff suspends the activation (IEEE 1800-2023 4.7); the rest
+/// runs later in the same Active region, after the handoff's peers (4.4.2.2),
+/// as the activation of another eval owner of the same actor. The actor does
+/// not wait on its event control meanwhile, so the wakes its activation entry
+/// receives until the activation ends are discarded (4.5, 9.4.2). Resuming at
+/// a handoff is not a deferred-report flush point (16.4.2), and the bodies
+/// execute in source order (4.6(a)). The suspended activation's state is
+/// private invisible design storage: whether the actor is suspended, and each
+/// handoff operand that cannot be rebuilt from immutable captures.
+struct HandoffEvalBodies {
+  sim::SimFuncOp function;
+  SmallVector<sim::SimSuspendDelayOp> handoffs;
+  SmallVector<EvalBodyShell> shells;
+  SmallVector<sim::SimStorageDeclOp> storage;
+  size_t frameSlots = 0;
+
+  /// Remove the bodies again: the actor keeps its runtime realization.
+  void discard(SymbolTable &symbols, CodeUnitIndex &codeUnits) {
+    for (EvalBodyShell &shell : shells)
+      shell.discard(symbols, codeUnits);
+    for (sim::SimStorageDeclOp declaration : storage)
+      declaration.erase();
+    for (sim::SimSuspendDelayOp handoff : handoffs)
+      schedule::remove<schedule::Field::EvalHandoffBody>(handoff);
+    schedule::remove<schedule::Field::EvalBody>(function);
+    schedule::remove<schedule::Field::EvalHandoffBodies>(function);
+  }
+};
+
+static void traceHandoffRejection(sim::SimFuncOp function, StringRef reason) {
+  if (native::has<native::DebugTiming>(
+          function->getParentOfType<ModuleOp>()))
+    llvm::errs() << "talos eval handoff bodies: actor=" << function.getSymName()
+                 << " kept=" << reason << '\n';
+}
+
+static std::optional<HandoffEvalBodies> materializeHandoffEvalBodies(
+    sim::SimDesignOp design, SymbolTable &symbols, CodeUnitIndex &codeUnits,
+    sim::SimFuncOp function, Block *wait,
+    ArrayRef<sim::SimSuspendDelayOp> handoffs,
+    const DenseSet<uint64_t> &controlTargets, bool foreignControl,
+    bool guardedReadControls) {
+  MLIRContext *context = design.getContext();
+  // The actor keeps its runtime realization.
+  auto reject = [&](StringRef reason) -> std::optional<HandoffEvalBodies> {
+    traceHandoffRejection(function, reason);
+    return std::nullopt;
+  };
+  Block &sourceEntry = function.getBody().front();
+  schedule::ContinuationSiteAttr waitSite = getWaitSite(wait->getTerminator());
+  if (!waitSite || waitSite.getId() == 0 ||
+      sourceEntry.getNumArguments() == 0 ||
+      !isa<sim::ContextType>(sourceEntry.getArgument(0).getType()))
+    return reject("wait-site");
+  // The generated evaluator stages an NBA through the owner of its body; a
+  // continuation owner has no such staging plan. Keep the runtime's ordered
+  // queue for these (IEEE 1800-2023 4.6(b), 10.4.2).
+  if (function
+          .walk([](Operation *operation) {
+            return isa<sim::SimNBAEnqueueOp, sim::SimManagedNBAEnqueueOp,
+                       sim::SimManagedNBAEnqueueMaskedOp,
+                       sim::SimReferencePathNBAEnqueueOp>(operation)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted())
+    return reject("nba");
+  // One eval owner per resumed block.
+  SmallVector<std::pair<Block *, uint32_t>> entries;
+  for (sim::SimSuspendDelayOp handoff : handoffs) {
+    auto site = handoff.getSiteAttr();
+    if (!site || site.getId() == 0 || site.getId() == waitSite.getId())
+      return reject("handoff-site");
+    Block *resumed = handoff.getContinuation();
+    auto known = llvm::find_if(
+        entries, [&](const auto &entry) { return entry.first == resumed; });
+    if (known == entries.end())
+      entries.emplace_back(resumed, site.getId());
+    else if (known->second != site.getId())
+      return reject("handoff-site");
+  }
+  // A resumed argument whose value is a fixed function of immutable captures
+  // is rebuilt in the continuation's body; every other one has a slot.
+  analysis::SemanticValueRootAnalysis valueRoots(function);
+  DenseMap<Value, bool> rebuildable;
+  std::function<bool(Value)> canRebuild = [&](Value value) -> bool {
+    value = valueRoots.lookup(value);
+    if (auto argument = dyn_cast<BlockArgument>(value))
+      return argument.getOwner() == &sourceEntry;
+    if (auto found = rebuildable.find(value); found != rebuildable.end())
+      return found->second;
+    rebuildable[value] = false;
+    Operation *definition = value.getDefiningOp();
+    bool result = definition && !isa<sim::SimRefAllocOp>(definition) &&
+                  definition->getNumRegions() == 0 &&
+                  isMemoryEffectFree(definition) &&
+                  isSpeculatable(definition) &&
+                  llvm::all_of(definition->getOperands(), canRebuild);
+    rebuildable[value] = result;
+    return result;
+  };
+  SmallVector<BlockArgument> slotArguments;
+  for (auto [resumed, site] : entries)
+    for (BlockArgument argument : resumed->getArguments()) {
+      if (canRebuild(argument))
+        continue;
+      Type type = argument.getType();
+      if (!isa<IntegerType, sim::LogicType>(type) &&
+          !sim::getPackedScalarType(type))
+        return reject("frame-type");
+      slotArguments.push_back(argument);
+    }
+
+  int64_t nextStorage = 0;
+  for (auto storage : design.getBody().front().getOps<sim::SimStorageDeclOp>())
+    nextStorage = std::max<int64_t>(nextStorage, storage.getId() + 1);
+  OpBuilder declarations(function);
+  uint64_t scope = codeUnits.getScope(function).value_or(0);
+  SmallVector<sim::SimStorageDeclOp> declared;
+  auto declare = [&](Type type) {
+    int64_t id = nextStorage++;
+    auto declaration = sim::SimStorageDeclOp::create(
+        declarations, function.getLoc(), id, scope, type, sim::Lifetime::Design,
+        StringAttr{}, StringAttr{},
+        schedule::ComputeObservabilityKindAttr::get(
+            context, schedule::ComputeObservabilityKind::Invisible),
+        sim::VPITypeSemanticsAttr{});
+    sim::set<sim::metadata::InternalState>(declaration, UnitAttr::get(context));
+    declared.push_back(declaration);
+    return id;
+  };
+  Type bit = IntegerType::get(context, 1);
+  int64_t suspendedSlot = declare(bit);
+  DenseMap<Value, int64_t> slots;
+  for (BlockArgument argument : slotArguments)
+    slots[argument] = declare(argument.getType());
+  auto slotRef = [&](OpBuilder &builder, Location location,
+                     sim::SimFuncOp body, int64_t id, Type type) -> Value {
+    return sim::SimContextStorageOp::create(
+        builder, location, sim::RefType::get(context, type),
+        body.getArgument(0), builder.getI64IntegerAttr(id));
+  };
+  auto setSuspended = [&](OpBuilder &builder, Location location,
+                          sim::SimFuncOp body, bool value) {
+    Value flag = arith::ConstantIntOp::create(builder, location, value, 1);
+    sim::SimRefStoreOp::create(
+        builder, location, flag,
+        slotRef(builder, location, body, suspendedSlot, bit));
+  };
+
+  SmallVector<EvalBodyShell> built;
+  // Handoff exits and the resumed block whose body they wake.
+  SmallVector<std::pair<sim::SimReturnOp, Block *>> handoffExits;
+  // Exits of resumed activations at the original wait.
+  SmallVector<sim::SimReturnOp> handoffEnds;
+  auto build = [&](Block *activation, uint32_t site, bool resumed,
+                   ValueRange waitOperands) -> sim::SimFuncOp {
+    EvalBodyShell shell =
+        createEvalBodyShell(design, symbols, codeUnits, function);
+    built.push_back(shell);
+    sim::SimFuncOp body = shell.body;
+    SmallVector<Value> operands(waitOperands);
+    if (resumed) {
+      OpBuilder entry = OpBuilder::atBlockEnd(&body.getBody().front());
+      for (BlockArgument argument : activation->getArguments()) {
+        auto slot = slots.find(argument);
+        if (slot == slots.end()) {
+          // Rebuilt from its immutable root in the body (see canRebuild).
+          operands.push_back(argument);
+          continue;
+        }
+        operands.push_back(sim::SimRefLoadOp::create(
+            entry, argument.getLoc(), argument.getType(),
+            slotRef(entry, argument.getLoc(), body, slot->second,
+                    argument.getType())));
+      }
+    }
+    SmallVector<sim::SimRefAllocOp> recreated;
+    auto end = [&](Operation *suspension, OpBuilder &builder,
+                   llvm::function_ref<Value(Value)> remap) {
+      Location location = suspension->getLoc();
+      if (isActiveHandoff(suspension)) {
+        auto handoff = cast<sim::SimSuspendDelayOp>(suspension);
+        Block *next = handoff.getContinuation();
+        for (auto [argument, operand] : llvm::zip_equal(
+                 next->getArguments(), handoff.getContinuationOperands()))
+          if (auto slot = slots.find(argument); slot != slots.end())
+            if (Value value = remap(operand))
+              sim::SimRefStoreOp::create(
+                  builder, location, value,
+                  slotRef(builder, location, body, slot->second,
+                          argument.getType()));
+        setSuspended(builder, location, body, true);
+        auto ret = sim::SimReturnOp::create(builder, location, ValueRange{});
+        handoffExits.emplace_back(ret, next);
+        return;
+      }
+      if (resumed)
+        setSuspended(builder, location, body, false);
+      auto ret = sim::SimReturnOp::create(builder, location, ValueRange{});
+      if (resumed)
+        handoffEnds.push_back(ret);
+      else if (isa<sim::SimSuspendEdgeOp>(suspension) &&
+               schedule::has<schedule::Field::RepeatingAlwaysWait>(suspension))
+        schedule::set<schedule::Field::EvalRearmContinuation>(
+            ret, builder.getI32IntegerAttr(site));
+    };
+    if (failed(cloneEvalActivation(function, body, activation, operands, end,
+                                   recreated)))
+      return {};
+    if (resumed) {
+      // The resumed block is entered only here. Use the rebuilt views and
+      // saved values directly, so storage provenance reaches every access
+      // through them as in the canonical process.
+      auto branch = cast<cf::BranchOp>(body.getBody().front().getTerminator());
+      Block *resumedBlock = branch.getDest();
+      if (resumedBlock->getSinglePredecessor() == branch->getBlock()) {
+        for (auto [argument, operand] : llvm::zip_equal(
+                 resumedBlock->getArguments(), branch.getDestOperands()))
+          argument.replaceAllUsesWith(operand);
+        branch.getDestOperandsMutable().clear();
+        resumedBlock->eraseArguments(0, resumedBlock->getNumArguments());
+      }
+    }
+    if (!resumed) {
+      // While the actor is suspended at a handoff, a wake of its event
+      // control is not an activation: discard it without any effect.
+      Block &entry = body.getBody().front();
+      auto branch = cast<cf::BranchOp>(entry.getTerminator());
+      OpBuilder builder(branch);
+      Location location = branch.getLoc();
+      Value suspended = sim::SimRefLoadOp::create(
+          builder, location, bit,
+          slotRef(builder, location, body, suspendedSlot, bit));
+      auto *idle = new Block;
+      body.getBody().push_back(idle);
+      cf::CondBranchOp::create(builder, location, suspended, idle,
+                               ValueRange{}, branch.getDest(),
+                               branch.getDestOperands());
+      branch.erase();
+      OpBuilder idleBuilder = OpBuilder::atBlockEnd(idle);
+      sim::SimReturnOp::create(idleBuilder, location, ValueRange{});
+    }
+    if (!finishEvalBody(design, function, body, controlTargets, foreignControl,
+                        guardedReadControls, recreated, !operands.empty()) ||
+        schedule::has<schedule::Field::EvalCheckpointOnly>(body))
+      return {};
+    setEvalBodyContinuation(function, body, site);
+    return body;
+  };
+  auto discardAll = [&](StringRef reason) {
+    for (EvalBodyShell &shell : built)
+      shell.discard(symbols, codeUnits);
+    for (sim::SimStorageDeclOp declaration : declared)
+      declaration.erase();
+    return reject(reason);
+  };
+  auto waitOperands = cast<BranchOpInterface>(wait->getTerminator())
+                          .getSuccessorOperands(0)
+                          .getForwardedOperands();
+  sim::SimFuncOp prefix =
+      build(wait->getSuccessor(0), waitSite.getId(), false, waitOperands);
+  if (!prefix)
+    return discardAll("entry-body");
+  SmallVector<Attribute> continuations;
+  DenseMap<Block *, FlatSymbolRefAttr> bodies;
+  for (auto [resumed, site] : entries) {
+    sim::SimFuncOp body = build(resumed, site, true, ValueRange{});
+    if (!body)
+      return discardAll("continuation-body");
+    bodies[resumed] = FlatSymbolRefAttr::get(body.getSymNameAttr());
+    continuations.push_back(bodies[resumed]);
+  }
+  for (auto [exit, resumed] : handoffExits)
+    schedule::set<schedule::Field::EvalHandoffContinuation>(exit,
+                                                            bodies[resumed]);
+  for (sim::SimReturnOp end : handoffEnds)
+    schedule::set<schedule::Field::EvalHandoffEnd>(
+        end, FlatSymbolRefAttr::get(prefix.getSymNameAttr()));
+  // A continuation inherits the constants its handoff passed, such as the
+  // flag of a source-ordered cut that skips the virtual re-arm. Fold the
+  // branches they decide: storage analyses see no fact in an unreachable
+  // block, and would take its accesses for runtime state.
+  for (EvalBodyShell &shell : built) {
+    RewritePatternSet patterns(context);
+    cf::BranchOp::getCanonicalizationPatterns(patterns, context);
+    cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
+    (void)applyPatternsGreedily(shell.body.getOperation(), std::move(patterns));
+  }
+  for (sim::SimSuspendDelayOp handoff : handoffs)
+    schedule::set<schedule::Field::EvalHandoffBody>(
+        handoff, bodies[handoff.getContinuation()]);
+  schedule::set<schedule::Field::EvalBody>(
+      function, FlatSymbolRefAttr::get(prefix.getSymNameAttr()));
+  schedule::set<schedule::Field::EvalHandoffBodies>(
+      function, ArrayAttr::get(context, continuations));
+  return HandoffEvalBodies{function, llvm::to_vector(handoffs),
+                           std::move(built), std::move(declared),
+                           slotArguments.size()};
+}
+
+/// An actor with Active handoffs, to be given eval bodies once every actor's
+/// own body exists (materializeHandoffRequests).
+struct HandoffRequest {
+  sim::SimFuncOp function;
+  Block *wait;
+  SmallVector<sim::SimSuspendDelayOp> handoffs;
+};
+
+/// Build the eval bodies of the actors with Active handoffs. The runtime ran
+/// such an actor and the peers its handoffs name in one ranked Active
+/// selection (NativeAOTAnalysis); the generated evaluator can keep that order
+/// only among its own owners, so every peer must have one too: an eval body,
+/// a fusion group, a generated region, or kept handoff bodies of its own. An
+/// actor left out keeps its runtime realization, with its peers.
+static void materializeHandoffRequests(
+    sim::SimDesignOp design, SymbolTable &symbols, CodeUnitIndex &codeUnits,
+    ArrayRef<HandoffRequest> requests, const DenseSet<uint64_t> &controlTargets,
+    bool foreignControl, bool guardedReadControls) {
+  SmallVector<HandoffEvalBodies> built;
+  for (const HandoffRequest &request : requests)
+    if (auto bodies = materializeHandoffEvalBodies(
+            design, symbols, codeUnits, request.function, request.wait,
+            request.handoffs, controlTargets, foreignControl,
+            guardedReadControls))
+      built.push_back(std::move(*bodies));
+  DenseSet<Operation *> kept, handoffActors;
+  for (const HandoffEvalBodies &bodies : built) {
+    kept.insert(bodies.function);
+    handoffActors.insert(bodies.function);
+  }
+  auto hasOwner = [&](sim::SimFuncOp peer) {
+    if (handoffActors.contains(peer))
+      return kept.contains(peer);
+    return schedule::has<schedule::Field::EvalBody>(peer) ||
+           schedule::has<schedule::Field::EvalFusionGroup>(peer) ||
+           schedule::has<schedule::metadata::nativeRegionBody>(peer);
+  };
+  // The peers that the handoffs name.
+  auto peersOf = [&](ArrayRef<sim::SimSuspendDelayOp> handoffs) {
+    SmallVector<sim::SimFuncOp> peers;
+    for (sim::SimSuspendDelayOp handoff : handoffs) {
+      ArrayAttr order =
+          schedule::get<schedule::Field::ActivePreemptionAfter>(handoff);
+      if (!order)
+        order = schedule::get<schedule::Field::ActivePreemptionRuns>(handoff);
+      if (!order)
+        continue;
+      for (Attribute raw : order)
+        if (auto name = dyn_cast<FlatSymbolRefAttr>(raw))
+          if (auto peer = symbols.lookup<sim::SimFuncOp>(name.getValue()))
+            if (!llvm::is_contained(peers, peer))
+              peers.push_back(peer);
+    }
+    return peers;
+  };
+  // Every actor with Active handoffs, and its handoffs.
+  SmallVector<std::pair<sim::SimFuncOp, SmallVector<sim::SimSuspendDelayOp>>>
+      preempting;
+  for (sim::SimFuncOp function :
+       design.getBody().front().getOps<sim::SimFuncOp>()) {
+    SmallVector<sim::SimSuspendDelayOp> handoffs;
+    function.walk([&](sim::SimSuspendDelayOp delay) {
+      if (isActiveHandoff(delay))
+        handoffs.push_back(delay);
+    });
+    if (!handoffs.empty())
+      preempting.emplace_back(function, std::move(handoffs));
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    // An actor whose handoffs stay on the runtime takes its peers into the
+    // runtime's ranked selection (NativeAOTAnalysis); none of them may keep
+    // eval handoff bodies of its own.
+    DenseSet<Operation *> runtimeRanked;
+    for (auto &[function, handoffs] : preempting) {
+      if (kept.contains(function))
+        continue;
+      runtimeRanked.insert(function);
+      for (sim::SimFuncOp peer : peersOf(handoffs))
+        runtimeRanked.insert(peer);
+    }
+    for (const HandoffEvalBodies &bodies : built)
+      if (kept.contains(bodies.function) &&
+          runtimeRanked.contains(bodies.function)) {
+        kept.erase(bodies.function);
+        changed = true;
+      }
+    for (const HandoffEvalBodies &bodies : built) {
+      if (!kept.contains(bodies.function))
+        continue;
+      bool owned = llvm::all_of(bodies.handoffs, [&](auto handoff) {
+        ArrayAttr order =
+            schedule::get<schedule::Field::ActivePreemptionAfter>(handoff);
+        if (!order)
+          order = schedule::get<schedule::Field::ActivePreemptionRuns>(handoff);
+        return order && llvm::all_of(order, [&](Attribute raw) {
+                 auto name = dyn_cast<FlatSymbolRefAttr>(raw);
+                 auto peer = name ? symbols.lookup<sim::SimFuncOp>(
+                                        name.getValue())
+                                  : sim::SimFuncOp{};
+                 return peer && (peer == bodies.function || hasOwner(peer));
+               });
+      });
+      if (!owned) {
+        kept.erase(bodies.function);
+        changed = true;
+      }
+    }
+  }
+  for (HandoffEvalBodies &bodies : built) {
+    if (!kept.contains(bodies.function)) {
+      bodies.discard(symbols, codeUnits);
+      traceHandoffRejection(bodies.function, "peer-without-eval-owner");
+      continue;
+    }
+    if (native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>()))
+      llvm::errs() << "talos eval handoff bodies: actor="
+                   << bodies.function.getSymName()
+                   << " continuations=" << bodies.shells.size() - 1
+                   << " frame-slots=" << bodies.frameSlots << '\n';
+  }
+}
+
+/// Extract a nonsuspending resumed activation at a typed wait. The original
+/// actor retains bootstrap and coroutine semantics; immutable capture values
+/// and private scratch are reconstructed only with explicit dataflow proofs.
+/// An actor with Active handoffs is recorded in `handoffRequests`, or keeps
+/// its runtime realization when that is null.
+LogicalResult
+materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
+                              CodeUnitIndex &codeUnits, sim::SimFuncOp function,
+                              const DenseSet<uint64_t> &controlTargets,
+                              bool foreignControl, bool guardedReadControls,
+                              SmallVectorImpl<HandoffRequest> *handoffRequests) {
+  if (function.isExternal() ||
+      ::talos::schedule::has<::talos::schedule::Field::EvalBody>(function) ||
+      ::talos::schedule::has<::talos::schedule::Field::EvalBorrowedCaptures>(
+          function))
+    return success();
+  bool portMethod = function.getEntryKind() == sim::EntryKind::PortInput ||
+                    function.getEntryKind() == sim::EntryKind::PortOutput;
+  bool eventDrivenInitial = function.getEntryKind() == sim::EntryKind::Initial;
+  bool combinationalProcedure =
+      function.getEntryKind() == sim::EntryKind::AlwaysComb ||
+      function.getEntryKind() == sim::EntryKind::AlwaysLatch;
+  bool generatedRegionBody =
+      ::talos::schedule::has<schedule::metadata::nativeRegionBody>(function);
+  if (!isSupportedEntryKind(function.getEntryKind()) &&
+      function.getEntryKind() != sim::EntryKind::Continuous && !portMethod &&
+      !eventDrivenInitial && !generatedRegionBody && !combinationalProcedure)
+    return success();
+  Block *wait = nullptr;
+  unsigned suspensionCount = 0;
+  SmallVector<sim::SimSuspendDelayOp> handoffs;
+  function.walk([&](Operation *operation) {
+    if (!sim::isTypedSuspensionOp(operation))
+      return;
+    if (isActiveHandoff(operation)) {
+      handoffs.push_back(cast<sim::SimSuspendDelayOp>(operation));
+      return;
+    }
+    ++suspensionCount;
+    if (isEvalDirectWait(operation))
+      wait = operation->getBlock();
+  });
+  if (suspensionCount != 1 || !wait || wait->getTerminator() == nullptr ||
+      !isEvalDirectWait(wait->getTerminator()) || wait->getNumSuccessors() != 1)
+    return success();
+  // IEEE 1800-2023 9.2.1: an eval activation runs on every change of what its
+  // wait watches. An initial procedure that can finish must keep the
+  // activations after that inert: with its live bit, with a clocked control's
+  // retired phase, or as an arming copy, which changes nothing when it runs
+  // again. NativeAOTAnalysis withholds the others from native scheduling.
+  if (eventDrivenInitial && analysis::isUnguardedFinishingWaiter(function))
+    return success();
+
+  Block *activation = wait->getSuccessor(0);
+  for (sim::SimSpawnOp spawn : activation->getOps<sim::SimSpawnOp>()) {
+    sim::SimFuncOp target = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
+    // IEEE 1800-2017 31.9.1 transport monitors must hand this activation to
+    // the generic scheduler so the one-shot commit registers its calendar
+    // delay before AOT may advance time.  Cloning the activation as an eval
+    // body would both bypass that boundary and duplicate the certified spawn.
+    if (analysis::isNegativeTimingDelayMonitorSpawn(spawn, target))
+      return success();
+  }
+  if (!handoffs.empty()) {
+    if (handoffRequests)
+      handoffRequests->push_back({function, wait, std::move(handoffs)});
+    else
+      traceHandoffRejection(function, "runtime-handoffs");
+    return success();
+  }
+  EvalBodyShell shell =
+      createEvalBodyShell(design, symbols, codeUnits, function);
+  sim::SimFuncOp evalBody = shell.body;
+  auto abandon = [&] { shell.discard(symbols, codeUnits); };
+  schedule::ContinuationSiteAttr activationSite;
+  if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait->getTerminator()))
+    activationSite = suspend.getSiteAttr();
+  else if (auto suspend =
+               dyn_cast<sim::SimSuspendEdgeOp>(wait->getTerminator()))
+    activationSite = suspend.getSiteAttr();
+  else if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(wait->getTerminator()))
+    activationSite = suspend.getSiteAttr();
+  else if (auto suspend =
+               dyn_cast<sim::SimSuspendObserveOp>(wait->getTerminator()))
+    activationSite = suspend.getSiteAttr();
+  if (!activationSite || activationSite.getId() == 0) {
+    abandon();
+    return success();
+  }
+  setEvalBodyContinuation(function, evalBody, activationSite.getId());
+
+  SmallVector<sim::SimRefAllocOp> recreated;
+  auto forwarded = cast<BranchOpInterface>(wait->getTerminator())
+                       .getSuccessorOperands(0)
+                       .getForwardedOperands();
+  if (failed(cloneEvalActivation(
+          function, evalBody, activation, forwarded,
+          [&](Operation *suspension, OpBuilder &builder,
+              llvm::function_ref<Value(Value)>) {
+            auto ret = sim::SimReturnOp::create(builder, suspension->getLoc(),
+                                                ValueRange{});
+            if (suspension->getBlock() == wait &&
+                isa<sim::SimSuspendEdgeOp>(suspension) &&
+                schedule::has<schedule::Field::RepeatingAlwaysWait>(suspension))
+              schedule::set<schedule::Field::EvalRearmContinuation>(
+                  ret, builder.getI32IntegerAttr(activationSite.getId()));
+          },
+          recreated))) {
+    abandon();
+    return success();
+  }
+  if (!finishEvalBody(design, function, evalBody, controlTargets,
+                      foreignControl, guardedReadControls, recreated,
+                      !forwarded.empty())) {
+    abandon();
+    return success();
+  }
   ::talos::schedule::set<::talos::schedule::Field::EvalBody>(
       function, FlatSymbolRefAttr::get(evalBody.getSymNameAttr()));
   return success();
@@ -5392,6 +5951,11 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
                              vpi.getMode() == schedule::ComputeVPIMode::Read &&
                              !native::has<native::ReadableEvalState>(
                                  design->getParentOfType<ModuleOp>());
+  // Handoff continuations have no runtime realization of their own: a VPI
+  // guard or fine fallback would run the canonical process instead. With VPI,
+  // or when asked, the runtime runs the handoffs.
+  bool handoffBodies = this->handoffBodies && vpi.hasComputeGraph() &&
+                       vpi.getMode() == schedule::ComputeVPIMode::Off;
   uint64_t preparedPrivateStores = 0;
   bool changed = false;
   auto invalidateGraph = llvm::scope_exit([&] {
@@ -5445,15 +6009,20 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
     for (sim::SimFuncOp function :
          design.getBody().front().getOps<sim::SimFuncOp>())
       actors.push_back(function);
+    SmallVector<HandoffRequest> handoffRequests;
     for (sim::SimFuncOp function : actors)
       if (failed(materializeStandaloneEvalBody(
               design, symbols, codeUnits, function, controlTargets,
-              foreignControl, guardedReadControls))) {
+              foreignControl, guardedReadControls,
+              handoffBodies ? &handoffRequests : nullptr))) {
         if (prepareDormantTier1)
           finalizeDormantTier1Stores(design);
         signalPassFailure();
         return;
       }
+    materializeHandoffRequests(design, symbols, codeUnits, handoffRequests,
+                               controlTargets, foreignControl,
+                               guardedReadControls);
     if (prepareDormantTier1)
       finalizeDormantTier1Stores(design);
     promotedPrivateStores += preparedPrivateStores;
@@ -5648,19 +6217,24 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
     for (sim::SimFuncOp function :
          design.getBody().front().getOps<sim::SimFuncOp>())
       actors.push_back(function);
+    SmallVector<HandoffRequest> handoffRequests;
     for (sim::SimFuncOp function : actors) {
       // Eligibility is entirely structural. Symbol spelling is an identity
       // and debugging concern; generated bodies must not depend on the
       // frontend's current `unit_N` naming convention.
       if (failed(materializeStandaloneEvalBody(
               design, symbols, codeUnits, function, controlTargets,
-              foreignControl, guardedReadControls))) {
+              foreignControl, guardedReadControls,
+              handoffBodies ? &handoffRequests : nullptr))) {
         if (prepareDormantTier1)
           finalizeDormantTier1Stores(design);
         signalPassFailure();
         return;
       }
     }
+    materializeHandoffRequests(design, symbols, codeUnits, handoffRequests,
+                               controlTargets, foreignControl,
+                               guardedReadControls);
   }
   if (prepareDormantTier1)
     finalizeDormantTier1Stores(design);

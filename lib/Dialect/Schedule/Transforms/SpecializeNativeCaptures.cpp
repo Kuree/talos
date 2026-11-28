@@ -124,16 +124,27 @@ specializeNativeAOTCaptures(ModuleOp module,
       return WalkResult::interrupt();
     }
 
-    sim::SimFuncOp evalBody;
+    // The actor's eval body and the bodies of its handoff continuations
+    // borrow the same captures.
+    SmallVector<sim::SimFuncOp> evalBodies;
+    SmallVector<FlatSymbolRefAttr> evalBodyRefs;
     if (auto evalBodyRef =
-            ::talos::schedule::get<::talos::schedule::Field::EvalBody>(
-                target)) {
-      evalBody = symbols.lookupSymbolIn<sim::SimFuncOp>(design, evalBodyRef);
+            ::talos::schedule::get<::talos::schedule::Field::EvalBody>(target))
+      evalBodyRefs.push_back(evalBodyRef);
+    if (auto handoffs =
+            ::talos::schedule::get<::talos::schedule::Field::EvalHandoffBodies>(
+                target))
+      for (Attribute handoff : handoffs)
+        evalBodyRefs.push_back(cast<FlatSymbolRefAttr>(handoff));
+    for (FlatSymbolRefAttr evalBodyRef : evalBodyRefs) {
+      auto evalBody =
+          symbols.lookupSymbolIn<sim::SimFuncOp>(design, evalBodyRef);
       if (!evalBody || evalBody.getBody().front().getNumArguments() !=
                            entry.getNumArguments()) {
         target.emitOpError("AOT eval body has an invalid capture signature");
         return WalkResult::interrupt();
       }
+      evalBodies.push_back(evalBody);
     }
 
     for (unsigned index = 1; index != entry.getNumArguments(); ++index) {
@@ -169,10 +180,10 @@ specializeNativeAOTCaptures(ModuleOp module,
         }
       };
       specializeFunctionArgument(target);
-      if (evalBody)
+      for (sim::SimFuncOp evalBody : evalBodies)
         specializeFunctionArgument(evalBody);
     }
-    if (evalBody) {
+    for (sim::SimFuncOp evalBody : evalBodies) {
       // Eval bodies consume persistent captures through canonical state
       // projections after specialization. Keep the required context operand,
       // but do not carry dead actor-frame captures into the native hot ABI.

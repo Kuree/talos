@@ -139,6 +139,14 @@ struct NativeDirectFragment {
   bool deferred = false;
   // Exact source clock kernel consisting only of reads and NBA captures.
   bool readClockCaptureOnly = false;
+  /// A body of an actor with Active handoffs (schedule EvalHandoffBodies):
+  /// its activation suspends inside the body, so it is no closed activation.
+  bool handoffActor = false;
+  /// A handoff continuation of that actor: its owner has no fanout entry and
+  /// becomes ready only when the actor's earlier body hands off to it.
+  bool handoffContinuation = false;
+  /// The actor slots of the handoffs' peers (ActivePreemptionAfter/Runs).
+  llvm::SmallVector<uint32_t, 0> handoffPeerSlots;
 };
 
 enum class NativeEvalFanoutOwnerKind : uint8_t {
@@ -369,6 +377,10 @@ struct ResolvedNativeEvalPlan {
   /// For each merged owner, whether it resumes in the Inactive region.
   /// Deferred owners hold the highest ready bits.
   llvm::SmallVector<bool> deferredOwners;
+  /// For each merged owner of an Active handoff's ranked selection, the
+  /// lower-ranked owners of that selection; it waits while one is pending.
+  /// Empty when no actor hands off.
+  llvm::SmallVector<llvm::APInt> handoffPredecessorMasks;
 };
 
 /// Immutable inputs shared by the generated coordinator variants.  Keeping
@@ -402,6 +414,8 @@ struct NativeEvalCoordinatorPlan {
   /// Owners at or above this bit resume in the Inactive region. The lowest
   /// pending bit is one of them only when every other owner is idle.
   uint32_t firstDeferredBit = UINT32_MAX;
+  /// See ResolvedNativeEvalPlan::handoffPredecessorMasks.
+  mlir::ArrayRef<llvm::APInt> handoffPredecessorMasks{};
 };
 
 struct NativeThreeTierKernelPlan {

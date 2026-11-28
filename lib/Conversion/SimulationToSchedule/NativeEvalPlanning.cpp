@@ -20,6 +20,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SparseBitVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include <algorithm>
 #include <map>
@@ -205,13 +206,24 @@ collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
   APInt subsumed(std::max<size_t>(64, plan.mergedFragments.size()), 0);
   for (const APInt &mask : plan.ownerSubsumptionMasks)
     subsumed |= mask;
+  // The actors of an Active handoff's ranked selection: an actor that hands
+  // off and its peers. Their owners run alone, in rank order (see
+  // handoffPredecessorMasks), never inside a sweep.
+  DenseSet<uint32_t> handoffSelection;
+  for (const NativeDirectFragment &direct : directFragments)
+    if (direct.handoffActor) {
+      handoffSelection.insert(direct.actorSlot);
+      handoffSelection.insert(direct.handoffPeerSlots.begin(),
+                              direct.handoffPeerSlots.end());
+    }
   for (auto [owner, record] : llvm::enumerate(plan.mergedFragments)) {
     auto found = directByWrapper.find(plan.mergedExecutors[owner]);
     if (found == directByWrapper.end())
       continue;
     const auto &direct = *found->second;
     if (direct.instanceCoordinator || direct.fragmentIDs.empty() ||
-        subsumed[record.bit] || !plan.ownerSubsumptionMasks[owner].isZero())
+        handoffSelection.contains(record.actor_slot) || subsumed[record.bit] ||
+        !plan.ownerSubsumptionMasks[owner].isZero())
       continue;
     // A ranked sweep selects a member's two-state body by its promotion
     // certificate alone. An uncertified path-guarded body has no certificate:
@@ -1457,6 +1469,48 @@ resolveNativeEvalPlan(ModuleOp module,
     if (*periodicBit != *genericBit)
       result.periodicOwnerBits[entryIndex] = *periodicBit;
   }
+  // An Active handoff continuation has no fanout entry: it is ready only when
+  // its actor's earlier body hands off to it (IEEE 1800-2023 4.7, 9.4.2). It
+  // is an owner only where that body is one, and takes its schedule node, so
+  // the rank order below runs it after its peers (4.4.2.2, 4.6(a)).
+  // The clock kernel of each handoff actor's owner.
+  DenseMap<uint32_t, uint32_t> handoffPrefixKernels;
+  if (llvm::any_of(directFragments,
+                   [](const auto &direct) { return direct.handoffActor; })) {
+    llvm::StringMap<const NativeDirectFragment *> prefixes;
+    for (const NativeDirectFragment &direct : directFragments)
+      if (direct.handoffActor && !direct.handoffContinuation)
+        prefixes.try_emplace(direct.wrapper, &direct);
+    for (auto [index, record] : llvm::enumerate(result.mergedFragments))
+      if (prefixes.contains(result.mergedExecutors[index]))
+        handoffPrefixKernels.try_emplace(record.actor_slot, record.kernel);
+  }
+  for (const NativeDirectFragment &direct : directFragments) {
+    if (!direct.handoffContinuation)
+      continue;
+    auto prefixKernel = handoffPrefixKernels.find(direct.actorSlot);
+    if (prefixKernel == handoffPrefixKernels.end())
+      continue;
+    auto node = nodeByContinuation.find({direct.actorSlot, direct.continuation});
+    if (node == nodeByContinuation.end() || direct.deferred)
+      return module.emitError("Active handoff continuation has no Active "
+                              "schedule node"),
+             failure();
+    if (mergedByExecutor.contains(direct.wrapper))
+      return module.emitError("Active handoff continuation has a fanout owner"),
+             failure();
+    uint32_t bit = static_cast<uint32_t>(result.mergedFragments.size());
+    mergedByExecutor[direct.wrapper].push_back(bit);
+    result.mergedFragments.push_back({direct.actorSlot, direct.continuation,
+                                      prefixKernel->second, bit, node->second,
+                                      0, nullptr});
+    result.deferredOwners.push_back(false);
+    result.mergedExecutors.push_back(direct.wrapper);
+    result.mergedTwoStateExecutors.push_back(direct.twoStateWrapper);
+    result.mergedPromotionRanges.emplace_back();
+    llvm::append_range(result.mergedPromotionRanges.back(),
+                       direct.promotionRanges);
+  }
 
   if (!result.mergedFragments.empty()) {
     SmallVector<uint32_t> order(result.mergedFragments.size());
@@ -1764,6 +1818,61 @@ resolveNativeEvalPlan(ModuleOp module,
         partition.begin(), partition.end(),
         [&](uint32_t owner) { return !result.deferredOwners[owner]; });
     reorderOwners(result, partition);
+  }
+
+  // An Active handoff's ranked selection (IEEE 1800-2023 4.7): the actor that
+  // hands off and the handoff's peers ran in the runtime's rank order, the
+  // peers between the interrupted body and its continuation (4.4.2.2). The
+  // chosen interleaving terminates in that order, so each owner of the
+  // selection waits while a lower-ranked owner of it is pending. The owners
+  // keep their rank order as bits, so the dispatcher reaches the lower first.
+  for (const NativeDirectFragment &direct : directFragments) {
+    if (!direct.handoffActor || direct.handoffContinuation)
+      continue;
+    SmallVector<uint32_t> members;
+    for (auto [owner, record] : llvm::enumerate(result.mergedFragments))
+      if (record.actor_slot == direct.actorSlot ||
+          llvm::is_contained(direct.handoffPeerSlots, record.actor_slot))
+        members.push_back(owner);
+    if (llvm::none_of(members, [&](uint32_t owner) {
+          return result.mergedFragments[owner].actor_slot == direct.actorSlot;
+        }))
+      continue;
+    for (uint32_t peer : direct.handoffPeerSlots)
+      if (llvm::none_of(members, [&](uint32_t owner) {
+            return result.mergedFragments[owner].actor_slot == peer;
+          }))
+        return module.emitError("Active handoff peer has no generated eval "
+                                "owner"),
+               failure();
+    if (result.handoffPredecessorMasks.empty())
+      result.handoffPredecessorMasks.assign(
+          result.mergedFragments.size(),
+          APInt(std::max<size_t>(64, result.mergedFragments.size()), 0));
+    for (uint32_t later : members)
+      for (uint32_t earlier : members) {
+        const auto &first = result.mergedFragments[earlier];
+        const auto &second = result.mergedFragments[later];
+        if (first.compute_node >= second.compute_node)
+          continue;
+        if (first.bit >= second.bit)
+          return module.emitError("Active handoff owners are not in rank "
+                                  "order"),
+                 failure();
+        result.handoffPredecessorMasks[later].setBit(first.bit);
+      }
+    if (native::has<native::DebugTiming>(module)) {
+      llvm::sort(members, [&](uint32_t lhs, uint32_t rhs) {
+        return result.mergedFragments[lhs].bit <
+               result.mergedFragments[rhs].bit;
+      });
+      llvm::errs() << "talos eval handoff selection: actor=" << direct.actorSlot
+                   << " owners=";
+      llvm::ListSeparator separator(",");
+      for (uint32_t owner : members)
+        llvm::errs() << separator << result.mergedFragments[owner].bit;
+      llvm::errs() << '\n';
+    }
   }
 
   // Project graph-level NBA reachability onto exclusive generated owners.

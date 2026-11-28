@@ -48,6 +48,12 @@ struct NativeBackendTestPipelineOptions
       *this, "clocked-kernels",
       llvm::cl::desc("clocked kernels: off, immediate, or deferred"),
       llvm::cl::init("deferred")};
+  Option<std::string> activeHandoffs{
+      *this, "active-handoffs",
+      llvm::cl::desc("run Active handoffs in the generated evaluator (eval) "
+                     "or in the runtime scheduler (runtime), as the "
+                     "driver's --active-handoffs does"),
+      llvm::cl::init("eval")};
   Option<bool> timing{
       *this, "timing",
       llvm::cl::desc("print native planning traces, as --mlir-timing does"),
@@ -134,6 +140,13 @@ void buildNativeBackendTestPipeline(
   if (!mode)
     llvm::report_fatal_error("test-talos-native-backend: unknown scheduler '" +
                              Twine(options.scheduler) + "'");
+  if (options.activeHandoffs != "eval" && options.activeHandoffs != "runtime")
+    llvm::report_fatal_error(
+        "test-talos-native-backend: unknown active-handoffs '" +
+        Twine(options.activeHandoffs) + "'");
+  // Spelled only when not the default, so existing pipelines are unchanged.
+  std::string handoffs =
+      options.activeHandoffs == "runtime" ? " eval-handoffs=false" : "";
   StringRef stopAfter = options.stopAfter;
   if (!stopAfter.empty() && stopAfter != "lowering" && stopAfter != "graph" &&
       stopAfter != "materialize")
@@ -162,7 +175,8 @@ void buildNativeBackendTestPipeline(
   std::string loweringAttributes = "schedule.native_scheduler = 1 : i32";
   std::string lowering = "lower-talos-to-sim{opt-level=0 vpi=off "
                          "static-specialization=off clocked-kernels=off "
-                         "early-symbol-dce=true}";
+                         "early-symbol-dce=true" +
+                         handoffs + "}";
   if (options.simOptLevel >= 0) {
     loweringAttributes =
         *mode == 0
@@ -175,7 +189,7 @@ void buildNativeBackendTestPipeline(
         " vpi=off static-specialization=" +
         std::string(*mode == 3 ? "on" : "auto") +
         " clocked-kernels=" + options.clockedKernels +
-        " early-symbol-dce=true}";
+        " early-symbol-dce=true" + handoffs + "}";
   }
   std::string pipeline =
       "convert-slang-to-talos,"
@@ -201,7 +215,8 @@ void buildNativeBackendTestPipeline(
         ",talos-sim-insert-gc-polls,"
         "simulation.design(simulation.func(talos-sim-thread-process-cfg),"
         "talos-sim-build-compute-graph,talos-sim-verify-compute-graph,"
-        "talos-sim-materialize-compute-fusion{materialize-eval-bodies=true},"
+        "talos-sim-materialize-compute-fusion{materialize-eval-bodies=true" +
+        std::string(handoffs.empty() ? "" : " handoff-bodies=false") + "},"
         "talos-sim-build-compute-graph,"
         "talos-sim-materialize-graph-regions,"
         "talos-sim-specialize-static-state-nba,"

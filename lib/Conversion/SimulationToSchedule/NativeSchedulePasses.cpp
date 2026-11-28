@@ -826,10 +826,12 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             (schedule::has<schedule::Field::ActivePreemptionAfter>(delay) ||
              schedule::has<schedule::Field::ActivePreemptionRuns>(delay));
         // A ranked Active continuation returns to the runtime at its exact
-        // checkpoint. Its zero duration never enters Inactive.
+        // checkpoint, or is another generated eval owner of the same actor
+        // (EvalHandoffBodies). Its zero duration never enters Inactive.
         bool ranked =
             activeHandoff &&
-            aotEligibility.getRuntimeCheckpointActors().contains(actor);
+            (aotEligibility.getRuntimeCheckpointActors().contains(actor) ||
+             schedule::has<schedule::Field::EvalHandoffBodies>(actor));
         // An initial or fork child with no generated activation keeps its
         // #0 on its original frame. The shared calendar resumes that frame
         // in Inactive before it replays the NBA FIFO (1800-2023 4.4.2.3-4,
@@ -935,11 +937,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         entry = std::make_unique<analysis::NativeHotPathReachability>(function);
       return *entry;
     };
-    auto admitActor = [&](sim::SimFuncOp actor) {
-      if (!aotActorSlotFor(actor))
-        return;
-      auto body =
-          ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor);
+    // Admit one eval body of `actor`: its activation entry, or the
+    // continuation of one of its Active handoffs.
+    auto admitBody = [&](sim::SimFuncOp actor, FlatSymbolRefAttr body) {
       sim::SimFuncOp function =
           body ? planningSymbols.lookupSymbolIn<sim::SimFuncOp>(metadataDesign,
                                                                 body)
@@ -1189,6 +1189,16 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           llvm::errs() << '\n';
         }
       }
+    };
+    auto admitActor = [&](sim::SimFuncOp actor) {
+      if (!aotActorSlotFor(actor))
+        return;
+      admitBody(actor,
+                ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor));
+      if (auto handoffs = ::talos::schedule::get<
+              ::talos::schedule::Field::EvalHandoffBodies>(actor))
+        for (Attribute handoff : handoffs)
+          admitBody(actor, cast<FlatSymbolRefAttr>(handoff));
     };
     for (sim::SimFuncOp actor :
          analysis::collectInWalkOrder<sim::SimFuncOp>(metadataDesign))

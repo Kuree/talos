@@ -1658,6 +1658,8 @@ FailureOr<bool> makeNativeEvalPlan(
       std::move(resolved->periodicOwnerBits);
   SmallVector<APInt> ownerSubsumptionMasks =
       std::move(resolved->ownerSubsumptionMasks);
+  SmallVector<APInt> handoffPredecessorMasks =
+      std::move(resolved->handoffPredecessorMasks);
   // Planning gives deferred owners the highest bits.
   uint32_t firstDeferredBit =
       static_cast<uint32_t>(llvm::find(resolved->deferredOwners, true) -
@@ -1830,13 +1832,18 @@ FailureOr<bool> makeNativeEvalPlan(
     declareNativeRuntime(module, NativeRuntimeEntry::EvalNbaReserveRecords);
   }
   for (const NativeDirectFragment &direct : directFragments)
-    if (direct.tier2Convergence)
+    if (direct.tier2Convergence || direct.handoffContinuation)
       for (StringRef name :
            {StringRef(direct.wrapper), StringRef(direct.twoStateWrapper)})
         if (!name.empty())
-          if (auto function = executorSymbols.lookup<LLVM::LLVMFuncOp>(name))
-            ::talos::schedule::set<schedule::metadata::evalTier2Convergence>(
-                function, UnitAttr::get(context));
+          if (auto function = executorSymbols.lookup<LLVM::LLVMFuncOp>(name)) {
+            if (direct.tier2Convergence)
+              ::talos::schedule::set<schedule::metadata::evalTier2Convergence>(
+                  function, UnitAttr::get(context));
+            if (direct.handoffContinuation)
+              ::talos::schedule::set<schedule::Field::EvalHandoffOwner>(
+                  function, UnitAttr::get(context));
+          }
   auto ownerMayTaintNBA = [&](unsigned recordIndex) {
     return recordIndex < nbaTaintedRecords.size() &&
            nbaTaintedRecords.test(recordIndex);
@@ -1881,6 +1888,7 @@ FailureOr<bool> makeNativeEvalPlan(
     mergedExecutors.clear();
     mergedTwoStateExecutors.clear();
     mergedPromotionRanges.clear();
+    handoffPredecessorMasks.clear();
     for (talos_rt_static_fanout_entry &entry : indexedFanoutEntries) {
       entry.kernel = 0;
       entry.merged_bit = 0;
@@ -2331,6 +2339,43 @@ FailureOr<bool> makeNativeEvalPlan(
         }
       }
     }
+    // An Active handoff readies the owner of its continuation's body, which
+    // runs later in the same Active region (IEEE 1800-2023 4.7). When that
+    // activation ends at the actor's wait, the wakes its first body's owner
+    // received meanwhile are discarded: a suspended process is not waiting on
+    // its event control (4.5, 9.4.2).
+    unsigned handoffWakes = 0, handoffDiscards = 0;
+    for (sim::SimFuncOp function :
+         collectGeneratedEvalCallClosure(module, selectedRawBodies)) {
+      WalkResult handoffs = function.walk([&](sim::SimReturnOp exit) {
+        FlatSymbolRefAttr body =
+            ::talos::schedule::get<
+                ::talos::schedule::Field::EvalHandoffContinuation>(exit);
+        bool discard = !body;
+        if (discard)
+          body = ::talos::schedule::get<::talos::schedule::Field::EvalHandoffEnd>(
+              exit);
+        if (!body)
+          return WalkResult::advance();
+        auto owners = activeOwnerBits.find(body.getValue());
+        if (owners == activeOwnerBits.end() || owners->second.isZero()) {
+          exit.emitError("Active handoff body has no generated eval owner");
+          return WalkResult::interrupt();
+        }
+        OpBuilder handoffBuilder(exit);
+        updateReadyMask(handoffBuilder, exit.getLoc(),
+                        schedule::ReadySet::Ingress, readyLayout,
+                        owners->second, discard);
+        ++(discard ? handoffDiscards : handoffWakes);
+        return WalkResult::advance();
+      });
+      if (handoffs.wasInterrupted())
+        return failure();
+    }
+    if ((handoffWakes || handoffDiscards) &&
+        native::has<native::DebugTiming>(module))
+      llvm::errs() << "talos eval handoff exits: wakes=" << handoffWakes
+                   << " discards=" << handoffDiscards << '\n';
     // The first unfused direct fragment whose body or two-state body has a
     // given name, in table order.
     llvm::StringMap<std::pair<uint32_t, uint32_t>> bodySourceOwners;
@@ -4687,8 +4732,11 @@ FailureOr<bool> makeNativeEvalPlan(
         return false;
       size_t index = record->second;
       // A deferred owner runs only after every Active owner of its pass; the
-      // dispatcher selects it once nothing else is pending.
-      if (mergedExecutors[index].empty() || bit >= firstDeferredBit)
+      // dispatcher selects it once nothing else is pending. A member of an
+      // Active handoff's selection waits for its lower-ranked members there.
+      if (mergedExecutors[index].empty() || bit >= firstDeferredBit ||
+          (index < handoffPredecessorMasks.size() &&
+           !handoffPredecessorMasks[index].isZero()))
         return false;
       if (vpi.requiresPublicationGuards() && !vpi.allowsWrite())
         return conditionalViews && ownerSubsumptionMasks[index].isZero() &&
@@ -6513,6 +6561,7 @@ FailureOr<bool> makeNativeEvalPlan(
       nbaTaintWordCount,     prioritySignalHandoff,
       hasDynamicNBASlots,    hasOrderedNBA};
   coordinatorPlan.firstDeferredBit = firstDeferredBit;
+  coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
   SmallVector<SmallVector<uint32_t>> ownerGuardInputs;
   SmallVector<APInt> ownerFineIngress;
   if (vpi.requiresPublicationGuards()) {
