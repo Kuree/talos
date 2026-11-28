@@ -1,5 +1,7 @@
 //===- Inline.cpp - Talos-owned simulation inlining policy ------------===//
 
+#include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -154,6 +156,190 @@ computeRecursiveFunctions(const llvm::StringMap<sim::SimFuncOp> &functions) {
   return recursive;
 }
 
+/// IEEE 1800-2023 13.3: a task without time control runs to completion inside
+/// its caller's activation. Without VPI its activation has no observable
+/// frame (37.12, 37.43), so enabling it is an ordinary call of a function copy
+/// of the task, which every tier runs inside the caller's activation and the
+/// inliner treats like any other function. Returns the enables replaced.
+uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
+  analysis::DPIEffectAnalysis effects(design);
+  llvm::DenseSet<Operation *> plain = analysis::collectNonSuspendingTasks(
+      design, [&](sim::SimDPICallOp call) {
+        return effects.mayReachDesignThroughExports(call);
+      });
+  if (plain.empty())
+    return 0;
+  SymbolTable symbols(design);
+  // Class tasks have their own synchronous native bodies
+  // (PrepareSynchronousNativeTasks).
+  for (auto method : design.getOps<sim::SimClassMethodDeclOp>())
+    if (method.getImplementation())
+      plain.erase(symbols.lookup(*method.getImplementation()));
+  // A task keeps its own activation, and so does every task that enables
+  // it, when it may end the simulation or its program (20.2, 20.10, 24.7):
+  // only the runtime's return from a task activation leaves the rest of the
+  // caller unexecuted. Likewise for a disable of a named block outside the
+  // task (9.6.2), whose exit the runtime takes through the caller's frame, and
+  // for an output format without a frozen scope (%m, 21.2.1.5), which names
+  // the code unit it runs in.
+  auto keepsActivation = [](sim::SimFuncOp task) {
+    return task
+        .walk([](Operation *operation) {
+          auto display = dyn_cast<sim::SimDisplayOp>(operation);
+          auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation);
+          return (display && !display.getScopeAttr()) ||
+                         (format && !format.getScopeAttr()) ||
+                         isa<sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
+                             sim::SimProgramExitOp,
+                             sim::SimControlNonlocalExitOp>(operation)
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Operation *task : llvm::to_vector(plain)) {
+      bool keep = keepsActivation(cast<sim::SimFuncOp>(task)) ||
+                  cast<sim::SimFuncOp>(task)
+                      .walk([&](sim::SimTaskCallOp call) {
+                        return plain.contains(
+                                   symbols.lookup(call.getCallee()))
+                                   ? WalkResult::advance()
+                                   : WalkResult::interrupt();
+                      })
+                      .wasInterrupted();
+      if (keep) {
+        plain.erase(task);
+        changed = true;
+      }
+    }
+  }
+  if (plain.empty())
+    return 0;
+
+  // Whether running `task` may latch termination. Its body polls after every
+  // call that may ($finish, $stop and $fatal latch it in a called function,
+  // 20.2, 20.10); its own such calls keep its activation (above).
+  DenseMap<Operation *, bool> latches;
+  std::function<bool(sim::SimFuncOp)> mayLatchTermination =
+      [&](sim::SimFuncOp task) {
+        if (auto known = latches.find(task.getOperation());
+            known != latches.end())
+          return known->second;
+        bool may = task
+                       .walk([&](Operation *operation) {
+                         auto call = dyn_cast<sim::SimTaskCallOp>(operation);
+                         auto callee =
+                             call ? symbols.lookup<sim::SimFuncOp>(
+                                        call.getCallee())
+                                  : sim::SimFuncOp{};
+                         return isa<sim::SimTerminationRequestedOp>(operation) ||
+                                        (callee &&
+                                         mayLatchTermination(callee))
+                                    ? WalkResult::interrupt()
+                                    : WalkResult::advance();
+                       })
+                       .wasInterrupted();
+        latches[task.getOperation()] = may;
+        return may;
+      };
+
+  uint64_t nextCodeUnit = 1;
+  DenseMap<uint64_t, uint64_t> scopes;
+  for (auto unit : design.getOps<sim::SimCodeUnitDeclOp>()) {
+    if (unit.getId() == std::numeric_limits<uint64_t>::max())
+      return 0;
+    nextCodeUnit = std::max(nextCodeUnit, unit.getId() + 1);
+    scopes[unit.getId()] = unit.getScopeId();
+  }
+  // The function copy of each task, created on first use.
+  DenseMap<Operation *, sim::SimFuncOp> copies;
+  auto getCopy = [&](sim::SimFuncOp task) {
+    sim::SimFuncOp &copy = copies[task.getOperation()];
+    if (copy)
+      return copy;
+    OpBuilder builder(task.getContext());
+    builder.setInsertionPointAfter(task);
+    copy = cast<sim::SimFuncOp>(builder.clone(*task));
+    SmallString<64> base;
+    (task.getSymName() + ".__talos_call").toVector(base);
+    unsigned counter = 0;
+    copy.setSymName(SymbolTable::generateSymbolName<64>(
+        base,
+        [&](StringRef candidate) { return symbols.lookup(candidate) != nullptr; },
+        counter));
+    symbols.insert(copy);
+    SymbolTable::setSymbolVisibility(copy, SymbolTable::Visibility::Private);
+    copy.setEntryKind(sim::EntryKind::Function);
+    copy.setCodeUnitIdAttr(builder.getI64IntegerAttr(nextCodeUnit));
+    // Source bindings describe the task frame (static formals, output
+    // destinations) for VPI (37.43); the copy has no frame to describe. Nor
+    // is it a DPI export: C still enables the task itself (35.8).
+    sim::remove<sim::metadata::Bindings>(copy);
+    for (NamedAttribute attribute : llvm::to_vector(copy->getAttrs()))
+      if (attribute.getName().strref().starts_with("dpi."))
+        copy->removeAttr(attribute.getName());
+    builder.setInsertionPointToEnd(&design.getBody().front());
+    sim::SimCodeUnitDeclOp::create(
+        builder, task.getLoc(), nextCodeUnit,
+        scopes.lookup(task.getCodeUnitId().value_or(0)),
+        sim::EntryKind::Function, builder.getStringAttr(copy.getSymName()),
+        builder.getStringAttr("nonsuspending task called as a function"),
+        builder.getUnitAttr());
+    ++nextCodeUnit;
+    return copy;
+  };
+  // An always_comb or always_latch procedure is sensitive to what its tasks
+  // write, unlike what its own statements and functions write (9.2.2.2.1).
+  // Its implicit wait omits only the latter, so its enables keep the task's
+  // own activation, which writes before the procedure waits again.
+  SmallVector<sim::SimTaskCallOp> calls;
+  design.walk([&](sim::SimTaskCallOp call) {
+    auto caller = call->getParentOfType<sim::SimFuncOp>();
+    if (caller.getEntryKind() != sim::EntryKind::AlwaysComb &&
+        caller.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+        !call.getArguments().empty() &&
+        isa<sim::ContextType>(call.getArguments().front().getType()) &&
+        plain.contains(symbols.lookup(call.getCallee())))
+      calls.push_back(call);
+  });
+  uint64_t replaced = 0;
+  // A copy's own enables join the worklist as the copy is created.
+  while (!calls.empty()) {
+    sim::SimTaskCallOp call = calls.pop_back_val();
+    auto task = symbols.lookup<sim::SimFuncOp>(call.getCallee());
+    bool created = !copies.contains(task.getOperation());
+    sim::SimFuncOp copy = getCopy(task);
+    if (created)
+      copy.walk([&](sim::SimTaskCallOp nested) { calls.push_back(nested); });
+    // A $finish, $stop or $fatal in a function the task calls ends the
+    // caller too (20.2, 20.10); a task activation's return never resumes it
+    // then, so poll as after any call that may latch termination.
+    Location location = call.getLoc();
+    OpBuilder builder(call);
+    sim::SimCallOp::create(builder, location, TypeRange{},
+                           FlatSymbolRefAttr::get(copy.getSymNameAttr()),
+                           call.getArguments(), ArrayAttr{}, ArrayAttr{});
+    if (mayLatchTermination(task)) {
+      Block *terminate = builder.createBlock(call->getParentRegion());
+      sim::SimReturnOp::create(builder, location, ValueRange{});
+      builder.setInsertionPoint(call);
+      Value requested = sim::SimTerminationRequestedOp::create(
+          builder, location, builder.getI1Type(), call.getArguments().front());
+      cf::CondBranchOp::create(builder, location, requested, terminate,
+                               ValueRange{}, call.getContinuation(),
+                               call.getContinuationOperands());
+    } else {
+      cf::BranchOp::create(builder, location, call.getContinuation(),
+                           call.getContinuationOperands());
+    }
+    call.erase();
+    ++replaced;
+  }
+  return replaced;
+}
+
 class TalosSimInlinePass final
     : public impl::TalosSimInlinePassBase<TalosSimInlinePass> {
 public:
@@ -174,6 +360,9 @@ private:
   Statistic emptyTasksEliminated{
       this, "empty-tasks-eliminated",
       "effect-free task transfers replaced by direct continuations"};
+  Statistic synchronousTaskCalls{
+      this, "synchronous-task-calls",
+      "nonsuspending task enables replaced by function calls"};
   Statistic legalityRejected{this, "legality-rejected",
                              "calls rejected by simulation legality"};
   Statistic unprofitable{this, "unprofitable",
@@ -220,6 +409,8 @@ void TalosSimInlinePass::runOnOperation() {
       call.erase();
       ++emptyTasksEliminated;
     }
+    if (synchronousTasks)
+      synchronousTaskCalls += callNonSuspendingTasks(design);
   }
 
   InlinePreset preset = getPreset(optLevel);

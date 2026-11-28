@@ -8,7 +8,8 @@
 // testbench calls a task with an output formal, which has storage of its own
 // that the caller copies to the actual on return (13.5.1). The task's writes
 // to that storage reach no design root, so they must not hide the clock's
-// port copies or make every root look written in every phase.
+// port copies or make every root look written in every phase. Its possible
+// $fatal keeps the task an activation of its own (13.3, 20.10).
 
 module clkgen(output logic clk);
   initial begin
@@ -40,6 +41,7 @@ module top;
   core c(.clk_p(clk), .out(out));
   always_ff @(posedge clk) count <= out;
   task read_values(input int n, output logic [7:0] data[2]);
+    if (n < 0) $fatal(1, "negative count");
     data[0] = c.a;
     data[1] = c.b + n;
   endtask

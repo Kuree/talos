@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
+// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=aot sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 4.6(b), 4.9.4, 10.4.2: a runtime capture may consume a
 // generated shadow and then be followed by another generated capture.
@@ -7,7 +7,7 @@
 // static commit; it must not unconditionally consume a runtime-owned root.
 // This checks the compiler's guard protocol, not its runtime implementation.
 //
-// CHECK-LABEL: llvm.func @{{unit_[0-9]+}}.__talos_group_body(
+// CHECK-LABEL: llvm.func @{{__talos_fused_[0-9_]+}}.__talos_table_body(
 // CHECK: %[[STATUS:.*]] = llvm.call @talos_rt_v1_scheduler_static_nba(%[[CONTEXT:[0-9]+]], {{.*}}) : (!llvm.ptr, i64, !llvm.ptr, !llvm.ptr, i64, i64, i64, !llvm.ptr, !llvm.ptr) -> i32
 // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail(%[[CONTEXT]], %[[STATUS]])
 // CHECK: llvm.getelementptr %{{.*}}[64]

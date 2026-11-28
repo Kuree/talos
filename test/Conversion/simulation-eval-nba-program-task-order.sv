@@ -3,23 +3,22 @@
 // RUN: talos-opt %t.slang --test-talos-native-backend='scheduler=eval sim-opt-level=3' | FileCheck %s --check-prefix=BACKEND --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 4.6(b), 10.4.2, 24.3.1: retain the program's Reactive
-// owner and the task-call continuation before its next NBA. The caller's
-// update cannot move ahead of the task call, and the task keeps its captured
-// input as the RHS of its NBA to module storage.
+// owner and enqueue the task's NBA before the caller's next one. Without VPI
+// the task is an ordinary call (13.3), inlined here; the caller's update
+// cannot move ahead of the task's, which keeps its argument as the RHS.
 // CHECK: simulation.func private @{{unit_[0-9]+}}({{.*}}home_region = 10 : i32{{.*}}simulation.hierarchical_name = "top.p"
-// CHECK-NOT: simulation.nba.enqueue
+// CHECK: simulation.suspend.edge
 // CHECK-NOT: simulation.ref.store
-// CHECK: simulation.task.call @[[TASK:unit_[0-9]+]]({{.*}}) arguments 2 to ^[[RESUME:bb[0-9]+]]
-// CHECK-NEXT: ^[[RESUME]]:
+// CHECK: %[[TASK:.*]] = simulation.logic.constant 60 : i8, 0 : i8
 // CHECK-NOT: simulation.ref.store
-// CHECK: simulation.nba.enqueue
+// CHECK: %[[TASK_VALUE:.*]] = simulation.packed.unflatten %[[TASK]]
+// CHECK: simulation.nba.enqueue %[[TASK_VALUE]] to
+// CHECK-NOT: simulation.ref.store
+// CHECK: %[[CALLER:.*]] = simulation.logic.constant -91 : i8, 0 : i8
+// CHECK: %[[CALLER_VALUE:.*]] = simulation.packed.unflatten %[[CALLER]]
+// CHECK-NEXT: simulation.nba.enqueue %[[CALLER_VALUE]] to
 // CHECK-NOT: simulation.ref.store
 // CHECK: {{^    }}}
-// CHECK: simulation.func private @[[TASK]](
-// CHECK-SAME: %[[VALUE:arg[0-9]+]]: !simulation.packed_array<7 : 0 x !simulation.logic<1>>
-// CHECK: %[[DEST:.*]] = simulation.context.storage %{{.*}}[1]
-// CHECK-NEXT: simulation.nba.enqueue %[[VALUE]] to %[[DEST]]
-// CHECK: simulation.return
 //
 // BACKEND-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
 

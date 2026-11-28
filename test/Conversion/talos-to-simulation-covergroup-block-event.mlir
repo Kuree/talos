@@ -7,7 +7,7 @@
 // RUN:   | FileCheck %s --check-prefix=TARGET
 // RUN: %talos --std=1800-2023 -emit-talos %t/basic.sv \
 // RUN:   | talos-opt '--lower-talos-to-sim=opt-level=3' \
-// RUN:   | FileCheck %s --check-prefix=TARGET
+// RUN:   | FileCheck %s --check-prefix=CALLER
 // RUN: %talos --std=1800-2023 -emit-talos %t/basic.sv \
 // RUN:   | talos-opt '--lower-talos-to-sim=opt-level=0' \
 // RUN:   --test-talos-print-coverage-schema -o /dev/null 2>&1 \
@@ -32,8 +32,8 @@
 // BASIC-NOT: schedule.covergroup_clocking_sampler
 // BASIC-NOT: simulation.suspend.forever
 
-// The target definition carries both boundaries at O0 and O3.  The runtime
-// registry decides which registered clauses consume each one.
+// The target definition carries both boundaries.  The runtime registry
+// decides which registered clauses consume each one.
 // TARGET-LABEL: simulation.func private @{{[^ (]+}}(
 // TARGET-SAME: simulation.hierarchical_name = "basic.target"
 // TARGET: simulation.covergroup.block_event.fire
@@ -42,6 +42,17 @@
 // TARGET: simulation.covergroup.block_event.fire
 // TARGET-SAME: event_kind = #simulation.block_event_kind<end>
 // TARGET: simulation.return
+
+// Without VPI, O3 calls the task as a function copy of its body (13.3) and
+// inlines it; both boundaries move into the caller with the body.
+// CALLER-NOT: simulation.task.call
+// CALLER: simulation.covergroup.block_event.fire
+// CALLER-SAME: event_kind = #simulation.block_event_kind<begin>
+// CALLER: simulation.ref.store
+// CALLER: simulation.covergroup.block_event.fire
+// CALLER-SAME: event_kind = #simulation.block_event_kind<end>
+// CALLER-NOT: simulation.task.call
+// CALLER-NOT: simulation.func private @{{[^ (]*}}__talos_call
 
 // Both schema expressions are event-phase SamplingEvent entries.  Block is
 // flag 2 and block-end is flag 2|4.  Strobe does not alter either entry.

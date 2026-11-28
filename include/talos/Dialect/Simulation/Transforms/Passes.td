@@ -459,6 +459,8 @@ def TalosSimInlinePass
     growth budgets, and deterministic optimization-level presets. Calls that
     transitively carry process control are mandatory at every optimization
     level; ordinary calls remain subject to the selected profitability preset.
+    With `synchronous-tasks`, an enable of a task that never suspends becomes
+    a call of a function copy of the task first (IEEE 1800-2023 13.3).
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -482,6 +484,9 @@ def TalosSimInlinePass
            "Override design fixed weighted-growth budget">,
     Option<"maxIterations", "max-iterations", "int64_t", "-1",
            "Override the maximum SCC inlining iterations">,
+    Option<"synchronousTasks", "synchronous-tasks", "bool", "false",
+           "Call nonsuspending tasks as functions (their activations have no "
+           "observable frame without VPI)">,
     Option<"missedRemarks", "missed-remarks", "bool", "false",
            "Emit a remark explaining every missed inline opportunity">
   ];

@@ -1000,6 +1000,8 @@ static void buildTalosToSimulationPipelineImpl(
 
   TalosSimInlinePassOptions inlineOptions;
   inlineOptions.optLevel = optLevel;
+  // IEEE 1800-2023 37.12, 37.43: only VPI can observe a task's frame.
+  inlineOptions.synchronousTasks = vpiMode == "off";
   designManager.addPass(createTalosSimInlinePass(std::move(inlineOptions)));
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();

@@ -12,6 +12,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -24,6 +25,8 @@ class Operation;
 } // namespace mlir
 
 namespace talos::sim {
+class SimDesignOp;
+class SimDPICallOp;
 class SimFuncOp;
 class SimSpawnOp;
 } // namespace talos::sim
@@ -69,6 +72,17 @@ bool isUnguardedFinishingWaiter(sim::SimFuncOp function);
 /// keeps the generic scheduler, such as a wait on a clocking block event,
 /// which resumes in the first Active region after the Observed region (14.10).
 bool resumesInEvalRegion(mlir::Operation *wait);
+
+/// IEEE 1800-2023 13.3: the tasks of `design` that never suspend, which run
+/// to completion inside their caller's activation like a function. Such a
+/// task has no time control, spawn, dynamic dispatch, process or named-block
+/// control, and no DPI call for which `dpiMayReenter` holds; with
+/// `taskEnables` it may enable other such tasks. Recursion stays
+/// conservative: a cycle never settles.
+llvm::DenseSet<mlir::Operation *> collectNonSuspendingTasks(
+    sim::SimDesignOp design,
+    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter,
+    bool taskEnables = true);
 
 /// Graph cost withheld from native scheduling by one boundary reason.
 ///
