@@ -1163,10 +1163,41 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         dyn_cast<sim::SimMonitorRegisterOp>(*spawn.getResult().user_begin());
     return registration && registration.getProcess() == spawn.getResult();
   };
+  // IEEE 1800-2023 16.4.1: a matured deferred report runs its action block, a
+  // subroutine call, in the Reactive region. The evaluator, a runtime process
+  // itself, starts it as another runtime process that runs to completion;
+  // that start is no boundary of the plan. Find the evaluators first: walk
+  // order may reach one before its spawn.
+  DenseSet<Operation *> runtimeReportProcesses;
+  for (sim::SimSpawnOp spawn : allSpawns)
+    if (sim::isDeferredReportSpawn(spawn) || sim::isPostponedDisplaySpawn(spawn))
+      if (sim::SimFuncOp target = lookupFunction(spawn.getCallee()))
+        runtimeReportProcesses.insert(target.getOperation());
+  SmallVector<Operation *> reportActions;
+  for (sim::SimSpawnOp spawn : allSpawns) {
+    auto owner = spawn->getParentOfType<sim::SimFuncOp>();
+    sim::SimFuncOp target = lookupFunction(spawn.getCallee());
+    if (owner && target && runtimeReportProcesses.contains(owner) &&
+        !target
+             .walk([](Operation *operation) {
+               return sim::isSuspensionOp(operation) ? WalkResult::interrupt()
+                                                     : WalkResult::advance();
+             })
+             .wasInterrupted())
+      reportActions.push_back(target.getOperation());
+  }
+  runtimeReportProcesses.insert(reportActions.begin(), reportActions.end());
   llvm::for_each(allSpawns, [&](sim::SimSpawnOp spawn) {
     sim::SimFuncOp owner = spawn->getParentOfType<sim::SimFuncOp>();
+    sim::SimFuncOp target = lookupFunction(spawn.getCallee());
+    if (owner && target &&
+        runtimeReportProcesses.contains(owner.getOperation()) &&
+        runtimeReportProcesses.contains(target.getOperation())) {
+      excludeDynamicActor(target.getOperation(), "deferred assertion report");
+      reportEvaluators.insert(target.getOperation());
+      return;
+    }
     if (!owner || owner != root) {
-      sim::SimFuncOp target = lookupFunction(spawn.getCallee());
       if (owner && target &&
           isStaticPersistentMonitorSpawn(spawn, owner, target)) {
         if (!llvm::is_contained(staticNestedActors, target))
@@ -1227,7 +1258,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     if (rootSpawnCounts.lookup(spawn.getCallee()) != 1) {
       result.reasons.emplace_back("duplicate statically spawned process");
       onlyConcurrentColdBoundaries = false;
-      if (sim::SimFuncOp target = lookupFunction(spawn.getCallee()))
+      if (target)
         excludeDynamicActor(target.getOperation(),
                             "duplicate statically spawned process");
     }
