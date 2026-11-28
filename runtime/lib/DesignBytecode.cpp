@@ -4626,6 +4626,15 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       std::memcpy(&value, frame.data + status.offset, sizeof(value));
       if (value == 0)
         break;
+      // IEEE 1800-2023 9.7: a callee killed the process running this frame
+      // (an exported subroutine a DPI call reentered, or a native callable).
+      // The runtime has cancelled it; terminate as a kill in this body does.
+      if (value == TALOS_RT_PROCESS_KILLED_CURRENT) {
+        state.killedCurrent = true;
+        *action = {
+            TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+        return TALOS_RT_OK;
+      }
       if (value > TALOS_RT_FATAL)
         return TALOS_RT_INVALID_BYTECODE;
       return static_cast<talos_rt_status>(value);
@@ -5173,6 +5182,10 @@ talos_rt_status talos_rt_execute_design_export(
                                              &action, state, nullptr);
     if (status != TALOS_RT_OK)
       return status;
+    // IEEE 1800-2023 9.7: the export killed the process whose DPI call
+    // reentered the design (35.5.3); that call reports it.
+    if (state.killedCurrent)
+      return TALOS_RT_PROCESS_KILLED_CURRENT;
     for (uint32_t index = 0; index != outputCount; ++index)
       if (!copyFromFrame(
               frame.data,

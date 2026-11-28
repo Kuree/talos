@@ -91,15 +91,26 @@ struct RuntimeStatusInputs {
     for (size_t index = 0; index != mayFail.size(); ++index)
       for (Operation *caller : callers[mayFail[index]])
         mayFail.insert(caller);
-    // IEEE 1800-2023 9.7: a kill may name the process that called it.
+    // IEEE 1800-2023 9.7: a kill may name the process that called it, also
+    // from an exported subroutine a DPI call reenters (35.5.3), whose status
+    // the call reports.
     if (kills)
       for (auto &[scope, functions] : functionsByScope) {
         analysis::TaskActivationAnalysis activations(
             scope, [](sim::SimDPICallOp) { return true; });
-        for (const auto &entry : functions)
-          if (activations.has(entry.getValue(),
+        bool exportsKill = activations.getDPIReentryFacts() &
+                           analysis::TaskActivationAnalysis::KillsCaller;
+        for (const auto &entry : functions) {
+          sim::SimFuncOp function = entry.getValue();
+          if (activations.has(function,
                               analysis::TaskActivationAnalysis::KillsCaller))
-            mayKillCaller.insert(entry.getValue());
+            mayKillCaller.insert(function);
+          if (exportsKill)
+            function.walk([&](sim::SimStatusCheckOp check) {
+              if (check.getStatus().getDefiningOp<sim::SimDPICallOp>())
+                reentryChecks.push_back(check);
+            });
+        }
       }
 
     for (sim::SimFuncOp function : orderedFunctions)
@@ -116,6 +127,8 @@ struct RuntimeStatusInputs {
   /// Functions that may kill the process that called them, directly or
   /// through a call: they may return TALOS_RT_PROCESS_KILLED_CURRENT.
   llvm::DenseSet<Operation *> mayKillCaller;
+  /// Status checks of DPI calls whose reentry may kill the calling process.
+  SmallVector<sim::SimStatusCheckOp> reentryChecks;
 };
 
 static LogicalResult threadFunctionRuntimeStatuses(sim::SimFuncOp function) {
@@ -197,6 +210,10 @@ LogicalResult threadRuntimeStatuses(ModuleOp module, AnalysisManager manager) {
   MLIRContext *context = module.getContext();
   context->getOrLoadDialect<cf::ControlFlowDialect>();
   const auto &inputs = manager.getAnalysis<RuntimeStatusInputs>();
+  // A DPI call reports the kill of its calling process by an exported
+  // subroutine it reentered (IEEE 1800-2023 9.7, 35.5.3).
+  for (sim::SimStatusCheckOp check : inputs.reentryChecks)
+    check.setCallerKill(true);
   // Publish the complete call ABI before independent function CFG rewrites.
   OpBuilder builder(context);
   Type statusBitsType = builder.getI32Type();

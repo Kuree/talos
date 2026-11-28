@@ -1,0 +1,10 @@
+// RUN: %target_clang %target_pic -c \
+// RUN:   %S/Inputs/dpi_export_kill_caller_impl.c \
+// RUN:   -I%resource_dir/include -o %t.o
+// RUN: talos --execution-tier=bytecode %S/dpi-export-kill-caller.sv %t.o -o %t
+// RUN: %t | FileCheck %S/dpi-export-kill-caller.sv
+
+// The bytecode tier of dpi-export-kill-caller.sv: an exported function that
+// kills the process calling the import terminates its interpreter activation;
+// the export reports that kill as the import's status, and the caller's status
+// check terminates the caller (IEEE 1800-2023 9.7, 35.5.3).

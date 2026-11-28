@@ -23,9 +23,9 @@ namespace talos::analysis {
 /// activation that called it, closed over the subroutines it calls. A
 /// DataFlowSolver joins each subroutine's own facts with those of its callees:
 /// through a task enable for the facts of a task activation, and through an
-/// ordinary call or a dynamic dispatch for the status a callee returns. A
-/// recursive task enable is conservatively suspending, so a task that never
-/// suspends runs to completion in a finite chain of activations.
+/// ordinary call, a dynamic dispatch or a DPI reentry for the status a callee
+/// returns. A recursive task enable is conservatively suspending, so a task
+/// that never suspends runs to completion in a finite chain of activations.
 class TaskActivationAnalysis {
 public:
   enum Fact : uint8_t {
@@ -62,6 +62,9 @@ public:
   /// The facts of every class method body a dynamic dispatch may run (IEEE
   /// 1800-2023 8.20, 8.26); every fact without a symbol table.
   uint8_t getDispatchFacts() const { return dispatchFacts; }
+  /// The facts of every exported subroutine a DPI call that may reenter the
+  /// design may run (35.5.3); every fact without a symbol table.
+  uint8_t getDPIReentryFacts() const { return reentryFacts; }
   bool has(mlir::Operation *subroutine, Fact fact) const {
     return getFacts(subroutine) & fact;
   }
@@ -72,7 +75,7 @@ public:
 
 private:
   llvm::DenseMap<mlir::Operation *, uint8_t> facts;
-  uint8_t dispatchFacts = UINT8_MAX;
+  uint8_t dispatchFacts = UINT8_MAX, reentryFacts = UINT8_MAX;
 };
 
 /// IEEE 1800-2023 9.7: whether `operation` kills a process, which may be the

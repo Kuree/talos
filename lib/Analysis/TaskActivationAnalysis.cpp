@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -33,15 +34,23 @@ public:
   }
 };
 
-/// The class method bodies a dynamic dispatch in a symbol table may run,
-/// whatever the receiver's class (IEEE 1800-2023 8.20, 8.26).
-class DispatchAnchor final
-    : public GenericLatticeAnchorBase<DispatchAnchor, Operation *> {
+/// The subroutines of a symbol table that a call may run without naming
+/// them: every class method body for a dynamic dispatch, whatever the
+/// receiver's class (IEEE 1800-2023 8.20, 8.26), and every exported
+/// subroutine for a DPI call that may reenter the design (35.5.3).
+enum class IndirectCall : unsigned { Dispatch, DPIReentry };
+
+class IndirectCallAnchor final
+    : public GenericLatticeAnchorBase<IndirectCallAnchor,
+                                      std::pair<Operation *, unsigned>> {
 public:
   using Base::Base;
-  Location getLoc() const override { return getValue()->getLoc(); }
+  Location getLoc() const override { return getValue().first->getLoc(); }
   void print(raw_ostream &os) const override {
-    os << "activation facts of a dynamic dispatch";
+    os << "activation facts of "
+       << (getValue().second == unsigned(IndirectCall::Dispatch)
+               ? "a dynamic dispatch"
+               : "a DPI reentry");
   }
 };
 
@@ -66,13 +75,16 @@ struct Summary {
   SmallVector<Operation *> enabled, called;
   /// Calls a class method through dynamic dispatch.
   bool dispatches = false;
+  /// Makes a DPI call that may reenter the design.
+  bool reenters = false;
 };
 
-/// The subroutines of a symbol table and its class method bodies.
+/// The subroutines of a symbol table, its class method bodies and its
+/// exported subroutines.
 struct Subroutines {
   Operation *symbolTable = nullptr;
   llvm::MapVector<Operation *, Summary> summaries;
-  DenseSet<Operation *> methods;
+  DenseSet<Operation *> methods, exports;
   /// A class method implementation the symbol table cannot resolve to a body.
   bool unknownMethod = false;
 };
@@ -80,20 +92,21 @@ struct Subroutines {
 /// Each subroutine anchors its facts: its own facts joined with the enable
 /// facts of the tasks it enables and the call facts of the functions it
 /// calls. A subroutine's entry depends on its callees' anchors. A dynamic
-/// dispatch anchors the join of every class method body's facts, and passes
-/// their call facts to the subroutines that dispatch.
+/// dispatch anchors the join of every class method body's facts, and a DPI
+/// reentry that of every exported subroutine's; each passes its call facts
+/// to the subroutines that make such calls.
 class SubroutineFactsAnalysis final : public DataFlowAnalysis {
 public:
   SubroutineFactsAnalysis(DataFlowSolver &solver,
                           const Subroutines &subroutines)
       : DataFlowAnalysis(solver), subroutines(subroutines) {
     registerAnchorKind<SubroutineAnchor>();
-    registerAnchorKind<DispatchAnchor>();
+    registerAnchorKind<IndirectCallAnchor>();
   }
 
   LogicalResult initialize(Operation *) override {
     if (subroutines.unknownMethod)
-      join(dispatch(), UINT8_MAX);
+      join(indirect(IndirectCall::Dispatch), UINT8_MAX);
     for (auto &[subroutine, summary] : subroutines.summaries)
       visitSubroutine(subroutine, summary);
     return success();
@@ -122,16 +135,21 @@ private:
     for (Operation *function : summary.called)
       facts |= of(getLatticeAnchor<SubroutineAnchor>(function)) & callFacts;
     if (summary.dispatches)
-      facts |= of(dispatch()) & callFacts;
+      facts |= of(indirect(IndirectCall::Dispatch)) & callFacts;
+    if (summary.reenters)
+      facts |= of(indirect(IndirectCall::DPIReentry)) & callFacts;
     auto *state = getOrCreate<SubroutineFacts>(
         getLatticeAnchor<SubroutineAnchor>(subroutine));
     join(state, facts);
     if (subroutines.methods.contains(subroutine))
-      join(getOrCreate<SubroutineFacts>(dispatch()), state->facts);
+      join(indirect(IndirectCall::Dispatch), state->facts);
+    if (subroutines.exports.contains(subroutine))
+      join(indirect(IndirectCall::DPIReentry), state->facts);
   }
 
-  LatticeAnchor dispatch() {
-    return getLatticeAnchor<DispatchAnchor>(subroutines.symbolTable);
+  LatticeAnchor indirect(IndirectCall kind) {
+    return getLatticeAnchor<IndirectCallAnchor>(
+        std::pair{subroutines.symbolTable, unsigned(kind)});
   }
   void join(LatticeAnchor anchor, uint8_t facts) {
     join(getOrCreate<SubroutineFacts>(anchor), facts);
@@ -225,9 +243,13 @@ TaskActivationAnalysis::TaskActivationAnalysis(
       } else if (isa<sim::SimClassVirtualCallOp,
                      schedule::NativeSynchronousClassCallOp>(operation)) {
         summary.dispatches = true;
+      } else if (auto call = dyn_cast<sim::SimDPICallOp>(operation)) {
+        summary.reenters |= dpiMayReenter(call);
       }
     });
     enables[function] = summary.enabled;
+    if (dpi::has<dpi::Export>(function) || dpi::has<dpi::ExportBody>(function))
+      subroutines.exports.insert(function);
   }
   // Class methods, declared before or after native lowering. Class tasks have
   // synchronous native bodies of their own (PrepareSynchronousNativeTasks).
@@ -261,16 +283,22 @@ TaskActivationAnalysis::TaskActivationAnalysis(
   if (failed(solver.initializeAndRun(symbolTable))) {
     for (auto &[subroutine, summary] : summaries)
       facts[subroutine] = UINT8_MAX;
-    dispatchFacts = UINT8_MAX;
+    dispatchFacts = reentryFacts = UINT8_MAX;
     return;
   }
   for (auto &[subroutine, summary] : summaries)
     if (const auto *state = solver.lookupState<SubroutineFacts>(
             solver.getLatticeAnchor<SubroutineAnchor>(subroutine)))
       facts[subroutine] = state->facts;
-  const auto *dispatch = solver.lookupState<SubroutineFacts>(
-      solver.getLatticeAnchor<DispatchAnchor>(symbolTable));
-  dispatchFacts = dispatch ? dispatch->facts : 0;
+  auto indirectFacts = [&](IndirectCall kind) -> uint8_t {
+    const auto *state =
+        solver.lookupState<SubroutineFacts>(solver.getLatticeAnchor<
+                                            IndirectCallAnchor>(
+            std::pair{symbolTable, unsigned(kind)}));
+    return state ? state->facts : 0;
+  };
+  dispatchFacts = indirectFacts(IndirectCall::Dispatch);
+  reentryFacts = indirectFacts(IndirectCall::DPIReentry);
 }
 
 uint8_t TaskActivationAnalysis::getFacts(Operation *subroutine) const {
