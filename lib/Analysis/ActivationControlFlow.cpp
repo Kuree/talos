@@ -132,6 +132,10 @@ ControlActivationAnalysis::ControlActivationAnalysis(sim::SimDesignOp design) {
   // Reports enqueued by a zero-time callee still belong to this process's
   // innermost active block. Propagate that effect through the reverse call
   // graph; unresolved/foreign calls can reenter SV and remain conservative.
+  // A disabled activation deeper in the call chain also needs every enclosing
+  // activation: only disabling the procedure's outermost scope flushes its
+  // pending reports (16.4.4), and the runtime finds that scope by its position
+  // on the process's activation stack.
   SymbolTable symbols(design);
   DenseMap<Operation *, SmallVector<Operation *>> callers;
   DenseSet<Operation *> reports;
@@ -144,15 +148,28 @@ ControlActivationAnalysis::ControlActivationAnalysis(sim::SimDesignOp design) {
     if (function.isExternal())
       mayReport(function);
     function.walk([&](Operation *op) {
-      if (auto call = dyn_cast<sim::SimCallOp>(op)) {
-        if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee()))
+      if (auto enter = dyn_cast<sim::SimControlEnterOp>(op)) {
+        if (targets.contains(enter.getTargetId()))
+          mayReport(function);
+        return;
+      }
+      // A task enable runs the callee's statements in the caller's process
+      // (IEEE 1800-2023 13.3), so a statically bound task, like a function,
+      // reports only if its own body may.
+      std::optional<StringRef> calleeName;
+      if (auto call = dyn_cast<sim::SimCallOp>(op))
+        calleeName = call.getCallee();
+      else if (auto call = dyn_cast<sim::SimTaskCallOp>(op))
+        calleeName = call.getCallee();
+      if (calleeName) {
+        if (auto callee = symbols.lookup<sim::SimFuncOp>(*calleeName))
           callers[callee].push_back(function);
         else
           mayReport(function);
       } else if (isa<sim::SimDeferredEnqueueOp, sim::SimDPICallOp,
-                     sim::SimTaskCallOp, sim::SimClassDirectCallOp,
-                     sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp,
-                     sim::SimVPICallPrepareOp, CallOpInterface>(op))
+                     sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+                     sim::SimClassVirtualTaskCallOp, sim::SimVPICallPrepareOp,
+                     CallOpInterface>(op))
         mayReport(function);
     });
   }
