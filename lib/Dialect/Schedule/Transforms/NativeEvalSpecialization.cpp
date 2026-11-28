@@ -1982,19 +1982,25 @@ LogicalResult materializeEvalTwoStateVariants(
         ::talos::schedule::remove<
             ::talos::schedule::Field::EvalInheritedTwoStateCheckpoint>(source);
         // The wrapper resumes the original activation, preserving preceding
-        // NBAs and DPI copy-out. Calls to a shared helper do not pass through
-        // that wrapper, so they still need the unguarded-leaf check.
-        if (rootSet.contains(source) && !sourceCallers.count(source) &&
-            schedule::has<schedule::Field::EvalCheckpointOnly>(source))
+        // NBAs and DPI copy-out, so an activation root keeps that route for
+        // every activation, as when all its exits are checkpoints, rather than
+        // leaving its leaves unguarded: each activation runs once, in source
+        // order, and its NBAs keep their order on the runtime queue (IEEE
+        // 1800-2023 4.6). Calls to a shared helper do not pass through that
+        // wrapper, so they still need the unguarded-leaf check.
+        if (rootSet.contains(source) && !sourceCallers.count(source)) {
+          ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
+              source, builder.getUnitAttr());
           native::reportFallback(module, {"checkpoint",
                                           "checkpoint-only-activation",
                                           source.getSymName(),
                                           source.getLoc(),
                                           std::nullopt,
                                           {}});
-        else
+        } else {
           schedule::set<schedule::metadata::evalUnsupportedCheckpointOwner>(
               source, builder.getStringAttr(source.getSymName()));
+        }
         variantSymbols.erase(variant);
         variantDeclaration.erase();
         continue;

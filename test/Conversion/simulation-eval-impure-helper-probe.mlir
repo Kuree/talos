@@ -1,12 +1,15 @@
-// RUN: not talos-opt %s -split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' 2>&1 | FileCheck %s
+// RUN: talos-opt %s -split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' 2>&1 | FileCheck %s
 //
 // Empty or inferred effect summaries are not proof that a function is safe to
 // duplicate in a checkpoint predicate. Inspect the complete helper closure:
 // state reads need an overlay, writes must not run twice, and recursion needs
-// a conservative cycle break. Forced eval must reject these unguarded owners.
+// a conservative cycle break. Without a probe to guard its leaf, the owner
+// keeps the canonical activation at a runtime checkpoint, which runs the
+// helper exactly once, even under forced eval.
 
 // CHECK: talos eval probe rejected: work.__talos_eval_body_0: unsupported effect (simulation.call)
-// CHECK: an eval owner keeps an unguarded runtime leaf in work.__talos_eval_body_0
+// CHECK-NOT: unguarded runtime leaf
+// CHECK: talos eval executor inventory: tier1=0 tier2=0 runtime_checkpoints=1
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu",
@@ -76,7 +79,8 @@ module attributes {
 // -----
 
 // CHECK: talos eval probe rejected: work.__talos_eval_body_0: unsupported effect (simulation.call)
-// CHECK: an eval owner keeps an unguarded runtime leaf in work.__talos_eval_body_0
+// CHECK-NOT: unguarded runtime leaf
+// CHECK: talos eval executor inventory: tier1=0 tier2=0 runtime_checkpoints=1
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu",
@@ -146,7 +150,8 @@ module attributes {
 // -----
 
 // CHECK: talos eval probe rejected: work.__talos_eval_body_0: unsupported effect (simulation.call)
-// CHECK: an eval owner keeps an unguarded runtime leaf in work.__talos_eval_body_0
+// CHECK-NOT: unguarded runtime leaf
+// CHECK: talos eval executor inventory: tier1=0 tier2=0 runtime_checkpoints=1
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu",

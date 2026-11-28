@@ -1,11 +1,16 @@
-// RUN: not talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' 2>&1 | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' 2>&1 | FileCheck %s
 
-// CHECK: unguarded runtime leaf
+// A dynamic store may alias the later read, so the probe's dry run cannot
+// discard it. Without a probe to guard its cold leaf, the owner keeps the
+// canonical activation at a runtime checkpoint, even under forced eval.
+// CHECK: talos eval probe rejected: work.__talos_eval_body_0: publication may be observed by a later read (simulation.ref.store)
+// CHECK-NOT: unguarded runtime leaf
+// CHECK: talos eval executor inventory: tier1=0 tier2=0 runtime_checkpoints=1
 
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu",
-  schedule.native_scheduler = 3 : i32
+  schedule.native_scheduler = 3 : i32, native.debug_timing
 } {
   simulation.design @probe_alias {
     simulation.scope.decl 0
