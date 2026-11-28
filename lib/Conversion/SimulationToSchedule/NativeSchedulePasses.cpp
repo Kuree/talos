@@ -1829,7 +1829,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   // fanout proofs exist. A periodic clock enables run-until compression;
   // clockless designs retain calendar ownership in the trusted AOT node loop
   // and still use generated event-driven coordinators.
-  if (nativeScheduler == schedule::NativeSchedulerMode::Auto)
+  if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
+      !::talos::schedule::has<
+          ::talos::schedule::Field::NativeSchedulerEvalDeclined>(module))
     evalScheduler = cleanSuperstep && staticFanoutPlan.exact;
   if ((staticSpecialization || vpi.requiresPublicationGuards()) && useAOT) {
     FailureOr<SmallVector<talos_rt_static_actor_root>> dependencies =

@@ -1399,8 +1399,39 @@ LogicalResult emitTargetOutput(ModuleOp module,
                << " fragments=" << entry.fragments << " actors=" << entry.actors
                << " reason=" << entry.reason << '\n';
     }
-    if (!aot.isEligible() || !aot.isAOTCostEffective())
-      *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
+    if (!aot.isEligible() || !aot.isAOTCostEffective()) {
+      // The plan above may become an eval plan, so it keeps on the runtime
+      // what an eval plan cannot own, such as a process that enables a task.
+      // When that leaves no profitable plan, the AOT plan, which keeps those
+      // processes native, may still schedule the whole design.
+      talos::schedule::set<
+          talos::schedule::Field::NativeSchedulerEvalDeclined>(
+          module, UnitAttr::get(module.getContext()));
+      bool completeAOT =
+          talos::analysis::NativeAOTAnalysis::compute(module).isFullyEligible();
+      if (options.timing)
+        errs() << "talos native eligibility without eval plan: fully_eligible="
+               << completeAOT << '\n';
+      bool plannedSupersteps = false;
+      module.walk([&](talos::sim::SimDesignOp design) {
+        plannedSupersteps |=
+            talos::schedule::has<talos::schedule::metadata::staticSuperstep>(
+                design);
+      });
+      if (!completeAOT) {
+        talos::schedule::remove<
+            talos::schedule::Field::NativeSchedulerEvalDeclined>(module);
+        *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
+      } else if (plannedSupersteps) {
+        // Static supersteps were planned for the eval admission; plan them
+        // again for the actors the AOT admission admits.
+        mlir::PassManager superstep(module.getContext());
+        superstep.nest<talos::sim::SimDesignOp>().addPass(
+            createTalosSimPlanStaticSuperstepPass());
+        if (failed(superstep.run(module)))
+          return failure();
+      }
+    }
     // A structural periodic candidate is only a cheap pipeline-shaping hint.
     // Keep Auto through coroutine lowering, where physical aliases, exact
     // fanout, and direct-fragment coverage can be proved together. A false

@@ -73,6 +73,11 @@ bool isUnguardedFinishingWaiter(sim::SimFuncOp function);
 /// which resumes in the first Active region after the Observed region (14.10).
 bool resumesInEvalRegion(mlir::Operation *wait);
 
+/// Whether the native plan of `module` may become an eval plan: the eval or
+/// auto scheduler (which the driver represents as eval with auto_requested
+/// until it selects a backend), unless auto declined the eval plan.
+bool mayBecomeEvalPlan(mlir::ModuleOp module);
+
 /// Graph cost withheld from native scheduling by one boundary reason.
 ///
 /// A fragment can touch several reasons, so `cost` and `fragments` may overlap

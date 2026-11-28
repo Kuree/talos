@@ -363,6 +363,14 @@ bool resumesInEvalRegion(Operation *wait) {
          region.getValue() == sim::EventRegion::Inactive;
 }
 
+bool mayBecomeEvalPlan(ModuleOp module) {
+  auto scheduler = schedule::get<schedule::Field::NativeScheduler>(module);
+  return scheduler &&
+         (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
+          scheduler.getValue() == schedule::NativeSchedulerMode::Auto) &&
+         !schedule::has<schedule::Field::NativeSchedulerEvalDeclined>(module);
+}
+
 bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
   if (!function ||
       SymbolTable::getSymbolVisibility(function) !=
@@ -1277,12 +1285,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // with auto_requested until it selects a backend: a missed owner would
   // disable its eval plan altogether. Without VPI most enables of a task that
   // never suspends are ordinary calls by now (TalosSimInline).
-  auto requestedScheduler =
-      schedule::get<schedule::Field::NativeScheduler>(module);
-  bool evalSchedulerRequested =
-      requestedScheduler &&
-      (requestedScheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
-       requestedScheduler.getValue() == schedule::NativeSchedulerMode::Auto);
+  bool evalSchedulerRequested = mayBecomeEvalPlan(module);
   TaskActivationAnalysis taskActivations(design, dpiCallMayReenter);
   auto isNonSuspendingTask = [&](sim::SimFuncOp task) {
     return taskActivations.isNonSuspending(
@@ -1325,11 +1328,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // resolution: delayed nets, and every driven net once pass switches
   // connect components) keeps its drivers runtime-owned in the plans that
   // may become eval plans.
-  auto schedulerMode = schedule::get<schedule::Field::NativeScheduler>(module);
-  bool evalCandidate =
-      schedulerMode &&
-      (schedulerMode.getValue() == schedule::NativeSchedulerMode::Eval ||
-       schedulerMode.getValue() == schedule::NativeSchedulerMode::Auto);
+  bool evalCandidate = mayBecomeEvalPlan(module);
   bool hasPassSwitch = anyNested<Operation *>(module, [](Operation *operation) {
     return isa<sim::SimPassSwitchDeclOp>(operation);
   });
@@ -1780,7 +1779,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // pre-NBA state (IEEE 1800-2023 4.4.2, 4.5, 10.4.2). Nor may it run an
   // activation that resumes in the Inactive region, such as a deferred
   // clocked kernel, before the waiter's Active read (4.4.2.3).
-  auto scheduler = schedule::get<schedule::Field::NativeScheduler>(module);
   bool hasPostActiveWork = llvm::any_of(nodes, [](Attribute node) {
     return isa<schedule::ComputeNBACommitAttr>(node);
   });
@@ -1790,9 +1788,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     return region && region.getValue() == sim::EventRegion::Inactive &&
            sim::isSuspensionOp(operation);
   });
-  if (hasPostActiveWork && result.reasons.empty() && scheduler &&
-      (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
-       scheduler.getValue() == schedule::NativeSchedulerMode::Auto)) {
+  if (hasPostActiveWork && result.reasons.empty() &&
+      mayBecomeEvalPlan(module)) {
     // Internal control state (simulation.internal_state) that no NBA writes.
     llvm::DenseSet<uint64_t> internalStorage;
     module.walk([&](sim::SimStorageDeclOp storage) {
@@ -1860,9 +1857,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   }
   // IEEE 1800-2023 9.2.1: no eval body runs an initial procedure whose eval
   // activations could run after it finished (MaterializeComputeFusion.cpp).
-  if (scheduler &&
-      (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
-       scheduler.getValue() == schedule::NativeSchedulerMode::Auto))
+  if (mayBecomeEvalPlan(module))
     module.walk([&](sim::SimFuncOp function) {
       if (!isUnguardedFinishingWaiter(function) ||
           bytecodeActors.contains(function.getOperation()))

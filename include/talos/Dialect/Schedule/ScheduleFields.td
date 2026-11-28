@@ -291,6 +291,11 @@ def NativeScheduler : ScheduleField<"NativeScheduler", "schedule.native_schedule
     "::talos::schedule::NativeSchedulerModeAttr">;
 def NativeSchedulerAutoRequested : ScheduleField<"NativeSchedulerAutoRequested", "schedule.native_scheduler.auto_requested",
     "::mlir::UnitAttr">;
+// Auto declined the eval plan: its admission was unprofitable, while the AOT
+// admission schedules the whole design (TargetBackend). Plans then follow the
+// AOT admission, and lowering does not try the eval form.
+def NativeSchedulerEvalDeclined : ScheduleField<"NativeSchedulerEvalDeclined", "schedule.native_scheduler.eval_declined",
+    "::mlir::UnitAttr">;
 def NbaChangeWatched : ScheduleField<"NbaChangeWatched", "schedule.nba.change_watched",
     "::mlir::DenseI64ArrayAttr">;
 def NbaPrivateInfluence : ScheduleField<"NbaPrivateInfluence", "schedule.nba.private_influence",
