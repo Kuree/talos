@@ -26,10 +26,16 @@ namespace talos::detail {
 namespace {
 
 // Process control in a zero-time callable completes synchronously when it
-// targets another process. A dynamically selected current process would have
-// to preserve and later reconstruct the native call stack; until that ABI is
-// available, return a checked lifecycle failure instead of miscompiling the
-// continuation. Bytecode retains the complete callable-control behavior.
+// targets another process. Suspending a dynamically selected current process
+// would have to preserve and later reconstruct the native call stack; until
+// that ABI is available, return a checked lifecycle failure instead of
+// miscompiling the continuation (a function may not suspend its own process
+// anyway, IEEE 1800-2023 9.7). Resuming the current process, which is running
+// and so not suspended, has no effect (9.7). Killing the current process or an
+// ancestor never resumes it: the callable returns
+// TALOS_RT_PROCESS_KILLED_CURRENT and every caller unwinds to the process,
+// which then terminates. Bytecode retains the complete callable-control
+// behavior.
 LogicalResult lowerCallableProcessControls(func::FuncOp function) {
   SmallVector<schedule::NativeProcessControlOp> controls;
   function.walk([&](schedule::NativeProcessControlOp control) {
@@ -70,12 +76,14 @@ LogicalResult lowerCallableProcessControls(func::FuncOp function) {
     Block *invokeControl = new Block;
     Block *dispatch = new Block;
     Block *continueAction = new Block;
+    Block *killedAction = new Block;
     Block *unsupportedAction = new Block;
     Block *failureBlock = new Block;
     failureBlock->addArgument(i32, location);
     region->push_back(invokeControl);
     region->push_back(dispatch);
     region->push_back(continueAction);
+    region->push_back(killedAction);
     region->push_back(unsupportedAction);
     region->push_back(failureBlock);
 
@@ -86,19 +94,25 @@ LogicalResult lowerCallableProcessControls(func::FuncOp function) {
                                        TALOS_RT_PROCESS_CONTROL_CONTINUE),
                           disposition, 4);
     Value context = managedContextAndLane(rewriter, location).first;
-    Value current =
-        LLVM::CallOp::create(
-            rewriter, location, TypeRange{rewriter.getI64Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::ProcessCurrent),
-            ValueRange{context})
-            .getResult();
-    Value targetsCurrent =
-        arith::CmpIOp::create(rewriter, location, arith::CmpIPredicate::eq,
-                              current, controlledProcess);
-    cf::CondBranchOp::create(rewriter, location, targetsCurrent,
-                             unsupportedAction, ValueRange{}, invokeControl,
-                             ValueRange{});
+    if (controlKind == sim::ProcessControlKind::Kill) {
+      cf::BranchOp::create(rewriter, location, invokeControl);
+    } else {
+      Value current =
+          LLVM::CallOp::create(
+              rewriter, location, TypeRange{rewriter.getI64Type()},
+              getNativeRuntimeCallee(rewriter.getContext(),
+                                     NativeRuntimeEntry::ProcessCurrent),
+              ValueRange{context})
+              .getResult();
+      Value targetsCurrent =
+          arith::CmpIOp::create(rewriter, location, arith::CmpIPredicate::eq,
+                                current, controlledProcess);
+      Block *self = controlKind == sim::ProcessControlKind::Resume
+                        ? continueAction
+                        : unsupportedAction;
+      cf::CondBranchOp::create(rewriter, location, targetsCurrent, self,
+                               ValueRange{}, invokeControl, ValueRange{});
+    }
     rewriter.eraseOp(control);
 
     rewriter.setInsertionPointToStart(invokeControl);
@@ -121,16 +135,22 @@ LogicalResult lowerCallableProcessControls(func::FuncOp function) {
     rewriter.setInsertionPointToStart(dispatch);
     Value selected =
         LLVM::LoadOp::create(rewriter, location, i32, disposition, 4);
-    Value canContinue = arith::CmpIOp::create(
-        rewriter, location, arith::CmpIPredicate::eq, selected,
-        llvmConstant(rewriter, location, i32,
-                     TALOS_RT_PROCESS_CONTROL_CONTINUE));
-    cf::CondBranchOp::create(rewriter, location, canContinue, continueAction,
-                             ValueRange{}, unsupportedAction, ValueRange{});
+    cf::SwitchOp::create(
+        rewriter, location, selected, unsupportedAction, ValueRange{},
+        ArrayRef<APInt>{APInt(32, TALOS_RT_PROCESS_CONTROL_CONTINUE),
+                        APInt(32, TALOS_RT_PROCESS_CONTROL_KILL_CURRENT)},
+        BlockRange{continueAction, killedAction},
+        ArrayRef<ValueRange>{ValueRange{}, ValueRange{}});
 
     rewriter.setInsertionPointToStart(continueAction);
     cf::BranchOp::create(rewriter, location, continuation,
                          continuationOperands);
+
+    rewriter.setInsertionPointToStart(killedAction);
+    if (failed(makeReturn(location,
+                          llvmConstant(rewriter, location, i32,
+                                       TALOS_RT_PROCESS_KILLED_CURRENT))))
+      return failure();
 
     rewriter.setInsertionPointToStart(unsupportedAction);
     if (failed(makeReturn(location, llvmConstant(rewriter, location, i32,
@@ -221,10 +241,23 @@ lowerPreparedPlainNativeProcess(PreparedPlainNativeProcess &process) {
                              ValueRange{}, failure, ValueRange{});
     Value status = check.getStatus();
     bool pushFailure = check.getRootRangePush();
+    bool callerKill = check.getCallerKill();
     rewriter.eraseOp(check);
     rewriter.setInsertionPointToStart(failure);
     Value bits = runtime::RTStatusToBitsOp::create(
         rewriter, body.getLoc(), rewriter.getI32Type(), status);
+    // A called subroutine that killed this process (IEEE 1800-2023 9.7)
+    // ends it like a kill in its own body: return without a failure.
+    if (callerKill) {
+      Value killed = runtime::RTStatusIsOp::create(
+          rewriter, body.getLoc(), rewriter.getI1Type(), status,
+          runtime::StatusCode::ProcessKilledCurrent);
+      bits = arith::SelectOp::create(
+          rewriter, body.getLoc(), killed,
+          llvmConstant(rewriter, body.getLoc(), rewriter.getI32Type(),
+                       TALOS_RT_OK),
+          bits);
+    }
     if (!pushFailure)
       emitManagedRootRangePop(rewriter, body.getLoc(), body, rootRecord);
     func::ReturnOp::create(rewriter, body.getLoc(), bits);

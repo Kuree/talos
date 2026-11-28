@@ -3906,10 +3906,15 @@ def SimStatusCheckOp : SimOp<"status.check", [
     are selected before this hook and do not use it. With root_range_push the
     status is that of registering the activation's managed root range: on
     failure no range is registered, so the failure exit does not unregister
-    one.
+    one. With caller_kill the status is that of a call whose callee may kill
+    the calling process (IEEE 1800-2023 9.7): TALOS_RT_PROCESS_KILLED_CURRENT
+    then ends a process without a failure, and a function returns it to its
+    own caller like any failed status.
   }];
-  let arguments = (ins RTStatusType:$status, UnitAttr:$root_range_push);
-  let assemblyFormat = "$status (`root_range_push` $root_range_push^)? attr-dict";
+  let arguments = (ins RTStatusType:$status, UnitAttr:$root_range_push,
+                       UnitAttr:$caller_kill);
+  let assemblyFormat = [{$status (`root_range_push` $root_range_push^)?
+    (`caller_kill` $caller_kill^)? attr-dict}];
 }
 
 def SimFinishOp : SimOp<"finish", [

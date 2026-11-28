@@ -264,6 +264,8 @@ def RTStatusAotTimedCheckpoint :
     I32EnumAttrCase<"AotTimedCheckpoint", 21, "aot_timed_checkpoint">;
 def RTStatusAotGeneratedCheckpoint :
     I32EnumAttrCase<"AotGeneratedCheckpoint", 22, "aot_generated_checkpoint">;
+def RTStatusProcessKilledCurrent :
+    I32EnumAttrCase<"ProcessKilledCurrent", 23, "process_killed_current">;
 def RTStatusCode : I32EnumAttr<"StatusCode", "runtime status code", [
   RTStatusOk,
   RTStatusEof,
@@ -287,7 +289,8 @@ def RTStatusCode : I32EnumAttr<"StatusCode", "runtime status code", [
   RTStatusFatal,
   RTStatusAotCheckpoint,
   RTStatusAotTimedCheckpoint,
-  RTStatusAotGeneratedCheckpoint
+  RTStatusAotGeneratedCheckpoint,
+  RTStatusProcessKilledCurrent
 ]> {
   let cppNamespace = "::talos::runtime";
   let genSpecializedAttr = 0;

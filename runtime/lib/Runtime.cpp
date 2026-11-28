@@ -1513,6 +1513,8 @@ extern "C" const char *talos_rt_v1_status_string(talos_rt_status status) {
     return "native scheduler timed synchronization checkpoint";
   case TALOS_RT_AOT_GENERATED_CHECKPOINT:
     return "generated native scheduler branch checkpoint";
+  case TALOS_RT_PROCESS_KILLED_CURRENT:
+    return "current process killed by a called subroutine";
   case TALOS_RT_INVALID_LIFECYCLE:
     return "invalid process lifecycle transition";
   case TALOS_RT_INVALID_FRAME:

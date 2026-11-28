@@ -2,9 +2,10 @@
 
 // What running each subroutine may do to the activation that called it.
 // A task enable passes on whether the task suspends, keeps its activation or
-// latches termination (IEEE 1800-2023 13.3); an ordinary call and a dynamic
-// dispatch to any class method body (8.20) pass on only whether the callee may
-// kill its caller (9.7). A recursive enable suspends.
+// latches termination (IEEE 1800-2023 13.3); an ordinary call, a dynamic
+// dispatch to any class method body (8.20) and a checked status that may
+// report a killed caller pass on only whether the callee may kill its caller
+// (9.7). A recursive enable suspends.
 
 // CHECK-LABEL: @actor: enables-task keeps-activation latches-termination kills-caller
 // CHECK-NEXT: @outer: enables-task latches-termination nonsuspending{{$}}
@@ -26,6 +27,7 @@
 // CHECK-NEXT: @dispatcher: kills-caller{{$}}
 // CHECK-NEXT: @vkill: suspends keeps-activation kills-caller{{$}}
 // CHECK-NEXT: @direct: kills-caller{{$}}
+// CHECK-NEXT: @checked: kills-caller{{$}}
 
 // A dynamic dispatch that may run a method without a body may do anything.
 // CHECK-NEXT: @opaque_dispatcher: kills-caller{{$}}
@@ -51,6 +53,7 @@ module {
     simulation.code_unit.decl 17 in 0 task hierarchy "unresolved"
     simulation.code_unit.decl 18 in 0 function hierarchy "vkill"
     simulation.code_unit.decl 19 in 0 function hierarchy "dispatcher"
+    simulation.code_unit.decl 20 in 0 function hierarchy "checked"
     simulation.code_unit.decl 21 in 0 function hierarchy "direct"
     simulation.class.decl @cls id 1 {
       is_abstract = false, is_final = false, is_interface = false}
@@ -234,6 +237,15 @@ module {
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
         attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64} {
       simulation.class.direct_call @vkill %this(%target) : (!simulation.class_handle<@cls>, !simulation.process) -> ()
+      simulation.return
+    }
+
+    simulation.func private @checked(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %bits: i32 {simulation.capture_kind = 1 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 20 : i64} {
+      %status = runtime.status.from_bits %bits
+      simulation.status.check %status caller_kill
       simulation.return
     }
 

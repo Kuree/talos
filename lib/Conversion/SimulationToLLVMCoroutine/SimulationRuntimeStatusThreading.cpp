@@ -2,6 +2,7 @@
 
 #include "NativeRuntimeCalls.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
@@ -47,9 +48,14 @@ struct RuntimeStatusInputs {
 
     DenseMap<Operation *, SmallVector<Operation *>> callers;
     llvm::SetVector<Operation *> mayFail;
+    bool kills = false;
     for (sim::SimFuncOp function : orderedFunctions) {
       bool hasCheck = false;
       function.walk([&](Operation *operation) {
+        // A kill, or a checked status that may already report one.
+        auto check = dyn_cast<sim::SimStatusCheckOp>(operation);
+        kills |= analysis::isProcessKill(operation) ||
+                 (check && check.getCallerKill());
         hasCheck |= isa<sim::SimStatusCheckOp, sim::SimProcessControlOp,
                         schedule::NativeProcessControlOp>(operation);
         // A pending deferred assertion report (IEEE 1800-2023 16.4.1) is a
@@ -85,6 +91,16 @@ struct RuntimeStatusInputs {
     for (size_t index = 0; index != mayFail.size(); ++index)
       for (Operation *caller : callers[mayFail[index]])
         mayFail.insert(caller);
+    // IEEE 1800-2023 9.7: a kill may name the process that called it.
+    if (kills)
+      for (auto &[scope, functions] : functionsByScope) {
+        analysis::TaskActivationAnalysis activations(
+            scope, [](sim::SimDPICallOp) { return true; });
+        for (const auto &entry : functions)
+          if (activations.has(entry.getValue(),
+                              analysis::TaskActivationAnalysis::KillsCaller))
+            mayKillCaller.insert(entry.getValue());
+      }
 
     for (sim::SimFuncOp function : orderedFunctions)
       if (mayFail.contains(function) &&
@@ -97,6 +113,9 @@ struct RuntimeStatusInputs {
   SmallVector<sim::SimCallOp> calls;
   SmallVector<sim::SimClassDirectCallOp> directCalls;
   llvm::DenseSet<Operation *> statusReturning;
+  /// Functions that may kill the process that called them, directly or
+  /// through a call: they may return TALOS_RT_PROCESS_KILLED_CURRENT.
+  llvm::DenseSet<Operation *> mayKillCaller;
 };
 
 static LogicalResult threadFunctionRuntimeStatuses(sim::SimFuncOp function) {
@@ -223,7 +242,9 @@ LogicalResult threadRuntimeStatuses(ModuleOp module, AnalysisManager manager) {
     Value status = runtime::RTStatusFromBitsOp::create(
         rewriter, call.getLoc(), runtime::StatusType::get(context),
         replacement.getResults().back());
-    sim::SimStatusCheckOp::create(rewriter, call.getLoc(), status);
+    sim::SimStatusCheckOp::create(
+        rewriter, call.getLoc(), status, /*root_range_push=*/false,
+        /*caller_kill=*/inputs.mayKillCaller.contains(callee.getOperation()));
     rewriter.eraseOp(call);
   }
   for (sim::SimClassDirectCallOp call : inputs.directCalls) {
@@ -246,7 +267,9 @@ LogicalResult threadRuntimeStatuses(ModuleOp module, AnalysisManager manager) {
     Value status = runtime::RTStatusFromBitsOp::create(
         rewriter, call.getLoc(), runtime::StatusType::get(context),
         replacement.getResults().back());
-    sim::SimStatusCheckOp::create(rewriter, call.getLoc(), status);
+    sim::SimStatusCheckOp::create(
+        rewriter, call.getLoc(), status, /*root_range_push=*/false,
+        /*caller_kill=*/inputs.mayKillCaller.contains(callee.getOperation()));
     rewriter.eraseOp(call);
   }
 

@@ -4,6 +4,7 @@
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
 #include "talos/Analysis/SimulationStorageAnalysis.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -66,12 +67,13 @@ std::pair<Value, Value> managedContextAndLane(OpBuilder &builder,
 }
 
 Operation *reportManagedStatus(OpBuilder &builder, Location location,
-                               Value context, Value status) {
+                               Value context, Value status, bool callerKill) {
   (void)context;
   Type statusType = runtime::StatusType::get(builder.getContext());
   Value runtimeStatus = runtime::RTStatusFromBitsOp::create(builder, location,
                                                             statusType, status);
-  return sim::SimStatusCheckOp::create(builder, location, runtimeStatus);
+  return sim::SimStatusCheckOp::create(builder, location, runtimeStatus,
+                                       /*root_range_push=*/false, callerKill);
 }
 
 namespace {
@@ -682,7 +684,8 @@ public:
                        SymbolRefAttr::get(rewriter.getContext(), invokeName),
                        invokeArguments)
                        .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), context, status);
+    reportManagedStatus(rewriter, op.getLoc(), context, status,
+                        dispatch->second.mayKillCaller);
     SmallVector<Value> results;
     for (auto [type, offset] : llvm::zip_equal(convertedResults, resultOffsets))
       results.push_back(LLVM::LoadOp::create(
@@ -821,7 +824,8 @@ private:
       status = LLVM::ExtractValueOp::create(rewriter, location, callResult,
                                             resultTypes.size());
     }
-    reportManagedStatus(rewriter, location, context, status);
+    reportManagedStatus(rewriter, location, context, status,
+                        classes.dispatches.lookup(op).mayKillCaller);
     cf::BranchOp::create(rewriter, location, continuation, results);
     SmallVector<SmallVector<Value>> replacements;
     size_t offset = 0;
@@ -843,7 +847,9 @@ private:
 FailureOr<NativeClassLowering> collectNativeClassLowering(ModuleOp module) {
   NativeClassLowering classes;
   SymbolTableCollection symbols;
+  bool kills = false;
   WalkResult result = module.walk([&](Operation *operation) -> WalkResult {
+    kills |= analysis::isProcessKill(operation);
     if (auto op = dyn_cast<sim::SimClassFieldRefOp>(operation)) {
       auto field = symbols.lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
           op, op.getFieldAttr());
@@ -887,6 +893,22 @@ FailureOr<NativeClassLowering> collectNativeClassLowering(ModuleOp module) {
   });
   if (result.wasInterrupted())
     return failure();
+  // IEEE 1800-2023 9.7: a method that kills the process calling it returns
+  // a status that ends that process.
+  if (kills) {
+    DenseMap<Operation *, bool> dispatchKills;
+    for (auto &[op, dispatch] : classes.dispatches) {
+      Operation *scope = SymbolTable::getNearestSymbolTable(op);
+      auto [found, inserted] = dispatchKills.try_emplace(scope, false);
+      if (inserted)
+        found->second =
+            analysis::TaskActivationAnalysis(
+                scope, [](sim::SimDPICallOp) { return true; })
+                .getDispatchFacts() &
+            analysis::TaskActivationAnalysis::KillsCaller;
+      dispatch.mayKillCaller = found->second;
+    }
+  }
   return classes;
 }
 

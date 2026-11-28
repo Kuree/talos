@@ -805,6 +805,7 @@ static_assert(TALOS_RT_TIER_UNAVAILABLE == 13);
 static_assert(TALOS_RT_AOT_CHECKPOINT == 20);
 static_assert(TALOS_RT_AOT_TIMED_CHECKPOINT == 21);
 static_assert(TALOS_RT_AOT_GENERATED_CHECKPOINT == 22);
+static_assert(TALOS_RT_PROCESS_KILLED_CURRENT == 23);
 static_assert(TALOS_RT_INVALID_LIFECYCLE == 14);
 static_assert(TALOS_RT_INVALID_FRAME == 15);
 static_assert(TALOS_RT_INVALID_DESIGN == 16);

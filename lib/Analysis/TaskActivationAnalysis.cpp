@@ -166,7 +166,9 @@ uint8_t localFacts(Operation *operation,
     facts |= Fact::KeepsActivation;
   if (isa<sim::SimTerminationRequestedOp>(operation))
     facts |= Fact::LatchesTermination;
-  if (isProcessKill(operation))
+  // A checked status that may report a killed caller is returned in turn.
+  auto check = dyn_cast<sim::SimStatusCheckOp>(operation);
+  if (isProcessKill(operation) || (check && check.getCallerKill()))
     facts |= Fact::KillsCaller;
   return facts;
 }

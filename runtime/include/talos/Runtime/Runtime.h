@@ -72,6 +72,11 @@ typedef int32_t talos_rt_status;
 // status into an exact callback transaction before returning ordinary status
 // 20 to the runtime scheduler.
 #define TALOS_RT_AOT_GENERATED_CHECKPOINT INT32_C(22)
+// Internal: a zero-time callable killed the logical process that called it, or
+// an ancestor (IEEE 1800-2023 9.7). The callable returns this status so its
+// generated caller unwinds and terminates the process, as a kill in the
+// process's own body does, instead of reporting a failure.
+#define TALOS_RT_PROCESS_KILLED_CURRENT INT32_C(23)
 
 // Combine two IEEE 1800-2017 Figure 28-2 strength ranges. Bit positions 0..14
 // represent supply0..highz..supply1. Generated native code and bytecode use

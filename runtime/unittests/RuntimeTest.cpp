@@ -911,6 +911,8 @@ TEST(RuntimeABI, ReportsEveryStatusAndReleasesBuffersIdempotently) {
        "native scheduler timed synchronization checkpoint"},
       {TALOS_RT_AOT_GENERATED_CHECKPOINT,
        "generated native scheduler branch checkpoint"},
+      {TALOS_RT_PROCESS_KILLED_CURRENT,
+       "current process killed by a called subroutine"},
       {TALOS_RT_INVALID_LIFECYCLE, "invalid process lifecycle transition"},
       {TALOS_RT_INVALID_FRAME, "invalid process frame record"},
       {TALOS_RT_INVALID_DESIGN, "invalid design metadata"},

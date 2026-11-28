@@ -1349,10 +1349,22 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
                              ValueRange{}, failure, ValueRange{});
     Value status = check.getStatus();
     bool pushFailure = check.getRootRangePush();
+    bool callerKill = check.getCallerKill();
     check.erase();
     builder.setInsertionPointToStart(failure);
     Value bits = runtime::RTStatusToBitsOp::create(
         builder, location, builder.getI32Type(), status);
+    // A called subroutine that killed this process (IEEE 1800-2023 9.7)
+    // ends it like a kill in its own body: terminate without a failure.
+    if (callerKill) {
+      Value killed = runtime::RTStatusIsOp::create(
+          builder, location, builder.getI1Type(), status,
+          runtime::StatusCode::ProcessKilledCurrent);
+      bits = arith::SelectOp::create(
+          builder, location, killed,
+          llvmConstant(builder, location, builder.getI32Type(), TALOS_RT_OK),
+          bits);
+    }
     storeAt(builder, location, instance, kInstanceStatusField, bits, 4);
     if (!pushFailure)
       emitManagedRootRangePop(builder, location, ramp, rootRecord);

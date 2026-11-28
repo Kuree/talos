@@ -47,7 +47,7 @@ public:
     /// request it (20.2, 20.10), or enables a task that does.
     LatchesTermination = 1 << 3,
     /// May kill the process that called it, or an ancestor of it (9.7),
-    /// itself or through a function it calls.
+    /// itself or through a function it calls or a status it checks.
     KillsCaller = 1 << 4,
   };
 

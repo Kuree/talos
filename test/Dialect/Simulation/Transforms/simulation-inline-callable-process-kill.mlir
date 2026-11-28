@@ -56,15 +56,20 @@ module attributes {
 
 // Process control in a zero-time function is status-threaded through the
 // ordinary native ABI. It must not make the function a coroutine actor or
-// retain a stale frame analysis after ordinary lowering.
+// retain a stale frame analysis after ordinary lowering. A kill always asks
+// the runtime; one that killed the current process returns status 23, which
+// every caller propagates up to the process (IEEE 1800-2023 9.7).
 // NATIVE-LABEL: llvm.func @recursive(
-// NATIVE: %[[CURRENT:.*]] = llvm.call @talos_rt_v1_process_current
-// NATIVE-NEXT: %[[IS_CURRENT:.*]] = llvm.icmp "eq" %[[CURRENT]], %{{.*}} : i64
-// NATIVE-NEXT: llvm.cond_br %[[IS_CURRENT]], ^[[CURRENT_REJECT:[a-zA-Z0-9]+]], ^[[INVOKE:[a-zA-Z0-9]+]]
-// NATIVE: ^[[INVOKE]]:
+// NATIVE: %[[NESTED:.*]] = llvm.call @recursive(
+// NATIVE: llvm.cond_br %{{.*}}, ^{{bb[0-9]+}}, ^[[PROPAGATE:bb[0-9]+]]
+// NATIVE: ^[[PROPAGATE]]:
+// NATIVE-NEXT: llvm.return %[[NESTED]] : i32
+// NATIVE-NOT: talos_rt_v1_process_current
 // NATIVE: llvm.call @talos_rt_v1_process_control
-// NATIVE: ^[[CURRENT_REJECT]]:
-// NATIVE-NOT: llvm.call @talos_rt_v1_process_control
-// NATIVE: llvm.return
+// NATIVE: llvm.switch %{{.*}} : i32, ^{{bb[0-9]+}} [
+// NATIVE-NEXT: 0: ^{{bb[0-9]+}},
+// NATIVE-NEXT: 2: ^[[KILLED:bb[0-9]+]]
+// NATIVE: ^[[KILLED]]:
+// NATIVE-NEXT: llvm.mlir.constant(23 : i32)
 // NATIVE-NOT: llvm.intr.coro.
 // NATIVE-LABEL: llvm.func @actor

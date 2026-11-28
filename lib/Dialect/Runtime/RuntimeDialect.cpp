@@ -320,6 +320,7 @@ RT_ENUM_EQ(StatusCode, AotCheckpoint, TALOS_RT_AOT_CHECKPOINT);
 RT_ENUM_EQ(StatusCode, AotTimedCheckpoint, TALOS_RT_AOT_TIMED_CHECKPOINT);
 RT_ENUM_EQ(StatusCode, AotGeneratedCheckpoint,
            TALOS_RT_AOT_GENERATED_CHECKPOINT);
+RT_ENUM_EQ(StatusCode, ProcessKilledCurrent, TALOS_RT_PROCESS_KILLED_CURRENT);
 RT_ENUM_EQ(ArgumentKind, Empty, TALOS_RT_ARG_EMPTY);
 RT_ENUM_EQ(ArgumentKind, Logic, TALOS_RT_ARG_LOGIC);
 RT_ENUM_EQ(ArgumentKind, String, TALOS_RT_ARG_STRING);

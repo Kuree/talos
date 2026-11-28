@@ -418,9 +418,12 @@ mlir::Value insertValue(mlir::OpBuilder &builder, mlir::Location location,
                         NativeSchedulePlanField field);
 void emitNativeStateRetain(mlir::OpBuilder &builder, mlir::Location location,
                            mlir::Value handle);
+/// Check a runtime status. `callerKill`: the status may report that a callee
+/// killed the calling process (IEEE 1800-2023 9.7).
 mlir::Operation *reportManagedStatus(mlir::OpBuilder &builder,
                                      mlir::Location location,
-                                     mlir::Value context, mlir::Value status);
+                                     mlir::Value context, mlir::Value status,
+                                     bool callerKill = false);
 /// IEEE 1800-2023 18.14.1 initialization RNG binding; returns the activation
 /// token.
 mlir::Value emitRandomInitializationEnter(mlir::OpBuilder &builder,
@@ -560,6 +563,8 @@ struct NativeClassLowering {
     uint64_t interfaceOrdinal = 0;
     bool isInterface = false;
     std::optional<std::pair<uint32_t, uint32_t>> vtablePath;
+    /// The method may kill the process that called it (IEEE 1800-2023 9.7).
+    bool mayKillCaller = false;
   };
   llvm::DenseMap<mlir::Operation *, uint64_t> fieldOffsets;
   llvm::DenseMap<mlir::Operation *, Dispatch> dispatches;
