@@ -1336,7 +1336,24 @@ public:
       Operation *term = block->getTerminator();
       if (isa<sim::SimReturnOp>(term))
         result.holds = {GuardCube{}};
+      // A branch is exhaustive. When every successor has the same summary,
+      // that summary holds whichever successor runs, without resolving the
+      // branch predicate, which may read a value that depends on this one.
+      std::optional<Summary> common;
+      bool uniform = term->getNumSuccessors() != 0;
+      for (Block *next : term->getSuccessors()) {
+        Summary suffix = visit(next, visit);
+        if (!common)
+          common = std::move(suffix);
+        else
+          uniform &= common->holds == suffix.holds &&
+                     common->value == suffix.value;
+      }
+      if (uniform)
+        result = std::move(*common);
       for (auto [index, next] : llvm::enumerate(term->getSuccessors())) {
+        if (uniform)
+          break;
         // Use the branch predicate, not its complete incoming path: the
         // backward summary will supply that path at its predecessor.
         auto condition = guards[owner]->edgeCondition(term, index);

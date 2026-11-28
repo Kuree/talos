@@ -203,3 +203,86 @@ module attributes {llvm.data_layout = "e-i64:64"} {
     }
   }
 }
+
+// -----
+
+// A final value behind a branch that no arm can change: every path to the
+// pulse of `second` (`request || choose`, short-circuited) needs the final
+// `request` of `first`, which then branches on the `feedback` that `second`
+// computes from `request`. Both arms leave `request` alone, so its final
+// value holds without resolving that recursive predicate.
+// CHECK: rearm plan: handoffs=2 preemptions= @first
+// LOWER-LABEL: design @final_value_past_branch
+// LOWER-LABEL: simulation.func @first(
+// LOWER: simulation.suspend.delay
+// LOWER-SAME: resume_region = 2 : i32
+!bit = !simulation.logic<1>
+!ref = !simulation.ref<!bit>
+module attributes {llvm.data_layout = "e-i64:64"} {
+  simulation.design @final_value_past_branch {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !bit design
+    simulation.storage.decl 1 in 0 : !bit design
+    simulation.storage.decl 2 in 0 : !bit design
+    simulation.storage.decl 3 in 0 : i1 design
+    simulation.storage.decl 4 in 0 : i1 design
+    simulation.code_unit.decl 1 in 0 always_comb hierarchy "loop.first"
+    simulation.code_unit.decl 2 in 0 always_comb hierarchy "loop.second"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+      %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
+      %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
+      simulation.return
+    }
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+      %request = simulation.context.storage %ctx[0] : !ref
+      %select = simulation.context.storage %ctx[1] : !ref
+      %feedback = simulation.context.storage %ctx[2] : !ref
+      %enable = simulation.context.storage %ctx[3] : !simulation.ref<i1>
+      %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
+      %zero = simulation.logic.constant false, false : !bit
+      %one = simulation.logic.constant true, false : !bit
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %request : !bit, !ref
+      simulation.ref.store %zero to %select : !bit, !ref
+      %enabled = simulation.ref.load %enable : !simulation.ref<i1> -> i1
+      cf.cond_br %enabled, ^request, ^check
+    ^request:
+      simulation.ref.store %one to %request : !bit, !ref
+      cf.br ^check
+    ^check:
+      %fed = simulation.ref.load %feedback : !ref -> !bit
+      %fed_true = simulation.logic.is_true %fed : !bit
+      cf.cond_br %fed_true, ^chosen, ^join
+    ^chosen:
+      %chosen = simulation.ref.load %choose : !simulation.ref<i1> -> i1
+      cf.cond_br %chosen, ^select, ^join
+    ^select:
+      simulation.ref.store %one to %select : !bit, !ref
+      cf.br ^join
+    ^join:
+      simulation.suspend.any %enable, %choose, %feedback edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.ref<i1>, !ref
+    }
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+      %request = simulation.context.storage %ctx[0] : !ref
+      %feedback = simulation.context.storage %ctx[2] : !ref
+      %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
+      %zero = simulation.logic.constant false, false : !bit
+      %one = simulation.logic.constant true, false : !bit
+      cf.br ^body
+    ^body:
+      simulation.ref.store %zero to %feedback : !bit, !ref
+      %requested = simulation.ref.load %request : !ref -> !bit
+      %test = simulation.logic.is_true %requested : !bit
+      cf.cond_br %test, ^set, ^other
+    ^other:
+      %chosen = simulation.ref.load %choose : !simulation.ref<i1> -> i1
+      cf.cond_br %chosen, ^set, ^join
+    ^set:
+      simulation.ref.store %one to %feedback : !bit, !ref
+      cf.br ^join
+    ^join:
+      simulation.suspend.any %request, %choose edges [0, 0] to ^body : !ref, !simulation.ref<i1>
+    }
+  }
+}
