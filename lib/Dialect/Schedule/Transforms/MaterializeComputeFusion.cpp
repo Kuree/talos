@@ -5320,8 +5320,13 @@ void materializeRearmInterleavings(sim::SimDesignOp design) {
       continue;
     analysis::ActivationPreparationOptions preparation;
     preparation.controls = &controlActivations;
+    // A re-arm plan keeps every body and its reports intact and in statement
+    // order (4.6(a)); it only orders the existing executors (4.7). An
+    // ordering footprint therefore suffices, as for an always_comb that
+    // reports with $display or an immediate assertion.
     auto activation = std::make_unique<analysis::ActivationRegionAnalysis>(
-        analysis::prepareActivation(function, preparation), handles);
+        analysis::prepareActivation(function, preparation), handles,
+        analysis::ActivationMemoryAnalysis::DependencyMode::OrderingAccesses);
     if (!activation->isValid())
       continue;
     sources[activation.get()] = function;
@@ -5363,7 +5368,10 @@ void materializeRearmInterleavings(sim::SimDesignOp design) {
         orderedSites = *sites;
         hasOrdered = !sites->empty();
       }
-    if (order && !hasOrdered)
+    // Without a proven livelock the source order settles by itself. With one
+    // whose source-ordered handoff sites cannot be realized, the whole-body
+    // plan below still breaks it.
+    if (order && !hasOrdered && !interleaving.hasProvenLivelock())
       continue;
     auto encode = [&](bool ordered) -> std::optional<Encoding> {
       Encoding encoding;
