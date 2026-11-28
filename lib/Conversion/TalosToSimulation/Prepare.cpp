@@ -1727,6 +1727,12 @@ void TalosSimPreparePass::runOnOperation() {
       staticPaths.insert(declaration.getReferencedPath());
     }
   });
+  // IEEE 1800-2023 16.4.4: disabling the outermost scope of a procedure
+  // flushes its deferred assertion report queue; disabling a task or an inner
+  // scope does not. The runtime cannot tell them apart from the position of
+  // the disabled activation: a task's activation can be the first control of
+  // a procedure whose own block is unnamed.
+  llvm::StringSet<> outermostScopePaths;
   semanticRoot->walk([&](semantic::SVBlockStatementOp block) {
     if (auto path = block.getBlockPathAttr();
         path && resumableControlPaths.contains(path.getValue()))
@@ -1734,6 +1740,17 @@ void TalosSimPreparePass::runOnOperation() {
     if (auto path = block.getBlockPathAttr();
         path && externalControlPaths.contains(path.getValue()))
       sim::mark<sim::metadata::ExternalControlTarget>(block);
+    Operation *parent = block->getParentOp();
+    if (isa_and_nonnull<semantic::SVTimedStatementOp>(parent))
+      parent = parent->getParentOp();
+    if (auto path = block.getBlockPathAttr();
+        path && isa_and_nonnull<semantic::SVProceduralBlockSymbolOp>(parent))
+      outermostScopePaths.insert(path.getValue());
+  });
+  semanticRoot->walk([&](semantic::SVDisableStatementOp disable) {
+    if (auto path = disable.getTargetPathAttr();
+        path && outermostScopePaths.contains(path.getValue()))
+      sim::mark<sim::metadata::OutermostScopeDisable>(disable);
   });
   auto assignPathIDs = [&](llvm::StringSet<> &paths, StringRef attrName) {
     SmallVector<StringRef> ordered;

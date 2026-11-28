@@ -293,6 +293,37 @@ TEST(RuntimeDeferredAssertion, AssertionActionControlsAndLocking) {
 
 } // namespace
 
+// IEEE 1800-2023 16.4.4: disabling a task or an inner scope keeps the
+// process's pending deferred reports, even when the disabled activation is the
+// first control of the process. Disabling a procedure's outermost scope
+// flushes them.
+TEST(RuntimeDeferredAssertion, OnlyAnOutermostScopeDisableFlushes) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->activeLogicalProcessToken = 61;
+  uint64_t task = 0, outer = 0;
+  uint64_t kept = talos_rt_v1_deferred_enqueue(context, 81);
+  ASSERT_NE(kept, 0u);
+  ASSERT_EQ(talos_rt_v1_control_enter(context, 501, &task), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_control_disable(context, 501, task, 0), TALOS_RT_OK);
+  EXPECT_TRUE(context->activeControls.empty());
+  EXPECT_EQ(talos_rt_v1_deferred_mature(context, kept), 1u);
+
+  uint64_t flushed = talos_rt_v1_deferred_enqueue(context, 82);
+  ASSERT_NE(flushed, 0u);
+  ASSERT_EQ(talos_rt_v1_control_enter(context, 502, &outer), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_control_disable(
+                context, 502, outer, TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->activeControls.empty());
+  EXPECT_EQ(talos_rt_v1_deferred_mature(context, flushed), 0u);
+
+  EXPECT_EQ(talos_rt_v1_control_disable(
+                context, 502, 0, TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE << 1),
+            TALOS_RT_INVALID_ARGUMENT);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeControl, SelectedDisableIdentifiesRecursiveDynamicActivation) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

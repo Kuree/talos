@@ -654,6 +654,8 @@ using ResumableControlTarget =
     TalosSimulationDialect::ResumableControlTargetAttrHelper;
 using ExternalControlTarget =
     TalosSimulationDialect::ExternalControlTargetAttrHelper;
+using OutermostScopeDisable =
+    TalosSimulationDialect::OutermostScopeDisableAttrHelper;
 using ReturnVariablePath = TalosSimulationDialect::ReturnVariablePathAttrHelper;
 using SampledObserver = TalosSimulationDialect::SampledObserverAttrHelper;
 using StaticClassProperty =

@@ -3,6 +3,8 @@
 // A named block reached from another process registers its exact exit
 // continuation. The disable process targets every live activation while the
 // repeating owner resumes at the block exit and starts its next iteration.
+// The block is the procedure's outermost scope, so the disable also flushes
+// the owner's deferred assertion reports (IEEE 1800-2023 16.4.4).
 // CHECK-LABEL: simulation.func private @unit_0
 // CHECK: %[[ACTIVATION:.*]] = simulation.control.enter [[ID:[0-9]+]]
 // CHECK-NEXT: simulation.control.boundary %[[ACTIVATION]] resume ^[[EXIT:.*]] body ^[[BODY:.*]]
@@ -11,7 +13,7 @@
 // CHECK: ^[[BODY]]:
 // CHECK: simulation.control.leave %[[ACTIVATION]]
 // CHECK-LABEL: simulation.func private @unit_1
-// CHECK: simulation.control.disable [[ID]] {hierarchical = true}
+// CHECK: simulation.control.disable [[ID]] {hierarchical = true, outermost_scope}
 
 module {
   talos.sv.symbol.definition @s0.external_block_disable attributes {

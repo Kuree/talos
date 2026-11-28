@@ -120,5 +120,5 @@ module {
 // CHECK: simulation.return
 
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: simulation.control.disable [[TASK_ID]] {hierarchical = true}
+// CHECK: simulation.control.disable [[TASK_ID]] {hierarchical = true}{{$}}
 // CHECK: simulation.return

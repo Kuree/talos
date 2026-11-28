@@ -4807,11 +4807,15 @@ def SimControlDisableOp : SimOp<"control.disable", [
     An activation operand targets one dynamically enclosing activation.
     Without it, lexical mode resolves the innermost inherited activation while
     hierarchical mode disables all live activations of the exact elaborated
-    target ID.
+    target ID. `outermost_scope` marks a target that is the outermost scope of
+    a procedure: disabling it flushes that process's deferred assertion
+    reports, while disabling a task or an inner scope does not (IEEE 1800-2023
+    16.4.4).
   }];
   let arguments = (ins I64Attr:$target_id,
                        Optional<SimControlType>:$activation,
-                       DefaultValuedAttr<BoolAttr, "false">:$hierarchical);
+                       DefaultValuedAttr<BoolAttr, "false">:$hierarchical,
+                       UnitAttr:$outermost_scope);
   let assemblyFormat = [{$target_id (`activation` $activation^)?
     attr-dict}];
   let hasVerifier = 1;
@@ -4826,9 +4830,11 @@ def SimControlDisableSelectedOp : SimOp<"control.disable_selected", [
     or zero if only other processes were affected. The returned scalar remains
     usable after the selected control is unwound; it cannot enter or leave a
     control. Hierarchical recursive occurrences are distinguished by this token.
+    `outermost_scope` is as for simulation.control.disable.
   }];
   let arguments = (ins I64Attr:$target_id, Optional<SimControlType>:$activation,
-      DefaultValuedAttr<BoolAttr, "false">:$hierarchical);
+      DefaultValuedAttr<BoolAttr, "false">:$hierarchical,
+      UnitAttr:$outermost_scope);
   let results = (outs I64:$selected);
   let assemblyFormat = "$target_id (`activation` $activation^)? attr-dict";
   let hasVerifier = 1;

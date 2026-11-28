@@ -1133,7 +1133,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimControlLeaveOp>(operation))
     return emitIntrinsic(plan, kIntrinsicControlLeave, {op.getControl()}, {});
   if (auto op = dyn_cast<sim::SimControlDisableOp>(operation)) {
-    if (op.getTargetId() == 0 || op.getTargetId() > INT32_MAX)
+    // Bit 31 selects every activation and bit 30 an outermost procedure scope
+    // (TALOS_RT_CONTROL_DISABLE_*); the target ID takes the low 30 bits.
+    if (op.getTargetId() == 0 || op.getTargetId() >= (UINT64_C(1) << 30))
       return op.emitOpError("control target ID does not fit bytecode");
     SmallVector<Value> inputs;
     if (op.getActivation())
@@ -1141,6 +1143,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     uint32_t flags = static_cast<uint32_t>(op.getTargetId());
     if (op.getHierarchical())
       flags |= UINT32_C(1) << 31;
+    if (op.getOutermostScope())
+      flags |= UINT32_C(1) << 30;
     return emitIntrinsic(plan, kIntrinsicControlDisable, inputs, {}, flags);
   }
   if (auto op = dyn_cast<sim::SimControlMatchOp>(operation))
@@ -1152,7 +1156,12 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
         {emitU64Constant(plan, op.getTargetId()),
          op.getActivation() ? reg(plan, op.getActivation())
                             : emitU64Constant(plan, 0),
-         emitU64Constant(plan, op.getHierarchical() ? 1 : 0)},
+         emitU64Constant(plan,
+                         (op.getHierarchical() ? TALOS_RT_CONTROL_DISABLE_ALL
+                                               : 0) |
+                             (op.getOutermostScope()
+                                  ? TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE
+                                  : 0))},
         {reg(plan, op.getSelected())});
   if (auto op = dyn_cast<sim::SimControlEscapePendingOp>(operation))
     return emitIntrinsic(plan, kIntrinsicControlEscapePending, {},

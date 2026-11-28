@@ -1854,6 +1854,9 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   }
   uint64_t targetID = targetIDAttr.getValue().getZExtValue();
   bool hierarchical = op.getIsHierarchical();
+  // IEEE 1800-2023 16.4.4: only a disable of a procedure's outermost scope
+  // flushes its deferred assertion reports (see Prepare).
+  bool outermostScope = sim::has<sim::metadata::OutermostScopeDisable>(op);
   // IEEE 1800-2023 16.14.6.4: disabling a procedural concurrent assertion
   // clears its pending instances; its matured attempts are unaffected.
   if (llvm::is_contained(llvm::make_second_range(proceduralAssertionLabels),
@@ -1886,9 +1889,11 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
     // source inside this activation can select its actual control token.
     bool all = hierarchical || (!lexicalActivation &&
                                 !inheritedControlIDs.contains(path.getValue()));
-    Value selected = sim::SimControlDisableSelectedOp::create(
+    auto disable = sim::SimControlDisableSelectedOp::create(
         builder, location, builder.getI64IntegerAttr(targetID),
         lexicalActivation, builder.getBoolAttr(all));
+    disable.setOutermostScope(outermostScope);
+    Value selected = disable.getSelected();
     Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
     Value unaffected = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::eq, selected, zero);
@@ -1933,7 +1938,8 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
       sim::SimControlDisableOp::create(
           builder, location, builder.getI64IntegerAttr(targetID),
           hierarchical ? Value{} : scope.activation,
-          builder.getBoolAttr(hierarchical));
+          builder.getBoolAttr(hierarchical))
+          .setOutermostScope(outermostScope);
       if (hasVPIFrameInstrumentation())
         sim::SimVPIFrameObservationEndOp::create(
             builder, location, getVPIObservedRefs(scope.vpiFrameDepth));
@@ -1948,7 +1954,8 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   if (inheritedControlIDs.contains(path.getValue())) {
     sim::SimControlDisableOp::create(
         builder, location, builder.getI64IntegerAttr(targetID), Value{},
-        builder.getBoolAttr(hierarchical));
+        builder.getBoolAttr(hierarchical))
+        .setOutermostScope(outermostScope);
     if (hasVPIFrameInstrumentation())
       sim::SimVPIFrameObservationEndOp::create(builder, location,
                                                getVPIObservedRefs());
@@ -1961,7 +1968,8 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   // disable every live activation of that exact elaborated block identity.
   sim::SimControlDisableOp::create(builder, location,
                                    builder.getI64IntegerAttr(targetID), Value{},
-                                   builder.getBoolAttr(true));
+                                   builder.getBoolAttr(true))
+      .setOutermostScope(outermostScope);
   if (function.getEntryKind() == sim::EntryKind::Task ||
       function.getEntryKind() == sim::EntryKind::Function) {
     // IEEE 1800-2023 9.6.2: a task that disables itself ends this activation

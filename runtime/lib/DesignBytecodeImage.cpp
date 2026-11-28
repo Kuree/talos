@@ -774,7 +774,7 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 0 && bits(input(0), 64);
   case TALOS_RT_INTRINSIC_V1_CONTROL_DISABLE:
-    return (signature.flags & ~(UINT32_C(1) << 31)) != 0 &&
+    return (signature.flags & ((UINT32_C(1) << 30) - 1)) != 0 &&
            site.inputCount <= 1 && site.outputCount == 0 &&
            (site.inputCount == 0 || bits(input(0), 64)) &&
            ((signature.flags >> 31) == 0 || site.inputCount == 0);

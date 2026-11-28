@@ -4393,8 +4393,13 @@ talos_rt_status talos_rt_v1_monitor_control(talos_rt_context *context,
 uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
 // Dynamic named-block activations are inherited by spawned logical
 // processes. A nonzero activation selects one lexical activation. With a zero
-// activation, all_activations selects either the innermost inherited lexical
-// activation or every live activation with the exact target ID.
+// activation, TALOS_RT_CONTROL_DISABLE_ALL selects every live activation with
+// the exact target ID instead of the innermost inherited lexical activation.
+// TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE marks a target that is the outermost
+// scope of a procedure: disabling it flushes that process's deferred assertion
+// reports. Disabling a task or an inner scope does not (IEEE 1800-2023 16.4.4).
+#define TALOS_RT_CONTROL_DISABLE_ALL UINT32_C(1)
+#define TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE UINT32_C(2)
 talos_rt_status talos_rt_v1_control_enter(talos_rt_context *context,
                                           uint64_t target_id,
                                           uint64_t *out_activation);
@@ -4408,14 +4413,14 @@ talos_rt_status talos_rt_v1_control_leave(talos_rt_context *context,
 talos_rt_status talos_rt_v1_control_disable(talos_rt_context *context,
                                             uint64_t target_id,
                                             uint64_t activation,
-                                            uint32_t all_activations);
+                                            uint32_t flags);
 // Disable with the same scheduling semantics and return the exact outermost
 // affected activation in the current logical process. Zero means the current
 // process was unaffected. The returned token is a value, not a live control.
 talos_rt_status talos_rt_v1_control_disable_selected(talos_rt_context *context,
                                                      uint64_t target_id,
                                                      uint64_t activation,
-                                                     uint32_t all_activations,
+                                                     uint32_t flags,
                                                      uint64_t *out_selected);
 // Consume the escape request produced when a disable in a task selected a
 // named block owned by an older task activation in the same logical process.

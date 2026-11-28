@@ -4350,17 +4350,26 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         return TALOS_RT_INVALID_BYTECODE;
       activation = *value;
     }
-    return talos_rt_v1_control_disable(context,
-                                       signature.flags & ~(UINT32_C(1) << 31),
-                                       activation, signature.flags >> 31);
+    // See BytecodeOperationEncoding: bit 31 all activations, bit 30 an
+    // outermost procedure scope, then the target ID.
+    uint32_t flags =
+        ((signature.flags >> 31) ? TALOS_RT_CONTROL_DISABLE_ALL : 0) |
+        (((signature.flags >> 30) & 1) ? TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE
+                                       : 0);
+    return talos_rt_v1_control_disable(
+        context, signature.flags & ((UINT32_C(1) << 30) - 1), activation,
+        flags);
   }
   case TALOS_RT_INTRINSIC_V1_CONTROL_DISABLE_SELECTED: {
-    auto target = scalar(0), activation = scalar(1), all = scalar(2);
-    if (!target || !activation || !all || *all > 1)
+    auto target = scalar(0), activation = scalar(1), flags = scalar(2);
+    if (!target || !activation || !flags ||
+        *flags > (TALOS_RT_CONTROL_DISABLE_ALL |
+                  TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE))
       return TALOS_RT_INVALID_BYTECODE;
     uint64_t selected = 0;
     auto status = talos_rt_v1_control_disable_selected(
-        context, *target, *activation, static_cast<uint32_t>(*all), &selected);
+        context, *target, *activation, static_cast<uint32_t>(*flags),
+        &selected);
     return status == TALOS_RT_OK ? sentinel(0, selected) : status;
   }
   case TALOS_RT_INTRINSIC_V1_CONTROL_ESCAPE_PENDING:

@@ -6026,13 +6026,21 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
 
 static talos_rt_status controlDisable(talos_rt_context *context,
                                       uint64_t targetID, uint64_t activation,
-                                      uint32_t allActivations,
-                                      uint64_t *outSelected) {
+                                      uint32_t flags, uint64_t *outSelected) {
   if (outSelected)
     *outSelected = 0;
   uint64_t selected = 0;
-  if (!context || targetID == 0 || allActivations > 1)
+  if (!context || targetID == 0 ||
+      (flags & ~(TALOS_RT_CONTROL_DISABLE_ALL |
+                 TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE)) != 0)
     return TALOS_RT_INVALID_ARGUMENT;
+  const bool allActivations = (flags & TALOS_RT_CONTROL_DISABLE_ALL) != 0;
+  // IEEE 1800-2023 16.4.4: disabling the outermost scope of a procedure
+  // flushes the deferred assertion reports of each process it disables there.
+  // Disabling a task or an inner scope does not, wherever its activation lies
+  // in the control stack.
+  const bool outermostScope =
+      (flags & TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE) != 0;
   ContextTransaction transaction(context);
   struct CancelledDesignTask {
     uint64_t id;
@@ -6421,10 +6429,11 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           return status;
       }
 
-      // Clause 16.4 flushes reports when the outermost enclosing process
-      // scope is disabled. A canceled observer has no static exit edge and
-      // likewise cannot retain a pending report.
-      if (cancelCurrent || trim == 0)
+      // Clause 16.4.4 flushes reports when the outermost scope of the
+      // procedure is disabled. A canceled observer has no static exit edge
+      // and likewise cannot retain a pending report.
+      if (cancelCurrent ||
+          (outermostScope && trim != context->activeControls.size()))
         talos_rt_flush_deferred_immediate_reports_unlocked(context, current);
 
       if (activeEscape) {
@@ -6499,7 +6508,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               unwindControlFrames(token, process.controls, resume->control);
           if (status != TALOS_RT_OK)
             return status;
-          if (resume->control == 0)
+          if (outermostScope)
             talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
           size_t owner = nativeResumeOwner(process, resume->control);
           talos_rt_process_instance_v1 *selected = process.instance;
@@ -6554,8 +6563,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
             context->schedulerSelectionGeneration = 1;
           continue;
         }
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
-        if (std::optional<UnwindBoundary> unwind = nativeUnwind(process)) {
+        // A process that only leaves a disabled task keeps its reports; one
+        // that ends with the disable has none left to report.
+        std::optional<UnwindBoundary> unwind = nativeUnwind(process);
+        if (outermostScope || !unwind)
+          talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
+        if (unwind) {
           auto status =
               unwindControlFrames(token, process.controls, unwind->control);
           if (status != TALOS_RT_OK)
@@ -6637,7 +6650,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               unwindControlFrames(task.id, task.controls, resume->control);
           if (status != TALOS_RT_OK)
             return status;
-          if (resume->control == 0)
+          if (outermostScope)
             talos_rt_flush_deferred_immediate_reports_unlocked(context,
                                                                task.id);
           size_t owner = designResumeOwner(task, resume->control);
@@ -6677,8 +6690,10 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           context->designPollCandidates.insert(task.id);
           continue;
         }
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
-        if (std::optional<UnwindBoundary> unwind = designUnwind(task)) {
+        std::optional<UnwindBoundary> unwind = designUnwind(task);
+        if (outermostScope || !unwind)
+          talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
+        if (unwind) {
           auto status =
               unwindControlFrames(task.id, task.controls, unwind->control);
           if (status != TALOS_RT_OK)
@@ -6795,17 +6810,16 @@ static talos_rt_status controlDisable(talos_rt_context *context,
 
 extern "C" talos_rt_status
 talos_rt_v1_control_disable(talos_rt_context *context, uint64_t targetID,
-                            uint64_t activation, uint32_t allActivations) {
-  return controlDisable(context, targetID, activation, allActivations, nullptr);
+                            uint64_t activation, uint32_t flags) {
+  return controlDisable(context, targetID, activation, flags, nullptr);
 }
 
 extern "C" talos_rt_status talos_rt_v1_control_disable_selected(
     talos_rt_context *context, uint64_t targetID, uint64_t activation,
-    uint32_t allActivations, uint64_t *outSelected) {
+    uint32_t flags, uint64_t *outSelected) {
   if (!outSelected)
     return TALOS_RT_INVALID_ARGUMENT;
-  return controlDisable(context, targetID, activation, allActivations,
-                        outSelected);
+  return controlDisable(context, targetID, activation, flags, outSelected);
 }
 
 struct DesignTaskReadiness {

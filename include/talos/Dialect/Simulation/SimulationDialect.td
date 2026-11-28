@@ -552,6 +552,10 @@ def TalosSimulationDialect : Dialect {
     // A resumable named block that a disable may target from another process:
     // from outside the block, or from a fork child within it.
     "::mlir::UnitAttr":$external_control_target,
+    // A disable whose target is the outermost scope of a procedure. It flushes
+    // the procedure's deferred assertion reports; disabling a task or an inner
+    // scope does not (IEEE 1800-2023 16.4.4).
+    "::mlir::UnitAttr":$outermost_scope_disable,
     // Hierarchical path of the variable that holds a function's return value.
     "::mlir::StringAttr":$return_variable_path,
     "::mlir::UnitAttr":$sampled_observer,

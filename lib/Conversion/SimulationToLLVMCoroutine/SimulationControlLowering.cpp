@@ -5,6 +5,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Runtime/Runtime.h"
 #include <type_traits>
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -493,6 +494,14 @@ public:
   }
 };
 
+// The runtime's disable flags (TALOS_RT_CONTROL_DISABLE_*).
+template <typename Disable> uint32_t controlDisableFlags(Disable operation) {
+  return (operation.getHierarchical() ? TALOS_RT_CONTROL_DISABLE_ALL : 0) |
+         (operation.getOutermostScope()
+              ? TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE
+              : 0);
+}
+
 class ControlDisableConversion final
     : public OpConversionPattern<sim::SimControlDisableOp> {
 public:
@@ -517,7 +526,7 @@ public:
                                     operation.getTargetId()),
                        activation,
                        llvmConstant(rewriter, location, rewriter.getI32Type(),
-                                    operation.getHierarchical() ? 1 : 0)})
+                                    controlDisableFlags(operation))})
             .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);
@@ -552,7 +561,7 @@ public:
                 llvmConstant(rewriter, location, i64, operation.getTargetId()),
                 activation,
                 llvmConstant(rewriter, location, rewriter.getI32Type(),
-                             operation.getHierarchical() ? 1 : 0),
+                             controlDisableFlags(operation)),
                 out})
             .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);

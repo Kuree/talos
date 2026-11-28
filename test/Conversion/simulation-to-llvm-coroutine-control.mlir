@@ -25,6 +25,7 @@ module attributes {
       cf.br ^resume
     ^resume:
       simulation.control.disable 7 activation %activation
+      simulation.control.disable 9 {hierarchical = true, outermost_scope}
       %escape = simulation.control.escape_pending
       %static = simulation.static.once 11
       %deferred = simulation.assert.deferred_once 13
@@ -60,6 +61,11 @@ module attributes {
 // NATIVE: llvm.call @talos_rt_v1_control_boundary
 // NATIVE: llvm.call @talos_rt_v1_control_leave
 // NATIVE: llvm.call @talos_rt_v1_control_disable
+// An outermost procedure scope adds its flag to the hierarchical one
+// (TALOS_RT_CONTROL_DISABLE_ALL | TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE).
+// NATIVE: %[[TARGET:.*]] = llvm.mlir.constant(9 : i64) : i64
+// NATIVE-NEXT: %[[FLAGS:.*]] = llvm.mlir.constant(3 : i32) : i32
+// NATIVE-NEXT: llvm.call @talos_rt_v1_control_disable(%{{.*}}, %[[TARGET]], %{{.*}}, %[[FLAGS]])
 // NATIVE: llvm.call @talos_rt_v1_control_escape_pending
 // NATIVE: llvm.call @talos_rt_v1_static_once
 // NATIVE: llvm.call @talos_rt_v1_deferred_once
@@ -76,5 +82,9 @@ module attributes {
 // The append-only control-boundary intrinsic stores the nonzero resume
 // continuation in flags and takes only the 64-bit dynamic activation token.
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010239 inputs=1 outputs=0 flags={{[1-9][0-9]*}}
+// A disable intrinsic keeps the target ID in the low 30 flag bits, an
+// outermost procedure scope in bit 30 and every activation in bit 31.
+// BYTECODE: intrinsic {{[0-9]+}}: id=0x00010208 inputs=1 outputs=0 flags=7{{$}}
+// BYTECODE-NEXT: intrinsic {{[0-9]+}}: id=0x00010208 inputs=0 outputs=0 flags=3221225481{{$}}
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x0001023a inputs=0 outputs=1 flags=0
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010239 inputs={{\[[0-9]+\]}} outputs=[]
