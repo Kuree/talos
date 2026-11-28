@@ -10,6 +10,7 @@
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -375,53 +376,6 @@ bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
   unsigned clockWaits = 0;
   function.walk([&](sim::SimSuspendClockSetOp) { ++clockWaits; });
   return clockWaits == 1;
-}
-
-llvm::DenseSet<Operation *> collectNonSuspendingTasks(
-    sim::SimDesignOp design,
-    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter,
-    bool taskEnables) {
-  llvm::DenseSet<Operation *> result;
-  if (!design || design.getBody().empty())
-    return result;
-  llvm::StringMap<sim::SimFuncOp> functions;
-  SmallVector<sim::SimFuncOp> tasks;
-  for (sim::SimFuncOp function :
-       design.getBody().front().getOps<sim::SimFuncOp>()) {
-    functions.try_emplace(function.getSymName(), function);
-    if (function.getEntryKind() == sim::EntryKind::Task &&
-        !function.isExternal())
-      tasks.push_back(function);
-  }
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (sim::SimFuncOp task : tasks) {
-      if (result.contains(task.getOperation()))
-        continue;
-      bool plain = true;
-      task.walk([&](Operation *operation) {
-        // A task enable is itself a suspension point unless its callee never
-        // suspends, so test it before the generic suspension check.
-        if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
-          sim::SimFuncOp callee = functions.lookup(call.getCallee());
-          plain = taskEnables && callee && result.contains(callee);
-        } else if (sim::isSuspensionOp(operation) ||
-                   isa<sim::SimSpawnOp, sim::SimClassVirtualTaskCallOp,
-                       sim::SimControlEnterOp, sim::SimControlDisableOp,
-                       sim::SimProcessControlOp>(operation)) {
-          plain = false;
-        } else if (auto call = dyn_cast<sim::SimDPICallOp>(operation)) {
-          plain = !dpiMayReenter(call);
-        }
-        return plain ? WalkResult::advance() : WalkResult::interrupt();
-      });
-      if (plain) {
-        result.insert(task.getOperation());
-        changed = true;
-      }
-    }
-  }
-  return result;
 }
 
 NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
@@ -1295,19 +1249,19 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       requestedScheduler &&
       (requestedScheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
        requestedScheduler.getValue() == schedule::NativeSchedulerMode::Auto);
-  llvm::DenseSet<Operation *> nonSuspendingTasks = collectNonSuspendingTasks(
-      design, dpiCallMayReenter, !evalSchedulerRequested);
+  TaskActivationAnalysis taskActivations(design, dpiCallMayReenter);
+  auto isNonSuspendingTask = [&](sim::SimFuncOp task) {
+    return taskActivations.isNonSuspending(
+        task, /*taskEnables=*/!evalSchedulerRequested);
+  };
   auto isNonSuspendingTaskCall = [&](Operation *operation) {
     auto call = dyn_cast<sim::SimTaskCallOp>(operation);
-    if (!call)
-      return false;
-    sim::SimFuncOp callee = lookupFunction(call.getCallee());
-    return callee && nonSuspendingTasks.contains(callee.getOperation());
+    return call && isNonSuspendingTask(lookupFunction(call.getCallee()));
   };
 
   for (sim::SimFuncOp function : collectInWalkOrder<sim::SimFuncOp>(module)) {
     if ((function.getEntryKind() == sim::EntryKind::Task &&
-         !nonSuspendingTasks.contains(function.getOperation())) ||
+         !isNonSuspendingTask(function)) ||
         (function.getEntryKind() == sim::EntryKind::Fork &&
          !llvm::is_contained(staticNestedActors, function) &&
          !reportEvaluators.contains(function.getOperation()))) {

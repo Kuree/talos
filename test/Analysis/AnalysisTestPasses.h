@@ -30,6 +30,7 @@ void registerSimulationVPIAnalysisTestPass();
 void registerStaticSpecializationAnalysisTestPass();
 void registerStateDomainTestPasses();
 void registerStorageWriteAnalysisTestPass();
+void registerTaskActivationAnalysisTestPass();
 void registerModuleTestPasses();
 void registerNativeBackendTestPipeline();
 void registerValueInterfacesTestPass();

@@ -1,0 +1,287 @@
+//===- TaskActivationAnalysis.cpp - What running a subroutine may do ------===//
+
+#include "talos/Analysis/TaskActivationAnalysis.h"
+#include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationOps.h"
+
+#include "mlir/Analysis/DataFlowFramework.h"
+#include "mlir/IR/SymbolTable.h"
+
+using namespace mlir;
+
+namespace talos::analysis {
+namespace {
+
+using Fact = TaskActivationAnalysis::Fact;
+
+/// Facts a task enable passes from the task to its caller, and those an
+/// ordinary call or a dynamic dispatch passes through the status the callee
+/// returns.
+constexpr uint8_t enableFacts = Fact::Suspends | Fact::KeepsActivation |
+                                Fact::LatchesTermination;
+constexpr uint8_t callFacts = Fact::KillsCaller;
+
+class SubroutineAnchor final
+    : public GenericLatticeAnchorBase<SubroutineAnchor, Operation *> {
+public:
+  using Base::Base;
+  Location getLoc() const override { return getValue()->getLoc(); }
+  void print(raw_ostream &os) const override {
+    os << "activation facts of "
+       << cast<sim::SimFuncOp>(getValue()).getSymName();
+  }
+};
+
+/// The class method bodies a dynamic dispatch in a symbol table may run,
+/// whatever the receiver's class (IEEE 1800-2023 8.20, 8.26).
+class DispatchAnchor final
+    : public GenericLatticeAnchorBase<DispatchAnchor, Operation *> {
+public:
+  using Base::Base;
+  Location getLoc() const override { return getValue()->getLoc(); }
+  void print(raw_ostream &os) const override {
+    os << "activation facts of a dynamic dispatch";
+  }
+};
+
+/// The facts of one subroutine: a bit set ordered by inclusion.
+class SubroutineFacts final : public AnalysisState {
+public:
+  using AnalysisState::AnalysisState;
+  ChangeResult join(uint8_t more) {
+    uint8_t next = facts | more;
+    if (next == facts)
+      return ChangeResult::NoChange;
+    facts = next;
+    return ChangeResult::Change;
+  }
+  void print(raw_ostream &os) const override { os << unsigned(facts); }
+  uint8_t facts = 0;
+};
+
+/// A subroutine's own facts and the subroutines it reaches.
+struct Summary {
+  uint8_t local = 0;
+  SmallVector<Operation *> enabled, called;
+  /// Calls a class method through dynamic dispatch.
+  bool dispatches = false;
+};
+
+/// The subroutines of a symbol table and its class method bodies.
+struct Subroutines {
+  Operation *symbolTable = nullptr;
+  llvm::MapVector<Operation *, Summary> summaries;
+  DenseSet<Operation *> methods;
+  /// A class method implementation the symbol table cannot resolve to a body.
+  bool unknownMethod = false;
+};
+
+/// Each subroutine anchors its facts: its own facts joined with the enable
+/// facts of the tasks it enables and the call facts of the functions it
+/// calls. A subroutine's entry depends on its callees' anchors. A dynamic
+/// dispatch anchors the join of every class method body's facts, and passes
+/// their call facts to the subroutines that dispatch.
+class SubroutineFactsAnalysis final : public DataFlowAnalysis {
+public:
+  SubroutineFactsAnalysis(DataFlowSolver &solver,
+                          const Subroutines &subroutines)
+      : DataFlowAnalysis(solver), subroutines(subroutines) {
+    registerAnchorKind<SubroutineAnchor>();
+    registerAnchorKind<DispatchAnchor>();
+  }
+
+  LogicalResult initialize(Operation *) override {
+    if (subroutines.unknownMethod)
+      join(dispatch(), UINT8_MAX);
+    for (auto &[subroutine, summary] : subroutines.summaries)
+      visitSubroutine(subroutine, summary);
+    return success();
+  }
+
+  LogicalResult visit(ProgramPoint *point) override {
+    if (!point->isBlockStart())
+      return success();
+    Operation *subroutine = point->getBlock()->getParentOp();
+    auto found = subroutines.summaries.find(subroutine);
+    if (found != subroutines.summaries.end())
+      visitSubroutine(found->first, found->second);
+    return success();
+  }
+
+private:
+  void visitSubroutine(Operation *subroutine, const Summary &summary) {
+    ProgramPoint *entry = getProgramPointBefore(
+        &cast<sim::SimFuncOp>(subroutine).getBody().front());
+    auto of = [&](LatticeAnchor anchor) {
+      return getOrCreateFor<SubroutineFacts>(entry, anchor)->facts;
+    };
+    uint8_t facts = summary.local;
+    for (Operation *task : summary.enabled)
+      facts |= of(getLatticeAnchor<SubroutineAnchor>(task)) & enableFacts;
+    for (Operation *function : summary.called)
+      facts |= of(getLatticeAnchor<SubroutineAnchor>(function)) & callFacts;
+    if (summary.dispatches)
+      facts |= of(dispatch()) & callFacts;
+    auto *state = getOrCreate<SubroutineFacts>(
+        getLatticeAnchor<SubroutineAnchor>(subroutine));
+    join(state, facts);
+    if (subroutines.methods.contains(subroutine))
+      join(getOrCreate<SubroutineFacts>(dispatch()), state->facts);
+  }
+
+  LatticeAnchor dispatch() {
+    return getLatticeAnchor<DispatchAnchor>(subroutines.symbolTable);
+  }
+  void join(LatticeAnchor anchor, uint8_t facts) {
+    join(getOrCreate<SubroutineFacts>(anchor), facts);
+  }
+  void join(SubroutineFacts *state, uint8_t facts) {
+    propagateIfChanged(state, state->join(facts));
+  }
+
+  const Subroutines &subroutines;
+};
+
+/// The facts `operation` gives the subroutine that contains it.
+uint8_t localFacts(Operation *operation,
+                   llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
+  uint8_t facts = 0;
+  if (isa<sim::SimTaskCallOp>(operation))
+    facts |= Fact::EnablesTask;
+  else if (sim::isSuspensionOp(operation) ||
+           isa<sim::SimSpawnOp, sim::SimClassVirtualTaskCallOp,
+               sim::SimControlEnterOp, sim::SimControlDisableOp,
+               sim::SimProcessControlOp>(operation))
+    facts |= Fact::Suspends;
+  else if (auto call = dyn_cast<sim::SimDPICallOp>(operation);
+           call && dpiMayReenter(call))
+    facts |= Fact::Suspends;
+  auto display = dyn_cast<sim::SimDisplayOp>(operation);
+  auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation);
+  if ((display && !display.getScopeAttr()) ||
+      (format && !format.getScopeAttr()) ||
+      isa<sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
+          sim::SimProgramExitOp, sim::SimControlNonlocalExitOp>(operation))
+    facts |= Fact::KeepsActivation;
+  if (isa<sim::SimTerminationRequestedOp>(operation))
+    facts |= Fact::LatchesTermination;
+  if (isProcessKill(operation))
+    facts |= Fact::KillsCaller;
+  return facts;
+}
+
+} // namespace
+
+bool isProcessKill(Operation *operation) {
+  auto control = dyn_cast<sim::SimProcessControlOp>(operation);
+  auto native = dyn_cast<schedule::NativeProcessControlOp>(operation);
+  return (control && control.getKind() == sim::ProcessControlKind::Kill) ||
+         (native && native.getKind() == sim::ProcessControlKind::Kill);
+}
+
+TaskActivationAnalysis::TaskActivationAnalysis(
+    Operation *symbolTable,
+    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
+  if (!symbolTable || !symbolTable->hasTrait<OpTrait::SymbolTable>() ||
+      symbolTable->getRegion(0).empty())
+    return;
+  Region &body = symbolTable->getRegion(0);
+  SymbolTable symbols(symbolTable);
+  // The subroutine with a body that `name` resolves to, if any.
+  auto resolve = [&](StringRef name, bool task) -> Operation * {
+    auto callee = symbols.lookup<sim::SimFuncOp>(name);
+    if (!callee || callee.isExternal() ||
+        (task && callee.getEntryKind() != sim::EntryKind::Task))
+      return nullptr;
+    return callee;
+  };
+  Subroutines subroutines;
+  subroutines.symbolTable = symbolTable;
+  auto &summaries = subroutines.summaries;
+  DenseMap<Operation *, SmallVector<Operation *>> enables;
+  SmallVector<Operation *> functions;
+  for (auto function : body.getOps<sim::SimFuncOp>()) {
+    if (function.isExternal())
+      continue;
+    Summary &summary = summaries[function];
+    functions.push_back(function);
+    function.getBody().walk([&](Operation *operation) {
+      summary.local |= localFacts(operation, dpiMayReenter);
+      if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
+        // An enable the design cannot resolve suspends like a time control.
+        if (Operation *task = resolve(call.getCallee(), /*task=*/true))
+          summary.enabled.push_back(task);
+        else
+          summary.local |= Fact::Suspends;
+      } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+        if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
+          summary.called.push_back(callee);
+      } else if (auto call = dyn_cast<sim::SimClassDirectCallOp>(operation)) {
+        if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
+          summary.called.push_back(callee);
+      } else if (isa<sim::SimClassVirtualCallOp,
+                     schedule::NativeSynchronousClassCallOp>(operation)) {
+        summary.dispatches = true;
+      }
+    });
+    enables[function] = summary.enabled;
+  }
+  // Class methods, declared before or after native lowering. Class tasks have
+  // synchronous native bodies of their own (PrepareSynchronousNativeTasks).
+  auto addMethod = [&](std::optional<StringRef> implementation) {
+    if (!implementation)
+      return;
+    auto found = summaries.find(symbols.lookup(*implementation));
+    if (found == summaries.end()) {
+      subroutines.unknownMethod = true;
+      return;
+    }
+    found->second.local |= Fact::KeepsActivation;
+    subroutines.methods.insert(found->first);
+  };
+  for (Operation &operation : body.getOps()) {
+    if (auto method = dyn_cast<sim::SimClassMethodDeclOp>(operation))
+      addMethod(method.getImplementation());
+    else if (auto method = dyn_cast<schedule::NativeMethodOp>(operation))
+      addMethod(method.getImplementation());
+  }
+  // A recursive enable never settles into a finite chain of activations.
+  for (const auto &component :
+       computeStronglyConnectedComponents<Operation *>(functions, enables))
+    if (component.size() > 1 ||
+        llvm::is_contained(enables[component.front()], component.front()))
+      for (Operation *task : component)
+        summaries[task].local |= Fact::Suspends;
+
+  DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
+  solver.load<SubroutineFactsAnalysis>(subroutines);
+  if (failed(solver.initializeAndRun(symbolTable))) {
+    for (auto &[subroutine, summary] : summaries)
+      facts[subroutine] = UINT8_MAX;
+    dispatchFacts = UINT8_MAX;
+    return;
+  }
+  for (auto &[subroutine, summary] : summaries)
+    if (const auto *state = solver.lookupState<SubroutineFacts>(
+            solver.getLatticeAnchor<SubroutineAnchor>(subroutine)))
+      facts[subroutine] = state->facts;
+  const auto *dispatch = solver.lookupState<SubroutineFacts>(
+      solver.getLatticeAnchor<DispatchAnchor>(symbolTable));
+  dispatchFacts = dispatch ? dispatch->facts : 0;
+}
+
+uint8_t TaskActivationAnalysis::getFacts(Operation *subroutine) const {
+  auto found = facts.find(subroutine);
+  return found == facts.end() ? UINT8_MAX : found->second;
+}
+
+bool TaskActivationAnalysis::isNonSuspending(sim::SimFuncOp task,
+                                             bool taskEnables) const {
+  if (!task || task.getEntryKind() != sim::EntryKind::Task)
+    return false;
+  uint8_t blocking = Fact::Suspends | (taskEnables ? 0 : Fact::EnablesTask);
+  return !(getFacts(task) & blocking);
+}
+
+} // namespace talos::analysis

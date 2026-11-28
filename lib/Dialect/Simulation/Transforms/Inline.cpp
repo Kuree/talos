@@ -1,8 +1,9 @@
 //===- Inline.cpp - Talos-owned simulation inlining policy ------------===//
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
-#include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
+#include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -163,87 +164,25 @@ computeRecursiveFunctions(const llvm::StringMap<sim::SimFuncOp> &functions) {
 /// inliner treats like any other function. Returns the enables replaced.
 uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
   analysis::DPIEffectAnalysis effects(design);
-  llvm::DenseSet<Operation *> plain = analysis::collectNonSuspendingTasks(
+  analysis::TaskActivationAnalysis activations(
       design, [&](sim::SimDPICallOp call) {
         return effects.mayReachDesignThroughExports(call);
       });
-  if (plain.empty())
-    return 0;
+  // A task that may end the simulation or its program (20.2, 20.10, 24.7)
+  // keeps its own activation, and so does every task that enables it: only
+  // the runtime's return from a task activation leaves the rest of the caller
+  // unexecuted. Likewise for a disable of a named block outside the task
+  // (9.6.2), whose exit the runtime takes through the caller's frame, for an
+  // output format without a frozen scope (%m, 21.2.1.5), which names the code
+  // unit it runs in, and for a class task, which has a synchronous native body
+  // of its own (PrepareSynchronousNativeTasks).
   SymbolTable symbols(design);
-  // Class tasks have their own synchronous native bodies
-  // (PrepareSynchronousNativeTasks).
-  for (auto method : design.getOps<sim::SimClassMethodDeclOp>())
-    if (method.getImplementation())
-      plain.erase(symbols.lookup(*method.getImplementation()));
-  // A task keeps its own activation, and so does every task that enables
-  // it, when it may end the simulation or its program (20.2, 20.10, 24.7):
-  // only the runtime's return from a task activation leaves the rest of the
-  // caller unexecuted. Likewise for a disable of a named block outside the
-  // task (9.6.2), whose exit the runtime takes through the caller's frame, and
-  // for an output format without a frozen scope (%m, 21.2.1.5), which names
-  // the code unit it runs in.
-  auto keepsActivation = [](sim::SimFuncOp task) {
-    return task
-        .walk([](Operation *operation) {
-          auto display = dyn_cast<sim::SimDisplayOp>(operation);
-          auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation);
-          return (display && !display.getScopeAttr()) ||
-                         (format && !format.getScopeAttr()) ||
-                         isa<sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
-                             sim::SimProgramExitOp,
-                             sim::SimControlNonlocalExitOp>(operation)
-                     ? WalkResult::interrupt()
-                     : WalkResult::advance();
-        })
-        .wasInterrupted();
+  auto isPlain = [&](StringRef name) {
+    auto task = symbols.lookup<sim::SimFuncOp>(name);
+    return activations.isNonSuspending(task) &&
+           !activations.has(task, analysis::TaskActivationAnalysis::
+                                      KeepsActivation);
   };
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (Operation *task : llvm::to_vector(plain)) {
-      bool keep = keepsActivation(cast<sim::SimFuncOp>(task)) ||
-                  cast<sim::SimFuncOp>(task)
-                      .walk([&](sim::SimTaskCallOp call) {
-                        return plain.contains(
-                                   symbols.lookup(call.getCallee()))
-                                   ? WalkResult::advance()
-                                   : WalkResult::interrupt();
-                      })
-                      .wasInterrupted();
-      if (keep) {
-        plain.erase(task);
-        changed = true;
-      }
-    }
-  }
-  if (plain.empty())
-    return 0;
-
-  // Whether running `task` may latch termination. Its body polls after every
-  // call that may ($finish, $stop and $fatal latch it in a called function,
-  // 20.2, 20.10); its own such calls keep its activation (above).
-  DenseMap<Operation *, bool> latches;
-  std::function<bool(sim::SimFuncOp)> mayLatchTermination =
-      [&](sim::SimFuncOp task) {
-        if (auto known = latches.find(task.getOperation());
-            known != latches.end())
-          return known->second;
-        bool may = task
-                       .walk([&](Operation *operation) {
-                         auto call = dyn_cast<sim::SimTaskCallOp>(operation);
-                         auto callee =
-                             call ? symbols.lookup<sim::SimFuncOp>(
-                                        call.getCallee())
-                                  : sim::SimFuncOp{};
-                         return isa<sim::SimTerminationRequestedOp>(operation) ||
-                                        (callee &&
-                                         mayLatchTermination(callee))
-                                    ? WalkResult::interrupt()
-                                    : WalkResult::advance();
-                       })
-                       .wasInterrupted();
-        latches[task.getOperation()] = may;
-        return may;
-      };
 
   uint64_t nextCodeUnit = 1;
   DenseMap<uint64_t, uint64_t> scopes;
@@ -277,9 +216,10 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
     // destinations) for VPI (37.43); the copy has no frame to describe. Nor
     // is it a DPI export: C still enables the task itself (35.8).
     sim::remove<sim::metadata::Bindings>(copy);
-    for (NamedAttribute attribute : llvm::to_vector(copy->getAttrs()))
-      if (attribute.getName().strref().starts_with("dpi."))
-        copy->removeAttr(attribute.getName());
+    for (NamedAttribute attribute :
+         llvm::to_vector(copy->getDiscardableAttrs()))
+      if (isa_and_nonnull<dpi::DPIDialect>(attribute.getNameDialect()))
+        copy->removeDiscardableAttr(attribute.getName());
     builder.setInsertionPointToEnd(&design.getBody().front());
     sim::SimCodeUnitDeclOp::create(
         builder, task.getLoc(), nextCodeUnit,
@@ -301,7 +241,7 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
         caller.getEntryKind() != sim::EntryKind::AlwaysLatch &&
         !call.getArguments().empty() &&
         isa<sim::ContextType>(call.getArguments().front().getType()) &&
-        plain.contains(symbols.lookup(call.getCallee())))
+        isPlain(call.getCallee()))
       calls.push_back(call);
   });
   uint64_t replaced = 0;
@@ -321,7 +261,8 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
     sim::SimCallOp::create(builder, location, TypeRange{},
                            FlatSymbolRefAttr::get(copy.getSymNameAttr()),
                            call.getArguments(), ArrayAttr{}, ArrayAttr{});
-    if (mayLatchTermination(task)) {
+    if (activations.has(task, analysis::TaskActivationAnalysis::
+                                  LatchesTermination)) {
       Block *terminate = builder.createBlock(call->getParentRegion());
       sim::SimReturnOp::create(builder, location, ValueRange{});
       builder.setInsertionPoint(call);

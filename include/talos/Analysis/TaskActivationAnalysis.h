@@ -1,0 +1,84 @@
+//===- TaskActivationAnalysis.h - What a subroutine may do ---*- C++ -*-===//
+
+#ifndef TALOS_ANALYSIS_TASKACTIVATIONANALYSIS_H
+#define TALOS_ANALYSIS_TASKACTIVATIONANALYSIS_H
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+
+#include <cstdint>
+
+namespace mlir {
+class Operation;
+} // namespace mlir
+
+namespace talos::sim {
+class SimDPICallOp;
+class SimFuncOp;
+} // namespace talos::sim
+
+namespace talos::analysis {
+
+/// What running each subroutine of a symbol table (a design) may do to the
+/// activation that called it, closed over the subroutines it calls. A
+/// DataFlowSolver joins each subroutine's own facts with those of its callees:
+/// through a task enable for the facts of a task activation, and through an
+/// ordinary call or a dynamic dispatch for the status a callee returns. A
+/// recursive task enable is conservatively suspending, so a task that never
+/// suspends runs to completion in a finite chain of activations.
+class TaskActivationAnalysis {
+public:
+  enum Fact : uint8_t {
+    /// May suspend or leave its caller's activation (IEEE 1800-2023 13.3):
+    /// a time control, a spawn, dynamic dispatch, process or named-block
+    /// control, a DPI call that may reenter the design, a recursive or
+    /// unresolved task enable, or an enable of such a task.
+    Suspends = 1 << 0,
+    /// Enables a task itself.
+    EnablesTask = 1 << 1,
+    /// Has to keep a task activation of its own when it is enabled: it may
+    /// end the simulation or its program (20.2, 20.10, 24.7), whose rest its
+    /// caller must not run; exits a named block outside it (9.6.2) through
+    /// the caller's frame; formats %m without a frozen scope (21.2.1.5); is
+    /// a class method, which has synchronous native bodies of its own; or
+    /// enables such a task.
+    KeepsActivation = 1 << 2,
+    /// Tests whether termination was requested, as after a call that may
+    /// request it (20.2, 20.10), or enables a task that does.
+    LatchesTermination = 1 << 3,
+    /// May kill the process that called it, or an ancestor of it (9.7),
+    /// itself or through a function it calls.
+    KillsCaller = 1 << 4,
+  };
+
+  /// `dpiMayReenter` tells whether a DPI call may reenter the design (35.5.3)
+  /// and so suspend the activation that makes it.
+  TaskActivationAnalysis(
+      mlir::Operation *symbolTable,
+      llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter);
+
+  /// The facts of `subroutine`; every fact for one with no body.
+  uint8_t getFacts(mlir::Operation *subroutine) const;
+  /// The facts of every class method body a dynamic dispatch may run (IEEE
+  /// 1800-2023 8.20, 8.26); every fact without a symbol table.
+  uint8_t getDispatchFacts() const { return dispatchFacts; }
+  bool has(mlir::Operation *subroutine, Fact fact) const {
+    return getFacts(subroutine) & fact;
+  }
+  /// IEEE 1800-2023 13.3: `task` has no time control and runs to completion
+  /// inside its caller's activation. Without `taskEnables` it also enables
+  /// no task.
+  bool isNonSuspending(sim::SimFuncOp task, bool taskEnables = true) const;
+
+private:
+  llvm::DenseMap<mlir::Operation *, uint8_t> facts;
+  uint8_t dispatchFacts = UINT8_MAX;
+};
+
+/// IEEE 1800-2023 9.7: whether `operation` kills a process, which may be the
+/// one running it.
+bool isProcessKill(mlir::Operation *operation);
+
+} // namespace talos::analysis
+
+#endif // TALOS_ANALYSIS_TASKACTIVATIONANALYSIS_H
