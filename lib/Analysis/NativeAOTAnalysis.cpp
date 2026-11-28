@@ -1238,6 +1238,12 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // dynamically, or take part in process control needs the runtime's
   // activation records. Recursion stays conservative: a cycle never settles.
   llvm::SmallDenseSet<Operation *> nonSuspendingTasks;
+  auto requestedScheduler =
+      schedule::get<schedule::Field::NativeScheduler>(module);
+  bool evalSchedulerRequested =
+      requestedScheduler &&
+      (requestedScheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
+       requestedScheduler.getValue() == schedule::NativeSchedulerMode::Auto);
   {
     SmallVector<sim::SimFuncOp> tasks;
     module.walk([&](sim::SimFuncOp function) {
@@ -1252,17 +1258,23 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
           continue;
         bool plain = true;
         task.walk([&](Operation *operation) {
-          if (sim::isSuspensionOp(operation) ||
-              isa<sim::SimSpawnOp, sim::SimClassVirtualTaskCallOp,
-                  sim::SimControlEnterOp, sim::SimControlDisableOp,
-                  sim::SimProcessControlOp>(operation)) {
+          // A task enable is itself a suspension point unless its callee
+          // never suspends, so test it before the generic suspension check.
+          // A generated eval body cannot make a task call
+          // (MaterializeComputeFusion), and an eval plan cannot own a process
+          // without one. Where the plan may become an eval plan, a task that
+          // enables another task therefore keeps its callers on the runtime.
+          if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
+            sim::SimFuncOp callee = lookupFunction(call.getCallee());
+            plain = !evalSchedulerRequested && callee &&
+                    nonSuspendingTasks.contains(callee.getOperation());
+          } else if (sim::isSuspensionOp(operation) ||
+                     isa<sim::SimSpawnOp, sim::SimClassVirtualTaskCallOp,
+                         sim::SimControlEnterOp, sim::SimControlDisableOp,
+                         sim::SimProcessControlOp>(operation)) {
             plain = false;
           } else if (auto call = dyn_cast<sim::SimDPICallOp>(operation)) {
             plain = !dpiCallMayReenter(call);
-          } else if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
-            sim::SimFuncOp callee = lookupFunction(call.getCallee());
-            plain =
-                callee && nonSuspendingTasks.contains(callee.getOperation());
           }
           return plain ? WalkResult::advance() : WalkResult::interrupt();
         });
