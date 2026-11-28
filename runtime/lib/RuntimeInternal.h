@@ -640,6 +640,12 @@ struct ProcessCallerDepths {
   uint64_t vpiFrameDepth = 0;
 };
 
+// A clause of a computed waiter that is being evaluated (ComputedWaits.h).
+struct EvaluatingComputedWait {
+  uint64_t logicalProcess = 0;
+  uint32_t clause = 0;
+};
+
 struct ScheduledProcess {
   talos_rt_process_instance_v1 *instance = nullptr;
   std::vector<talos_rt_process_instance_v1 *> callers;
@@ -3190,7 +3196,20 @@ struct talos_rt_context {
   talos_rt_status schedulerFinishStatus = TALOS_RT_OK;
   talos_rt_status schedulerStatus = TALOS_RT_OK;
   uint32_t observerDepth = 0;
+  // The control-stack size of the waiter whose observer runs at depth
+  // observerControlBaseDepth: the controls above it are those the observer's
+  // subroutines entered.
+  size_t observerControlBase = 0;
+  uint32_t observerControlBaseDepth = 0;
+  // The computed-wait clauses being evaluated, innermost last, and the number
+  // of stale marks their writes ever made (ComputedWaits.h).
+  std::vector<EvaluatingComputedWait> evaluatingComputedWaits;
+  uint64_t computedStaleMarks = 0;
   bool observerForcesCanonicalPlane = false;
+  // The execution has an observer that may control a process
+  // (TALOS_RT_OBSERVER_CONTROLS_PROCESSES): its computed waiters evaluate it
+  // when they run (ComputedWaits.h).
+  bool processControllingObservers = false;
   const talos_rt_execution_descriptor_v1 *execution = nullptr;
   // Live simulation state is owned by the context.  The planes use the same
   // little-endian limb representation as bytecode values and are never stored
@@ -4641,6 +4660,14 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                                                  uint32_t dependencyKind,
                                                  uint64_t publishedHandle,
                                                  uint64_t publishedWidth);
+namespace talos::runtime {
+enum class ComputedWaitRetest;
+} // namespace talos::runtime
+// IEEE 1800-2023 4.5, 9.4.3: makes, as the waiting design task `taskID` about
+// to run, the evaluations its computed wait owes (ComputedWaits.h).
+talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t taskID,
+    talos::runtime::ComputedWaitRetest &result);
 bool talos_rt_evaluate_design_clock_condition_unlocked(
     talos_rt_context *context, uint64_t taskID, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,

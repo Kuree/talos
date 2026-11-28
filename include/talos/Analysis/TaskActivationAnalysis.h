@@ -49,6 +49,11 @@ public:
     /// May kill the process that called it, or an ancestor of it (9.7),
     /// itself or through a function it calls or a status it checks.
     KillsCaller = 1 << 4,
+    /// May control a process (9.6, 9.7, 24.7): call a process method such as
+    /// kill() or suspend(), disable a block or task outside its own
+    /// activation, disable fork or end its program with $exit, itself or
+    /// through a subroutine it calls or enables or a status it checks.
+    ControlsProcesses = 1 << 5,
   };
 
   /// `dpiMayReenter` tells whether a DPI call may reenter the design (35.5.3)

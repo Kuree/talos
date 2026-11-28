@@ -1,5 +1,6 @@
 //===- DesignBytecode.cpp - Design-wide validated bytecode interpreter ----===//
 
+#include "ComputedWaits.h"
 #include "DesignBytecodeExecution.h"
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeLogic.h"
@@ -6247,9 +6248,16 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       // Ordinary code follows a statically lowered exit edge after disabling
       // its own control. An observer callback has no such edge in the
       // suspended activation, so disabling one of the waiter's active
-      // controls cancels that logical process instead.
-      bool cancelCurrent =
-          context->observerDepth != 0 && trim != context->activeControls.size();
+      // controls cancels that logical process instead. The controls above the
+      // waiter's own are those the observer's subroutines entered, which
+      // their code leaves by its own exit edges (9.6.2). A sampler that runs
+      // with no waiter of its own has no such controls.
+      size_t waiterControls =
+          context->observerControlBaseDepth == context->observerDepth
+              ? std::min(context->observerControlBase,
+                         context->activeControls.size())
+              : context->activeControls.size();
+      bool cancelCurrent = context->observerDepth != 0 && trim < waiterControls;
       struct ActiveControlEscape {
         enum class Kind { Native, Design } kind;
         size_t owner;
@@ -6657,6 +6665,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         if (token == current) {
           talos_rt_release_controls_unlocked(context, context->activeControls);
           context->activeControls.clear();
+          // The cancelled waiter has no controls left below the observer's.
+          context->observerControlBase = 0;
         } else {
           talos_rt_release_controls_unlocked(context, process.controls);
         }
@@ -6769,6 +6779,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         if (task.id == current) {
           talos_rt_release_controls_unlocked(context, context->activeControls);
           context->activeControls.clear();
+          // The cancelled waiter has no controls left below the observer's.
+          context->observerControlBase = 0;
         } else {
           talos_rt_release_controls_unlocked(context, task.controls);
         }
@@ -7063,6 +7075,43 @@ bool talos_rt_design_task_pending_before_read_only_unlocked(
   return false;
 }
 
+// Makes the evaluations the selected waiter's computed wait owes
+// (ComputedWaits.h). `selected` names the task again afterwards. A waiter
+// that keeps waiting is no longer ready; one whose evaluation killed it is
+// in killedDesignTasks.
+[[gnu::noinline]] static talos_rt_status retestSelectedDesignTaskUnlocked(
+    talos_rt_context *context,
+    std::vector<ScheduledDesignTask>::iterator &selected, bool &waits,
+    bool &killed) {
+  using talos::runtime::ComputedWaitRetest;
+  uint64_t id = selected->id;
+  ComputedWaitRetest retest;
+  talos_rt_status status =
+      talos_rt_retest_design_computed_wait_unlocked(context, id, retest);
+  if (status != TALOS_RT_OK)
+    return context->schedulerStatus = status;
+  // The evaluation may have started or ended tasks.
+  invalidateDesignReadyCohort(context);
+  // It waits on, or a disable moved or ended it (9.6.2): the scheduler takes
+  // it from there.
+  waits =
+      retest == ComputedWaitRetest::Wait || retest == ComputedWaitRetest::Moved;
+  if (waits)
+    return TALOS_RT_OK;
+  if (context->scheduledDesignTaskIndices.size() !=
+      context->scheduledDesignTasks.size())
+    rebuildDesignSchedulerIndexUnlocked(context);
+  auto indexed = context->scheduledDesignTaskIndices.find(id);
+  if (indexed == context->scheduledDesignTaskIndices.end() ||
+      indexed->second >= context->scheduledDesignTasks.size() ||
+      context->scheduledDesignTasks[indexed->second].id != id ||
+      context->scheduledDesignTasks[indexed->second].terminated)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  selected = context->scheduledDesignTasks.begin() + indexed->second;
+  killed = retest == ComputedWaitRetest::Killed;
+  return TALOS_RT_OK;
+}
+
 template <bool EnableReadyCohort>
 __attribute__((always_inline)) inline talos_rt_status
 runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
@@ -7074,6 +7123,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
   ScheduledDesignTask task;
   bool taskDequeued = false;
   bool currentFrameReleased = false;
+  // Its own event expression killed the selected waiter (9.7).
+  bool killedWaiting = false;
   auto abandonTask = [&](talos_rt_status failure) noexcept {
     TALOS_RT_TRY {
       if (taskDequeued && context->execution) {
@@ -7440,6 +7491,21 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         if (!acquired)
           return TALOS_RT_OK;
       }
+      // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate an event
+      // expression that may control a process evaluates it now, as itself,
+      // and runs only if its event control occurred.
+      if (context->processControllingObservers && found->started &&
+          found->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+        bool waits = false;
+        talos_rt_status status = retestSelectedDesignTaskUnlocked(
+            context, found, waits, killedWaiting);
+        if (status != TALOS_RT_OK)
+          return status;
+        if (waits) {
+          *outProgress = true;
+          return TALOS_RT_OK;
+        }
+      }
       size_t selectedIndex =
           static_cast<size_t>(found - context->scheduledDesignTasks.begin());
       if (readyCohort && readyCohort->valid) {
@@ -7506,10 +7572,15 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
     talos_rt_fragment_action_v1 action{};
     std::unique_ptr<PendingDesignActivation> pendingActivation;
     SAIFExecutionScope activity(context, task.id, &action);
-    talos_rt_status status = executeDesignBytecode(
-        entry, context, task.frame.data(), task.frame.size(),
-        task.scratchOffset, task.scratchSize, task.continuation,
-        context->saifReferenceModel ? 1000000 : 0, &action, &pendingActivation);
+    // A killed waiter ends below without running.
+    talos_rt_status status =
+        killedWaiting
+            ? TALOS_RT_OK
+            : executeDesignBytecode(entry, context, task.frame.data(),
+                                    task.frame.size(), task.scratchOffset,
+                                    task.scratchSize, task.continuation,
+                                    context->saifReferenceModel ? 1000000 : 0,
+                                    &action, &pendingActivation);
     currentFrameReleased =
         status == TALOS_RT_OK && action.kind == TALOS_RT_FRAGMENT_TERMINATE;
     bool terminationRequested =

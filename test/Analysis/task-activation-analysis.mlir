@@ -1,13 +1,15 @@
 // RUN: talos-opt %s --test-talos-task-activation -o /dev/null 2>&1 | FileCheck %s
 
 // What running each subroutine may do to the activation that called it.
-// A task enable passes on whether the task suspends, keeps its activation or
-// latches termination (IEEE 1800-2023 13.3); an ordinary call, a dynamic
-// dispatch to any class method body (8.20) and a checked status that may
-// report a killed caller pass on only whether the callee may kill its caller
-// (9.7). A recursive enable suspends.
+// A task enable passes on whether the task suspends, keeps its activation,
+// latches termination (IEEE 1800-2023 13.3) or controls a process; an
+// ordinary call, a dynamic dispatch to any class method body (8.20) and a
+// checked status that may report a killed caller pass on only whether the
+// callee may kill its caller or control a process (9.6, 9.7, 24.7). A
+// recursive enable suspends. Disabling a block the subroutine entered itself
+// controls no other process.
 
-// CHECK-LABEL: @actor: enables-task keeps-activation latches-termination kills-caller
+// CHECK-LABEL: @actor: enables-task keeps-activation latches-termination kills-caller controls-processes{{$}}
 // CHECK-NEXT: @outer: enables-task latches-termination nonsuspending{{$}}
 // CHECK-NEXT: @inner: latches-termination nonsuspending leaf{{$}}
 // CHECK-NEXT: @helper: keeps-activation{{$}}
@@ -19,18 +21,24 @@
 // CHECK-NEXT: @pong: suspends enables-task{{$}}
 // CHECK-NEXT: @self: suspends enables-task{{$}}
 // CHECK-NEXT: @calls_ping: suspends enables-task{{$}}
-// CHECK-NEXT: @die: suspends kills-caller{{$}}
-// CHECK-NEXT: @wrap: kills-caller{{$}}
-// CHECK-NEXT: @pauser: suspends{{$}}
+// CHECK-NEXT: @die: suspends kills-caller controls-processes{{$}}
+// CHECK-NEXT: @wrap: kills-caller controls-processes{{$}}
+// CHECK-NEXT: @pauser: suspends controls-processes{{$}}
 // CHECK-NEXT: @method: keeps-activation nonsuspending leaf{{$}}
 // CHECK-NEXT: @unresolved: suspends enables-task{{$}}
-// CHECK-NEXT: @dispatcher: kills-caller{{$}}
-// CHECK-NEXT: @vkill: suspends keeps-activation kills-caller{{$}}
-// CHECK-NEXT: @direct: kills-caller{{$}}
-// CHECK-NEXT: @checked: kills-caller{{$}}
+// CHECK-NEXT: @dispatcher: kills-caller controls-processes{{$}}
+// CHECK-NEXT: @vkill: suspends keeps-activation kills-caller controls-processes{{$}}
+// CHECK-NEXT: @direct: kills-caller controls-processes{{$}}
+// CHECK-NEXT: @checked: kills-caller controls-processes{{$}}
+// CHECK-NEXT: @stops_children: controls-processes nonsuspending leaf{{$}}
+// CHECK-NEXT: @calls_stops: enables-task controls-processes nonsuspending{{$}}
+// CHECK-NEXT: @disables_named: suspends controls-processes{{$}}
+// CHECK-NEXT: @calls_disables: controls-processes{{$}}
+// CHECK-NEXT: @exits_own: suspends{{$}}
+// CHECK-NEXT: @exits_program: keeps-activation controls-processes{{$}}
 
 // A dynamic dispatch that may run a method without a body may do anything.
-// CHECK-NEXT: @opaque_dispatcher: kills-caller{{$}}
+// CHECK-NEXT: @opaque_dispatcher: kills-caller controls-processes{{$}}
 module {
   simulation.design @task_activation {
     simulation.scope.decl 0
@@ -55,6 +63,12 @@ module {
     simulation.code_unit.decl 19 in 0 function hierarchy "dispatcher"
     simulation.code_unit.decl 20 in 0 function hierarchy "checked"
     simulation.code_unit.decl 21 in 0 function hierarchy "direct"
+    simulation.code_unit.decl 22 in 0 task hierarchy "stops_children"
+    simulation.code_unit.decl 23 in 0 task hierarchy "calls_stops"
+    simulation.code_unit.decl 24 in 0 function hierarchy "disables_named"
+    simulation.code_unit.decl 25 in 0 function hierarchy "calls_disables"
+    simulation.code_unit.decl 26 in 0 function hierarchy "exits_own"
+    simulation.code_unit.decl 27 in 0 function hierarchy "exits_program"
     simulation.class.decl @cls id 1 {
       is_abstract = false, is_final = false, is_interface = false}
     simulation.class.method @cls_run of @cls implemented_by @method :
@@ -246,6 +260,50 @@ module {
         attributes {entry_kind = 8 : i32, code_unit_id = 20 : i64} {
       %status = runtime.status.from_bits %bits
       simulation.status.check %status caller_kill
+      simulation.return
+    }
+
+    simulation.func private @stops_children(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 12 : i32, code_unit_id = 22 : i64} {
+      simulation.children.disable
+      simulation.return
+    }
+
+    simulation.func private @calls_stops(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 12 : i32, code_unit_id = 23 : i64} {
+      simulation.task.call @stops_children(%ctx) arguments 1 to ^done : !simulation.context
+    ^done:
+      simulation.return
+    }
+
+    simulation.func private @disables_named(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 24 : i64} {
+      simulation.control.disable 7 {hierarchical = true}
+      simulation.return
+    }
+
+    simulation.func private @calls_disables(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 25 : i64} {
+      simulation.call @disables_named(%ctx) : (!simulation.context) -> ()
+      simulation.return
+    }
+
+    simulation.func private @exits_own(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 26 : i64} {
+      %block = simulation.control.enter 8
+      simulation.control.disable 8 activation %block
+      simulation.return
+    }
+
+    simulation.func private @exits_program(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 27 : i64} {
+      simulation.program.exit %ctx
       simulation.return
     }
 

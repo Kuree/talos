@@ -20,8 +20,9 @@ using Fact = TaskActivationAnalysis::Fact;
 /// ordinary call or a dynamic dispatch passes through the status the callee
 /// returns.
 constexpr uint8_t enableFacts = Fact::Suspends | Fact::KeepsActivation |
-                                Fact::LatchesTermination;
-constexpr uint8_t callFacts = Fact::KillsCaller;
+                                Fact::LatchesTermination |
+                                Fact::ControlsProcesses;
+constexpr uint8_t callFacts = Fact::KillsCaller | Fact::ControlsProcesses;
 
 class SubroutineAnchor final
     : public GenericLatticeAnchorBase<SubroutineAnchor, Operation *> {
@@ -187,7 +188,24 @@ uint8_t localFacts(Operation *operation,
   // A checked status that may report a killed caller is returned in turn.
   auto check = dyn_cast<sim::SimStatusCheckOp>(operation);
   if (isProcessKill(operation) || (check && check.getCallerKill()))
-    facts |= Fact::KillsCaller;
+    facts |= Fact::KillsCaller | Fact::ControlsProcesses;
+  // IEEE 1800-2023 9.6.2: a lexical disable of an activation the subroutine
+  // entered itself exits a block of its own activation; any other disable may
+  // end another process's block or task.
+  auto ownActivation = [](bool hierarchical, Value activation) {
+    return !hierarchical && activation &&
+           activation.getDefiningOp<sim::SimControlEnterOp>();
+  };
+  auto disable = dyn_cast<sim::SimControlDisableOp>(operation);
+  auto selected = dyn_cast<sim::SimControlDisableSelectedOp>(operation);
+  // $exit kills every process of its program (24.7).
+  if (isa<sim::SimProcessControlOp, schedule::NativeProcessControlOp,
+          sim::SimDisableChildrenOp, sim::SimProgramExitOp>(operation) ||
+      (disable &&
+       !ownActivation(disable.getHierarchical(), disable.getActivation())) ||
+      (selected &&
+       !ownActivation(selected.getHierarchical(), selected.getActivation())))
+    facts |= Fact::ControlsProcesses;
   return facts;
 }
 

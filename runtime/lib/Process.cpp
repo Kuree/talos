@@ -7988,6 +7988,54 @@ static talos_rt_status executeSelectedDescriptor(
     const Readmit &readmitNativeCandidate) {
   if (context->nativeScheduleForcedSlot != UINT32_MAX)
     context->nativeScheduleForcedExecuted = true;
+  // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate an event expression
+  // that may control a process evaluates it now, as itself, and runs only if
+  // its event control occurred.
+  bool killedWaiting = false;
+  if (selectedResuming && context->processControllingObservers &&
+      context->scheduledProcesses[selectedIndex].suspendKind ==
+          TALOS_RT_SUSPEND_OBSERVER) {
+    bool waits = false;
+    {
+      ContextMutexLock lock(context);
+      if (context->activeNativeProcess)
+        return TALOS_RT_INVALID_LIFECYCLE;
+      uint64_t token = context->scheduledProcesses[selectedIndex].token;
+      ComputedWaitRetest retest;
+      if (talos_rt_status status =
+              talos_rt_retest_native_computed_wait_unlocked(context, token,
+                                                            retest);
+          status != TALOS_RT_OK)
+        return context->schedulerStatus = status;
+      // The evaluation may have started, ended or compacted processes.
+      auto indexed = context->scheduledProcessIndices.find(token);
+      ScheduledProcess *scheduled =
+          indexed != context->scheduledProcessIndices.end() &&
+                  indexed->second < context->scheduledProcesses.size() &&
+                  context->scheduledProcesses[indexed->second].token == token
+              ? &context->scheduledProcesses[indexed->second]
+              : nullptr;
+      if (retest == ComputedWaitRetest::Wait ||
+          retest == ComputedWaitRetest::Moved) {
+        // It waits on, or a disable moved or ended it (9.6.2): the scheduler
+        // takes it from there.
+        if (scheduled)
+          readmitNativeCandidate(*scheduled, indexed->second, wasCached);
+        waits = true;
+      } else {
+        killedWaiting = retest == ComputedWaitRetest::Killed;
+        // A disable before the kill may have resumed it in a caller's
+        // instance (9.6.2); that instance ends.
+        if (!scheduled || !scheduled->instance ||
+            (!killedWaiting && scheduled->instance != selected))
+          return TALOS_RT_INVALID_LIFECYCLE;
+        selectedIndex = indexed->second;
+        selected = scheduled->instance;
+      }
+    }
+    if (waits)
+      return recordSlotProgress(context);
+  }
   {
     ContextMutexLock lock(context);
     if (context->activeNativeProcess)
@@ -8043,8 +8091,13 @@ static talos_rt_status executeSelectedDescriptor(
     tier = (selected->descriptor->available_tiers & TALOS_RT_TIER_MASK_NATIVE)
                ? TALOS_RT_TIER_NATIVE
                : TALOS_RT_TIER_BYTECODE;
+  // A waiter its own event expression killed (9.7) ends without running.
   talos_rt_status status =
-      talos_rt_v1_process_instance_execute(selected, context, tier, &action);
+      killedWaiting ? TALOS_RT_OK
+                    : talos_rt_v1_process_instance_execute(selected, context,
+                                                           tier, &action);
+  if (killedWaiting)
+    action = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
   uint64_t preparedCallID = 0;
   talos_rt_status preparedCallStatus = TALOS_RT_OK;
   if (status == TALOS_RT_OK && context->vpiState &&

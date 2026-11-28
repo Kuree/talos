@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ManagedCollectionAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -26,6 +27,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 
 using namespace mlir;
@@ -605,6 +607,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool real32;
     bool real64;
     bool impure;
+    bool controlsProcesses;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
   };
@@ -618,6 +621,19 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     if (owner && sim::has<sim::metadata::PersistentMonitor>(owner))
       monitorEvaluators.insert(bind.getEvaluatorAttr().getAttr());
   });
+  // What each design's subroutines may do, computed once per design that has
+  // an observer. A DPI call may reenter the design through an export.
+  DenseMap<Operation *, std::unique_ptr<analysis::TaskActivationAnalysis>>
+      activationsByDesign;
+  auto activationsOf =
+      [&](Operation *function) -> const analysis::TaskActivationAnalysis & {
+    Operation *design = SymbolTable::getNearestSymbolTable(function);
+    auto &found = activationsByDesign[design];
+    if (!found)
+      found = std::make_unique<analysis::TaskActivationAnalysis>(
+          design, [](sim::SimDPICallOp) { return true; });
+    return *found;
+  };
   module.walk([&](sim::SimFuncOp function) {
     if (function.getEntryKind() != sim::EntryKind::Observer ||
         ::talos::schedule::has<::talos::schedule::Field::OverrideEvaluator>(
@@ -641,6 +657,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       isa<sim::LogicType>(resultType),
                       resultType.isF32(),
                       resultType.isF64(),
+                      false,
                       false,
                       {},
                       {}};
@@ -672,6 +689,12 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
               return WalkResult::advance();
             })
             .wasInterrupted();
+    // IEEE 1800-2023 4.5, 9.4.3: the waiting process evaluates its event
+    // expression when it runs. An observer that may control a process (9.6,
+    // 9.7) is evaluated there, as the waiter, rather than when the producer
+    // publishes a write.
+    info.controlsProcesses = activationsOf(function).has(
+        function, analysis::TaskActivationAnalysis::ControlsProcesses);
     if (auto bytecodeFunction =
             runtime::get<runtime::BytecodeFunction>(function))
       info.bytecodeFunction =
@@ -883,7 +906,10 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                     (observer.fourState ? TALOS_RT_OBSERVER_FOUR_STATE : 0) |
                         (observer.real32 ? TALOS_RT_OBSERVER_REAL32 : 0) |
                         (observer.real64 ? TALOS_RT_OBSERVER_REAL64 : 0) |
-                        (observer.impure ? TALOS_RT_OBSERVER_IMPURE : 0)),
+                        (observer.impure ? TALOS_RT_OBSERVER_IMPURE : 0) |
+                        (observer.controlsProcesses
+                             ? TALOS_RT_OBSERVER_CONTROLS_PROCESSES
+                             : 0)),
                 4);
             record = insertValue(
                 builder, module.getLoc(), record,

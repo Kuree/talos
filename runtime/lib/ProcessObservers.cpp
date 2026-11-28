@@ -1,6 +1,7 @@
 //===- ProcessObservers.cpp - Native computed observers -----------------===//
 
 #include "ProcessObservers.h"
+#include "ComputedWaits.h"
 #include "ProcessShared.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
@@ -43,11 +44,14 @@ talos_rt_computed_wait_record_v1 *computedWait(ScheduledProcess &process) {
 
 namespace {
 
+// With `outKilled`, an evaluation that kills the waiter or an ancestor of it
+// (9.7) sets it and returns false, leaving the scheduler status alone.
 bool evaluateNativeBoundObserver(talos_rt_context *context,
                                  uint64_t processToken, uint64_t codeUnitID,
                                  const talos_rt_computed_capture_v1 *captures,
                                  uint32_t captureCount, uint64_t *value,
-                                 uint64_t *unknown, uint32_t limbCapacity) {
+                                 uint64_t *unknown, uint32_t limbCapacity,
+                                 bool *outKilled = nullptr) {
   if (!context || (!captures && captureCount != 0) || !value || !unknown)
     return false;
   ScheduledProcess *process = findScheduledProcess(context, processToken);
@@ -123,6 +127,10 @@ bool evaluateNativeBoundObserver(talos_rt_context *context,
   bool producerDesignExecuting = context->designTaskExecuting;
   std::vector<uint64_t> producerControls = std::move(context->activeControls);
   std::vector<uint64_t> waiterControls = process->controls;
+  // A disable may move the waiter out of its wait, rewriting its controls
+  // (9.6.2); its evaluation's controls then no longer describe it.
+  uint32_t waitKind = process->suspendKind;
+  uint64_t waitOffset = process->waitOffset;
   context->activeNativeProcess = waiter;
   context->activeLogicalProcessToken =
       TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | processToken;
@@ -132,6 +140,10 @@ bool evaluateNativeBoundObserver(talos_rt_context *context,
   context->designTaskExecuting = false;
   context->activeControls = std::move(waiterControls);
   ++context->observerDepth;
+  size_t producerControlBase = context->observerControlBase;
+  uint32_t producerControlBaseDepth = context->observerControlBaseDepth;
+  context->observerControlBase = context->activeControls.size();
+  context->observerControlBaseDepth = context->observerDepth;
   if (context->nativeStateSpecializationFast)
     *context->nativeStateSpecializationFast = 0;
   {
@@ -156,11 +168,14 @@ bool evaluateNativeBoundObserver(talos_rt_context *context,
     TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
   }
   --context->observerDepth;
+  context->observerControlBase = producerControlBase;
+  context->observerControlBaseDepth = producerControlBaseDepth;
   if (context->nativeStateSpecializationFast)
     refreshNativeStaticSpecializationFastUnlocked(context);
   waiterControls = std::move(context->activeControls);
   if (ScheduledProcess *updated = findScheduledProcess(context, processToken);
-      updated && updated->instance == waiter)
+      updated && updated->instance == waiter &&
+      updated->suspendKind == waitKind && updated->waitOffset == waitOffset)
     updated->controls = std::move(waiterControls);
   context->activeControls = std::move(producerControls);
   context->activeNativeProcess = producer;
@@ -183,6 +198,10 @@ bool evaluateNativeBoundObserver(talos_rt_context *context,
     if (status == TALOS_RT_OK && destroyStatus != TALOS_RT_OK)
       status = destroyStatus;
   }
+  if (status == TALOS_RT_PROCESS_KILLED_CURRENT && outKilled) {
+    *outKilled = true;
+    return false;
+  }
   if (status != TALOS_RT_OK) {
     context->schedulerStatus = status;
     return false;
@@ -201,7 +220,8 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
                             talos_rt_computed_wait_record_v1 *wait,
                             uint32_t observerIndex,
                             std::vector<uint64_t> &value,
-                            std::vector<uint64_t> &unknown) {
+                            std::vector<uint64_t> &unknown,
+                            bool *outKilled = nullptr) {
   if (!context || !wait || observerIndex >= wait->observer_count)
     return false;
   auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
@@ -229,7 +249,62 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
   return evaluateNativeBoundObserver(
       context, processToken, binding.code_unit_id,
       captures + binding.capture_begin, binding.capture_count, value.data(),
-      unknown.data(), limbs);
+      unknown.data(), limbs, outKilled);
+}
+
+// Whether `process` was woken only to make the evaluations its computed wait
+// owes: it still waits, and a publication may still resume it.
+bool owesComputedEvaluation(talos_rt_context *context,
+                            ScheduledProcess &process) {
+  if (!context->processControllingObservers)
+    return false;
+  talos_rt_computed_wait_record_v1 *wait = computedWait(process);
+  return wait && computedWaitOwesEvaluation(*wait);
+}
+
+// IEEE 1800-2023 9.4.2: before the waiter `token` waits on, it reads the
+// clauses its own evaluations made stale as their previous values, with no
+// occurrence. Marks these reads make are dropped.
+bool resampleStaleClauses(talos_rt_context *context, uint64_t token) {
+  const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token;
+  std::vector<uint64_t> value, unknown;
+  ScheduledProcess *process = findScheduledProcess(context, token);
+  talos_rt_computed_wait_record_v1 *wait =
+      process && process->instance ? computedWait(*process) : nullptr;
+  for (uint32_t clauseIndex = 0; wait && clauseIndex != wait->clause_count;
+       ++clauseIndex) {
+    talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait);
+    auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
+        wait, wait->observers_offset, wait->observer_count);
+    if (!clauses || !observers)
+      return false;
+    if (!(clauses[clauseIndex].flags & kComputedClauseStale))
+      continue;
+    clauses[clauseIndex].flags &= ~kComputedClauseStale;
+    talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
+    talos_rt_computed_observer_v1 primary = observers[clause.primary_observer];
+    EvaluatingComputedClause mark(context, logical, clauseIndex);
+    if (!mark ||
+        !evaluateNativeObserver(context, token, wait, clause.primary_observer,
+                                value, unknown))
+      return false;
+    process = findScheduledProcess(context, token);
+    wait = process && process->instance ? computedWait(*process) : nullptr;
+    if (!wait)
+      return true;
+    const talos_rt_observer_descriptor_v1 *descriptor = findObserverDescriptor(
+        process->instance->descriptor->execution, primary.code_unit_id);
+    if (!descriptor)
+      return false;
+    (void)computedClauseOccurs(*descriptor, *wait, primary, clause, value,
+                               unknown, /*eventTriggered=*/false,
+                               /*postponed=*/false);
+  }
+  if (talos_rt_computed_clause_v1 *clauses =
+          wait ? computedWaitClauses(*wait) : nullptr)
+    for (uint32_t index = 0; index != wait->clause_count; ++index)
+      clauses[index].flags &= ~kComputedClauseStale;
+  return true;
 }
 
 bool evaluateNativeComputedWaiters(talos_rt_context *context,
@@ -247,15 +322,19 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
     tokens.swap(context->pendingNativeComputedWaiters);
   else if (!postponed) {
     tokens.reserve(context->scheduledProcesses.size());
-    for (const ScheduledProcess &process : context->scheduledProcesses)
+    for (ScheduledProcess &process : context->scheduledProcesses)
       if (process.instance && process.started &&
           process.suspendKind == TALOS_RT_SUSPEND_OBSERVER &&
-          !process.signalTriggered)
+          (!process.signalTriggered ||
+           owesComputedEvaluation(context, process)))
         tokens.push_back(process.token);
   }
 
   const std::vector<uint64_t> &tokenList =
       postponed ? context->postponedObserverWaiters : tokens;
+  // A $monitor's argument observer that may control a process is impure, so
+  // it never waits for the postponed pass (21.2.3).
+  const bool deferring = context->processControllingObservers && !postponed;
   // Every signal publication calls this; most find nothing to evaluate.
   if (tokenList.empty())
     return true;
@@ -278,7 +357,12 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
   for (size_t tokenIndex = 0; tokenIndex < tokenList.size(); ++tokenIndex) {
     uint64_t token = tokenList[tokenIndex];
     ScheduledProcess *process = findScheduledProcess(context, token);
-    if (!process || process->signalTriggered)
+    const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token;
+    // A waiter evaluating one of its clauses is not waiting (ComputedWaits.h).
+    const bool evaluating = !context->evaluatingComputedWaits.empty() &&
+                            isEvaluatingComputedWait(context, logical);
+    if (!process || (!evaluating && process->signalTriggered &&
+                     !owesComputedEvaluation(context, *process)))
       continue;
     // The monitor reports at most once per time step (21.2.3): after it ran
     // in this slot's Postponed region, the slot is done for it.
@@ -333,6 +417,45 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       if (process->signalLatch)
         process->signalLatch->affected = false;
     }
+    // IEEE 1800-2023 4.5, 9.4.3: an observer that may control a process is
+    // evaluated by the waiter when it runs. Record the evaluation it owes.
+    auto deferred = [&](uint32_t observer) {
+      return deferring &&
+             observerControlsProcesses(process->instance->descriptor->execution,
+                                       observers[observer].code_unit_id);
+    };
+    // IEEE 1800-2023 9.4.2: the write comes from an evaluation of the
+    // waiter's own clause. It is no occurrence; the other clauses it reaches
+    // are read again before the waiter waits on (kComputedClauseStale).
+    if (evaluating) {
+      if (process->signalLatch)
+        process->signalLatch->affected = false;
+      for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
+           ++clauseIndex)
+        if (primaryAffected(observers[clauses[clauseIndex].primary_observer]) &&
+            !deferred(clauses[clauseIndex].primary_observer) &&
+            !isEvaluatingComputedClause(context, logical, clauseIndex)) {
+          clauses[clauseIndex].flags |= kComputedClauseStale;
+          ++context->computedStaleMarks;
+        }
+      continue;
+    }
+    const uint64_t staleMarks = context->computedStaleMarks;
+    bool resumed = false;
+    bool owes = false;
+    auto owe = [&](uint32_t clauseIndex, uint32_t evaluation) {
+      if (talos_rt_computed_clause_v1 *current = computedWaitClauses(*wait))
+        current[clauseIndex].flags |= evaluation;
+      owes = true;
+    };
+    // A woken waiter may owe evaluations and wait for more publications.
+    auto stopped = [&] {
+      process = findScheduledProcess(context, token);
+      wait = process ? computedWait(*process) : nullptr;
+      return !process || !process->instance || !wait ||
+             (process->signalTriggered &&
+              !owesComputedEvaluation(context, *process));
+    };
     for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
          ++clauseIndex) {
       talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
@@ -340,79 +463,44 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
           observers[clause.primary_observer];
       if (!primaryAffected(primary))
         continue;
-      if (!evaluateNativeObserver(context, token, wait, clause.primary_observer,
+      bool eventTriggered =
+          dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
+      if (deferred(clause.primary_observer)) {
+        owe(clauseIndex, kComputedClauseOwesPrimary |
+                             (eventTriggered ? kComputedClauseOwesEvent : 0));
+        continue;
+      }
+      EvaluatingComputedClause mark(context, logical, clauseIndex);
+      if (!mark ||
+          !evaluateNativeObserver(context, token, wait, clause.primary_observer,
                                   value, unknown))
         return false;
-      process = findScheduledProcess(context, token);
-      wait = process ? computedWait(*process) : nullptr;
-      if (!process || !process->instance || process->signalTriggered || !wait)
+      if (stopped())
         break;
       const talos_rt_observer_descriptor_v1 *descriptor =
           findObserverDescriptor(process->instance->descriptor->execution,
                                  primary.code_unit_id);
       if (!descriptor)
         return false;
-      uint32_t limbs =
-          static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
-      auto *previousValue = reinterpret_cast<uint64_t *>(
-          reinterpret_cast<uint8_t *>(wait) + primary.previous_offset);
-      auto *previousUnknown = previousValue + limbs;
-      bool changed = false;
-      // A write evaluation reports every NaN written; the postponed pass,
-      // run once per slot, compares a NaN with the previous slot's bits (else
-      // the same NaN would report again in every slot).
-      auto realChanged = [&](auto previous, auto current, uint64_t bitsMask) {
-        if (postponed && std::isnan(previous) && std::isnan(current))
-          return ((previousValue[0] ^ value[0]) & bitsMask) != 0;
-        return previous != current || (!postponed && std::isnan(current));
-      };
-      if ((descriptor->flags & TALOS_RT_OBSERVER_REAL32) != 0) {
-        float previous = 0.0f;
-        float current = 0.0f;
-        std::memcpy(&previous, previousValue, sizeof(previous));
-        std::memcpy(&current, value.data(), sizeof(current));
-        changed = realChanged(previous, current, UINT64_C(0xffffffff));
-      } else if ((descriptor->flags & TALOS_RT_OBSERVER_REAL64) != 0) {
-        double previous = 0.0;
-        double current = 0.0;
-        std::memcpy(&previous, previousValue, sizeof(previous));
-        std::memcpy(&current, value.data(), sizeof(current));
-        changed = realChanged(previous, current, ~UINT64_C(0));
-      } else {
-        for (uint32_t limb = 0; limb != limbs; ++limb)
-          changed |= previousValue[limb] != value[limb] ||
-                     previousUnknown[limb] != unknown[limb];
-      }
-      uint32_t observedEdges = transitionEdges(
-          (previousValue[0] & 1) != 0, (previousUnknown[0] & 1) != 0,
-          (value[0] & 1) != 0, (unknown[0] & 1) != 0);
-      for (uint32_t limb = 0; limb != limbs; ++limb) {
-        previousValue[limb] = value[limb];
-        previousUnknown[limb] = unknown[limb];
-      }
-      bool levelTrue =
-          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0 &&
-          !value.empty() && (value[0] & 1) != 0 &&
-          (unknown.empty() || (unknown[0] & 1) == 0);
       bool occurrence =
-          (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
-           (clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0) ||
-          levelTrue ||
-          (clause.edge == TALOS_RT_WAIT_EDGE_CHANGE
-               ? changed
-               : signalEdgeMatches(clause.edge, observedEdges));
+          computedClauseOccurs(*descriptor, *wait, primary, clause, value,
+                               unknown, eventTriggered, postponed);
+      // It holds a value read after the writes that made it stale.
+      if (context->computedStaleMarks != staleMarks)
+        computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
       if (!occurrence)
         continue;
       if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
+        if (deferred(clause.condition_observer)) {
+          owe(clauseIndex, kComputedClauseOwesCondition);
+          continue;
+        }
         if (!evaluateNativeObserver(context, token, wait,
                                     clause.condition_observer, value, unknown))
           return false;
-        process = findScheduledProcess(context, token);
-        wait = process ? computedWait(*process) : nullptr;
-        if (!process || !process->instance || process->signalTriggered || !wait)
+        if (stopped())
           break;
-        occurrence = !value.empty() && (value[0] & 1) != 0 &&
-                     (unknown.empty() || (unknown[0] & 1) == 0);
+        occurrence = computedConditionHolds(value, unknown);
       }
       if (occurrence) {
         if (ScheduledProcess *updated = findScheduledProcess(context, token);
@@ -420,6 +508,13 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
           if (context->saif)
             talos_rt_saif_wake_unlocked(
                 context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token);
+          // The waiter resumes: it makes none of the evaluations it owed.
+          if (deferring)
+            if (talos_rt_computed_wait_record_v1 *record =
+                    computedWait(*updated))
+              forgetOwedEvaluations(*record);
+          owes = false;
+          resumed = true;
           updated->signalTriggered = true;
           if (postponed)
             updated->postponedWakeTime = context->schedulerTime;
@@ -435,6 +530,24 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         break;
       }
     }
+    // Wake the waiter to make the evaluations it owes (4.5: the update
+    // schedules its evaluation event).
+    if (owes)
+      if (ScheduledProcess *updated = findScheduledProcess(context, token);
+          updated && updated->instance && !updated->signalTriggered) {
+        updated->signalTriggered = true;
+        context->prioritySignalPending |= updated->prioritySignal;
+        TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
+        TALOS_RT_CATCH(const std::bad_alloc &) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+          return false;
+        }
+        if (++context->schedulerSelectionGeneration == 0)
+          context->schedulerSelectionGeneration = 1;
+      }
+    if (!resumed && context->computedStaleMarks != staleMarks &&
+        !resampleStaleClauses(context, token))
+      return false;
   }
   return context->schedulerStatus == TALOS_RT_OK;
 }
@@ -462,6 +575,138 @@ bool talos_rt_evaluate_native_bound_observer_unlocked(
   return evaluateNativeBoundObserver(context, processToken, codeUnitID,
                                      captures, captureCount, value, unknown,
                                      limbCapacity);
+}
+
+talos_rt_status talos_rt_retest_native_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t token, ComputedWaitRetest &result) {
+  result = ComputedWaitRetest::Resume;
+  ScheduledProcess *process = findScheduledProcess(context, token);
+  talos_rt_computed_wait_record_v1 *wait =
+      process ? computedWait(*process) : nullptr;
+  if (!wait || !computedWaitOwesEvaluation(*wait))
+    return TALOS_RT_OK;
+  result = ComputedWaitRetest::Wait;
+  const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token;
+  // Take the evaluations it owes out of the record.
+  std::vector<uint32_t> owedEvaluations(wait->clause_count);
+  if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
+    for (uint32_t index = 0; index != wait->clause_count; ++index) {
+      owedEvaluations[index] = clauses[index].flags & kComputedClauseOwed;
+      clauses[index].flags &= ~kComputedClauseOwed;
+    }
+  // It runs as itself: in its program and regions (24.7, 4.4.2.6).
+  struct ActiveScope {
+    talos_rt_context *context;
+    uint64_t programOwner;
+    uint32_t homeRegion, execRegion;
+    ~ActiveScope() {
+      context->activeProgramOwner = programOwner;
+      context->activeHomeRegion = homeRegion;
+      context->activeExecRegion = execRegion;
+    }
+  } activeScope{context, context->activeProgramOwner, context->activeHomeRegion,
+                context->activeExecRegion};
+  context->activeProgramOwner = process->programOwner;
+  context->activeHomeRegion = process->homeRegion;
+  context->activeExecRegion = process->queuedRegion;
+  std::vector<uint64_t> value, unknown;
+  const uint64_t staleMarks = context->computedStaleMarks;
+  // Evaluates one owed observer of `clauseIndex` as the waiter; false when it
+  // ended or moved the waiter, killed it (a kill need not return its status:
+  // $exit kills every process of the program and goes on), or failed.
+  bool killed = false, failed = false;
+  auto evaluate = [&](uint32_t clauseIndex, uint32_t observer) {
+    EvaluatingComputedClause mark(context, logical, clauseIndex);
+    if (!mark || !evaluateNativeObserver(context, token, wait, observer, value,
+                                         unknown, &killed)) {
+      failed = !killed;
+      return false;
+    }
+    process = findScheduledProcess(context, token);
+    wait = process && process->instance ? computedWait(*process) : nullptr;
+    killed = context->killedNativeProcesses.count(token) != 0;
+    return wait && !killed;
+  };
+  for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
+       ++clauseIndex) {
+    talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait);
+    auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
+        wait, wait->observers_offset, wait->observer_count);
+    if (!clauses || !observers)
+      return TALOS_RT_INVALID_FRAME;
+    talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
+    uint32_t owed = owedEvaluations[clauseIndex];
+    if (!owed)
+      continue;
+    bool occurrence = true;
+    if (owed & kComputedClauseOwesPrimary) {
+      if (!evaluate(clauseIndex, clause.primary_observer))
+        break;
+      const talos_rt_computed_observer_v1 &primary =
+          observers[clause.primary_observer];
+      const talos_rt_observer_descriptor_v1 *descriptor =
+          findObserverDescriptor(process->instance->descriptor->execution,
+                                 primary.code_unit_id);
+      if (!descriptor)
+        return TALOS_RT_INVALID_FRAME;
+      occurrence = computedClauseOccurs(
+          *descriptor, *wait, primary, clause, value, unknown,
+          (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/false);
+      if (context->computedStaleMarks != staleMarks)
+        computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
+    }
+    if (occurrence &&
+        clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
+      if (!evaluate(clauseIndex, clause.condition_observer))
+        break;
+      occurrence = computedConditionHolds(value, unknown);
+    }
+    if (occurrence) {
+      result = ComputedWaitRetest::Resume;
+      break;
+    }
+  }
+  if (failed)
+    return context->schedulerStatus != TALOS_RT_OK ? context->schedulerStatus
+                                                   : TALOS_RT_INVALID_FRAME;
+  // A kill that preserved the running waiter ends it through the dispatch,
+  // also after a disable moved it; a disable that ended or only moved it left
+  // it to the scheduler (9.6.2, 9.7).
+  process = findScheduledProcess(context, token);
+  if (process && process->instance &&
+      (killed || context->killedNativeProcesses.count(token) != 0)) {
+    result = ComputedWaitRetest::Killed;
+    return TALOS_RT_OK;
+  }
+  wait = process && process->instance ? computedWait(*process) : nullptr;
+  if (!wait) {
+    result = ComputedWaitRetest::Moved;
+    return TALOS_RT_OK;
+  }
+  if (result == ComputedWaitRetest::Resume) {
+    if (context->saif)
+      talos_rt_saif_wake_unlocked(context, logical);
+    return TALOS_RT_OK;
+  }
+  // It waits again at the same event control, for writes after its own.
+  if (context->computedStaleMarks != staleMarks) {
+    if (!resampleStaleClauses(context, token))
+      return context->schedulerStatus != TALOS_RT_OK ? context->schedulerStatus
+                                                     : TALOS_RT_INVALID_FRAME;
+    process = findScheduledProcess(context, token);
+    if (!process || !process->instance || !computedWait(*process)) {
+      result = ComputedWaitRetest::Moved;
+      return TALOS_RT_OK;
+    }
+  }
+  process->signalTriggered = false;
+  if (process->signalLatch) {
+    process->signalLatch->triggered = false;
+    process->signalLatch->affected = false;
+    process->signalLatch->armed = true;
+  }
+  context->nativePollCandidates.erase(token);
+  return TALOS_RT_OK;
 }
 
 ScheduledProcess *findScheduledProcess(talos_rt_context *context,

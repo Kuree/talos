@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/wait-expression-process-control.sv -o %t
+// RUN: %t | FileCheck %S/wait-expression-process-control.sv --implicit-check-not=FAIL
+
+// The bytecode tier of wait-expression-process-control.sv: a design task
+// evaluates a wait expression that may control a process when it runs, as
+// itself (IEEE 1800-2023 4.5, 9.4.3, 9.7).

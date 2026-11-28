@@ -1,6 +1,7 @@
 //===- ProcessValidation.cpp - Process ABI validation helpers -----------===//
 
 #include "ProcessValidation.h"
+#include "ComputedWaits.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -781,7 +782,8 @@ bool talos_rt_validate_computed_wait_record(
     if (clause.primary_observer != index ||
         clause.edge > TALOS_RT_WAIT_EDGE_BOTH ||
         (clause.flags & ~(TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY |
-                          TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE)) != 0 ||
+                          TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE |
+                          talos::runtime::kComputedClauseRuntimeState)) != 0 ||
         ((clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0 &&
          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0))
       return false;

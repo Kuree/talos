@@ -772,6 +772,12 @@ typedef struct talos_rt_observer_capture_abi_v1 {
 // only when one of its dependencies is published, never once per time slot.
 // Set only on the observers a $monitor's change wait binds.
 #define TALOS_RT_OBSERVER_IMPURE (UINT32_C(1) << 3)
+// The observer may control a process (IEEE 1800-2023 9.6, 9.7): it calls a
+// subroutine that may kill, suspend or resume a process or disable a block,
+// a task or forked children. A computed wait evaluates it as the waiting
+// process when that process runs, as the reference algorithm's evaluation
+// event (4.5, 9.4.3), rather than inside the publication of a write.
+#define TALOS_RT_OBSERVER_CONTROLS_PROCESSES (UINT32_C(1) << 4)
 #define TALOS_RT_OBSERVER_NO_BYTECODE UINT32_MAX
 
 // `captures` addresses `capture_count` consecutive four-word computed-capture
@@ -2387,6 +2393,8 @@ typedef struct talos_rt_wait_entry_v1 {
 #define TALOS_RT_OBSERVER_CONDITION_NONE UINT32_MAX
 #define TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY (UINT32_C(1) << 0)
 #define TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE (UINT32_C(1) << 1)
+// Bits 28-31 of a clause's flags are runtime state of the waiting process;
+// generated code stores them zero.
 
 typedef struct talos_rt_computed_wait_record_v1 {
   uint32_t version;

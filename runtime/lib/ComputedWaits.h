@@ -1,0 +1,210 @@
+//===- ComputedWaits.h - Computed wait clause semantics ---------*- C++ -*-===//
+//
+// What a computed wait's clause observes when its observers are evaluated,
+// shared by the native and bytecode waiters, and the evaluations a waiting
+// process owes for clauses whose observers may control processes.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef TALOS_RUNTIME_LIB_COMPUTEDWAITS_H
+#define TALOS_RUNTIME_LIB_COMPUTEDWAITS_H
+
+#include "ProcessValidation.h"
+#include "RuntimeInternal.h"
+#include "SignalSemantics.h"
+#include "talos/Runtime/Runtime.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <new>
+#include <vector>
+
+namespace talos::runtime {
+
+// IEEE 1800-2023 4.5, 9.4.3: a waiting process evaluates its event expression
+// when it runs. A publication does not evaluate an observer that may control
+// a process (TALOS_RT_OBSERVER_CONTROLS_PROCESSES); it records in the clause
+// the evaluation the waiter owes and wakes the waiter to make it. The waiter
+// thus compares the expression's value when it runs with the value it last
+// saw: a change undone before then is no edge, and an iff condition is read
+// then (4.7 leaves the order of Active events open). These bits of a clause's
+// flags are runtime state: generated code stores them zero.
+inline constexpr uint32_t kComputedClauseOwesPrimary = UINT32_C(1) << 31;
+// The publication the owed primary evaluation follows triggered an event the
+// clause names (an EVENT_PRIMARY clause, 15.5.2).
+inline constexpr uint32_t kComputedClauseOwesEvent = UINT32_C(1) << 30;
+// The primary occurred; its iff condition is owed (9.4.2.3).
+inline constexpr uint32_t kComputedClauseOwesCondition = UINT32_C(1) << 29;
+inline constexpr uint32_t kComputedClauseOwed = kComputedClauseOwesPrimary |
+                                                kComputedClauseOwesEvent |
+                                                kComputedClauseOwesCondition;
+// IEEE 1800-2023 9.4.2: a write of the waiter's own clause evaluation, made
+// while the waiter was not waiting, reached this clause. The waiter reads the
+// clause again as its previous value before it waits on, unless it evaluates
+// the clause anyway.
+inline constexpr uint32_t kComputedClauseStale = UINT32_C(1) << 28;
+inline constexpr uint32_t kComputedClauseRuntimeState =
+    kComputedClauseOwed | kComputedClauseStale;
+
+// What evaluating the owed clauses of a computed wait decided.
+enum class ComputedWaitRetest {
+  // A clause occurred, or none was owed: the waiter resumes.
+  Resume,
+  // No clause occurred: the waiter keeps waiting at the same event control.
+  Wait,
+  // An owed evaluation killed the waiter or an ancestor of it (9.7).
+  Killed,
+  // An owed evaluation disabled a block the waiter waits in (9.6.2): it no
+  // longer waits there, and runs, if at all, where the disable left it.
+  Moved,
+};
+
+// IEEE 1800-2023 9.4.2: a computed waiter is not waiting while one of its
+// clauses is being evaluated, so the writes of that evaluation do not resume
+// it. They mark its other clauses stale (kComputedClauseStale). Whether
+// `logicalProcess` is evaluating a clause, and that clause.
+inline bool isEvaluatingComputedWait(const talos_rt_context *context,
+                                     uint64_t logicalProcess) {
+  for (const EvaluatingComputedWait &entry : context->evaluatingComputedWaits)
+    if (entry.logicalProcess == logicalProcess)
+      return true;
+  return false;
+}
+inline bool isEvaluatingComputedClause(const talos_rt_context *context,
+                                       uint64_t logicalProcess,
+                                       uint32_t clause) {
+  for (const EvaluatingComputedWait &entry : context->evaluatingComputedWaits)
+    if (entry.logicalProcess == logicalProcess && entry.clause == clause)
+      return true;
+  return false;
+}
+
+// Marks a clause of a computed waiter as being evaluated while it lives.
+class EvaluatingComputedClause {
+public:
+  EvaluatingComputedClause(talos_rt_context *context, uint64_t logicalProcess,
+                           uint32_t clause)
+      : context(context) {
+    TALOS_RT_TRY {
+      context->evaluatingComputedWaits.push_back({logicalProcess, clause});
+      entered = true;
+    }
+    TALOS_RT_CATCH(const std::bad_alloc &) {
+      context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+    }
+  }
+  EvaluatingComputedClause(const EvaluatingComputedClause &) = delete;
+  EvaluatingComputedClause &
+  operator=(const EvaluatingComputedClause &) = delete;
+  ~EvaluatingComputedClause() {
+    if (entered)
+      context->evaluatingComputedWaits.pop_back();
+  }
+  explicit operator bool() const { return entered; }
+
+private:
+  talos_rt_context *context;
+  bool entered = false;
+};
+
+inline bool
+observerControlsProcesses(const talos_rt_execution_descriptor_v1 *execution,
+                          uint64_t codeUnitID) {
+  const talos_rt_observer_descriptor_v1 *descriptor =
+      talos::process::findObserverDescriptor(execution, codeUnitID);
+  return descriptor &&
+         (descriptor->flags & TALOS_RT_OBSERVER_CONTROLS_PROCESSES) != 0;
+}
+
+inline talos_rt_computed_clause_v1 *
+computedWaitClauses(talos_rt_computed_wait_record_v1 &wait) {
+  return talos::process::computedWaitSpan<talos_rt_computed_clause_v1>(
+      &wait, wait.clauses_offset, wait.clause_count);
+}
+
+// Whether the waiter owes the evaluation of a clause.
+inline bool computedWaitOwesEvaluation(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    if (clauses[index].flags & kComputedClauseOwed)
+      return true;
+  return false;
+}
+
+// A clause occurred: the waiter resumes and owes no other evaluation.
+inline void forgetOwedEvaluations(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    clauses[index].flags &= ~kComputedClauseOwed;
+}
+
+// IEEE 1800-2023 9.4.2: whether the new value of `clause`'s primary observer
+// is an occurrence of the clause, given that the publication triggered an
+// event the clause names when `eventTriggered`. Records the value as the
+// clause's previous one. A write evaluation reports every NaN written; the
+// postponed pass, run once per slot, compares a NaN with the previous slot's
+// bits (else the same NaN would report again in every slot).
+inline bool computedClauseOccurs(const talos_rt_observer_descriptor_v1 &primary,
+                                 talos_rt_computed_wait_record_v1 &wait,
+                                 const talos_rt_computed_observer_v1 &binding,
+                                 const talos_rt_computed_clause_v1 &clause,
+                                 const std::vector<uint64_t> &value,
+                                 const std::vector<uint64_t> &unknown,
+                                 bool eventTriggered, bool postponed) {
+  uint32_t limbs =
+      static_cast<uint32_t>((uint64_t{primary.result_width} + 63) / 64);
+  auto *previousValue = reinterpret_cast<uint64_t *>(
+      reinterpret_cast<uint8_t *>(&wait) + binding.previous_offset);
+  auto *previousUnknown = previousValue + limbs;
+  bool changed = false;
+  auto realChanged = [&](auto previous, auto current, uint64_t bitsMask) {
+    if (postponed && std::isnan(previous) && std::isnan(current))
+      return ((previousValue[0] ^ value[0]) & bitsMask) != 0;
+    return previous != current || (!postponed && std::isnan(current));
+  };
+  if ((primary.flags & TALOS_RT_OBSERVER_REAL32) != 0) {
+    float previous = 0.0f;
+    float current = 0.0f;
+    std::memcpy(&previous, previousValue, sizeof(previous));
+    std::memcpy(&current, value.data(), sizeof(current));
+    changed = realChanged(previous, current, UINT64_C(0xffffffff));
+  } else if ((primary.flags & TALOS_RT_OBSERVER_REAL64) != 0) {
+    double previous = 0.0;
+    double current = 0.0;
+    std::memcpy(&previous, previousValue, sizeof(previous));
+    std::memcpy(&current, value.data(), sizeof(current));
+    changed = realChanged(previous, current, ~UINT64_C(0));
+  } else {
+    for (uint32_t limb = 0; limb != limbs; ++limb)
+      changed |= previousValue[limb] != value[limb] ||
+                 previousUnknown[limb] != unknown[limb];
+  }
+  uint32_t observedEdges = transitionEdges(
+      (previousValue[0] & 1) != 0, (previousUnknown[0] & 1) != 0,
+      (value[0] & 1) != 0, (unknown[0] & 1) != 0);
+  for (uint32_t limb = 0; limb != limbs; ++limb) {
+    previousValue[limb] = value[limb];
+    previousUnknown[limb] = unknown[limb];
+  }
+  bool levelTrue = (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0 &&
+                   !value.empty() && (value[0] & 1) != 0 &&
+                   (unknown.empty() || (unknown[0] & 1) == 0);
+  return (eventTriggered &&
+          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0) ||
+         levelTrue ||
+         (clause.edge == TALOS_RT_WAIT_EDGE_CHANGE
+              ? changed
+              : signalEdgeMatches(clause.edge, observedEdges));
+}
+
+// IEEE 1800-2023 9.4.2.3: an iff condition holds when it is true.
+inline bool computedConditionHolds(const std::vector<uint64_t> &value,
+                                   const std::vector<uint64_t> &unknown) {
+  return !value.empty() && (value[0] & 1) != 0 &&
+         (unknown.empty() || (unknown[0] & 1) == 0);
+}
+
+} // namespace talos::runtime
+
+#endif // TALOS_RUNTIME_LIB_COMPUTEDWAITS_H

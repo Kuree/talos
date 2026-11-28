@@ -3,6 +3,7 @@
 #ifndef TALOS_RUNTIME_LIB_PROCESSOBSERVERS_H
 #define TALOS_RUNTIME_LIB_PROCESSOBSERVERS_H
 
+#include "ComputedWaits.h"
 #include "talos/Runtime/Runtime.h"
 
 #include <cstdint>
@@ -23,6 +24,11 @@ bool talos_rt_evaluate_native_clock_condition_unlocked(
     talos_rt_context *context, uint64_t processToken, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
     uint64_t &value, uint64_t &unknown);
+// IEEE 1800-2023 4.5, 9.4.3: makes, as the waiting process `token` about to
+// run, the evaluations its computed wait owes (ComputedWaits.h).
+talos_rt_status talos_rt_retest_native_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t token,
+    talos::runtime::ComputedWaitRetest &result);
 bool talos_rt_evaluate_native_bound_observer_unlocked(
     talos_rt_context *context, uint64_t processToken, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,

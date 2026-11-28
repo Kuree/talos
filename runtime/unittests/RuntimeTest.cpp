@@ -772,7 +772,11 @@ TEST(RuntimeABI, ObserverEvaluatorDefersContextDestructionUntilReturn) {
   observerEvaluatorMode = ObserverEvaluatorMode::ConstantZero;
 }
 
-TEST(RuntimeABI, NestedObserverLatchStopsLaterSourceClauses) {
+// IEEE 1800-2023 9.4.2: a waiter is not waiting while one of its clauses is
+// evaluated, so that clause's write evaluates none of its clauses again: it
+// only marks the other clause stale. The first clause's occurrence then
+// latches the waiter, and later source clauses are not evaluated for it.
+TEST(RuntimeABI, ObserverOwnWriteDoesNotEvaluateItsWaiterAgain) {
   std::array<talos_rt_observer_descriptor_v1, 2> observers{{
       {7, nullptr, 0, 1, 0, TALOS_RT_OBSERVER_NO_BYTECODE, observerEvaluator,
        0},
@@ -866,13 +870,16 @@ TEST(RuntimeABI, NestedObserverLatchStopsLaterSourceClauses) {
   talos_rt_v1_scheduler_signal_transition(
       context, talos_rt_v1_native_state_static_handle(1), 1, &zero, nullptr,
       &one, nullptr);
-  EXPECT_EQ(observerEvaluatorCalls.load(), 2u);
+  EXPECT_EQ(observerEvaluatorCalls.load(), 1u);
   EXPECT_EQ(observerSecondClauseCalls, 0u);
   talos_rt_v1_context_destroy(context);
   observerEvaluatorMode = ObserverEvaluatorMode::ConstantZero;
 }
 
-TEST(RuntimeABI, RecursiveObserverEvaluationHasADeterministicDepthLimit) {
+// An observer that writes its own dependency on every evaluation is evaluated
+// once per publication of another writer (9.4.2), not recursively up to the
+// observer depth limit.
+TEST(RuntimeABI, SelfPublishingObserverIsEvaluatedOnce) {
   ObserverWaitTestDescriptor descriptor;
   observerEvaluatorMode = ObserverEvaluatorMode::Recurse;
   observerEvaluatorCalls = 0;
@@ -884,8 +891,8 @@ TEST(RuntimeABI, RecursiveObserverEvaluationHasADeterministicDepthLimit) {
   talos_rt_v1_scheduler_signal_transition(
       context, talos_rt_v1_native_state_static_handle(1), 1, &zero, nullptr,
       &one, nullptr);
-  EXPECT_EQ(observerEvaluatorCalls.load(), 256u);
-  EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OUT_OF_RESOURCES);
+  EXPECT_EQ(observerEvaluatorCalls.load(), 1u);
+  EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
   observerEvaluatorMode = ObserverEvaluatorMode::ConstantZero;
 }

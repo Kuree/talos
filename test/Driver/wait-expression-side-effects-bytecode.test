@@ -1,0 +1,5 @@
+// RUN: talos --execution-tier=bytecode %S/wait-expression-side-effects.sv -o %t
+// RUN: %t | FileCheck %S/wait-expression-side-effects.sv --implicit-check-not=FAIL
+
+// The bytecode tier of wait-expression-side-effects.sv (IEEE 1800-2023 9.4.2,
+// 9.6.2, 24.7).

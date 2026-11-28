@@ -1,5 +1,6 @@
 //===- DesignBytecodeObservers.cpp - Computed observer scheduling --------===//
 
+#include "ComputedWaits.h"
 #include "DesignBytecodeNets.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
@@ -16,6 +17,7 @@ namespace {
 
 using namespace talos::designbytecode;
 using namespace talos::process;
+using namespace talos::runtime;
 
 constexpr uint32_t kMaximumObserverDepth = 256;
 
@@ -52,11 +54,14 @@ currentComputedWait(ScheduledDesignTask &task) {
              : nullptr;
 }
 
+// With `outKilled`, an evaluation that kills the waiter or an ancestor of it
+// (9.7) sets it and returns false, leaving the scheduler status alone.
 bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
                            uint64_t codeUnitID,
                            const talos_rt_computed_capture_v1 *captures,
                            uint32_t captureCount, uint64_t *value,
-                           uint64_t *unknown, uint32_t limbCapacity) {
+                           uint64_t *unknown, uint32_t limbCapacity,
+                           bool *outKilled = nullptr) {
   ScheduledDesignTask *task = findDesignTask(context, taskID);
   if (!task || (!captures && captureCount != 0) || !value || !unknown)
     return false;
@@ -126,6 +131,10 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   bool producerExecuting = context->designTaskExecuting;
   std::vector<uint64_t> producerControls = std::move(context->activeControls);
   std::vector<uint64_t> waiterControls = task->controls;
+  // A disable may move the waiter out of its wait, rewriting its controls
+  // (9.6.2); its evaluation's controls then no longer describe it.
+  uint32_t waitKind = task->suspendKind;
+  uint64_t waitOffset = task->waitOffset;
   context->activeNativeProcess = nullptr;
   context->activeLogicalProcessToken = taskID;
   context->activeLogicalProcessParent = task->parent;
@@ -134,6 +143,10 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   context->designTaskExecuting = true;
   context->activeControls = std::move(waiterControls);
   ++context->observerDepth;
+  size_t producerControlBase = context->observerControlBase;
+  uint32_t producerControlBaseDepth = context->observerControlBaseDepth;
+  context->observerControlBase = context->activeControls.size();
+  context->observerControlBaseDepth = context->observerDepth;
   {
     ContextCallbackUnlock unlock(context);
     status = talos_rt_execute_design_observer(
@@ -141,9 +154,12 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
         copiedCaptures, captureCount, value, unknown, limbs);
   }
   --context->observerDepth;
+  context->observerControlBase = producerControlBase;
+  context->observerControlBaseDepth = producerControlBaseDepth;
   waiterControls = std::move(context->activeControls);
   if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
-      updated && !updated->terminated)
+      updated && !updated->terminated && updated->suspendKind == waitKind &&
+      updated->waitOffset == waitOffset)
     updated->controls = std::move(waiterControls);
   context->activeControls = std::move(producerControls);
   context->activeNativeProcess = producer;
@@ -157,6 +173,10 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
         context, retainedCaptures[--retainedCaptureCount], 0);
     if (status == TALOS_RT_OK && releaseStatus != TALOS_RT_OK)
       status = releaseStatus;
+  }
+  if (status == TALOS_RT_PROCESS_KILLED_CURRENT && outKilled) {
+    *outKilled = true;
+    return false;
   }
   if (status != TALOS_RT_OK) {
     context->schedulerStatus = status;
@@ -174,7 +194,8 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
 
 bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
                       uint32_t observerIndex, std::vector<uint64_t> &value,
-                      std::vector<uint64_t> &unknown) {
+                      std::vector<uint64_t> &unknown,
+                      bool *outKilled = nullptr) {
   ScheduledDesignTask *task = findDesignTask(context, taskID);
   talos_rt_computed_wait_record_v1 *wait =
       task ? currentComputedWait(*task) : nullptr;
@@ -200,7 +221,60 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
   unknown.assign(limbs, 0);
   return evaluateBoundObserver(
       context, taskID, binding.code_unit_id, captures + binding.capture_begin,
-      binding.capture_count, value.data(), unknown.data(), limbs);
+      binding.capture_count, value.data(), unknown.data(), limbs, outKilled);
+}
+
+// IEEE 1800-2023 9.4.2: before the waiter `taskID` waits on, it reads the
+// clauses its own evaluations made stale as their previous values, with no
+// occurrence. Marks these reads make are dropped.
+bool resampleStaleClauses(talos_rt_context *context, uint64_t taskID) {
+  std::vector<uint64_t> value, unknown;
+  ScheduledDesignTask *task = findDesignTask(context, taskID);
+  talos_rt_computed_wait_record_v1 *wait =
+      task ? currentComputedWait(*task) : nullptr;
+  for (uint32_t clauseIndex = 0; wait && clauseIndex != wait->clause_count;
+       ++clauseIndex) {
+    talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait);
+    auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
+        wait, wait->observers_offset, wait->observer_count);
+    if (!clauses || !observers)
+      return false;
+    if (!(clauses[clauseIndex].flags & kComputedClauseStale))
+      continue;
+    clauses[clauseIndex].flags &= ~kComputedClauseStale;
+    talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
+    talos_rt_computed_observer_v1 primary = observers[clause.primary_observer];
+    EvaluatingComputedClause mark(context, taskID, clauseIndex);
+    if (!mark || !evaluateObserver(context, taskID, clause.primary_observer,
+                                   value, unknown))
+      return false;
+    task = findDesignTask(context, taskID);
+    wait = task ? currentComputedWait(*task) : nullptr;
+    if (!wait)
+      return true;
+    const talos_rt_observer_descriptor_v1 *descriptor =
+        findObserverDescriptor(context->execution, primary.code_unit_id);
+    if (!descriptor)
+      return false;
+    (void)computedClauseOccurs(*descriptor, *wait, primary, clause, value,
+                               unknown, /*eventTriggered=*/false,
+                               /*postponed=*/false);
+  }
+  if (talos_rt_computed_clause_v1 *clauses =
+          wait ? computedWaitClauses(*wait) : nullptr)
+    for (uint32_t index = 0; index != wait->clause_count; ++index)
+      clauses[index].flags &= ~kComputedClauseStale;
+  return true;
+}
+
+// Whether `task` was woken only to make the evaluations its computed wait
+// owes: it still waits, and a publication may still resume it.
+bool owesComputedEvaluation(talos_rt_context *context,
+                            ScheduledDesignTask &task) {
+  if (!context->processControllingObservers)
+    return false;
+  talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
+  return wait && computedWaitOwesEvaluation(*wait);
 }
 
 } // namespace
@@ -227,6 +301,136 @@ bool talos_rt_evaluate_design_bound_observer_unlocked(
                                captureCount, value, unknown, limbCapacity);
 }
 
+talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t taskID, ComputedWaitRetest &result) {
+  result = ComputedWaitRetest::Resume;
+  ScheduledDesignTask *task = findDesignTask(context, taskID);
+  talos_rt_computed_wait_record_v1 *wait =
+      task ? currentComputedWait(*task) : nullptr;
+  if (!wait || !computedWaitOwesEvaluation(*wait))
+    return TALOS_RT_OK;
+  result = ComputedWaitRetest::Wait;
+  // Take the evaluations it owes out of the record.
+  std::vector<uint32_t> owedEvaluations(wait->clause_count);
+  if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
+    for (uint32_t index = 0; index != wait->clause_count; ++index) {
+      owedEvaluations[index] = clauses[index].flags & kComputedClauseOwed;
+      clauses[index].flags &= ~kComputedClauseOwed;
+    }
+  // It runs as itself: in its program and regions (24.7, 4.4.2.6).
+  struct ActiveScope {
+    talos_rt_context *context;
+    uint64_t programOwner;
+    uint32_t homeRegion, execRegion;
+    ~ActiveScope() {
+      context->activeProgramOwner = programOwner;
+      context->activeHomeRegion = homeRegion;
+      context->activeExecRegion = execRegion;
+    }
+  } activeScope{context, context->activeProgramOwner, context->activeHomeRegion,
+                context->activeExecRegion};
+  context->activeProgramOwner = task->programOwner;
+  context->activeHomeRegion = task->homeRegion;
+  context->activeExecRegion = task->queuedRegion;
+  std::vector<uint64_t> value, unknown;
+  const uint64_t staleMarks = context->computedStaleMarks;
+  // Evaluates one owed observer of `clauseIndex` as the waiter; false when it
+  // ended or moved the waiter, killed it (a kill need not return its status:
+  // $exit kills every process of the program and goes on), or failed.
+  bool killed = false, failed = false;
+  auto evaluate = [&](uint32_t clauseIndex, uint32_t observer) {
+    EvaluatingComputedClause mark(context, taskID, clauseIndex);
+    if (!mark ||
+        !evaluateObserver(context, taskID, observer, value, unknown, &killed)) {
+      failed = !killed;
+      return false;
+    }
+    task = findDesignTask(context, taskID);
+    wait = task ? currentComputedWait(*task) : nullptr;
+    killed = context->killedDesignTasks.count(taskID) != 0;
+    return wait && !killed;
+  };
+  for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
+       ++clauseIndex) {
+    talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait);
+    auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
+        wait, wait->observers_offset, wait->observer_count);
+    if (!clauses || !observers)
+      return TALOS_RT_INVALID_FRAME;
+    talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
+    uint32_t owed = owedEvaluations[clauseIndex];
+    if (!owed)
+      continue;
+    bool occurrence = true;
+    if (owed & kComputedClauseOwesPrimary) {
+      if (!evaluate(clauseIndex, clause.primary_observer))
+        break;
+      const talos_rt_computed_observer_v1 &primary =
+          observers[clause.primary_observer];
+      const talos_rt_observer_descriptor_v1 *descriptor =
+          findObserverDescriptor(context->execution, primary.code_unit_id);
+      if (!descriptor)
+        return TALOS_RT_INVALID_FRAME;
+      occurrence = computedClauseOccurs(
+          *descriptor, *wait, primary, clause, value, unknown,
+          (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/false);
+      if (context->computedStaleMarks != staleMarks)
+        computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
+    }
+    if (occurrence &&
+        clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
+      if (!evaluate(clauseIndex, clause.condition_observer))
+        break;
+      occurrence = computedConditionHolds(value, unknown);
+    }
+    if (occurrence) {
+      result = ComputedWaitRetest::Resume;
+      break;
+    }
+  }
+  if (failed)
+    return context->schedulerStatus != TALOS_RT_OK ? context->schedulerStatus
+                                                   : TALOS_RT_INVALID_FRAME;
+  // A kill that preserved the running waiter ends it through the dispatch,
+  // also after a disable moved it; a disable that ended or only moved it left
+  // it to the scheduler (9.6.2, 9.7).
+  task = findDesignTask(context, taskID);
+  if (task && !task->terminated &&
+      (killed || context->killedDesignTasks.count(taskID) != 0)) {
+    result = ComputedWaitRetest::Killed;
+    return TALOS_RT_OK;
+  }
+  wait = task ? currentComputedWait(*task) : nullptr;
+  if (!wait) {
+    result = ComputedWaitRetest::Moved;
+    return TALOS_RT_OK;
+  }
+  if (result == ComputedWaitRetest::Resume) {
+    if (context->saif)
+      talos_rt_saif_wake_unlocked(context, taskID);
+    return TALOS_RT_OK;
+  }
+  // It waits again at the same event control, for writes after its own.
+  if (context->computedStaleMarks != staleMarks) {
+    if (!resampleStaleClauses(context, taskID))
+      return context->schedulerStatus != TALOS_RT_OK ? context->schedulerStatus
+                                                     : TALOS_RT_INVALID_FRAME;
+    task = findDesignTask(context, taskID);
+    if (!task || !currentComputedWait(*task)) {
+      result = ComputedWaitRetest::Moved;
+      return TALOS_RT_OK;
+    }
+  }
+  task->signalTriggered = false;
+  if (task->signalLatch) {
+    task->signalLatch->triggered = false;
+    task->signalLatch->affected = false;
+    task->signalLatch->armed = true;
+  }
+  context->designPollCandidates.erase(taskID);
+  return TALOS_RT_OK;
+}
+
 bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                                                  uint32_t dependencyKind,
                                                  uint64_t publishedHandle,
@@ -246,13 +450,14 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     taskIDs.swap(context->pendingDesignComputedWaiters);
   else {
     taskIDs.reserve(context->scheduledDesignTasks.size());
-    for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
+    for (ScheduledDesignTask &task : context->scheduledDesignTasks)
       if (!task.terminated && task.started &&
           task.suspendKind == TALOS_RT_SUSPEND_OBSERVER &&
-          !task.signalTriggered)
+          (!task.signalTriggered || owesComputedEvaluation(context, task)))
         taskIDs.push_back(task.id);
   }
   bool valueChangesPending = false;
+  const bool deferring = context->processControllingObservers;
   for (uint64_t taskID : taskIDs) {
     // Zero is an observer-fence marker, never a design task. VPI captures
     // during the subscription walk; clients run only after every native and
@@ -264,7 +469,12 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     ScheduledDesignTask *task = findDesignTask(context, taskID);
     talos_rt_computed_wait_record_v1 *wait =
         task ? currentComputedWait(*task) : nullptr;
-    if (!task || task->signalTriggered || !wait)
+    // A waiter evaluating one of its clauses is not waiting (ComputedWaits.h).
+    const bool evaluating = !context->evaluatingComputedWaits.empty() &&
+                            isEvaluatingComputedWait(context, taskID);
+    if (!task || !wait ||
+        (!evaluating && task->signalTriggered &&
+         !owesComputedEvaluation(context, *task)))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);
@@ -312,6 +522,44 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       if (task->signalLatch)
         task->signalLatch->affected = false;
     }
+    // IEEE 1800-2023 4.5, 9.4.3: an observer that may control a process is
+    // evaluated by the waiter when it runs. Record the evaluation it owes.
+    auto deferred = [&](uint32_t observer) {
+      return deferring &&
+             observerControlsProcesses(context->execution,
+                                       observers[observer].code_unit_id);
+    };
+    // IEEE 1800-2023 9.4.2: the write comes from an evaluation of the
+    // waiter's own clause. It is no occurrence; the other clauses it reaches
+    // are read again before the waiter waits on (kComputedClauseStale).
+    if (evaluating) {
+      if (task->signalLatch)
+        task->signalLatch->affected = false;
+      for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
+           ++clauseIndex)
+        if (primaryAffected(observers[clauses[clauseIndex].primary_observer]) &&
+            !deferred(clauses[clauseIndex].primary_observer) &&
+            !isEvaluatingComputedClause(context, taskID, clauseIndex)) {
+          clauses[clauseIndex].flags |= kComputedClauseStale;
+          ++context->computedStaleMarks;
+        }
+      continue;
+    }
+    const uint64_t staleMarks = context->computedStaleMarks;
+    bool resumed = false;
+    bool owes = false;
+    auto owe = [&](uint32_t clauseIndex, uint32_t evaluation) {
+      if (talos_rt_computed_clause_v1 *current = computedWaitClauses(*wait))
+        current[clauseIndex].flags |= evaluation;
+      owes = true;
+    };
+    // A woken waiter may owe evaluations and wait for more publications.
+    auto stopped = [&] {
+      task = findDesignTask(context, taskID);
+      wait = task ? currentComputedWait(*task) : nullptr;
+      return !task || task->terminated || !wait ||
+             (task->signalTriggered && !owesComputedEvaluation(context, *task));
+    };
     for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
          ++clauseIndex) {
       talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
@@ -319,79 +567,58 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
           observers[clause.primary_observer];
       if (!primaryAffected(primary))
         continue;
+      bool eventTriggered =
+          dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
+      if (deferred(clause.primary_observer)) {
+        owe(clauseIndex, kComputedClauseOwesPrimary |
+                             (eventTriggered ? kComputedClauseOwesEvent : 0));
+        continue;
+      }
 
       std::vector<uint64_t> value;
       std::vector<uint64_t> unknown;
-      if (!evaluateObserver(context, taskID, clause.primary_observer, value,
-                            unknown))
+      EvaluatingComputedClause mark(context, taskID, clauseIndex);
+      if (!mark || !evaluateObserver(context, taskID, clause.primary_observer,
+                                     value, unknown))
         return false;
-      task = findDesignTask(context, taskID);
-      wait = task ? currentComputedWait(*task) : nullptr;
-      if (!task || task->terminated || task->signalTriggered || !wait)
+      if (stopped())
         break;
       const talos_rt_observer_descriptor_v1 *descriptor =
           findObserverDescriptor(context->execution, primary.code_unit_id);
       if (!descriptor)
         return false;
-      uint32_t limbs =
-          static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
-      auto *previousValue = reinterpret_cast<uint64_t *>(
-          reinterpret_cast<uint8_t *>(wait) + primary.previous_offset);
-      auto *previousUnknown = previousValue + limbs;
-      bool changed = false;
-      if ((descriptor->flags & TALOS_RT_OBSERVER_REAL32) != 0) {
-        float previous = 0.0f;
-        float current = 0.0f;
-        std::memcpy(&previous, previousValue, sizeof(previous));
-        std::memcpy(&current, value.data(), sizeof(current));
-        changed = previous != current || std::isnan(current);
-      } else if ((descriptor->flags & TALOS_RT_OBSERVER_REAL64) != 0) {
-        double previous = 0.0;
-        double current = 0.0;
-        std::memcpy(&previous, previousValue, sizeof(previous));
-        std::memcpy(&current, value.data(), sizeof(current));
-        changed = previous != current || std::isnan(current);
-      } else {
-        for (uint32_t limb = 0; limb != limbs; ++limb)
-          changed |= previousValue[limb] != value[limb] ||
-                     previousUnknown[limb] != unknown[limb];
-      }
-      uint32_t observedEdges = transitionEdges(
-          (previousValue[0] & 1) != 0, (previousUnknown[0] & 1) != 0,
-          (value[0] & 1) != 0, (unknown[0] & 1) != 0);
-      for (uint32_t limb = 0; limb != limbs; ++limb) {
-        previousValue[limb] = value[limb];
-        previousUnknown[limb] = unknown[limb];
-      }
-      bool levelTrue =
-          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0 &&
-          !value.empty() && (value[0] & 1) != 0 &&
-          (unknown.empty() || (unknown[0] & 1) == 0);
       bool occurrence =
-          (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
-           (clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0) ||
-          levelTrue ||
-          (clause.edge == TALOS_RT_WAIT_EDGE_CHANGE
-               ? changed
-               : signalEdgeMatches(clause.edge, observedEdges));
+          computedClauseOccurs(*descriptor, *wait, primary, clause, value,
+                               unknown, eventTriggered, /*postponed=*/false);
+      // It holds a value read after the writes that made it stale.
+      if (context->computedStaleMarks != staleMarks)
+        computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
       if (!occurrence)
         continue;
       if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
+        if (deferred(clause.condition_observer)) {
+          owe(clauseIndex, kComputedClauseOwesCondition);
+          continue;
+        }
         if (!evaluateObserver(context, taskID, clause.condition_observer, value,
                               unknown))
           return false;
-        task = findDesignTask(context, taskID);
-        wait = task ? currentComputedWait(*task) : nullptr;
-        if (!task || task->terminated || task->signalTriggered || !wait)
+        if (stopped())
           break;
-        occurrence = !value.empty() && (value[0] & 1) != 0 &&
-                     (unknown.empty() || (unknown[0] & 1) == 0);
+        occurrence = computedConditionHolds(value, unknown);
       }
       if (occurrence) {
         if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
             updated && !updated->terminated) {
           if (context->saif)
             talos_rt_saif_wake_unlocked(context, taskID);
+          // The waiter resumes: it makes none of the evaluations it owed.
+          if (deferring)
+            if (talos_rt_computed_wait_record_v1 *record =
+                    currentComputedWait(*updated))
+              forgetOwedEvaluations(*record);
+          owes = false;
+          resumed = true;
           updated->signalTriggered = true;
           context->prioritySignalPending |= updated->prioritySignal;
           TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }
@@ -405,6 +632,24 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         break;
       }
     }
+    // Wake the waiter to make the evaluations it owes (4.5: the update
+    // schedules its evaluation event).
+    if (owes)
+      if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
+          updated && !updated->terminated && !updated->signalTriggered) {
+        updated->signalTriggered = true;
+        context->prioritySignalPending |= updated->prioritySignal;
+        TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }
+        TALOS_RT_CATCH(const std::bad_alloc &) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+          return false;
+        }
+        if (++context->schedulerSelectionGeneration == 0)
+          context->schedulerSelectionGeneration = 1;
+      }
+    if (!resumed && context->computedStaleMarks != staleMarks &&
+        !resampleStaleClauses(context, taskID))
+      return false;
   }
   if (valueChangesPending) {
     // Preserve the marker vector's allocation across publications, including
