@@ -1240,9 +1240,12 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // activation records. Recursion stays conservative: a cycle never settles.
   // A generated eval body cannot make a task call (MaterializeComputeFusion),
   // and an eval plan cannot own a process without one. Where the plan may
-  // become an eval plan, a task that enables another task therefore keeps its
-  // callers on the runtime. Without VPI most such enables are ordinary calls
-  // by now (TalosSimInline).
+  // become an eval plan, every task enable therefore keeps its caller on the
+  // runtime, and a task that enables another task is no plain task either.
+  // This includes the auto scheduler, which the driver represents as eval
+  // with auto_requested until it selects a backend: a missed owner would
+  // disable its eval plan altogether. Without VPI most enables of a task that
+  // never suspends are ordinary calls by now (TalosSimInline).
   auto requestedScheduler =
       schedule::get<schedule::Field::NativeScheduler>(module);
   bool evalSchedulerRequested =
@@ -1256,7 +1259,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   };
   auto isNonSuspendingTaskCall = [&](Operation *operation) {
     auto call = dyn_cast<sim::SimTaskCallOp>(operation);
-    return call && isNonSuspendingTask(lookupFunction(call.getCallee()));
+    return call && !evalSchedulerRequested &&
+           isNonSuspendingTask(lookupFunction(call.getCallee()));
   };
 
   for (sim::SimFuncOp function : collectInWalkOrder<sim::SimFuncOp>(module)) {
