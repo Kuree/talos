@@ -10,14 +10,21 @@
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
+
+#include "llvm/ADT/SetVector.h"
+
+#include <limits>
 
 using namespace mlir;
 
@@ -192,6 +199,140 @@ verifyVariableWriters(sim::SimDesignOp design,
   return failure(invalid);
 }
 
+/// Generated eval bodies name the continuation they resume, and source owners
+/// name continuations of their actors, by continuation site. A rebuild
+/// numbers sites after the new graph's fragments, so carry each recorded name
+/// to the new number of the same suspension. A name whose suspension is gone
+/// still denotes the one remaining continuation of its actor, if there is one;
+/// otherwise, and where suspensions sharing a name now have different numbers,
+/// a source owner is dropped and an eval body names continuation -1, so
+/// neither can name another wait of its actor.
+static void renumberEvalContinuations(
+    sim::SimDesignOp design,
+    const llvm::MapVector<Operation *, schedule::ContinuationSiteAttr>
+        &continuations) {
+  using Key = std::pair<uint64_t, uint32_t>;
+  // Nullopt where suspensions sharing a name now have different numbers.
+  DenseMap<Key, std::optional<uint32_t>> renumbered;
+  DenseMap<uint64_t, llvm::SmallSetVector<uint32_t, 2>> current;
+  for (auto [operation, site] : continuations) {
+    auto function = operation->getParentOfType<sim::SimFuncOp>();
+    IntegerAttr codeUnit = function ? function.getCodeUnitIdAttr() : nullptr;
+    if (!codeUnit)
+      continue;
+    current[codeUnit.getUInt()].insert(site.getId());
+    if (schedule::ContinuationSiteAttr previous =
+            simlowering::getContinuationSite(operation)) {
+      auto [entry, inserted] = renumbered.try_emplace(
+          Key{codeUnit.getUInt(), previous.getId()}, site.getId());
+      if (!inserted && entry->second != site.getId())
+        entry->second = std::nullopt;
+    }
+  }
+  auto renumber = [&](uint64_t codeUnit,
+                      uint32_t continuation) -> std::optional<uint32_t> {
+    if (auto found = renumbered.find(Key{codeUnit, continuation});
+        found != renumbered.end())
+      return found->second;
+    auto sites = current.find(codeUnit);
+    // Not an actor of this graph: nothing can be confused with the name.
+    if (sites == current.end())
+      return continuation;
+    if (sites->second.size() == 1)
+      return sites->second.front();
+    return std::nullopt;
+  };
+
+  MLIRContext *context = design.getContext();
+  SymbolTable symbols(design);
+  unsigned lost = 0;
+  // The owner `attribute` names after the rebuild: itself, renumbered, or
+  // none once its continuation is gone.
+  auto renumberOwner = [&](Attribute attribute) -> Attribute {
+    auto owner = dyn_cast<schedule::SourceOwnerAttr>(attribute);
+    IntegerAttr codeUnit = owner ? owner.getCodeUnit() : nullptr;
+    IntegerAttr continuation = owner ? owner.getContinuation() : nullptr;
+    if (!codeUnit || !continuation || codeUnit.getInt() < 0 ||
+        continuation.getInt() <= 0 ||
+        continuation.getUInt() > std::numeric_limits<uint32_t>::max())
+      return attribute;
+    std::optional<uint32_t> next =
+        renumber(codeUnit.getUInt(), continuation.getUInt());
+    lost += !next;
+    if (!next)
+      return {};
+    return schedule::SourceOwnerAttr::get(
+        context, codeUnit, IntegerAttr::get(continuation.getType(), *next));
+  };
+  design.walk([&](Operation *operation) {
+    if (auto owner = schedule::get<schedule::Field::EvalSourceOwner>(operation)) {
+      if (Attribute next = renumberOwner(owner))
+        schedule::set<schedule::Field::EvalSourceOwner>(
+            operation, cast<schedule::SourceOwnerAttr>(next));
+      else
+        schedule::remove<schedule::Field::EvalSourceOwner>(operation);
+    }
+    auto function = dyn_cast<sim::SimFuncOp>(operation);
+    ArrayAttr owners =
+        function ? schedule::get<schedule::Field::EvalSourceOwners>(function)
+                 : ArrayAttr{};
+    if (!owners)
+      return;
+    SmallVector<Attribute> updated;
+    for (Attribute attribute : owners)
+      if (Attribute next = renumberOwner(attribute))
+        updated.push_back(next);
+    if (updated.empty())
+      schedule::remove<schedule::Field::EvalSourceOwners>(function);
+    else if (updated != owners.getValue())
+      schedule::set<schedule::Field::EvalSourceOwners>(
+          function, ArrayAttr::get(context, updated));
+  });
+  // An eval body resumes at a continuation of the actor that names it.
+  auto renumberBody = [&](sim::SimFuncOp actor, FlatSymbolRefAttr name) {
+    auto body = name ? symbols.lookup<sim::SimFuncOp>(name.getValue())
+                     : sim::SimFuncOp{};
+    IntegerAttr codeUnit = actor.getCodeUnitIdAttr();
+    IntegerAttr continuation =
+        body ? schedule::get<schedule::Field::EvalContinuation>(body)
+             : IntegerAttr{};
+    if (!codeUnit || !continuation || continuation.getInt() <= 0 ||
+        continuation.getUInt() > std::numeric_limits<uint32_t>::max())
+      return;
+    std::optional<uint32_t> next =
+        renumber(codeUnit.getUInt(), continuation.getUInt());
+    int64_t value = next ? int64_t(*next) : -1;
+    lost += !next;
+    if (value == continuation.getInt())
+      return;
+    schedule::set<schedule::Field::EvalContinuation>(
+        body, IntegerAttr::get(continuation.getType(), value));
+    // Its exits that rearm the wait name the same continuation.
+    body.walk([&](sim::SimReturnOp exit) {
+      IntegerAttr rearm =
+          schedule::get<schedule::Field::EvalRearmContinuation>(exit);
+      if (!rearm || rearm.getInt() != continuation.getInt())
+        return;
+      if (next)
+        schedule::set<schedule::Field::EvalRearmContinuation>(
+            exit, IntegerAttr::get(rearm.getType(), *next));
+      else
+        schedule::remove<schedule::Field::EvalRearmContinuation>(exit);
+    });
+  };
+  for (auto actor : design.getBody().front().getOps<sim::SimFuncOp>()) {
+    renumberBody(actor, schedule::get<schedule::Field::EvalBody>(actor));
+    if (ArrayAttr bodies =
+            schedule::get<schedule::Field::EvalHandoffBodies>(actor))
+      for (Attribute body : bodies)
+        renumberBody(actor, dyn_cast<FlatSymbolRefAttr>(body));
+  }
+  if (lost && native::has<native::DebugTiming>(
+                  design->getParentOfType<ModuleOp>()))
+    llvm::errs() << "talos eval continuations lost on rebuild: " << lost
+                 << '\n';
+}
+
 void TalosSimBuildComputeGraphPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
 
@@ -231,6 +372,7 @@ void TalosSimBuildComputeGraphPass::runOnOperation() {
   analysis::DPIEffectAnalysis::record(design);
   for (auto [function, abi] : derived->fragmentAbis)
     cast<sim::SimFuncOp>(function).setFragmentAbiAttr(abi);
+  renumberEvalContinuations(design, derived->continuations);
   for (auto [operation, site] : derived->continuations)
     simlowering::setContinuationSite(operation, site);
   for (auto [operation, timing] : derived->timings)

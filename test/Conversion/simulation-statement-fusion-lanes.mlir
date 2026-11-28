@@ -72,7 +72,7 @@ module {
 
 // OWNER-LABEL: simulation.design @identity_lanes
 // OWNER: simulation.func private @__talos_region_kernel_0_0
-// OWNER-COUNT-3: simulation.ref.store {{.*}}schedule.eval.source_owner = #schedule.source_owner<codeUnit = 1 : i64, continuation = 77 : i32>
+// OWNER-COUNT-3: simulation.ref.store {{.*}}schedule.eval.source_owner = #schedule.source_owner<codeUnit = 1 : i64, continuation = {{[0-9]+}} : i32>
 // @copy publishes one identity lane out[0,4) <- in[0,4). @reader uses out[0]
 // to compute flag and @writer stores flag into in[3]: a cycle through the
 // whole copy, but not lane by lane. The copy is split at bits 1 and 3 into

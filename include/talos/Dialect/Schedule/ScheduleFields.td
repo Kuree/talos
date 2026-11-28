@@ -76,6 +76,9 @@ def EvalCompactNbaMetadata : ScheduleField<"EvalCompactNbaMetadata", "schedule.e
     "::mlir::UnitAttr">;
 def EvalConditionallyTwoState : ScheduleField<"EvalConditionallyTwoState", "schedule.eval.conditionally_two_state",
     "::mlir::UnitAttr">;
+// The continuation site of its actor that an eval body resumes. A graph
+// rebuild renumbers it with the site (BuildComputeGraph); it is -1, naming no
+// continuation, once that site is gone and the actor has several others.
 def EvalContinuation : ScheduleField<"EvalContinuation", "schedule.eval.continuation",
     "::mlir::IntegerAttr">;
 // Forwarded values are reconstructed from immutable captures or private scratch
