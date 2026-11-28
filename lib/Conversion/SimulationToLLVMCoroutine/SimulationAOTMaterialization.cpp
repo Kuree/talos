@@ -6790,7 +6790,10 @@ FailureOr<bool> makeNativeEvalPlan(
   Value queueOffset, queueValue, queueUnknown;
   Value orderedDirectGuard;
   llvm::DenseMap<uint64_t, Block *> queueCases;
-  llvm::DenseMap<std::pair<uint32_t, uint64_t>, Block *> commitCases;
+  // Keyed by root, captured width and certified fixed offset (or
+  // `dynamicQueueOffset` when a site has none).
+  llvm::DenseMap<std::tuple<uint32_t, uint64_t, uint64_t>, Block *> commitCases;
+  constexpr uint64_t dynamicQueueOffset = UINT64_MAX;
   DenseMap<Block *, std::optional<uint64_t>> fixedQueueOffsets;
   if (hasOrderedNBA) {
     if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
@@ -6881,29 +6884,27 @@ FailureOr<bool> makeNativeEvalPlan(
           continue;
         }
         // A record retains its site and position in the ordered queue. The
-        // commit action depends only on the exact root and captured width;
-        // offset and both RHS planes are loaded from that individual record.
-        // Share executable preparation, never records or event history.
+        // commit action depends only on the exact root, captured width and,
+        // for a fixed-target site, the offset every staging of that site
+        // captures (siteFixedOffsets, IEEE 1800-2023 4.9.4, 10.4.2). This
+        // includes wide chunks and the retained runtime implementations of
+        // the same site. Other sites load the offset from their record. Both
+        // RHS planes always come from the individual record. Share executable
+        // preparation, never records or event history.
+        constexpr uint64_t sourceMask = (uint64_t{1} << 48) - 1;
+        std::optional<uint64_t> offset;
+        if (auto target =
+                staticNBAPlan.siteFixedOffsets.find(entry.site & sourceMask);
+            target != staticNBAPlan.siteFixedOffsets.end())
+          offset = target->second + ((entry.site >> 48) & 0x7fff) * 64;
         auto [commit, inserted] = commitCases.try_emplace(
-            std::pair{entry.rootIndex, entry.width}, nullptr);
+            std::tuple{entry.rootIndex, entry.width,
+                       offset.value_or(dynamicQueueOffset)},
+            nullptr);
         if (inserted)
           commit->second = block();
         Block *destination = commit->second;
-        if (native::has<native::ReadableEvalState>(module)) {
-          // Multiple sites can share a commit body. A fixed captured offset is
-          // usable only when every source site routed here proves the same one.
-          // This includes wide chunks and the retained runtime implementations.
-          constexpr uint64_t sourceMask = (uint64_t{1} << 48) - 1;
-          auto target =
-              staticNBAPlan.siteFixedOffsets.find(entry.site & sourceMask);
-          std::optional<uint64_t> offset;
-          if (target != staticNBAPlan.siteFixedOffsets.end())
-            offset = target->second + ((entry.site >> 48) & 0x7fff) * 64;
-          auto [common, first] =
-              fixedQueueOffsets.try_emplace(destination, offset);
-          if (!first && common->second != offset)
-            common->second.reset();
-        }
+        fixedQueueOffsets.try_emplace(destination, offset);
         constexpr uint64_t nextChunk = uint64_t{1} << 48;
         if ((entry.site >> 63) && ((entry.site >> 48) & 0x7fff) &&
             queueCases.lookup(entry.site - nextChunk) == destination)
@@ -6930,6 +6931,15 @@ FailureOr<bool> makeNativeEvalPlan(
     }
     LLVM::SwitchOp::create(builder, location, dispatchKey, invalid,
                            ValueRange{}, values, destinations, operands);
+    if (native::has<native::DebugTiming>(module)) {
+      unsigned fixed = llvm::count_if(fixedQueueOffsets, [](const auto &entry) {
+        return entry.second.has_value();
+      });
+      llvm::errs() << "talos eval ordered NBA commit cases: fixed-offset="
+                   << fixed
+                   << " dynamic-offset=" << fixedQueueOffsets.size() - fixed
+                   << " atomic=" << atomicCases.size() << '\n';
+    }
     if (!atomicCases.empty()) {
       Block *failedPublication = block();
       failedPublication->addArgument(i32, location);
