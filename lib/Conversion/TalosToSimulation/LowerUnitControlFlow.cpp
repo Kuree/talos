@@ -1792,7 +1792,8 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
       builder, location, builder.getI64IntegerAttr(targetID));
   Block *exit = addBlock();
   Operation *parent = op->getParentOp();
-  if (isa_and_nonnull<semantic::SVTimedStatementOp>(parent))
+  // Timing controls, stacked or not, open no scope (9.4).
+  while (isa_and_nonnull<semantic::SVTimedStatementOp>(parent))
     parent = parent->getParentOp();
   bool outermost = parent == function.getOperation();
   if (outermost)

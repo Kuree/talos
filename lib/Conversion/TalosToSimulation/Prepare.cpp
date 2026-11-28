@@ -1741,7 +1741,8 @@ void TalosSimPreparePass::runOnOperation() {
         path && externalControlPaths.contains(path.getValue()))
       sim::mark<sim::metadata::ExternalControlTarget>(block);
     Operation *parent = block->getParentOp();
-    if (isa_and_nonnull<semantic::SVTimedStatementOp>(parent))
+    // Timing controls, stacked or not, open no scope (9.4).
+    while (isa_and_nonnull<semantic::SVTimedStatementOp>(parent))
       parent = parent->getParentOp();
     if (auto path = block.getBlockPathAttr();
         path && isa_and_nonnull<semantic::SVProceduralBlockSymbolOp>(parent))
