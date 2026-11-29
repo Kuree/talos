@@ -1160,14 +1160,25 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   }
   if (startupVPI) {
     // cbEndOfSimulation runs before the last status report (IEEE 1800-2023
-    // 38.36.3). Its status is the result unless the reported one failed.
+    // 38.36.3). Its status is the result unless the simulation, coverage or
+    // SAIF output already failed ($fatal's included, 20.10). The last report
+    // still describes its own operation then, and otherwise the callbacks.
     {
       OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPoint(lastReport);
+      Value reported = lastReport.getArgOperands()[1];
+      Value succeeded;
+      if (reported != finalStatus)
+        succeeded = LLVM::ICmpOp::create(
+            builder, location, LLVM::ICmpPredicate::eq, finalStatus,
+            llvmConstant(builder, location, i32, TALOS_RT_OK));
       finalStatus = schedule::NativeLifecycleFinishOp::create(
-          builder, location, i32, runtimeContext,
-          lastReport.getArgOperands()[1]);
-      lastReport.getArgOperandsMutable()[1].set(finalStatus);
+          builder, location, i32, runtimeContext, finalStatus);
+      lastReport.getArgOperandsMutable()[1].set(
+          succeeded ? LLVM::SelectOp::create(builder, location, succeeded,
+                                             finalStatus, reported)
+                          .getResult()
+                    : finalStatus);
     }
     schedule::NativeLifecycleShutdownOp::create(builder, location,
                                                 runtimeContext);
