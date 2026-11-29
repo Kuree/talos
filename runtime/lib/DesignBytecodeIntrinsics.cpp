@@ -3048,9 +3048,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         scratchOffset + callee.scratchSize > std::numeric_limits<size_t>::max())
       return TALOS_RT_OUT_OF_MEMORY;
     ScheduledDesignTask task;
+    // IEEE 1800-2023 9.6.1, 9.6.3, 9.7, 35.5.1.5: a process forked in an
+    // exported task is a child of the thread the task runs on.
     task.parent =
         (signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) == 0
-            ? context->activeLogicalProcessToken
+            ? talos_rt_dpi_thread_of(context,
+                                     context->activeLogicalProcessToken)
             : 0;
     if (task.parent != 0)
       context->logicalProcessParentsWithChildren.insert(task.parent);

@@ -1013,12 +1013,24 @@ nativeWaitReadyImpl(talos_rt_context &context,
   case TALOS_RT_SUSPEND_FRONTIER:
     return process.observedEpoch != context.schedulerEpoch;
   case TALOS_RT_SUSPEND_CHILDREN: {
-    uint64_t parent = kNativeLogicalProcessTag | process.token;
+    // IEEE 1800-2023 9.6.1: the children of the waiting thread, which an
+    // exported task runs as (35.5.1.5).
+    uint64_t thread = talos_rt_dpi_thread_of(
+        &context, kNativeLogicalProcessTag | process.token);
     for (const ScheduledProcess &child : context.scheduledProcesses)
-      if (child.instance && child.parent == parent)
+      if (child.instance &&
+          talos_rt_thread_child(&context,
+                                kNativeLogicalProcessTag | child.token,
+                                child.parent, thread))
         return false;
     for (const ScheduledDesignTask &child : context.scheduledDesignTasks)
-      if (!child.terminated && child.parent == parent)
+      if (!child.terminated &&
+          talos_rt_thread_child(&context, child.id, child.parent, thread))
+        return false;
+    // A child parked in an import call runs on in an exported task; a
+    // bytecode one is outside the scheduler vectors meanwhile.
+    for (const auto &host : context.dpiHostActivations)
+      if (talos_rt_thread_child(&context, host.logical, host.parent, thread))
         return false;
     return true;
   }
@@ -2276,8 +2288,12 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
       return TALOS_RT_OUT_OF_RESOURCES;
     }
     process.token = context->nextNativeProcessToken++;
+    // IEEE 1800-2023 9.6.1, 9.6.3, 9.7, 35.5.1.5: a process forked in an
+    // exported task is a child of the thread the task runs on; so is the
+    // activation of an exported task a nested import call enters.
     process.parent = (flags & TALOS_RT_SCHEDULE_DETACHED_CONTROLS) == 0
-                         ? context->activeLogicalProcessToken
+                         ? talos_rt_dpi_thread_of(
+                               context, context->activeLogicalProcessToken)
                          : 0;
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);

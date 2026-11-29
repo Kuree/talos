@@ -3765,6 +3765,16 @@ inline uint64_t talos_rt_dpi_thread_of(const talos_rt_context *context,
   return logical;
 }
 
+/// Whether `logical` is a child process of `thread` for wait fork (IEEE
+/// 1800-2023 9.6.1): one it forked, also from an exported task it runs, but
+/// not an exported task's activation, which runs as the thread itself
+/// (35.5.1.5, 35.8).
+inline bool talos_rt_thread_child(const talos_rt_context *context,
+                                  uint64_t logical, uint64_t parent,
+                                  uint64_t thread) {
+  return parent == thread && talos_rt_dpi_thread_of(context, logical) != thread;
+}
+
 inline bool talos_rt_unstarted_actor_pending(talos_rt_context *context,
                                              uint32_t phase) {
   // Keep the steady-state empty inventory check inline. Region selection also

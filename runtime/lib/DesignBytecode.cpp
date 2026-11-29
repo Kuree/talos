@@ -5303,7 +5303,10 @@ talos_rt_status talos_rt_execute_design_export_task(
       return TALOS_RT_OUT_OF_MEMORY;
 
     ScheduledDesignTask task;
-    task.parent = context->activeLogicalProcessToken;
+    // An exported task a nested import call enters is a child of the thread,
+    // as a process forked there is (talos_rt_v1_scheduler_add).
+    task.parent = talos_rt_dpi_thread_of(context,
+                                         context->activeLogicalProcessToken);
     if (task.parent != 0)
       context->logicalProcessParentsWithChildren.insert(task.parent);
     task.programOwner = context->activeProgramOwner;
@@ -5897,7 +5900,11 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
     {
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       invalidateDesignReadyCohort(context);
-      uint64_t root = context->activeLogicalProcessToken;
+      // IEEE 1800-2023 9.6.3, 35.5.1.5: in an exported task, the calling
+      // process is the thread the task runs on. Its exported tasks'
+      // activations are that thread too, not its descendants.
+      uint64_t root = talos_rt_dpi_thread_of(
+          context, context->activeLogicalProcessToken);
       if (root == 0)
         return TALOS_RT_INVALID_LIFECYCLE;
       bool rootLive = false;
@@ -5906,15 +5913,18 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       auto contains = [&](uint64_t token) {
         return descendants.count(token) != 0;
       };
+      auto sameThread = [&](uint64_t token) {
+        return talos_rt_dpi_thread_of(context, token) == root;
+      };
       // A calling thread that an import call running an exported task left
       // on the host stack (IEEE 1800-2023 35.5.1.5) ends itself once that
       // call reports the kill: mark it killed but keep its activation.
       std::vector<uint64_t> hosts;
       for (const auto &host : context->dpiHostActivations)
-        if (host.logical != root && contains(host.logical))
+        if (contains(host.logical) && !sameThread(host.logical))
           hosts.push_back(host.logical);
       auto kept = [&](uint64_t token) {
-        return token == root ||
+        return sameThread(token) ||
                std::find(hosts.begin(), hosts.end(), token) != hosts.end();
       };
 
@@ -7033,11 +7043,26 @@ inspectDesignTaskReadiness(talos_rt_context *context,
   }
 
   if (task.started && task.suspendKind == TALOS_RT_SUSPEND_CHILDREN) {
+    // IEEE 1800-2023 9.6.1: the children of the waiting thread, which an
+    // exported task runs as (35.5.1.5).
+    uint64_t thread = talos_rt_dpi_thread_of(context, task.id);
     childrenDone = true;
     for (const ScheduledDesignTask &child : context->scheduledDesignTasks)
-      childrenDone &= child.terminated || child.parent != task.id;
+      childrenDone &= child.terminated ||
+                      !talos_rt_thread_child(context, child.id, child.parent,
+                                             thread);
     for (const ScheduledProcess &child : context->scheduledProcesses)
-      childrenDone &= !child.instance || child.parent != task.id;
+      childrenDone &=
+          !child.instance ||
+          !talos_rt_thread_child(context,
+                                 TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG |
+                                     child.token,
+                                 child.parent, thread);
+    // A child parked in an import call runs on in an exported task; a
+    // bytecode one is outside the scheduler vectors meanwhile.
+    for (const auto &host : context->dpiHostActivations)
+      childrenDone &= !talos_rt_thread_child(context, host.logical,
+                                             host.parent, thread);
   }
 
   result.runnable =
