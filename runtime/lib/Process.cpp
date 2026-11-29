@@ -8674,6 +8674,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     uint64_t dpiLogical = context->activeDpiExportTaskLogical;
     bool dpiDisabled = context->activeDpiExportTaskDisabled;
     bool nativeWasExplicitlySuspended = false;
+    uint32_t nativeSuspendKind = TALOS_RT_SUSPEND_NONE;
     bool nativeWasScheduled = false;
     bool hostPushed = false;
     std::vector<uint64_t> controls = std::move(context->activeControls);
@@ -8710,6 +8711,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
         for (ScheduledProcess &process : context->scheduledProcesses)
           if (process.instance == native) {
             process.explicitlySuspended = nativeWasExplicitlySuspended;
+            process.suspendKind = nativeSuspendKind;
             break;
           }
     }
@@ -8730,6 +8732,11 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
           active.nativeWasExplicitlySuspended = process.explicitlySuspended;
           active.nativeWasScheduled = true;
           process.explicitlySuspended = true;
+          // The record still holds the wait the caller resumed from. While it
+          // runs the exported task it waits on nothing: a rebuilt delay index
+          // must not take that past wake for the next time slot.
+          active.nativeSuspendKind = process.suspendKind;
+          process.suspendKind = TALOS_RT_SUSPEND_NONE;
           break;
         }
     context->activeNativeProcess = nullptr;
@@ -8772,11 +8779,13 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
                  ? TALOS_RT_PROCESS_KILLED_CURRENT
                  : TALOS_RT_OK;
     uint64_t progress = 0, time = 0, epoch = 0, selectionGeneration = 0;
+    uint64_t enteredSlot = 0;
     bool runningFinals = false;
     {
       ContextMutexLock lock(context);
       progress = context->schedulerSlotProgress;
       time = context->schedulerTime;
+      enteredSlot = context->schedulerPreponedTime;
       epoch = context->schedulerEpoch;
       selectionGeneration = context->schedulerSelectionGeneration;
       runningFinals = context->schedulerRunningFinals;
@@ -8786,8 +8795,12 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
       return status;
     {
       ContextMutexLock lock(context);
+      // Entering a time slot resets its progress count, so it is progress
+      // in itself.
       if (context->schedulerSlotProgress == progress &&
-          context->schedulerTime == time && context->schedulerEpoch == epoch &&
+          context->schedulerTime == time &&
+          context->schedulerPreponedTime == enteredSlot &&
+          context->schedulerEpoch == epoch &&
           context->schedulerSelectionGeneration == selectionGeneration &&
           context->schedulerRunningFinals == runningFinals)
         return TALOS_RT_INVALID_LIFECYCLE;
