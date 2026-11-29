@@ -127,6 +127,10 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
   });
 
   llvm::SmallDenseSet<uint64_t, 16> stateEligible;
+  // Roots that hold a managed handle (a string, container or class object),
+  // or whose handles are unknown. A staged NBA value of one would be no
+  // collector root until its commit; the runtime NBA queue roots it.
+  llvm::SmallDenseSet<uint64_t, 16> managedStorage;
   DenseMap<uint64_t, unsigned> storageRootWidths;
   SmallVector<sim::SimStorageDeclOp> storages;
   for (sim::SimStorageDeclOp storage :
@@ -140,10 +144,13 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
     // storage root.  Fixed slices of a wide register file still have constant
     // offsets and are independently eligible for direct plane access.
     SmallVector<uint64_t, 2> managedRoots;
-    bool supported =
-        storageWidth && *storageWidth != 0 &&
+    bool unmanaged =
         sim::getManagedHandleOffsets(storage.getType(), managedRoots) &&
-        managedRoots.empty() && !isa<FloatType>(storage.getType());
+        managedRoots.empty();
+    if (!unmanaged)
+      managedStorage.insert(storage.getId());
+    bool supported = storageWidth && *storageWidth != 0 && unmanaged &&
+                     !isa<FloatType>(storage.getType());
     if (supported)
       stateEligible.insert(storage.getId());
     else if (missedRemarks)
@@ -170,6 +177,7 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
         effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
         effect.getDynamic() || effect.getDeferred() || unknownDelayedNBARoot ||
         unrootedNBACommit || delayedNBARoots.contains(effect.getDescriptor()) ||
+        managedStorage.contains(effect.getDescriptor()) ||
         !storageRootWidths.contains(effect.getDescriptor()) ||
         !commit.getFrontierSites().empty()) {
       if (missedRemarks)
