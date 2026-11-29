@@ -35,7 +35,10 @@
 // CHECK-NEXT: @disables_named: suspends controls-processes{{$}}
 // CHECK-NEXT: @calls_disables: controls-processes{{$}}
 // CHECK-NEXT: @exits_own: suspends{{$}}
-// CHECK-NEXT: @exits_program: keeps-activation controls-processes{{$}}
+// IEEE 1800-2023 24.7: $exit kills every thread of its program, the one that
+// calls it included, so its caller is killed too.
+// CHECK-NEXT: @exits_program: keeps-activation kills-caller controls-processes{{$}}
+// CHECK-NEXT: @calls_exit: kills-caller controls-processes{{$}}
 
 // A dynamic dispatch that may run a method without a body may do anything.
 // CHECK-NEXT: @opaque_dispatcher: kills-caller controls-processes{{$}}
@@ -69,6 +72,7 @@ module {
     simulation.code_unit.decl 25 in 0 function hierarchy "calls_disables"
     simulation.code_unit.decl 26 in 0 function hierarchy "exits_own"
     simulation.code_unit.decl 27 in 0 function hierarchy "exits_program"
+    simulation.code_unit.decl 28 in 0 function hierarchy "calls_exit"
     simulation.class.decl @cls id 1 {
       is_abstract = false, is_final = false, is_interface = false}
     simulation.class.method @cls_run of @cls implemented_by @method :
@@ -304,6 +308,13 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         attributes {entry_kind = 8 : i32, code_unit_id = 27 : i64} {
       simulation.program.exit %ctx
+      simulation.return
+    }
+
+    simulation.func private @calls_exit(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 8 : i32, code_unit_id = 28 : i64} {
+      simulation.call @exits_program(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
 

@@ -5199,8 +5199,10 @@ void talos_rt_v1_scheduler_notify(talos_rt_context *context);
 // implementation-defined and this runtime currently emits none.
 talos_rt_status talos_rt_v1_scheduler_finish(talos_rt_context *context,
                                              uint32_t verbosity);
-// IEEE 1800-2017 24.7: terminate every logical process belonging to the
+// IEEE 1800-2023 24.7: terminate every logical process belonging to the
 // current program instance. Calling from a design-owned process is invalid.
+// Returns TALOS_RT_PROCESS_KILLED_CURRENT, as a kill of the calling process
+// does (9.7), once the calling thread is terminated too.
 talos_rt_status talos_rt_v1_scheduler_program_exit(talos_rt_context *context);
 // Compiler-facing ownership hook for a newly scheduled program initial.
 // Descendant spawns inherit the current owner without another generated call.

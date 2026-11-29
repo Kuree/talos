@@ -59,6 +59,7 @@ module {
     simulation.stop %ctx, %verbosity
     simulation.fatal %ctx, %verbosity
     simulation.error %ctx
+    simulation.program.exit %ctx
     simulation.publication.batch_begin %ctx
     simulation.publication.batch_end %ctx
     %termination_requested = simulation.termination.requested %ctx
@@ -194,7 +195,11 @@ module {
 // CHECK: %[[FATAL_STATUS:.*]] = runtime.fatal
 // CHECK-NEXT: simulation.status.check %[[FATAL_STATUS]]
 // CHECK: %[[ERROR_STATUS:.*]] = runtime.error
-// CHECK-NEXT: simulation.status.check %[[ERROR_STATUS]]
+// CHECK-NEXT: simulation.status.check %[[ERROR_STATUS]]{{$}}
+// IEEE 1800-2023 24.7: $exit also kills the thread that runs it, whose status
+// then ends it without a failure, as a kill of itself does (9.7).
+// CHECK: %[[EXIT_STATUS:.*]] = runtime.program.exit
+// CHECK-NEXT: simulation.status.check %[[EXIT_STATUS]] caller_kill
 // CHECK: %[[BATCH_BEGIN_STATUS:.*]] = runtime.publication.batch_begin
 // CHECK-NEXT: simulation.status.check %[[BATCH_BEGIN_STATUS]]
 // CHECK: %[[BATCH_END_STATUS:.*]] = runtime.publication.batch_end

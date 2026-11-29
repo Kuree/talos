@@ -849,7 +849,9 @@ FailureOr<NativeClassLowering> collectNativeClassLowering(ModuleOp module) {
   SymbolTableCollection symbols;
   bool kills = false;
   WalkResult result = module.walk([&](Operation *operation) -> WalkResult {
-    kills |= analysis::isProcessKill(operation);
+    auto check = dyn_cast<sim::SimStatusCheckOp>(operation);
+    kills |=
+        analysis::isProcessKill(operation) || (check && check.getCallerKill());
     if (auto op = dyn_cast<sim::SimClassFieldRefOp>(operation)) {
       auto field = symbols.lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
           op, op.getFieldAttr());

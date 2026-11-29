@@ -4047,6 +4047,9 @@ talos_rt_v1_scheduler_program_exit(talos_rt_context *context) {
           members.push_back(member);
       members.push_back(current);
     }
+    // The kill of the current thread (or of an ancestor that takes it along)
+    // ends it at once; its caller unwinds as after a kill of itself (9.7).
+    bool killedCurrent = false;
     for (uint64_t member : members) {
       talos_rt_process_control_disposition disposition =
           TALOS_RT_PROCESS_CONTROL_CONTINUE;
@@ -4054,8 +4057,9 @@ talos_rt_v1_scheduler_program_exit(talos_rt_context *context) {
           context, member, TALOS_RT_PROCESS_CONTROL_KILL, &disposition);
       if (status != TALOS_RT_OK)
         return status;
+      killedCurrent |= disposition == TALOS_RT_PROCESS_CONTROL_KILL_CURRENT;
     }
-    return TALOS_RT_OK;
+    return killedCurrent ? TALOS_RT_PROCESS_KILLED_CURRENT : TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }

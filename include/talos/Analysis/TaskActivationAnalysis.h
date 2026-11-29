@@ -84,8 +84,8 @@ private:
   uint8_t dispatchFacts = UINT8_MAX, reentryFacts = UINT8_MAX;
 };
 
-/// IEEE 1800-2023 9.7: whether `operation` kills a process, which may be the
-/// one running it.
+/// IEEE 1800-2023 9.7, 24.7: whether `operation` kills a process, which may
+/// be the one running it: a kill, or a $exit.
 bool isProcessKill(mlir::Operation *operation);
 
 } // namespace talos::analysis

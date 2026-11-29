@@ -219,8 +219,11 @@ uint8_t localFacts(Operation *operation,
 bool isProcessKill(Operation *operation) {
   auto control = dyn_cast<sim::SimProcessControlOp>(operation);
   auto native = dyn_cast<schedule::NativeProcessControlOp>(operation);
+  // IEEE 1800-2023 24.7: $exit terminates every thread of its program, the
+  // one running it included.
   return (control && control.getKind() == sim::ProcessControlKind::Kill) ||
-         (native && native.getKind() == sim::ProcessControlKind::Kill);
+         (native && native.getKind() == sim::ProcessControlKind::Kill) ||
+         isa<sim::SimProgramExitOp>(operation);
 }
 
 TaskActivationAnalysis::TaskActivationAnalysis(

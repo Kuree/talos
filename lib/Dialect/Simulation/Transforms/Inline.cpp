@@ -169,8 +169,8 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
         return effects.mayReachDesignThroughExports(call);
       });
   // A task that may end its program (24.7) keeps its own activation, and so
-  // does every task that enables it: only the runtime's return from a task
-  // activation leaves the rest of the caller unexecuted. A task that may end
+  // does every task that enables it, although its $exit also ends its
+  // caller as a kill of the caller does (9.7). A task that may end
   // the simulation (20.2, 20.10) becomes a copy whose caller polls instead,
   // below. Likewise for a disable of a named block outside the task
   // (9.6.2), whose exit the runtime takes through the caller's frame, for an

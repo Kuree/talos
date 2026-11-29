@@ -4643,6 +4643,14 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
     case TALOS_RT_DB_INTRINSIC: {
       talos_rt_status status = invokeIntrinsic(
           image, frame, context, static_cast<uint32_t>(instruction.immediate));
+      // IEEE 1800-2023 9.7, 24.7: the intrinsic ($exit) killed the process
+      // running this frame; terminate as a kill in this body does.
+      if (status == TALOS_RT_PROCESS_KILLED_CURRENT) {
+        state.killedCurrent = true;
+        *action = {
+            TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+        return TALOS_RT_OK;
+      }
       if (status != TALOS_RT_OK)
         return status;
       break;

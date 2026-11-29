@@ -628,7 +628,10 @@ public:
     Value status = runtime::RTProgramExitOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
         context);
-    sim::SimStatusCheckOp::create(rewriter, loc, status);
+    // IEEE 1800-2023 24.7: $exit also kills the thread running it, which
+    // then ends without a failure, as after a kill of itself (9.7).
+    auto check = sim::SimStatusCheckOp::create(rewriter, loc, status);
+    check.setCallerKill(true);
     rewriter.eraseOp(op);
     return success();
   }

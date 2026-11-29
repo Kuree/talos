@@ -612,8 +612,8 @@ talos_rt_status talos_rt_retest_native_computed_wait_unlocked(
   std::vector<uint64_t> value, unknown;
   const uint64_t staleMarks = context->computedStaleMarks;
   // Evaluates one owed observer of `clauseIndex` as the waiter; false when it
-  // ended or moved the waiter, killed it (a kill need not return its status:
-  // $exit kills every process of the program and goes on), or failed.
+  // ended or moved the waiter, killed it (a kill need not return its status),
+  // or failed.
   bool killed = false, failed = false;
   auto evaluate = [&](uint32_t clauseIndex, uint32_t observer) {
     EvaluatingComputedClause mark(context, logical, clauseIndex);
