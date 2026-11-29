@@ -2627,7 +2627,9 @@ static talos_rt_status preparePeriodicClock(
               values[bitOffset / 8] |= aliasMask;
             else
               values[bitOffset / 8] &= static_cast<uint8_t>(~aliasMask);
-            unknown[bitOffset / 8] &= static_cast<uint8_t>(~aliasMask);
+            // A two-state image has no unknown plane, as for the clock bit.
+            if (unknown)
+              unknown[bitOffset / 8] &= static_cast<uint8_t>(~aliasMask);
           };
           writeKnownBit(alias.driver_bit_offset);
           writeKnownBit(alias.target_bit_offset);
