@@ -3685,7 +3685,11 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   sim::SimReturnOp::create(driveBuilder, location, ValueRange{});
   sim::mark<sim::metadata::Lowered>(driver);
   Value processContext = function.getBody().front().getArgument(0);
-  SmallVector<Value> spawnInputs{processContext, target, clock, value};
+  // IEEE 1800-2023 14.16, 10.4.2: the drive evaluates its right-hand side
+  // when it executes; a queue or array value is a copy of the source then,
+  // not a handle that later changes to the source would reach.
+  SmallVector<Value> spawnInputs{processContext, target, clock,
+                                 cloneSequentialValue(value, location)};
   if (synchronizationPredicate)
     spawnInputs.push_back(synchronizationPredicate);
   if (distinctEdgeSkew)
