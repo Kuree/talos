@@ -2512,6 +2512,22 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !aotEligibility.isFullyEligible() && !evalScheduler) {
     if (staticNBA) {
+      // The static NBA lowering cannot be undone here. When the driver can
+      // compile the design again with the generic scheduler, ask for that.
+      if (::talos::schedule::has<
+              ::talos::schedule::Field::EvalClosureRetryAllowed>(module)) {
+        native::reportFallback(module,
+                               {"aot-disabled",
+                                "generic-scheduler-retry",
+                                {},
+                                module.getLoc(),
+                                std::nullopt,
+                                "partial eval ownership failed after static "
+                                "NBA lowering"});
+        ::talos::schedule::set<::talos::schedule::Field::EvalOwnershipRejected>(
+            module, UnitAttr::get(module.getContext()));
+        return failure();
+      }
       emitError(module.getLoc())
           << "partial eval ownership failed after static NBA lowering";
       return failure();

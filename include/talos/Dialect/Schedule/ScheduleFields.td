@@ -77,6 +77,10 @@ def EvalClosureRetryAllowed : ScheduleField<"EvalClosureRetryAllowed", "schedule
     "::mlir::UnitAttr">;
 def EvalClosureRejected : ScheduleField<"EvalClosureRejected", "schedule.eval.closure_rejected",
     "::mlir::UnitAttr">;
+// Likewise, a partial eval plan that loses its ownership only after the static
+// NBA lowering, which cannot be undone, marks the module for that retry.
+def EvalOwnershipRejected : ScheduleField<"EvalOwnershipRejected", "schedule.eval.ownership_rejected",
+    "::mlir::UnitAttr">;
 def EvalCompactNbaMetadata : ScheduleField<"EvalCompactNbaMetadata", "schedule.eval.compact_nba_metadata",
     "::mlir::UnitAttr">;
 def EvalConditionallyTwoState : ScheduleField<"EvalConditionallyTwoState", "schedule.eval.conditionally_two_state",

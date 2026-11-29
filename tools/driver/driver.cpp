@@ -1752,6 +1752,13 @@ static int executeCompilation(const InputArgList &args,
                   "the generic scheduler\n";
       return genericSchedulerRetryStatus;
     }
+    if (talos::schedule::has<talos::schedule::Field::EvalOwnershipRejected>(
+            *module)) {
+      if (nativeOptions.timing)
+        errs() << "note: partial eval ownership failed after static NBA "
+                  "lowering; compiling again with the generic scheduler\n";
+      return genericSchedulerRetryStatus;
+    }
     return 1;
   }
 
