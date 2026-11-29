@@ -45,6 +45,75 @@ using namespace mlir;
 
 namespace talos::detail {
 
+// The runtime calls the coordinator itself on its own routes: a transient
+// handoff while VPI or a procedural force holds the calendar, or a slot the
+// runtime runs. An owner that needs a runtime checkpoint returns
+// TALOS_RT_AOT_GENERATED_CHECKPOINT with its activation in the checkpoint
+// globals, which only generated code reads. Queue it there as the run loop
+// does, so the runtime runs the activation (IEEE 1800-2023 4.5, 9.4.2); a
+// generated caller the status reaches queues the same activation again. The
+// run loop keeps calling the coordinator.
+static FailureOr<StringRef> makeRuntimeCoordinatorEntry(ModuleOp module) {
+  constexpr StringLiteral name = "__talos_eval_dispatch_entry_v1";
+  if (module.lookupSymbol<LLVM::LLVMFuncOp>(name))
+    return StringRef(name);
+  if (failed(materializeEvalCheckpointHandoffGlobals(module)))
+    return failure();
+  MLIRContext *context = module.getContext();
+  OpBuilder builder = OpBuilder::atBlockEnd(module.getBody());
+  Location location = module.getLoc();
+  Type pointer = LLVM::LLVMPointerType::get(context);
+  Type i32 = builder.getI32Type();
+  auto entry = LLVM::LLVMFuncOp::create(
+      builder, location, name,
+      LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false));
+  entry->setAttr("passthrough",
+                 builder.getArrayAttr({builder.getStringAttr("noinline"),
+                                       builder.getStringAttr("cold")}));
+  Block *body = entry.addEntryBlock(builder);
+  Block *queue = new Block, *done = new Block;
+  entry.getBody().push_back(queue);
+  entry.getBody().push_back(done);
+  done->addArgument(i32, location);
+  builder.setInsertionPointToStart(body);
+  Value state = body->getArgument(0), runtime = body->getArgument(1);
+  Value status =
+      LLVM::CallOp::create(builder, location, TypeRange{i32},
+                           SymbolRefAttr::get(context, evalDispatchName),
+                           ValueRange{state, runtime})
+          .getResult();
+  Value checkpoint = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, status,
+      llvmConstant(builder, location, i32, TALOS_RT_AOT_GENERATED_CHECKPOINT));
+  cf::CondBranchOp::create(builder, location, checkpoint, queue, ValueRange{},
+                           done, ValueRange{status});
+  builder.setInsertionPointToStart(queue);
+  auto load = [&](StringRef global, Type type, unsigned alignment) -> Value {
+    return LLVM::LoadOp::create(
+        builder, location, type,
+        LLVM::AddressOfOp::create(builder, location, pointer, global),
+        alignment);
+  };
+  Value actor = load(evalCheckpointActorName, i32, 4);
+  Value continuation = load(evalCheckpointContinuationName, i32, 4);
+  Value callback = load(evalCheckpointCallbackName, pointer, 8);
+  Value queued =
+      LLVM::CallOp::create(
+          builder, location, TypeRange{i32},
+          getNativeRuntimeCallee(
+              context, NativeRuntimeEntry::SchedulerQueueAotCheckpoint),
+          ValueRange{runtime, actor, continuation, callback})
+          .getResult();
+  Value ok =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq, queued,
+                            llvmConstant(builder, location, i32, TALOS_RT_OK));
+  Value result = arith::SelectOp::create(builder, location, ok, status, queued);
+  cf::BranchOp::create(builder, location, done, ValueRange{result});
+  builder.setInsertionPointToStart(done);
+  LLVM::ReturnOp::create(builder, location, done->getArgument(0));
+  return StringRef(name);
+}
+
 static uint32_t fanoutRoute(const talos_rt_static_fanout_entry &entry) {
   return entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK;
 }
@@ -8846,6 +8915,11 @@ FailureOr<bool> makeNativeEvalPlan(
               1);
         });
   }
+  FailureOr<StringRef> runtimeCoordinator =
+      clockKernels.empty() ? FailureOr<StringRef>(StringRef())
+                           : makeRuntimeCoordinatorEntry(module);
+  if (failed(runtimeCoordinator))
+    return failure();
   auto planType = getNativeSchedulePlanLLVMType(context);
   makeConstantGlobal(
       module, location, planType, planName, LLVM::Linkage::Internal, 8,
@@ -9101,7 +9175,7 @@ FailureOr<bool> makeNativeEvalPlan(
                 ? LLVM::ZeroOp::create(initializerBuilder, location, pointer)
                       .getResult()
                 : LLVM::AddressOfOp::create(initializerBuilder, location,
-                                            pointer, evalDispatchName)
+                                            pointer, *runtimeCoordinator)
                       .getResult();
         value =
             insertValue(initializerBuilder, location, value, coordinatorAddress,

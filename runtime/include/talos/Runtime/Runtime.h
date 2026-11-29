@@ -70,7 +70,9 @@ typedef int32_t talos_rt_status;
 #define TALOS_RT_AOT_TIMED_CHECKPOINT INT32_C(21)
 // Internal generated-branch handoff. The generated run loop consumes this
 // status into an exact callback transaction before returning ordinary status
-// 20 to the runtime scheduler.
+// 20 to the runtime scheduler. When the runtime calls the coordinator itself
+// while it holds the calendar, the coordinator's runtime entry has queued that
+// transaction already.
 #define TALOS_RT_AOT_GENERATED_CHECKPOINT INT32_C(22)
 // Internal: a zero-time callable killed the logical process that called it, or
 // an ancestor (IEEE 1800-2023 9.7). The callable returns this status so its

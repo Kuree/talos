@@ -3318,7 +3318,15 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
   if (!context || activeNativeAOTContext != context ||
       lockedNativeAOTContext != context ||
       actorSlot >= context->nativeScheduleActors.size() || continuation == 0 ||
-      !callback || context->nativeScheduleCheckpointActorSlot != UINT32_MAX ||
+      !callback)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  // The coordinator's runtime entry queues its checkpoint before a generated
+  // caller the status reaches queues it again: the same activation is fine.
+  if (context->nativeScheduleCheckpointActorSlot == actorSlot &&
+      context->nativeScheduleCheckpointContinuation == continuation &&
+      context->nativeScheduleCheckpointCallback == callback)
+    return TALOS_RT_OK;
+  if (context->nativeScheduleCheckpointActorSlot != UINT32_MAX ||
       context->nativeScheduleCheckpointCallback)
     return TALOS_RT_INVALID_LIFECYCLE;
   talos_rt_process_instance_v1 *actor =
@@ -3886,15 +3894,16 @@ nativeCheckpoint:
           // ordinary current-slot drain (prepare_periodic_aot or
           // run_aot_nodes) that runs the coordinator, then this work, before
           // run_until resumes (any Active order, 4.7).
-          status = drainNativeAOTCurrentSlotUnlocked(
-              context, /*returnGeneratedIngress=*/true);
+          //
+          // A callback that ended the simulation ($finish, or $stop in batch
+          // mode) leaves no ordinary work to run: the runtime scheduler runs
+          // the final procedures (IEEE 1800-2023 20.2, 9.2.3), as it does
+          // after any generated request to finish.
+          status = finishing ? runScheduler(context)
+                             : drainNativeAOTCurrentSlotUnlocked(
+                                   context, /*returnGeneratedIngress=*/true);
           if (status != TALOS_RT_OK)
             goto checkpointDone;
-          if (finishing) {
-            status = runScheduler(context);
-            if (status != TALOS_RT_OK)
-              goto checkpointDone;
-          }
         } else {
           const bool resumeAfterSignal =
               plan->timeslot_coordinator &&
