@@ -22,6 +22,8 @@ int __talos_eval_dispatch_v1(void *, talos_rt_context *);
 #ifdef ORDERED_NBA
 extern talos::runtime::EvalNBAQueue __talos_eval_ordered_nba_queue_v1;
 int model_main(int, char **);
+#else
+extern talos_rt_context *__talos_eval_termination_context_v1;
 #endif
 }
 
@@ -40,6 +42,11 @@ int main() {
   auto reset = [&] {
     std::fill_n(ingress, layout.storageWords, uint64_t{0});
     __talos_periodic_termination_v1 = nullptr;
+#ifndef ORDERED_NBA
+    // Stand in for the periodic loop, which publishes this context's
+    // termination word, so the coordinator keeps the word set below.
+    __talos_eval_termination_context_v1 = context;
+#endif
     fallback = false;
   };
 

@@ -3189,8 +3189,11 @@ struct talos_rt_context {
   uint64_t liveProgramInstances = 0;
   bool programTrackingSeen = false;
   bool programTrackingSealed = false;
-  // Mirrored as a full word for generated code. The address is handed out
-  // only while the native scheduler owns the context transaction.
+  // Mirrored as a full word for generated code, which keeps its address for
+  // the context's lifetime: the periodic loop's control block and the eval
+  // coordinator (talos_rt_v1_scheduler_termination_word) read it. Set by
+  // every termination request and only re-derived, never cleared, while one
+  // is pending.
   uint32_t nativePeriodicTerminationRequested = 0;
   uint32_t schedulerFinishVerbosity = 0;
   talos_rt_status schedulerFinishStatus = TALOS_RT_OK;

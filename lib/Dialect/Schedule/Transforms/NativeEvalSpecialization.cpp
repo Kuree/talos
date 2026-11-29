@@ -457,8 +457,17 @@ LogicalResult materializeEvalTwoStateVariants(
           coldCheckpointBlocks.insert(operation->getBlock());
       });
       source.walk([&](Operation *operation) {
-        if (isDirectOutput(operation))
+        if (isDirectOutput(operation)) {
+          // IEEE 1800-2023 20.2, 20.10: $finish and $fatal run inline on every
+          // route. With four-state semantics their owner still gets the
+          // path-local probe, which selects the two-state variant whenever the
+          // activation's path is known; with frontend two-state semantics
+          // every path is known and the owner needs no probe.
+          if (!frontendTwoState &&
+              isa<sim::SimFinishOp, sim::SimFatalOp>(operation))
+            runtimeFree = false;
           return;
+        }
         // Pass-connected nets require component-wide resolution after every
         // driver publication (IEEE 1800-2017 28.8 and 28.13). The native
         // lowering performs that resolution through the scheduler runtime,

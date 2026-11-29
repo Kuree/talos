@@ -34,6 +34,13 @@ TALOS_NATIVE_RUNTIME(SchedulerPrioritySignalFlag,
 TALOS_NATIVE_RUNTIME(SchedulerTerminationRequested,
                      talos_rt_v1_scheduler_termination_requested, SIG(I32, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent)
+// The context's termination word, which a request to end the simulation
+// sets (IEEE 1800-2023 20.2, 20.10, 24.7). The generated coordinator polls it
+// after an owner that may request termination itself.
+TALOS_NATIVE_RUNTIME(SchedulerTerminationWord,
+                     talos_rt_v1_scheduler_termination_word, SIG(Ptr, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet)
 TALOS_NATIVE_RUNTIME(SchedulerTime, talos_rt_v1_scheduler_time, SIG(I64, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent)
 TALOS_NATIVE_RUNTIME(SchedulerRuntimeWorkPending,

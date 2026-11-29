@@ -3614,7 +3614,13 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     }
     {
       ContextMutexLock lock(context);
-      if (plan->state_bit_count != 0 &&
+      // Generated code that requested the end of the simulation inline wrote
+      // the native planes, which then hold the canonical state; the finishing
+      // path reconciles and imports them (finishOnRuntimeSide below).
+      bool generatedFinish =
+          transientStatus == TALOS_RT_TIER_UNAVAILABLE &&
+          context->schedulerFinishRequested.load(std::memory_order_relaxed);
+      if (plan->state_bit_count != 0 && !generatedFinish &&
           !exportNativeStatePlanesUnlocked(context, plan->state_value,
                                            plan->state_unknown,
                                            plan->state_bit_count) &&
@@ -3632,6 +3638,40 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     return transientStatus;
   };
 
+  // IEEE 1800-2023 20.2, 20.10: generated code requested the end of the
+  // simulation ($finish, or $fatal's implicit $finish) and the coordinator,
+  // the generated loop or a fine executor handed back TIER_UNAVAILABLE. As for
+  // a checkpoint that finishes, that is no evidence against the generated
+  // schedule: take over its state as every runtime handoff does and run the
+  // final procedures (9.2.3) on the runtime side without snapshot
+  // deoptimization. The slot's pending NBAs stay uncommitted. The request may
+  // still be pending, or the final phase may already have begun (a fine
+  // executor enters it); the scheduler then continues it. Empty without a
+  // request.
+  auto finishOnRuntimeSide = [&]() -> std::optional<talos_rt_status> {
+    {
+      ContextMutexLock lock(context);
+      if (!context->schedulerFinishRequested.load(std::memory_order_relaxed))
+        return std::nullopt;
+      if (plan->state_bit_count != 0 &&
+          (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||
+           !importNativeStatePlanesUnlocked(context, plan->state_value,
+                                            plan->state_unknown,
+                                            plan->state_bit_count)))
+        return TALOS_RT_LAYOUT_MISMATCH;
+    }
+    talos_rt_status finished = runScheduler(context);
+    if (finished != TALOS_RT_OK)
+      return finished;
+    ContextMutexLock lock(context);
+    if (plan->state_bit_count != 0 &&
+        !exportNativeStatePlanesUnlocked(context, plan->state_value,
+                                         plan->state_unknown,
+                                         plan->state_bit_count))
+      return TALOS_RT_LAYOUT_MISMATCH;
+    return finished;
+  };
+
 retryNativeSchedule:;
   talos_rt_status status = TALOS_RT_OK;
   if (needsTransientHandoff()) {
@@ -3641,6 +3681,11 @@ retryNativeSchedule:;
     // branch before convergence. Resume its exact checkpoint continuation.
     if (status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
       goto nativeCheckpoint;
+    // A transient handoff's runtime scheduler can call the coordinator, whose
+    // owner may request termination inline.
+    if (status == TALOS_RT_TIER_UNAVAILABLE)
+      if (std::optional<talos_rt_status> finished = finishOnRuntimeSide())
+        return *finished;
     if (status != TALOS_RT_OK || !reachedBoundary)
       return status;
     {
@@ -3959,6 +4004,9 @@ nativeCheckpoint:
     if (checkpointProgress)
       goto retryNativeSchedule;
   }
+  if (status == TALOS_RT_TIER_UNAVAILABLE)
+    if (std::optional<talos_rt_status> finished = finishOnRuntimeSide())
+      return *finished;
   if (status == TALOS_RT_TIER_UNAVAILABLE && needsTransientHandoff())
     goto retryNativeSchedule;
   if (status != TALOS_RT_TIER_UNAVAILABLE)

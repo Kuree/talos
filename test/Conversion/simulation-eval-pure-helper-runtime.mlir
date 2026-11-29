@@ -2,7 +2,7 @@
 // RUN: FileCheck %s --check-prefix=PLAN < %t.llvm.mlir
 
 // A context-free value helper followed by a termination poll must not create
-// a checkpoint per activation. Real finish/fatal effects still use cold routes.
+// a checkpoint per activation. A real $stop still uses its cold route.
 // The predicate may duplicate this helper, but must not duplicate stateful ones.
 // The checkpoint predicate re-evaluates the context-free helper and the
 // termination poll to decide the path without a checkpoint; it publishes
@@ -80,10 +80,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     ^validate:
       %bad = arith.xori %reported, %value : i1
-      cf.cond_br %bad, ^fatal, ^choose
-    ^fatal:
+      cf.cond_br %bad, ^stop, ^choose
+    ^stop:
       %verbosity = arith.constant 0 : i32
-      simulation.fatal %ctx, %verbosity
+      simulation.stop %ctx, %verbosity
       simulation.return
     ^choose:
       cf.cond_br %reported, ^high, ^low

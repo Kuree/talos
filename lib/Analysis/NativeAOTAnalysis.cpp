@@ -1368,7 +1368,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     bool hasRealValue = usesReal(operation);
     // IEEE 1800-2023 20.10 makes $fatal an implicit $finish. Both native
     // coordinators honor the shared finish request, including final actors;
-    // generated eval routes the taken termination leaf through its existing
+    // generated eval requests a taken $finish or $fatal inline and stops at
+    // the owner's termination poll, and routes a taken $stop through its
     // checkpoint transaction. An untaken fatal/stop must not disable the
     // entire native schedule. Batch-mode $stop uses the same runtime policy.
     if (isa<sim::SimProcessControlOp, sim::SimProgramExitOp>(operation)) {

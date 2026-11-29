@@ -61,10 +61,10 @@ module attributes {
       simulation.nba.enqueue %next to %count : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       %limit = simulation.logic.constant 255 : i8, 0 : i8 : !simulation.logic<8>
       %done = simulation.logic.compare case_eq %old, %limit : (!simulation.logic<8>, !simulation.logic<8>) -> i1
-      cf.cond_br %done, ^fatal, ^wait
-    ^fatal:
+      cf.cond_br %done, ^stop, ^wait
+    ^stop:
       %zero = arith.constant 0 : i32
-      simulation.fatal %ctx, %zero
+      simulation.stop %ctx, %zero
       simulation.return
     }
   }

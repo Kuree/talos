@@ -87,11 +87,11 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   schedule.eval.generated
 } {
-  llvm.func @talos_rt_v1_scheduler_finish(!llvm.ptr, i32) -> i32
-  llvm.func @__talos_eval_helper_finish(%ctx: !llvm.ptr, %verbosity: i32)
+  llvm.func @talos_rt_v1_scheduler_stop(!llvm.ptr, i32) -> i32
+  llvm.func @__talos_eval_helper_stop(%ctx: !llvm.ptr, %verbosity: i32)
       attributes {schedule.eval.call_closure_root} {
-    // expected-error @+1 {{generated eval hot closure calls runtime symbol talos_rt_v1_scheduler_finish}}
-    %status = llvm.call @talos_rt_v1_scheduler_finish(%ctx, %verbosity)
+    // expected-error @+1 {{generated eval hot closure calls runtime symbol talos_rt_v1_scheduler_stop}}
+    %status = llvm.call @talos_rt_v1_scheduler_stop(%ctx, %verbosity)
         : (!llvm.ptr, i32) -> i32
     llvm.return
   }

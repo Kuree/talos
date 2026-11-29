@@ -252,6 +252,14 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
       schedule::has<schedule::Field::EvalRuntimeRoutedPublication>(call);
   using Entry = NativeRuntimeEntry;
   switch (*entry) {
+  case Entry::SchedulerFinish:
+  case Entry::SchedulerFatal:
+    // IEEE 1800-2023 20.2, 20.10: a direct $finish or $fatal only records the
+    // request, and the activation returns right after it. Its owner's wrapper
+    // may terminate, so the coordinator tests for termination after the
+    // owner: no further owner runs, the slot's NBAs stay uncommitted, and the
+    // runtime runs the final procedures (9.2.3).
+    return true;
   case Entry::ImportCallWords:
     return native::has<native::ClosedExecutable>(module) &&
            schedule::has<schedule::Field::EvalInlineWordImport>(call);

@@ -57,10 +57,10 @@ module attributes {
       %requested = simulation.termination.requested %ctx
       cf.cond_br %requested, ^done, ^choose
     ^choose:
-      cf.cond_br %result, ^fatal, ^wait
-    ^fatal:
+      cf.cond_br %result, ^stop, ^wait
+    ^stop:
       %zero = arith.constant 0 : i32
-      simulation.fatal %ctx, %zero
+      simulation.stop %ctx, %zero
       simulation.return
     ^done:
       simulation.return
@@ -128,10 +128,10 @@ module attributes {
       %requested = simulation.termination.requested %ctx
       cf.cond_br %requested, ^done, ^choose
     ^choose:
-      cf.cond_br %result, ^fatal, ^wait
-    ^fatal:
+      cf.cond_br %result, ^stop, ^wait
+    ^stop:
       %zero = arith.constant 0 : i32
-      simulation.fatal %ctx, %zero
+      simulation.stop %ctx, %zero
       simulation.return
     ^done:
       simulation.return
@@ -199,10 +199,10 @@ module attributes {
       %requested = simulation.termination.requested %ctx
       cf.cond_br %requested, ^done, ^choose
     ^choose:
-      cf.cond_br %result, ^fatal, ^wait
-    ^fatal:
+      cf.cond_br %result, ^stop, ^wait
+    ^stop:
       %zero = arith.constant 0 : i32
-      simulation.fatal %ctx, %zero
+      simulation.stop %ctx, %zero
       simulation.return
     ^done:
       simulation.return

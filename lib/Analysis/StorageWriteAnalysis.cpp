@@ -396,6 +396,14 @@ bool isDirectOutput(Operation *operation) {
   // probe must skip the flush just as it skips a display.
   if (isa<sim::SimErrorOp, sim::SimFileFlushOp>(operation))
     return true;
+  // $finish and $fatal (an implicit $finish) only request the end of the
+  // simulation (IEEE 1800-2023 20.2, 20.10); the activation returns right
+  // after the request, and the coordinator tests for termination after every
+  // owner that may terminate, so no further owner runs and the slot's NBAs
+  // stay uncommitted before the final procedures (9.2.3). $stop also enters
+  // VPI's interactive callbacks (38.36.3) and stays a checkpoint.
+  if (isa<sim::SimFinishOp, sim::SimFatalOp>(operation))
+    return true;
   if (auto enqueue = dyn_cast<sim::SimDeferredEnqueueOp>(operation))
     return isEpochDeferredReportEnqueue(enqueue);
   if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))

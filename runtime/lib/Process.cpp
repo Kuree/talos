@@ -4118,6 +4118,15 @@ talos_rt_v1_scheduler_termination_requested(talos_rt_context *context) {
   return context->schedulerFinishRequested.load(std::memory_order_relaxed) & 1;
 }
 
+extern "C" uint32_t *
+talos_rt_v1_scheduler_termination_word(talos_rt_context *context) {
+  // IEEE 1800-2023 20.2/20.10/24.7: every finish/stop/fatal request
+  // (requestExplicitFinishUnlocked) and program completion
+  // (requestImplicitProgramFinishUnlocked) sets this word; the periodic loop
+  // receives the same address in its control block (termination_requested).
+  return context ? &context->nativePeriodicTerminationRequested : nullptr;
+}
+
 extern "C" uint64_t talos_rt_v1_scheduler_time(talos_rt_context *context) {
   if (!context)
     return 0;

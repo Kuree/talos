@@ -2,14 +2,14 @@
 
 // A second hot edge exposes a private local allocation. Its loads cannot alias
 // design state, so the dry-run predicate and activation stay native. Only the
-// fatal branch needs a cold checkpoint (LRM 4.6 and 6.21).
+// $stop branch needs a cold checkpoint (LRM 4.6 and 6.21).
 // CHECK: module attributes {{.*}}schedule.eval.generated
 // CHECK: llvm.func @work.__talos_eval_body_0.__talos_path_known_
 // CHECK: llvm.func @work.__talos_eval_body_0.__talos_checkpoint_path_
 // CHECK: llvm.func @__talos_direct_fragment_2_{{[0-9]+}}.__talos_execute(
 // CHECK: llvm.call @__talos_eval_path_dispatch_v1_
 // CHECK: llvm.func @__talos_eval_checkpoint_body_v1_
-// CHECK: llvm.call @talos_rt_v1_scheduler_fatal
+// CHECK: llvm.call @talos_rt_v1_scheduler_stop
 
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
@@ -70,7 +70,7 @@ module attributes {
       cf.cond_br %bad, ^cold, ^after_cold
     ^cold:
       %verbosity = arith.constant 0 : i32
-      simulation.fatal %ctx, %verbosity
+      simulation.stop %ctx, %verbosity
       cf.br ^after_cold
     ^after_cold:
       %default = simulation.logic.constant 0 : i16, 0 : i16 : !simulation.logic<16>

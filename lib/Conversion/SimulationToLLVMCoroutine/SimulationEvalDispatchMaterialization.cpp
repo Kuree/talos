@@ -30,6 +30,8 @@ namespace {
 
 constexpr StringLiteral periodicTerminationName =
     "__talos_periodic_termination_v1";
+constexpr StringLiteral terminationContextName =
+    "__talos_eval_termination_context_v1";
 constexpr StringLiteral nbaKnownName = "__talos_eval_nba_known_v1";
 constexpr StringLiteral evalFourStateNBAHandoffName =
     "__talos_eval_four_state_nba_handoff_v1";
@@ -489,6 +491,50 @@ materializeNativeEvalDispatch(ModuleOp module,
           llvmConstant(builder, location, builder.getI8Type(), 0))
           .getResult(),
       fourStateFallback, 1);
+  // IEEE 1800-2023 20.2, 20.10: an owner may request the end of the
+  // simulation inline, and the dispatcher then polls the context's
+  // termination word after it, so no further owner runs in the time slot. The
+  // periodic loop publishes the word's address when it starts; a coordinator
+  // the runtime calls publishes it here, again whenever the context changes.
+  bool ownersMayTerminate = false;
+  for (auto [recordIndex, record] : llvm::enumerate(mergedFragments))
+    for (StringRef name :
+         {StringRef(executors[recordIndex]),
+          StringRef(mergedTwoStateExecutors[recordIndex])})
+      if (auto executor = executorSymbols.lookup<LLVM::LLVMFuncOp>(name))
+        ownersMayTerminate |=
+            ::talos::schedule::has<schedule::metadata::evalMayTerminate>(
+                executor);
+  if (ownersMayTerminate) {
+    // makeNativeEvalPlan defines both globals with the periodic loop.
+    Value runtimeContext = fastEntry->getArgument(1);
+    Value contextSlot = LLVM::AddressOfOp::create(builder, location, pointer,
+                                                  terminationContextName);
+    Value published = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq,
+        LLVM::LoadOp::create(builder, location, pointer, contextSlot, 8),
+        runtimeContext);
+    Block *publish = new Block, *entered = new Block;
+    fastCoordinator.getBody().push_back(publish);
+    fastCoordinator.getBody().push_back(entered);
+    cf::CondBranchOp::create(builder, location, published, entered,
+                             ValueRange{}, publish, ValueRange{});
+    builder.setInsertionPointToStart(publish);
+    declareNativeRuntime(module, NativeRuntimeEntry::SchedulerTerminationWord);
+    Value word =
+        LLVM::CallOp::create(builder, location, TypeRange{pointer},
+                             getNativeRuntimeSymbol(
+                                 NativeRuntimeEntry::SchedulerTerminationWord),
+                             ValueRange{runtimeContext})
+            .getResult();
+    LLVM::StoreOp::create(builder, location, word,
+                          LLVM::AddressOfOp::create(builder, location, pointer,
+                                                    periodicTerminationName),
+                          8);
+    LLVM::StoreOp::create(builder, location, runtimeContext, contextSlot, 8);
+    cf::BranchOp::create(builder, location, entered);
+    builder.setInsertionPointToStart(entered);
+  }
   // IEEE 1800-2023 4.4.2.3-4.4.2.4, 4.5: deferred (#0) owners run only once
   // the Active region is empty and NBA events only once Active and Inactive
   // are, runtime processes included; the runtime's own NBA events join the

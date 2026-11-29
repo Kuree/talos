@@ -67,7 +67,7 @@ module attributes {
       cf.cond_br %bad, ^cold, ^wait
     ^cold:
       %verbosity = arith.constant 0 : i32
-      simulation.fatal %ctx, %verbosity
+      simulation.stop %ctx, %verbosity
       simulation.return
     }
   }

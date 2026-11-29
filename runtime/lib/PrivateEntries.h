@@ -46,6 +46,10 @@ talos_rt_status talos_rt_v1_native_state_initialize_bss(
     uint64_t bitCount, const talos_rt_native_state_fill_v1 *fills,
     uint64_t fillCount);
 
+// The address of the context's termination word: nonzero once the end of the
+// simulation was requested. Valid for the lifetime of the context.
+uint32_t *talos_rt_v1_scheduler_termination_word(talos_rt_context *context);
+
 // Non-FIFO work that can invalidate an equal-value NBA capture.
 uint32_t talos_rt_v1_eval_nba_runtime_pending(talos_rt_context *context,
                                               uint32_t state);

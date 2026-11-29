@@ -1924,6 +1924,10 @@ FailureOr<bool> makeNativeEvalPlan(
       schedule::getEvalMaskGlobalName(schedule::EvalMask::FastNBARoots);
   constexpr StringLiteral periodicTerminationName =
       "__talos_periodic_termination_v1";
+  // The context whose termination word periodicTerminationName holds; the
+  // eval coordinator publishes the word itself for another context.
+  constexpr StringLiteral terminationContextName =
+      "__talos_eval_termination_context_v1";
   constexpr StringLiteral promotionReadyName =
       "__talos_eval_promotion_ready_v1";
   constexpr StringLiteral promotionLatchedName =
@@ -1960,6 +1964,17 @@ FailureOr<bool> makeNativeEvalPlan(
   periodicTermination.getInitializerRegion().push_back(
       periodicTerminationInitializer);
   builder.setInsertionPointToStart(periodicTerminationInitializer);
+  LLVM::ReturnOp::create(builder, location,
+                         LLVM::ZeroOp::create(builder, location, pointer));
+
+  builder.setInsertionPointToStart(module.getBody());
+  auto terminationContext = LLVM::GlobalOp::create(
+      builder, location, pointer, false, LLVM::Linkage::Internal,
+      terminationContextName, Attribute{}, 8);
+  Block *terminationContextInitializer = new Block;
+  terminationContext.getInitializerRegion().push_back(
+      terminationContextInitializer);
+  builder.setInsertionPointToStart(terminationContextInitializer);
   LLVM::ReturnOp::create(builder, location,
                          LLVM::ZeroOp::create(builder, location, pointer));
 
@@ -5019,6 +5034,36 @@ FailureOr<bool> makeNativeEvalPlan(
     Value preparedTerminationAddress = LLVM::LoadOp::create(
         builder, location, pointer,
         fieldGEP(builder, location, control, controlType, 1), 0);
+    // Continue at `next` after a direct owner that returned `status`. A
+    // generated $finish or $fatal only requests termination and returns OK
+    // (IEEE 1800-2023 20.2, 20.10), so after an owner that may terminate the
+    // loop also polls the termination word: no further owner runs and the
+    // slot is not collected. The runtime runs the final procedures (9.2.3).
+    auto continueAfterDirectOwner = [&](Value status, Block *next,
+                                        bool pollTermination) {
+      Value ok = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, status,
+          llvmConstant(builder, location, i32, TALOS_RT_OK));
+      if (!pollTermination) {
+        cf::CondBranchOp::create(builder, location, ok, next, ValueRange{},
+                                 afterStep, ValueRange{status});
+        return;
+      }
+      Block *poll = new Block;
+      run.getBody().push_back(poll);
+      cf::CondBranchOp::create(builder, location, ok, poll, ValueRange{},
+                               afterStep, ValueRange{status});
+      builder.setInsertionPointToStart(poll);
+      Value requested = LLVM::LoadOp::create(builder, location, i32,
+                                             preparedTerminationAddress, 4);
+      Value running = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, requested,
+          llvmConstant(builder, location, i32, 0));
+      cf::CondBranchOp::create(
+          builder, location, running, next, ValueRange{}, afterStep,
+          ValueRange{
+              llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE)});
+    };
     // Control addresses are stable across shared slot drains. The exclusive
     // loop also has an immutable deadline; the shared loop reloads that field
     // after runtime continuations install new timed waits.
@@ -5173,6 +5218,10 @@ FailureOr<bool> makeNativeEvalPlan(
         builder, location, pointer, periodicTerminationName);
     LLVM::StoreOp::create(builder, location, preparedTerminationAddress,
                           terminationSlot, 8);
+    LLVM::StoreOp::create(builder, location, runEntry->getArgument(1),
+                          LLVM::AddressOfOp::create(builder, location, pointer,
+                                                    terminationContextName),
+                          8);
     Value preparedTermination = LLVM::LoadOp::create(
         builder, location, i32, preparedTerminationAddress, 4);
     Value alreadyStopping = arith::CmpIOp::create(
@@ -5939,11 +5988,7 @@ FailureOr<bool> makeNativeEvalPlan(
         if (directOwnerNeedsStatusCheck(recordIndex)) {
           Block *nextOwner = new Block;
           run.getBody().push_back(nextOwner);
-          Value ok = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, status,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
-          cf::CondBranchOp::create(builder, location, ok, nextOwner,
-                                   ValueRange{}, afterStep, ValueRange{status});
+          continueAfterDirectOwner(status, nextOwner, /*pollTermination=*/true);
           builder.setInsertionPointToStart(nextOwner);
         }
         if (nextSelectedOwner) {
@@ -5979,12 +6024,8 @@ FailureOr<bool> makeNativeEvalPlan(
           if (directOwnerNeedsStatusCheck(recordIndex)) {
             Block *nextOwner = new Block;
             run.getBody().push_back(nextOwner);
-            Value ok = arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::eq, status,
-                llvmConstant(builder, location, i32, TALOS_RT_OK));
-            cf::CondBranchOp::create(builder, location, ok, nextOwner,
-                                     ValueRange{}, afterStep,
-                                     ValueRange{status});
+            continueAfterDirectOwner(status, nextOwner,
+                                     /*pollTermination=*/true);
             hybridCursor = nextOwner;
           }
           if (nextSelectedOwner) {
@@ -6021,12 +6062,8 @@ FailureOr<bool> makeNativeEvalPlan(
                 .getResult();
         clearDirectOwner(recordIndex);
         if (directOwnerNeedsStatusCheck(recordIndex)) {
-          Value ok = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, fourStateStatus,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
-          cf::CondBranchOp::create(builder, location, ok, nextOwner,
-                                   ValueRange{}, afterStep,
-                                   ValueRange{fourStateStatus});
+          continueAfterDirectOwner(fourStateStatus, nextOwner,
+                                   /*pollTermination=*/true);
         } else {
           cf::BranchOp::create(builder, location, nextOwner);
         }
@@ -6043,12 +6080,8 @@ FailureOr<bool> makeNativeEvalPlan(
             twoStateStatus.getDefiningOp(), builder.getUnitAttr());
         clearDirectOwner(recordIndex);
         if (directOwnerNeedsStatusCheck(recordIndex)) {
-          Value ok = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, twoStateStatus,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
-          cf::CondBranchOp::create(builder, location, ok, nextOwner,
-                                   ValueRange{}, afterStep,
-                                   ValueRange{twoStateStatus});
+          continueAfterDirectOwner(twoStateStatus, nextOwner,
+                                   /*pollTermination=*/true);
         } else {
           cf::BranchOp::create(builder, location, nextOwner);
         }
@@ -6128,12 +6161,8 @@ FailureOr<bool> makeNativeEvalPlan(
                                    ValueRange{runEntry->getArgument(1)})
                   .getResult();
           clearDirectOwner(recordIndex);
-          Value fourStateOK = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, fourStateStatus,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
-          cf::CondBranchOp::create(builder, location, fourStateOK, afterExecute,
-                                   ValueRange{}, afterStep,
-                                   ValueRange{fourStateStatus});
+          continueAfterDirectOwner(fourStateStatus, afterExecute,
+                                   directOwnerNeedsStatusCheck(recordIndex));
           builder.setInsertionPointToStart(executeTwoState);
           Value twoStateStatus =
               LLVM::CallOp::create(builder, location, TypeRange{i32},
@@ -6144,12 +6173,8 @@ FailureOr<bool> makeNativeEvalPlan(
               ::talos::schedule::Field::EvalProvenTwoStateCall>(
               twoStateStatus.getDefiningOp(), builder.getUnitAttr());
           clearDirectOwner(recordIndex);
-          Value twoStateOK = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, twoStateStatus,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
-          cf::CondBranchOp::create(builder, location, twoStateOK, afterExecute,
-                                   ValueRange{}, afterStep,
-                                   ValueRange{twoStateStatus});
+          continueAfterDirectOwner(twoStateStatus, afterExecute,
+                                   directOwnerNeedsStatusCheck(recordIndex));
           builder.setInsertionPointToStart(afterExecute);
         } else {
           LLVM::StoreOp::create(
@@ -6164,14 +6189,10 @@ FailureOr<bool> makeNativeEvalPlan(
                                    ValueRange{runEntry->getArgument(1)})
                   .getResult();
           clearDirectOwner(recordIndex);
-          Value directOK = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, directStatus,
-              llvmConstant(builder, location, i32, TALOS_RT_OK));
           Block *afterExecute = new Block;
           run.getBody().push_back(afterExecute);
-          cf::CondBranchOp::create(builder, location, directOK, afterExecute,
-                                   ValueRange{}, afterStep,
-                                   ValueRange{directStatus});
+          continueAfterDirectOwner(directStatus, afterExecute,
+                                   directOwnerNeedsStatusCheck(recordIndex));
           builder.setInsertionPointToStart(afterExecute);
         }
         cf::BranchOp::create(builder, location, nextDirect);

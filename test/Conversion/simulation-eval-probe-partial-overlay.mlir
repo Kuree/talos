@@ -140,7 +140,7 @@ module attributes {
       %nba = arith.constant 999 : i32
       simulation.nba.enqueue %nba to %count : (i32, !simulation.ref<i32>) -> ()
       %verbosity = arith.constant 0 : i32
-      simulation.fatal %ctx, %verbosity
+      simulation.stop %ctx, %verbosity
       simulation.return
     }
   }
