@@ -10709,9 +10709,13 @@ void TalosSimPreparePass::runOnOperation() {
   llvm::StringMap<bool> programDefinitionsByName;
   llvm::DenseMap<Operation *, bool> programInstances;
   module.walk([&](semantic::SVDefinitionSymbolOp definition) {
-    if (auto name = definition->getAttrOfType<StringAttr>("name"))
-      programDefinitionsByName[name.getValue()] =
-          definition.getDefinitionKind() == semantic::SVDefinitionKind::Program;
+    bool program =
+        definition.getDefinitionKind() == semantic::SVDefinitionKind::Program;
+    // IEEE 1800-2023 24.3: a program declared inside a module is a program
+    // too; its instance names it by its hierarchical path, not its name.
+    for (StringRef key : {StringRef("name"), StringRef("hierarchical_name")})
+      if (auto name = definition->getAttrOfType<StringAttr>(key))
+        programDefinitionsByName[name.getValue()] = program;
   });
   for (PreparedUnit &unit : units) {
     ++sourceUseCounts[unit.source];
