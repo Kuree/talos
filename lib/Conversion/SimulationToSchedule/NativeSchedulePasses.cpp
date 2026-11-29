@@ -1021,6 +1021,19 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           analysis::StorageWriteAnalysis writeAnalysis(
               current, provenanceAnalysis.analyze(current), false);
           const auto &provenance = writeAnalysis.getHandles().facts;
+          // Whether a static state handle has a direct-state certificate
+          // (planState), which the generated evaluator's loads require.
+          auto certified = [&](const auto &handles, uint64_t descriptor,
+                               bool allowGuarded) {
+            auto handle = handles.find(descriptor);
+            talos_rt_stable_handle_v1 decoded{};
+            return handle != handles.end() &&
+                   talos_rt_stable_handle_decode(handle->second, &decoded) &&
+                   decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
+                   (stateLayout->directHandles.contains(decoded.id) ||
+                    (allowGuarded &&
+                     stateLayout->guardedHandles.contains(decoded.id)));
+          };
           auto directDynamicStore = [&](Value destination) {
             auto target = writeAnalysis.lookup(destination);
             if (!writeAnalysis.hasDirectDynamicSelection(destination))
@@ -1030,15 +1043,24 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             if (!isa_and_nonnull<IntegerType, sim::LogicType>(
                     sim::getPackedScalarType(element)))
               return false;
-            auto handle = stateLayout->storage.find(target.descriptor);
-            talos_rt_stable_handle_v1 decoded{};
-            return handle != stateLayout->storage.end() &&
-                   talos_rt_stable_handle_decode(handle->second, &decoded) &&
-                   decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
-                   (stateLayout->directHandles.contains(decoded.id) ||
-                    (vpi.requiresPublicationGuards() && !vpi.allowsWrite() &&
-                     !hasLanguageOverride &&
-                     stateLayout->guardedHandles.contains(decoded.id)));
+            return certified(stateLayout->storage, target.descriptor,
+                             vpi.requiresPublicationGuards() &&
+                                 !vpi.allowsWrite() && !hasLanguageOverride);
+          };
+          // IEEE 1800-2023 10.6.2: with a procedural force or assign in the
+          // design no net has a direct-state certificate (planState), so an
+          // access to such a net, its drive included, which reads the current
+          // value, stays on the runtime planes.
+          auto uncertifiedNet = [&](uint64_t descriptor) {
+            return hasLanguageOverride &&
+                   !certified(stateLayout->nets, descriptor, true);
+          };
+          auto uncertifiedNetValue = [&](Value net) {
+            auto found = provenance.find(net);
+            return found == provenance.end() || !found->second.descriptor ||
+                   found->second.resource !=
+                       schedule::ComputeResourceKind::Net ||
+                   uncertifiedNet(*found->second.descriptor);
           };
           auto runtimeStore = [&](Value destination,
                                   bool requireStaticAccess = true,
@@ -1058,7 +1080,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // Driver provenance is normalized to its net descriptor;
             // include aliases whose resolved transition wakes a waiter.
             if (found->second.resource == schedule::ComputeResourceKind::Net)
-              return runtimeObservedNets.contains(*found->second.descriptor);
+              return runtimeObservedNets.contains(*found->second.descriptor) ||
+                     uncertifiedNet(*found->second.descriptor);
             const auto &handles = stateLayout->storage;
             auto handle = handles.find(*found->second.descriptor);
             talos_rt_stable_handle_v1 decoded{};
@@ -1182,6 +1205,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                                                   load.getResult().getType());
             else if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(operation))
               requiresRuntime = holdsManaged(load.getResult().getType());
+            else if (auto read = dyn_cast<sim::SimNetReadOp>(operation);
+                     read && hasLanguageOverride)
+              requiresRuntime = holdsManaged(read.getResult().getType()) ||
+                                uncertifiedNetValue(read.getNet());
+            else if (auto read = dyn_cast<sim::SimDriverReadOp>(operation);
+                     read && hasLanguageOverride)
+              requiresRuntime = holdsManaged(read.getResult().getType()) ||
+                                uncertifiedNetValue(read.getDriver());
             else if (isa<sim::SimClassAllocOp, sim::SimClassCopyOp,
                          sim::SimManagedLoadOp, sim::SimManagedStoreOp,
                          sim::SimManagedBitsDynStoreOp,
