@@ -180,6 +180,10 @@ bool reconcileNativeRootToPlanesUnlocked(
     uint32_t id);
 bool reconcileNativeDirtyRootsToPlanesUnlocked(
     const talos_rt_context *context, const talos_rt_native_schedule_plan *plan);
+// After a generated coordinator the runtime called has written the plan's
+// planes, bring the runtime's own planes current when they are not shared
+// with it, as the native-plan loop does at each step.
+bool importGeneratedPlanesUnlocked(talos_rt_context *context);
 bool nativeStaticRootDirty(const talos_rt_context *context,
                            uint32_t staticState);
 bool nativeStaticSpecializationEnvironmentClean(

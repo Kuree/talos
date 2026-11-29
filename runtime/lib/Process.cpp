@@ -4657,12 +4657,16 @@ namespace {
 static talos_rt_status
 callNativeCoordinatorUnlocked(talos_rt_context *context,
                               const talos_rt_native_schedule_plan *plan,
-                              uint32_t word) {
+                              uint32_t word, bool importPlanes) {
   uint32_t *yield = plan->runtime_yield;
   if (yield)
     *yield = word;
   talos_rt_status status =
       plan->timeslot_coordinator(plan->mutable_state, context);
+  // Outside the native-plan loop, which imports at its next step, the
+  // runtime next reads (VPI, SAIF, finals) or exports its own planes.
+  if (importPlanes && !importGeneratedPlanesUnlocked(context))
+    return TALOS_RT_LAYOUT_MISMATCH;
   if (yield) {
     // A coordinator that did not yield ran its deferred owners and committed
     // its NBA staging.
@@ -5668,7 +5672,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
               context, plan,
               context->nativeScheduleSingleStep
                   ? TALOS_RT_RUNTIME_YIELD_COMMIT
-                  : TALOS_RT_RUNTIME_YIELD_ALLOWED);
+                  : TALOS_RT_RUNTIME_YIELD_ALLOWED,
+              !options.nativePlan);
           if (status != TALOS_RT_OK)
             return status;
           continue;
@@ -6291,7 +6296,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           context, plan,
           context->nativeScheduleSingleStep ? TALOS_RT_RUNTIME_YIELD_COMMIT
           : firstCut                        ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
-                                            : TALOS_RT_RUNTIME_YIELD_ALLOWED);
+                                            : TALOS_RT_RUNTIME_YIELD_ALLOWED,
+          !options.nativePlan);
       if (status != TALOS_RT_OK)
         return status;
       continue;

@@ -736,6 +736,20 @@ bool reconcileNativeRootToPlanesUnlocked(
   return true;
 }
 
+bool importGeneratedPlanesUnlocked(talos_rt_context *context) {
+  // IEEE 1800-2023 4.5, 38.36: with SAIF, coverage or a VPI observer the
+  // runtime reads and publishes its own planes, which the generated code does
+  // not write. Shared planes need nothing.
+  const talos_rt_native_schedule_plan *plan =
+      context ? context->nativeSchedulePlan : nullptr;
+  if (!plan || plan->state_bit_count == 0 || context->stateValue.shared())
+    return true;
+  return reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) &&
+         importNativeStatePlanesUnlocked(context, plan->state_value,
+                                         plan->state_unknown,
+                                         plan->state_bit_count);
+}
+
 bool reconcileNativeDirtyRootsToPlanesUnlocked(
     const talos_rt_context *context,
     const talos_rt_native_schedule_plan *plan) {
