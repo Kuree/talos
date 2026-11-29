@@ -99,6 +99,8 @@ struct NativePipelineAnalysis {
       schedule::NativeSchedulerMode::Auto;
   analysis::NativeAOTAnalysis aotEligibility;
   bool useAOT = false, evalScheduler = false;
+  /// Some root has a transition observer (toggle coverage, SAIF).
+  bool transitionObservers = false;
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<uint32_t>>
       aotBytecodeContinuations;
   llvm::DenseSet<std::pair<uint64_t, uint32_t>> runtimeCheckpointContinuations;

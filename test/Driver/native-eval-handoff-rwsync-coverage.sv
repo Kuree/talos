@@ -1,13 +1,13 @@
 // REQUIRES: native-elf
-// RUN: %target_clang -fPIC -shared -nostdlib -DTOP='"native_eval_handoff_rwsync_saif"' -DRWSYNC_AT=9 %S/Inputs/native_eval_handoff_force.c -I%resource_dir/include -o %t.so
-// RUN: talos -O3 --vpi=full --saif=%t.saif %s %t.so -o %t.exe
+// RUN: %target_clang -fPIC -shared -nostdlib -DTOP='"native_eval_handoff_rwsync_coverage"' -DRWSYNC_AT=9 %S/Inputs/native_eval_handoff_force.c -I%resource_dir/include -o %t.so
+// RUN: talos -O3 --vpi=full --coverage=line %s %t.so -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
 // IEEE 1800-2023 38.36.2, 10.4.2: a cbReadWriteSynch callback reads the
 // values after the slot's Active work and the earlier slots' updates. Under a
-// VPI force with SAIF, the generated owners' writes, the NBA committed at
+// VPI force with coverage, the generated owners' writes, the NBA committed at
 // t=3 included, must reach the runtime's planes the callback reads.
-module native_eval_handoff_rwsync_saif;
+module native_eval_handoff_rwsync_coverage;
   logic [7:0] cnt = 0, a = 0, d = 0, f = 0;
   logic go = 0;
   initial begin #3 go = 1; #3 go = 0; #3 go = 1; end

@@ -1,6 +1,6 @@
 // REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/native_eval_inline_finish_force.c -I%resource_dir/include -o %t.so
-// RUN: talos -O3 --vpi=full --saif=%t.saif %s %t.so -o %t.exe
+// RUN: talos -O3 --vpi=full --coverage=line %s %t.so -o %t.exe
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2>&1
 // RUN: FileCheck %s < %t.out
 
@@ -9,8 +9,8 @@
 // scheduler calls the eval coordinator. An owner's inline $finish there ends
 // the time slot as on every other route: the process its blocking write would
 // wake never runs, its NBA and the counter's are never committed, and the
-// final procedure runs before the simulation exits normally. SAIF keeps the
-// generated state planes apart from the runtime's, so the final procedure
+// final procedure runs before the simulation exits normally. Coverage keeps
+// the generated state planes apart from the runtime's, so the final procedure
 // must see the state the generated owners wrote.
 module native_eval_inline_finish_vpi_force;
   logic clk = 0;

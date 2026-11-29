@@ -456,6 +456,38 @@ LogicalResult NativePipelineAnalysis::planState() {
               module))
     nativeScheduler = mode.getValue();
   evalScheduler = nativeScheduler == schedule::NativeSchedulerMode::Eval;
+  // Toggle coverage and SAIF record every committed transition of the roots
+  // they observe (IEEE 1800-2023 19.5, IEEE 1801-2018 Annex I). The generated
+  // eval form stores those roots and toggles its clocks without publishing
+  // the transitions, so it is not used for a design with such an observer.
+  module.walk([&](Operation *operation) {
+    if (isa<sim::SimStorageDeclOp, sim::SimNetDeclOp>(operation) &&
+        sim::hasTransitionObservers(operation)) {
+      transitionObservers = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (evalScheduler && transitionObservers)
+    return emitError(module.getLoc())
+           << "the eval scheduler does not record transitions for toggle "
+              "coverage or SAIF; use --native-scheduler=auto or aot";
+  // Decline it before the analyses that keep work on the runtime for a
+  // possible eval plan run.
+  if (transitionObservers &&
+      nativeScheduler == schedule::NativeSchedulerMode::Auto &&
+      !::talos::schedule::has<
+          ::talos::schedule::Field::NativeSchedulerEvalDeclined>(module)) {
+    native::reportFallback(module, {"eval-disabled",
+                                    "transition-observers",
+                                    {},
+                                    module.getLoc(),
+                                    std::nullopt,
+                                    {}});
+    ::talos::schedule::set<
+        ::talos::schedule::Field::NativeSchedulerEvalDeclined>(
+        module, UnitAttr::get(module.getContext()));
+  }
 
   return success();
 }
