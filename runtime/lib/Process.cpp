@@ -3194,6 +3194,11 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context) {
       if (context->nativeScheduleRunning || context->activeNativeProcess ||
           context->vpiTimeCallbackActive)
         return TALOS_RT_OK;
+      // IEEE 1800-2023 38.36.3: a deposit in a callback before the first time
+      // slot (cbEndOfCompile, cbStartOfSimulation) sets an initial value; the
+      // scheduler's first slot settles it.
+      if (context->schedulerPreponedTime == UINT64_MAX)
+        return TALOS_RT_OK;
       run = plan->run;
       coordinator = plan->timeslot_coordinator;
       mutableState = plan->mutable_state;

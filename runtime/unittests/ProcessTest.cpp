@@ -5741,6 +5741,12 @@ TEST(Scheduler, AOTClockKernelIngressSuppressesDuplicateBits) {
   EXPECT_EQ(clockCoordinatorCalls, 0u);
   EXPECT_EQ(ingress[1], 2u);
   context->activeNativeProcess = nullptr;
+  // Before the first time slot (a cbStartOfSimulation deposit) the ingress
+  // waits for the scheduler's first slot (IEEE 1800-2023 38.36.3).
+  EXPECT_EQ(talos_rt_v1_scheduler_run_clock_coordinator(context), TALOS_RT_OK);
+  EXPECT_EQ(clockCoordinatorCalls, 0u);
+  EXPECT_EQ(ingress[1], 2u);
+  context->schedulerPreponedTime = context->schedulerTime;
   EXPECT_EQ(talos_rt_v1_scheduler_run_clock_coordinator(context), TALOS_RT_OK);
   EXPECT_EQ(clockCoordinatorCalls, 1u);
   EXPECT_EQ(ingress[0], 0u);
