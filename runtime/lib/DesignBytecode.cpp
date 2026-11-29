@@ -5449,6 +5449,11 @@ talos_rt_status talos_rt_execute_design_export_task(
           context, context->scheduledDesignTasks.back().phase, id);
       talos_rt_retain_controls_unlocked(
           context, context->scheduledDesignTasks.back().controls);
+      // IEEE 1800-2023 35.5.1.5, 35.8, 24.7: an exported task runs on the
+      // calling thread, so it runs as a thread of the caller's program (as
+      // talos_rt_v1_scheduler_add enrolls the native tier's task).
+      if (uint64_t owner = context->scheduledDesignTasks.back().programOwner)
+        talos_rt_program_register_unlocked(context, id, owner);
     }
     // The scheduled task now owns every retained capture reference.
     retained.clear();
@@ -5571,6 +5576,22 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
       if (!foundRoot && !context->finishedProcessParents.count(root))
         return TALOS_RT_INVALID_HANDLE;
       preserved = preservedActive != 0 && contains(preservedActive);
+      // The active thread, and a calling thread that an import call running
+      // an exported task left on the host stack (35.5.1.5), end themselves once
+      // control returns to them: mark them killed but keep their activations.
+      std::vector<uint64_t> marked;
+      if (preserved)
+        marked.push_back(preservedActive);
+      for (const auto &host : context->dpiHostActivations)
+        if (contains(host.logical) && host.logical != preservedActive)
+          marked.push_back(host.logical);
+      auto isMarked = [&](uint64_t token) {
+        return std::find(marked.begin(), marked.end(), token) != marked.end();
+      };
+      size_t markedNative = static_cast<size_t>(
+          std::count_if(marked.begin(), marked.end(), [](uint64_t token) {
+            return (token & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0;
+          }));
 
       size_t nativeCount = 0;
       size_t designCount = 0;
@@ -5578,13 +5599,13 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
       size_t designTasks = 0;
       for (const ScheduledProcess &process : context->scheduledProcesses) {
         uint64_t token = TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token;
-        if (!process.instance || !contains(token) || token == preservedActive)
+        if (!process.instance || !contains(token) || isMarked(token))
           continue;
         nativeCount = checkedSizeSum(nativeCount, process.callers.size() + 1);
         ++nativeTasks;
       }
       for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
-        if (task.terminated || !contains(task.id) || task.id == preservedActive)
+        if (task.terminated || !contains(task.id) || isMarked(task.id))
           continue;
         designCount = checkedSizeSum(designCount, task.callers.size() + 1);
         ++designTasks;
@@ -5600,31 +5621,23 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
           context->terminatedNativeProcesses.randomStateCount(), nativeTasks));
       context->terminatedDesignTasks.reserveRandomStates(checkedSizeSum(
           context->terminatedDesignTasks.randomStateCount(), designTasks));
-      context->killedNativeProcesses.reserveRanges(checkedSizeSum(
-          context->killedNativeProcesses.rangeCount(),
-          checkedSizeSum(nativeTasks,
-                         preserved && (preservedActive &
-                                       TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
-                             ? 1
-                             : 0)));
+      context->killedNativeProcesses.reserveRanges(
+          checkedSizeSum(context->killedNativeProcesses.rangeCount(),
+                         checkedSizeSum(nativeTasks, markedNative)));
       context->killedDesignTasks.reserveRanges(checkedSizeSum(
           context->killedDesignTasks.rangeCount(),
-          checkedSizeSum(designTasks,
-                         preserved && !(preservedActive &
-                                        TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
-                             ? 1
-                             : 0)));
-      if (preserved) {
-        if (preservedActive & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
+          checkedSizeSum(designTasks, marked.size() - markedNative)));
+      for (uint64_t token : marked) {
+        if (token & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
           context->killedNativeProcesses.insert(
-              preservedActive & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+              token & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
         else
-          context->killedDesignTasks.insert(preservedActive);
+          context->killedDesignTasks.insert(token);
       }
 
       for (ScheduledProcess &process : context->scheduledProcesses) {
         uint64_t token = TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token;
-        if (!process.instance || !contains(token) || token == preservedActive)
+        if (!process.instance || !contains(token) || isMarked(token))
           continue;
         context->terminatedNativeProcesses.insert(process.token,
                                                   process.random);
@@ -5654,7 +5667,7 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
         process.explicitlySuspended = false;
       }
       for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
-        if (task.terminated || !contains(task.id) || task.id == preservedActive)
+        if (task.terminated || !contains(task.id) || isMarked(task.id))
           continue;
         context->terminatedDesignTasks.insert(task.id, task.random);
         context->killedDesignTasks.insert(task.id);
@@ -5801,6 +5814,15 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
       }
 
       if (kind != TALOS_RT_PROCESS_CONTROL_KILL) {
+        // IEEE 1800-2023 35.5.1.5, 9.7: a caller parked in an import call
+        // keeps its activation on the host stack; its thread runs on in the
+        // exported task the call entered, which is suspended or resumed
+        // instead (talos_rt_dpi_host_thread). Never let the scheduler select
+        // the parked activation.
+        if (talos_rt_dpi_host_activation(context, logicalProcess))
+          return talos_rt_v1_process_control(
+              context, talos_rt_dpi_host_thread(context, logicalProcess), kind,
+              outDisposition);
         if (native) {
           ScheduledProcess *found = findScheduledProcess(context, nativeToken);
           if (!found || !found->instance)
@@ -5881,6 +5903,17 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       auto contains = [&](uint64_t token) {
         return descendants.count(token) != 0;
       };
+      // A calling thread that an import call running an exported task left
+      // on the host stack (IEEE 1800-2023 35.5.1.5) ends itself once that
+      // call reports the kill: mark it killed but keep its activation.
+      std::vector<uint64_t> hosts;
+      for (const auto &host : context->dpiHostActivations)
+        if (host.logical != root && contains(host.logical))
+          hosts.push_back(host.logical);
+      auto kept = [&](uint64_t token) {
+        return token == root ||
+               std::find(hosts.begin(), hosts.end(), token) != hosts.end();
+      };
 
       size_t nativeActivationCount = 0;
       size_t designActivationCount = 0;
@@ -5888,7 +5921,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       size_t designTaskCount = 0;
       for (const ScheduledProcess &process : context->scheduledProcesses) {
         uint64_t token = (UINT64_C(1) << 63) | process.token;
-        if (!process.instance || !contains(token) || token == root)
+        if (!process.instance || !contains(token) || kept(token))
           continue;
         if (process.callers.size() == std::numeric_limits<size_t>::max())
           talos_rt_out_of_memory();
@@ -5899,7 +5932,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         ++nativeTaskCount;
       }
       for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
-        if (task.terminated || !contains(task.id) || task.id == root)
+        if (task.terminated || !contains(task.id) || kept(task.id))
           continue;
         if (task.callers.size() == std::numeric_limits<size_t>::max())
           talos_rt_out_of_memory();
@@ -5913,8 +5946,8 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       designTasks.reserve(designActivationCount);
       insertedNativeTerminations.reserve(nativeTaskCount);
       insertedDesignTerminations.reserve(designTaskCount);
-      insertedNativeKills.reserve(nativeTaskCount);
-      insertedDesignKills.reserve(designTaskCount);
+      insertedNativeKills.reserve(checkedSizeSum(nativeTaskCount, hosts.size()));
+      insertedDesignKills.reserve(checkedSizeSum(designTaskCount, hosts.size()));
       killedParents.reserve(checkedSizeSum(nativeTaskCount, designTaskCount));
       context->terminatedNativeProcesses.reserveRanges(checkedSizeSum(
           context->terminatedNativeProcesses.rangeCount(), nativeTaskCount));
@@ -5925,14 +5958,26 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
                          nativeTaskCount));
       context->terminatedDesignTasks.reserveRandomStates(checkedSizeSum(
           context->terminatedDesignTasks.randomStateCount(), designTaskCount));
-      context->killedNativeProcesses.reserveRanges(checkedSizeSum(
-          context->killedNativeProcesses.rangeCount(), nativeTaskCount));
-      context->killedDesignTasks.reserveRanges(checkedSizeSum(
-          context->killedDesignTasks.rangeCount(), designTaskCount));
+      context->killedNativeProcesses.reserveRanges(
+          checkedSizeSum(context->killedNativeProcesses.rangeCount(),
+                         checkedSizeSum(nativeTaskCount, hosts.size())));
+      context->killedDesignTasks.reserveRanges(
+          checkedSizeSum(context->killedDesignTasks.rangeCount(),
+                         checkedSizeSum(designTaskCount, hosts.size())));
       TALOS_RT_TRY {
+        for (uint64_t host : hosts) {
+          if (!(host & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)) {
+            if (context->killedDesignTasks.insert(host).second)
+              insertedDesignKills.push_back(host);
+            continue;
+          }
+          uint64_t token = host & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+          if (context->killedNativeProcesses.insert(token).second)
+            insertedNativeKills.push_back(token);
+        }
         for (const ScheduledProcess &process : context->scheduledProcesses) {
           uint64_t token = (UINT64_C(1) << 63) | process.token;
-          if (!process.instance || !contains(token) || token == root)
+          if (!process.instance || !contains(token) || kept(token))
             continue;
           if (context->terminatedNativeProcesses
                   .insert(process.token, process.random)
@@ -5942,7 +5987,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
             insertedNativeKills.push_back(process.token);
         }
         for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
-          if (task.terminated || !contains(task.id) || task.id == root)
+          if (task.terminated || !contains(task.id) || kept(task.id))
             continue;
           if (context->terminatedDesignTasks.insert(task.id, task.random)
                   .second)
@@ -5964,7 +6009,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       }
       for (ScheduledProcess &process : context->scheduledProcesses) {
         uint64_t token = (UINT64_C(1) << 63) | process.token;
-        if (!process.instance || !contains(token) || token == root)
+        if (!process.instance || !contains(token) || kept(token))
           continue;
         // IEEE 1800-2023 9.6.3: the disabled subprocesses end as a kill ends
         // them (cancelLogicalProcessTree), program membership (24.3) and
@@ -5993,7 +6038,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         process.signalTriggered = false;
       }
       for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
-        if (task.terminated || !contains(task.id) || task.id == root)
+        if (task.terminated || !contains(task.id) || kept(task.id))
           continue;
         talos_rt_program_complete_unlocked(context, task.id, task.programOwner);
         if (!task.started)

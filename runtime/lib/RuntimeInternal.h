@@ -3041,6 +3041,19 @@ struct talos_rt_context {
   // these fields.
   uint64_t activeDpiExportTaskLogical = 0;
   bool activeDpiExportTaskDisabled = false;
+  // IEEE 1800-2023 35.5.1.5, 35.8: the callers that context import calls
+  // left on the host stack while the exported tasks they called run
+  // (innermost last). An exported task runs on its caller's thread, so a kill
+  // of that thread (9.7), a disable fork run by an ancestor of it (9.6.3) or
+  // a $exit (24.7) reaches the caller too. The caller is only marked killed:
+  // its activation ends itself once the import call reports the kill.
+  struct DpiHostActivation {
+    uint64_t logical = 0;
+    uint64_t parent = 0;
+    // The logical process running the exported task the call entered.
+    uint64_t exportTask = 0;
+  };
+  std::vector<DpiHostActivation> dpiHostActivations;
   // Bytecode tasks are removed from the scheduler vector while executing.
   // Preserve their logical parent so ancestor-directed process control can
   // still identify that the active activation belongs to the target tree.
@@ -3714,6 +3727,29 @@ talos_rt_peek_unstarted_actor_region(const talos_rt_context *context,
     earliest = std::min(earliest, homeRegion);
   }
   return earliest;
+}
+
+/// The caller that an import call left on the host stack while the exported
+/// task it called runs (IEEE 1800-2023 35.5.1.5), if `logical` is one.
+inline talos_rt_context::DpiHostActivation *
+talos_rt_dpi_host_activation(talos_rt_context *context, uint64_t logical) {
+  for (auto &host : context->dpiHostActivations)
+    if (host.logical == logical)
+      return &host;
+  return nullptr;
+}
+
+/// The logical process running the part of a parked caller's thread that
+/// can run: the exported task its import call entered, or, when that task is
+/// parked in an import call of its own, that call's exported task, and so on
+/// (IEEE 1800-2023 35.5.1.5). Process control and state of the thread act on
+/// it.
+inline uint64_t talos_rt_dpi_host_thread(talos_rt_context *context,
+                                         uint64_t logical) {
+  for (auto *host = talos_rt_dpi_host_activation(context, logical); host;
+       host = talos_rt_dpi_host_activation(context, logical))
+    logical = host->exportTask;
+  return logical;
 }
 
 inline bool talos_rt_unstarted_actor_pending(talos_rt_context *context,

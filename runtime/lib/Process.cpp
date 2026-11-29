@@ -3521,6 +3521,24 @@ extern "C" uint64_t talos_rt_v1_process_current(talos_rt_context *context) {
 
 extern "C" talos_rt_status
 talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
+                           talos_rt_process_state *outState);
+
+/// The state of a caller parked in an import call: that of the part of its
+/// thread that can run (talos_rt_dpi_host_thread). Once that exported task
+/// has ended, the call is returning to the thread, which then runs.
+static talos_rt_status
+dpiHostStatusUnlocked(talos_rt_context *context, uint64_t logicalProcess,
+                      talos_rt_process_state *outState) {
+  talos_rt_status status = talos_rt_v1_process_status(
+      context, talos_rt_dpi_host_thread(context, logicalProcess), outState);
+  if (status == TALOS_RT_OK && (*outState == TALOS_RT_PROCESS_FINISHED ||
+                                *outState == TALOS_RT_PROCESS_KILLED))
+    *outState = TALOS_RT_PROCESS_RUNNING;
+  return status;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
                            talos_rt_process_state *outState) {
   if (!context || logicalProcess == 0 || !outState)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -3539,6 +3557,10 @@ talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
         *outState = TALOS_RT_PROCESS_RUNNING;
         return TALOS_RT_OK;
       }
+      // IEEE 1800-2023 35.5.1.5: a caller parked in an import call is the
+      // thread that runs the exported task it called.
+      if (talos_rt_dpi_host_activation(context, logicalProcess))
+        return dpiHostStatusUnlocked(context, logicalProcess, outState);
       auto indexed = context->scheduledProcessIndices.find(token);
       if (indexed == context->scheduledProcessIndices.end() ||
           indexed->second >= context->scheduledProcesses.size())
@@ -3564,6 +3586,8 @@ talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
       *outState = TALOS_RT_PROCESS_RUNNING;
       return TALOS_RT_OK;
     }
+    if (talos_rt_dpi_host_activation(context, logicalProcess))
+      return dpiHostStatusUnlocked(context, logicalProcess, outState);
     auto indexed = context->scheduledDesignTaskIndices.find(logicalProcess);
     if (indexed == context->scheduledDesignTaskIndices.end() ||
         indexed->second >= context->scheduledDesignTasks.size())
@@ -4482,6 +4506,11 @@ void talos_rt_prune_finished_process_parents_unlocked(
   for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (!task.terminated)
       keepChain(task.parent);
+  // An executing design task, and a calling thread left on the host stack by
+  // an import call running an exported task, are outside the vectors.
+  keepChain(context->activeLogicalProcessParent);
+  for (const auto &host : context->dpiHostActivations)
+    keepChain(host.parent);
   for (auto link = links.begin(); link != links.end();)
     link = live.count(link->first) ? std::next(link) : links.erase(link);
 }
@@ -4512,9 +4541,14 @@ talos_rt_collect_process_tree_unlocked(const talos_rt_context *context,
   // Only an executing design task leaves the scheduler vectors; it carries
   // its parent in the active state. Every other active identity, such as a
   // native process or an observer's waiter, is scheduled with its own parent.
+  // A design task parked under an import call (dpiHostActivations) is noted
+  // below.
   bool activeDequeued = active != 0 && !activeScheduled;
   if (activeDequeued)
     noteLive(active, context->activeLogicalProcessParent);
+  // So does a design task whose import call is running an exported task.
+  for (const auto &host : context->dpiHostActivations)
+    noteLive(host.logical, host.parent);
 
   // Whether `node` is root or one of its descendants, memoized for every
   // ancestor a walk passes so each is resolved once. Scheduler vector order
@@ -4561,6 +4595,8 @@ talos_rt_collect_process_tree_unlocked(const talos_rt_context *context,
     visit(finished, parent);
   if (activeDequeued)
     visit(active, context->activeLogicalProcessParent);
+  for (const auto &host : context->dpiHostActivations)
+    visit(host.logical, host.parent);
   return tree;
 }
 
@@ -8634,9 +8670,21 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     bool dpiDisabled = context->activeDpiExportTaskDisabled;
     bool nativeWasExplicitlySuspended = false;
     bool nativeWasScheduled = false;
+    bool hostPushed = false;
     std::vector<uint64_t> controls = std::move(context->activeControls);
 
+    // Whether a kill reached the calling thread while the task ran.
+    bool callerKilled() const {
+      ContextMutexLock lock(context);
+      return logical & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG
+                 ? context->killedNativeProcesses.count(
+                       logical & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0
+                 : context->killedDesignTasks.count(logical) != 0;
+    }
+
     ~ActiveStateGuard() noexcept {
+      if (hostPushed)
+        context->dpiHostActivations.pop_back();
       context->activeControls = std::move(controls);
       context->activeNativeProcess = native;
       context->activeLogicalProcessToken = logical;
@@ -8663,6 +8711,14 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
   } active{context};
   {
     ContextMutexLock lock(context);
+    if (active.logical != 0) {
+      TALOS_RT_TRY {
+        context->dpiHostActivations.push_back(
+            {active.logical, active.logicalParent, logical});
+        active.hostPushed = true;
+      }
+      TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+    }
     if (active.native)
       for (ScheduledProcess &process : context->scheduledProcesses)
         if (process.instance == active.native) {
@@ -8701,10 +8757,15 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
       return status;
     if (context->activeDpiExportTaskDisabled)
       return TALOS_RT_DPI_DISABLE_UNSUPPORTED;
-    if (state == TALOS_RT_PROCESS_FINISHED)
-      return TALOS_RT_OK;
-    if (state == TALOS_RT_PROCESS_KILLED)
-      return TALOS_RT_OK;
+    // IEEE 1800-2023 9.7, 9.6.3, 24.7: a kill of the calling thread, by the
+    // task or by another thread, also ended the task, which runs on that
+    // thread (35.5.1.5); the import call reports the kill, and the caller's
+    // status check ends the caller.
+    if (state == TALOS_RT_PROCESS_FINISHED ||
+        state == TALOS_RT_PROCESS_KILLED)
+      return active.logical != 0 && active.callerKilled()
+                 ? TALOS_RT_PROCESS_KILLED_CURRENT
+                 : TALOS_RT_OK;
     uint64_t progress = 0, time = 0, epoch = 0, selectionGeneration = 0;
     bool runningFinals = false;
     {

@@ -1,0 +1,9 @@
+// RUN: %target_clang %target_pic -c \
+// RUN:   %S/Inputs/dpi_export_task_wait_impl.c \
+// RUN:   -I%resource_dir/include -o %t.o
+// RUN: talos --execution-tier=bytecode %S/dpi-export-task-disable-fork.sv %t.o -o %t
+// RUN: %t | FileCheck %S/dpi-export-task-disable-fork.sv
+
+// The bytecode tier of dpi-export-task-disable-fork.sv: disable fork ends a
+// thread waiting in an exported task, and the program's threads it ends no
+// longer keep the program running (IEEE 1800-2023 9.6.3, 24.3, 35.5.1.5).

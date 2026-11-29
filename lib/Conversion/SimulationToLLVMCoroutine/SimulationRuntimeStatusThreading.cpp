@@ -49,6 +49,7 @@ struct RuntimeStatusInputs {
     DenseMap<Operation *, SmallVector<Operation *>> callers;
     llvm::SetVector<Operation *> mayFail;
     bool kills = false;
+    bool disablesForks = false;
     for (sim::SimFuncOp function : orderedFunctions) {
       bool hasCheck = false;
       function.walk([&](Operation *operation) {
@@ -56,6 +57,12 @@ struct RuntimeStatusInputs {
         auto check = dyn_cast<sim::SimStatusCheckOp>(operation);
         kills |= analysis::isProcessKill(operation) ||
                  (check && check.getCallerKill());
+        // Control lowering has turned a disable fork into its runtime call
+        // by now.
+        disablesForks |=
+            isa<sim::SimDisableChildrenOp>(operation) ||
+            callsNativeRuntime(operation,
+                               NativeRuntimeEntry::SchedulerDisableChildren);
         hasCheck |= isa<sim::SimStatusCheckOp, sim::SimProcessControlOp,
                         schedule::NativeProcessControlOp>(operation);
         // A pending deferred assertion report (IEEE 1800-2023 16.4.1) is a
@@ -112,6 +119,18 @@ struct RuntimeStatusInputs {
             });
         }
       }
+    // IEEE 1800-2023 35.5.1.5, 9.7, 9.6.3, 24.7: an exported task that a
+    // context import task calls runs on the calling thread and may wait, so
+    // another thread's kill, disable fork or $exit may end the caller while
+    // its import call is still running; the call then reports that kill too.
+    if (kills || disablesForks)
+      for (sim::SimFuncOp function : orderedFunctions)
+        function.walk([&](sim::SimStatusCheckOp check) {
+          auto call = check.getStatus().getDefiningOp<sim::SimDPICallOp>();
+          if (call && call.getIsContext() && call.getIsTask() &&
+              !check.getCallerKill())
+            reentryChecks.push_back(check);
+        });
 
     for (sim::SimFuncOp function : orderedFunctions)
       if (mayFail.contains(function) &&

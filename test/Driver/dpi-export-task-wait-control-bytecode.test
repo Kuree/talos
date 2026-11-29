@@ -1,0 +1,10 @@
+// RUN: %target_clang %target_pic -c \
+// RUN:   %S/Inputs/dpi_export_task_wait_impl.c \
+// RUN:   -I%resource_dir/include -o %t.o
+// RUN: talos --execution-tier=bytecode %S/dpi-export-task-wait-control.sv %t.o -o %t
+// RUN: %t | FileCheck %S/dpi-export-task-wait-control.sv
+
+// The bytecode tier of dpi-export-task-wait-control.sv: a thread whose
+// import task waits in an exported task is killed, ended by disable fork, or
+// suspended and resumed by other threads (IEEE 1800-2023 9.6.3, 9.7,
+// 35.5.1.5).
