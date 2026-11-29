@@ -1180,7 +1180,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
               // LRM 4.6(b), 10.4.2: roots excluded from static NBA
               // specialization (including delayed/immediate mixtures)
               // keep their complete owner at the ordered runtime queue. So
-              // does a managed payload (a string), which that queue roots.
+              // does a managed payload (a string or an object handle), which
+              // that queue roots.
               requiresRuntime =
                   holdsManaged(enqueue.getValue().getType()) ||
                   (staticEvalIsland &&

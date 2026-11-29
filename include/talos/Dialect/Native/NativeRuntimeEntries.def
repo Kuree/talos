@@ -1230,7 +1230,9 @@ TALOS_NATIVE_RUNTIME(SchedulerStaticNbaPacked,
                      SIG(I32, Ptr, I32, Ptr, Ptr, I64, I64, I64, I64, I64),
                      None)
 TALOS_NATIVE_RUNTIME(SchedulerStringNba, talos_rt_v1_scheduler_string_nba,
-                     SIG(I32, Ptr, Ptr, I64, I64, I64, I64), None)
+                     SIG(I32, Ptr, Ptr, I64, I64, I64, I64, I64), None)
+TALOS_NATIVE_RUNTIME(SchedulerObjectNba, talos_rt_v1_scheduler_object_nba,
+                     SIG(I32, Ptr, Ptr, I64, I64, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(SchedulerTrackCohorts, talos_rt_v1_scheduler_track_cohorts,
                      SIG(V, Ptr), None)
 TALOS_NATIVE_RUNTIME(SchedulerWaitOrderFailed,

@@ -1936,7 +1936,12 @@ ABI_FUNCTION(talos_rt_v1_static_nba_commit_wide_ordered,
                                  const void *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_string_nba,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
-                                 uint64_t, uint64_t, talos_rt_string_v1));
+                                 uint64_t, uint64_t, talos_rt_string_v1,
+                                 uint64_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_object_nba,
+             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint64_t,
+                                 uint64_t, uint64_t, talos_rt_object_v1 *,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_managed_nba,
              talos_rt_status (*)(talos_rt_context *, talos_rt_object_v1 *,
                                  uint64_t, const void *, const void *, uint64_t,

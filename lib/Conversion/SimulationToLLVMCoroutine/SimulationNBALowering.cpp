@@ -1832,16 +1832,31 @@ public:
     Value delay = adaptor.getDelay().empty()
                       ? llvmConstant(rewriter, location, i64, 0)
                       : adaptor.getDelay().front();
-    if (isa<sim::StringType>(op.getValue().getType())) {
+    // A managed word, a string or an object handle, stays a precise root in
+    // the runtime's queued record until its commit: the collector may run
+    // between the NBA's evaluation and its update (IEEE 1800-2023 4.9.4,
+    // 10.4.2). A synchronous drive keeps its clocking output (14.16.2).
+    Type valueType = op.getValue().getType();
+    if (sim::isManagedHandleType(valueType)) {
+      bool string = isa<sim::StringType>(valueType);
+      Value payload = adaptor.getValue().front();
+      if (!string && !isa<LLVM::LLVMPointerType>(payload.getType()))
+        payload = managedObjectPointer(rewriter, location, payload);
+      uint64_t clockingOutput =
+          op.getClockingOutputAttr()
+              ? op.getClockingOutputAttr().getValue().getZExtValue()
+              : UINT64_MAX;
       Value status =
           LLVM::CallOp::create(
               rewriter, location, TypeRange{i32},
-              getNativeRuntimeCallee(rewriter.getContext(),
-                                     NativeRuntimeEntry::SchedulerStringNba),
+              getNativeRuntimeCallee(
+                  rewriter.getContext(),
+                  string ? NativeRuntimeEntry::SchedulerStringNba
+                         : NativeRuntimeEntry::SchedulerObjectNba),
               ValueRange{runtimeContext, valuePlane,
                          llvmConstant(rewriter, location, i64, stateBitCount),
-                         adaptor.getDestination().front(), delay,
-                         adaptor.getValue().front()})
+                         adaptor.getDestination().front(), delay, payload,
+                         llvmConstant(rewriter, location, i64, clockingOutput)})
               .getResult();
       LLVM::CallOp::create(
           rewriter, location, TypeRange{},

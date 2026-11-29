@@ -6758,32 +6758,57 @@ talos_rt_status runScheduler(talos_rt_context *context,
                             &replacementWord, sizeof(replacementWord));
               }
             } else {
-              if (!canonical) {
-                context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
-                return;
-              }
               uint64_t planeBit = staticState
                                       ? staticState->bitOffset +
                                             static_cast<uint64_t>(baseOffset)
                                       : static_cast<uint64_t>(baseOffset);
-              if ((planeBit & 63) != 0 ||
-                  planeBit / 64 >= context->stateValue.size()) {
+              if ((planeBit & 63) != 0 || planeBit >= update.planeBitCount ||
+                  update.planeBitCount - planeBit < 64) {
                 context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
                 return;
               }
-              talos_rt_managed_word_v1 previousWord =
-                  context->stateValue[planeBit / 64];
-              previous = talos_rt_object_from_managed_word(previousWord);
-              context->stateValue[planeBit / 64] =
+              talos_rt_managed_word_v1 replacementWord =
                   talos_rt_managed_word_from_object(update.rootedManaged);
-              if (!storeNativeScheduleStateUnlocked(
-                      context, planeBit, 64,
-                      static_cast<uint64_t>(
-                          reinterpret_cast<uintptr_t>(update.rootedManaged)),
-                      0)) {
-                context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
-                return;
+              talos_rt_managed_word_v1 previousWord = 0;
+              if (canonical) {
+                if (planeBit / 64 >= context->stateValue.size()) {
+                  context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+                  return;
+                }
+                // IEEE 1800-2023 10.6.1, 10.6.2: a procedural continuous
+                // assignment or force holds the whole handle; this update
+                // changes nothing until it is deassigned or released.
+                if (nativeMaskIntersectsRange(context->forceMask, planeBit,
+                                              64) ||
+                    nativeMaskIntersectsRange(context->assignMask, planeBit,
+                                              64))
+                  return;
+                previousWord = context->stateValue[planeBit / 64];
+                context->stateValue[planeBit / 64] = replacementWord;
+                // As for a packed update, an image the generated code reads
+                // that is not the canonical plane (the generic scheduler's)
+                // receives the commit too.
+                if (update.valuePlane &&
+                    update.valuePlane !=
+                        reinterpret_cast<uint8_t *>(context->stateValue.data()))
+                  std::memcpy(update.valuePlane + planeBit / 8,
+                              &replacementWord, sizeof(replacementWord));
+                if (!storeNativeScheduleStateUnlocked(context, planeBit, 64,
+                                                      replacementWord, 0)) {
+                  context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
+                  return;
+                }
+              } else {
+                if (!update.valuePlane) {
+                  context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+                  return;
+                }
+                std::memcpy(&previousWord, update.valuePlane + planeBit / 8,
+                            sizeof(previousWord));
+                std::memcpy(update.valuePlane + planeBit / 8, &replacementWord,
+                            sizeof(replacementWord));
               }
+              previous = talos_rt_object_from_managed_word(previousWord);
             }
             if (previous != update.rootedManaged) {
               changed = true;

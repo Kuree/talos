@@ -15095,10 +15095,12 @@ TEST(Scheduler, DelayedStringNBAsRootValuesAndCompareByteContents) {
   ASSERT_NE(first, second);
   talos_rt_string_v1 plane = 0;
   ASSERT_EQ(talos_rt_v1_scheduler_string_nba(
-                context, reinterpret_cast<uint8_t *>(&plane), 64, 0, 1, first),
+                context, reinterpret_cast<uint8_t *>(&plane), 64, 0, 1, first,
+                UINT64_MAX),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_scheduler_string_nba(
-                context, reinterpret_cast<uint8_t *>(&plane), 64, 0, 2, second),
+                context, reinterpret_cast<uint8_t *>(&plane), 64, 0, 2, second,
+                UINT64_MAX),
             TALOS_RT_OK);
   first = 0;
   second = 0;
@@ -15119,6 +15121,68 @@ TEST(Scheduler, DelayedStringNBAsRootValuesAndCompareByteContents) {
   talos_rt_gc_statistics_v1 statistics{};
   ASSERT_EQ(talos_rt_v1_gc_statistics(context, &statistics), TALOS_RT_OK);
   EXPECT_EQ(statistics.live_objects, 0u);
+  EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+}
+
+// IEEE 1800-2023 4.9.4, 10.4.2: a delayed NBA of an object handle keeps the
+// object reachable while it is queued and stores it into the destination
+// image at its commit, here an image that is not the canonical plane. A null
+// handle commits too, and an object of another context is refused.
+TEST(Scheduler, DelayedObjectNBAsRootTheirObjects) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+
+  talos_rt_object_v1 *array = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_create_typed(
+                lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 778,
+                TALOS_RT_ELEMENT_BITS, TALOS_RT_ELEMENT_SIGNED, 1, 1, 8,
+                nullptr, 0, 3, 0, &array),
+            TALOS_RT_OK);
+  uint64_t plane[2] = {0, 0x10};
+  auto *bytes = reinterpret_cast<uint8_t *>(plane);
+  ASSERT_EQ(talos_rt_v1_scheduler_object_nba(context, bytes, 128, 0, 1, array,
+                                             UINT64_MAX),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_object_nba(context, bytes, 128, 64, 1,
+                                             nullptr, UINT64_MAX),
+            TALOS_RT_OK);
+  const uint64_t expected = reinterpret_cast<uintptr_t>(array);
+  array = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  talos_rt_gc_statistics_v1 statistics{};
+  ASSERT_EQ(talos_rt_v1_gc_statistics(context, &statistics), TALOS_RT_OK);
+  EXPECT_NE(statistics.live_objects, 0u);
+
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(plane[0], expected);
+  EXPECT_EQ(plane[1], 0u);
+  // The committed word lives in an image that is no root of its own.
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_statistics(context, &statistics), TALOS_RT_OK);
+  EXPECT_EQ(statistics.live_objects, 0u);
+
+  talos_rt_context *other = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&other), TALOS_RT_OK);
+  talos_rt_gc_lane_v1 *otherLane = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_lane_create(other, &otherLane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_enter(otherLane), TALOS_RT_OK);
+  talos_rt_object_v1 *foreign = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_create_typed(
+                otherLane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 778,
+                TALOS_RT_ELEMENT_BITS, TALOS_RT_ELEMENT_SIGNED, 1, 1, 8,
+                nullptr, 0, 3, 0, &foreign),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_object_nba(context, bytes, 128, 0, 1, foreign,
+                                             UINT64_MAX),
+            TALOS_RT_INVALID_HANDLE);
+  EXPECT_EQ(talos_rt_v1_gc_lane_leave(otherLane), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_lane_destroy(otherLane), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(other);
   EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);

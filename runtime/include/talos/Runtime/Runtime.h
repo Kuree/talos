@@ -4845,10 +4845,19 @@ void talos_rt_v1_static_nba_account_generated_commits(talos_rt_context *context,
                                                       uint32_t count);
 // Schedule one whole managed string word. The queued word remains a precise
 // tagged root through commit, and equal byte contents do not publish a signal
-// transition even when the immutable handles differ.
+// transition even when the immutable handles differ. `clocking_output` names
+// the clocking output of a synchronous drive, or is UINT64_MAX.
 talos_rt_status talos_rt_v1_scheduler_string_nba(
     talos_rt_context *context, uint8_t *value_plane, uint64_t plane_bit_count,
-    uint64_t bit_offset, uint64_t delay, talos_rt_string_v1 value);
+    uint64_t bit_offset, uint64_t delay, talos_rt_string_v1 value,
+    uint64_t clocking_output);
+// Schedule one whole managed object word: a queue, dynamic or associative
+// array, class, mailbox, semaphore or box handle, or null. The queued object
+// remains a precise root through commit. `clocking_output` is as above.
+talos_rt_status talos_rt_v1_scheduler_object_nba(
+    talos_rt_context *context, uint8_t *value_plane, uint64_t plane_bit_count,
+    uint64_t bit_offset, uint64_t delay, talos_rt_object_v1 *value,
+    uint64_t clocking_output);
 // Schedule one class-property update. The destination and a managed value, if
 // present, remain precise GC roots through commit. `unknown` is either null or
 // a second `plane_size` byte plane immediately following the value plane in

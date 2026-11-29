@@ -78,6 +78,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::SchedulerStaticNbaPacked,
                                  Entry::StaticNbaStageWide,
                                  Entry::SchedulerStringNba,
+                                 Entry::SchedulerObjectNba,
                                  Entry::SchedulerManagedNba,
                                  Entry::SchedulerManagedNbaMasked,
                                  Entry::SchedulerFail,
