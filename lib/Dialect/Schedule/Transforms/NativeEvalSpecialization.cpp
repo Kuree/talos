@@ -23,6 +23,7 @@
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
+#include "talos/Dialect/Runtime/RuntimeOps.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -39,6 +40,22 @@
 using namespace mlir;
 namespace talos::detail {
 namespace {
+
+/// The managed root instrumentation of an activation (polled collection and
+/// its root range: SimulationManagedRootInstrumentation): a polled collection,
+/// the root range push and the conversion of its status. None reads or writes
+/// design state, so none affects a route, a two-state variant or a probe.
+bool isManagedRootInstrumentation(Operation *operation) {
+  if (isa<sim::SimGCSafepointOp, schedule::NativeManagedRootPushOp>(operation))
+    return true;
+  if (auto status = dyn_cast<runtime::RTStatusFromBitsOp>(operation))
+    return status->getOperand(0)
+        .getDefiningOp<schedule::NativeManagedRootPushOp>() != nullptr;
+  if (auto check = dyn_cast<sim::SimStatusCheckOp>(operation))
+    return check.getRootRangePush();
+  return false;
+}
+
 using analysis::isDirectOutput;
 
 // A private implementation has its own executable code-unit identity. The
@@ -193,6 +210,35 @@ LogicalResult materializeEvalTwoStateVariants(
   // rejected function below, rather than rescanning declarations per call
   // and rebuilding the complete table per variant.
   SymbolTable variantSymbols(design);
+  // Whether an activation's call closure holds a cold leaf: a runtime
+  // checkpoint that is no direct output. The canonical body would execute such
+  // a leaf inline, so its activation needs a route that intercepts it.
+  auto closureHasColdLeaf = [&](sim::SimFuncOp root) {
+    SmallVector<sim::SimFuncOp> pending{root};
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    while (!pending.empty()) {
+      sim::SimFuncOp function = pending.pop_back_val();
+      if (!seen.insert(function.getOperation()).second)
+        continue;
+      bool cold =
+          function
+              .walk([&](Operation *operation) {
+                if (auto call = dyn_cast<sim::SimCallOp>(operation))
+                  if (auto callee = variantSymbols.lookup<sim::SimFuncOp>(
+                          call.getCallee());
+                      callee && !callee.isExternal())
+                    pending.push_back(callee);
+                return sim::isColdRuntimeCheckpoint(operation) &&
+                               !isDirectOutput(operation)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted();
+      if (cold)
+        return true;
+    }
+    return false;
+  };
   // Freeze source invocation edges before creating variants. Every closure
   // propagation below uses this index instead of repeatedly walking bodies.
   DenseMap<Operation *, SmallVector<Operation *>> sourceCallees, sourceCallers;
@@ -457,6 +503,8 @@ LogicalResult materializeEvalTwoStateVariants(
           coldCheckpointBlocks.insert(operation->getBlock());
       });
       source.walk([&](Operation *operation) {
+        if (isManagedRootInstrumentation(operation))
+          return;
         if (isDirectOutput(operation)) {
           // IEEE 1800-2023 20.2, 20.10: $finish and $fatal run inline on every
           // route. With four-state semantics their owner still gets the
@@ -803,8 +851,27 @@ LogicalResult materializeEvalTwoStateVariants(
       for (BlockArgument argument : source.getBody().front().getArguments())
         if (detail::containsLogic(argument.getType()))
           closureKnownPreserving &= domains->isTwoState(argument);
-      if (!closureRuntimeFree && !closureCheckpointSafe)
+      if (!closureRuntimeFree && !closureCheckpointSafe) {
+        // Without a variant a cold leaf would execute through the canonical
+        // activation, as without two-state specialization above. Keep an
+        // activation root that has one on the checkpoint route.
+        bool coldLeaf = closureHasColdLeaf(source);
+        if (coldLeaf && rootSet.contains(source) &&
+            !sourceCallers.count(source)) {
+          ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
+              source, UnitAttr::get(module.getContext()));
+          native::reportFallback(module, {"checkpoint",
+                                          "checkpoint-only-activation",
+                                          source.getSymName(),
+                                          source.getLoc(),
+                                          std::nullopt,
+                                          {}});
+        } else if (coldLeaf) {
+          schedule::set<schedule::metadata::evalUnsupportedCheckpointOwner>(
+              source, StringAttr::get(module.getContext(), source.getSymName()));
+        }
         continue;
+      }
       // A value-domain predicate cannot admit an activation whose unknown
       // NBA payload dominates every return. Keep its four-state executor;
       // path-local predicates remain useful for conditional X/Z writes.
@@ -1364,7 +1431,7 @@ LogicalResult materializeEvalTwoStateVariants(
       // has no effect a dry run must model: the probe skips it below and the
       // selected body executes it once.
       if (isa<sim::SimCoveragePointHitOp>(operation) ||
-          isDirectOutput(operation))
+          isDirectOutput(operation) || isManagedRootInstrumentation(operation))
         return;
       if (terminalStores.contains(operation))
         return;
@@ -1496,7 +1563,8 @@ LogicalResult materializeEvalTwoStateVariants(
         // Probes observe control flow without executing source statements.
         // Count a line only in the selected body or its cold callback.
         if (isa<sim::SimCoveragePointHitOp>(operation) ||
-            isDirectOutput(&operation) || terminalStores.contains(&operation))
+            isDirectOutput(&operation) || terminalStores.contains(&operation) ||
+            isManagedRootInstrumentation(&operation))
           continue;
         Location location = operation.getLoc();
         if (hotProbeBlocks.contains(&sourceBlock)) {
@@ -1990,6 +2058,15 @@ LogicalResult materializeEvalTwoStateVariants(
             source);
         ::talos::schedule::remove<
             ::talos::schedule::Field::EvalInheritedTwoStateCheckpoint>(source);
+        // Without a cold leaf an activation root's canonical route needs no
+        // interception: every activation runs its canonical body, whose direct
+        // outputs (an inline $finish or $fatal among them) execute in place.
+        if (rootSet.contains(source) && !sourceCallers.count(source) &&
+            !closureHasColdLeaf(source)) {
+          variantSymbols.erase(variant);
+          variantDeclaration.erase();
+          continue;
+        }
         // The wrapper resumes the original activation, preserving preceding
         // NBAs and DPI copy-out, so an activation root keeps that route for
         // every activation, as when all its exits are checkpoints, rather than

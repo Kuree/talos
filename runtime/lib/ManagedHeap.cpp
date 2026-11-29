@@ -2710,6 +2710,28 @@ void leaveExecutionLane(talos_rt_gc_lane_v1 *lane) {
 }
 } // namespace
 
+extern "C" talos_rt_gc_lane_v1 *
+talos_rt_v1_gc_eval_lane_acquire(talos_rt_context *context,
+                                 talos_rt_gc_lane_v1 **lane, uint8_t *entered) {
+  if (!lane || !entered)
+    return nullptr;
+  if (*lane)
+    return *lane;
+  talos_rt_gc_lane_v1 *acquired = nullptr;
+  bool enteredLane = false;
+  if (talos_rt_managed_execution_enter(context, &acquired, &enteredLane) !=
+      TALOS_RT_OK)
+    return nullptr;
+  *lane = acquired;
+  *entered = enteredLane ? 1 : 0;
+  return acquired;
+}
+
+extern "C" void talos_rt_v1_gc_eval_lane_release(talos_rt_gc_lane_v1 *lane,
+                                                 uint8_t entered) {
+  talos_rt_managed_execution_leave(lane, entered != 0);
+}
+
 void talos_rt_managed_execution_leave(talos_rt_gc_lane_v1 *lane, bool entered) {
   if (!lane || !lane->heap)
     return;

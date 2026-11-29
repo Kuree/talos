@@ -89,6 +89,9 @@ struct NativePipelineAnalysis {
   bool hasLanguageObserver = false;
   bool hasLanguageOverride = false;
   bool hasDynamicLanguageOverride = false;
+  /// Static handles of whole string variables that generated code may address
+  /// in place (planState); a generated eval access certifies one as direct.
+  llvm::DenseSet<uint32_t> directStringRoots;
   /// The design contains tasks that act in the Postponed region of a time
   /// slot: value change dump tasks (IEEE 1800-2023 21.7) or $monitor (21.2.3).
   bool hasPostponedObservers = false;

@@ -100,16 +100,31 @@ bool isPostponedDisplaySpawn(SimSpawnOp spawn) {
 }
 
 bool isColdRuntimeCheckpoint(Operation *operation) {
-  if (auto check = dyn_cast<SimStatusCheckOp>(operation))
+  if (auto check = dyn_cast<SimStatusCheckOp>(operation)) {
     if (auto call = check.getStatus().getDefiningOp<SimDPICallOp>())
       if (schedule::has<schedule::Field::EvalInlineWordImport>(call))
         return false;
+    // Registering an activation's managed root range fails only when the
+    // heap is exhausted, which ends the simulation on every route; the
+    // activation never continues at the runtime from there.
+    if (check.getRootRangePush())
+      return false;
+  }
   if (auto spawn = dyn_cast<SimSpawnOp>(operation))
     return isDeferredReportSpawn(spawn) || isPostponedDisplaySpawn(spawn);
   return isa<SimFinishOp, SimStopOp, SimFatalOp, SimProgramExitOp, SimErrorOp,
              SimStatusCheckOp, SimDisplayOp, SimSampledReadOp,
              SimSampledHistoryOp, SimClockedSampleReadOp, SimDeferredEnqueueOp>(
       operation);
+}
+
+bool isInlineStringOperation(Operation *operation) {
+  return isa<SimStringLiteralOp, SimStringFromPackedOp, SimStringConcatOp,
+             SimStringRepeatOp, SimStringPutcOp, SimStringSubstrOp,
+             SimStringCaseConvertOp, SimStringFormatIntegerOp,
+             SimStringFormatRealOp, SimStringToPackedOp,
+             SimStringToPackedExactOp, SimStringLengthOp, SimStringGetcOp,
+             SimStringCompareOp>(operation);
 }
 
 bool isPrioritySignalResumeActor(SimFuncOp function) {

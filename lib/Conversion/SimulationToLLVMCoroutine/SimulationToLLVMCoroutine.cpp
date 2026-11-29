@@ -260,6 +260,11 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
     // owner: no further owner runs, the slot's NBAs stay uncommitted, and the
     // runtime runs the final procedures (9.2.3).
     return true;
+  case Entry::GcCurrentLane:
+    // Only where an eval body entered the lane, or in the eval body itself,
+    // whose queries become its lazy acquire (materializeEvalGcLanes).
+    return schedule::has<schedule::Field::EvalLaneHeld>(call) ||
+           schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody);
   case Entry::ImportCallWords:
     return native::has<native::ClosedExecutable>(module) &&
            schedule::has<schedule::Field::EvalInlineWordImport>(call);
@@ -330,6 +335,158 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
   default:
     return false;
   }
+}
+
+/// IEEE 1800-2023 6.16: a generated eval activation runs string operators
+/// inline, but the runtime enters no managed scope around generated eval
+/// code. An eval body therefore enters the GC lane itself at its first use:
+/// where its own code asks for the current lane (an allocation, a root range or
+/// a polled collection) and before it calls a helper that does. It leaves the
+/// lane on every return. Helpers keep asking for the current lane, which the
+/// eval body entered; paths that never use it fold the release away.
+LogicalResult materializeEvalGcLanes(ModuleOp module) {
+  if (!::talos::schedule::has<::talos::schedule::Field::EvalGenerated>(module))
+    return success();
+  StringRef currentLane =
+      getNativeRuntimeSymbol(NativeRuntimeEntry::GcCurrentLane);
+  SymbolTable symbols(module);
+  auto owner = [](LLVM::LLVMFuncOp function) {
+    return schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody);
+  };
+  // Helpers, called from eval bodies, that use the current lane themselves
+  // or through another helper: reachability over the call graph, stopping at
+  // eval bodies, which enter the lane on their own.
+  DenseSet<Operation *> laneHelpers;
+  DenseMap<Operation *, SmallVector<LLVM::LLVMFuncOp>> helperCallers;
+  SmallVector<LLVM::LLVMFuncOp> reached;
+  for (auto function : module.getOps<LLVM::LLVMFuncOp>()) {
+    if (function.isExternal() || owner(function))
+      continue;
+    function.walk([&](LLVM::CallOp call) {
+      std::optional<StringRef> callee = call.getCallee();
+      if (!callee)
+        return;
+      if (*callee == currentLane) {
+        if (laneHelpers.insert(function).second)
+          reached.push_back(function);
+        return;
+      }
+      auto target = symbols.lookup<LLVM::LLVMFuncOp>(*callee);
+      if (target && !target.isExternal() && !owner(target))
+        helperCallers[target].push_back(function);
+    });
+  }
+  while (!reached.empty())
+    for (LLVM::LLVMFuncOp caller : helperCallers.lookup(reached.pop_back_val()))
+      if (laneHelpers.insert(caller).second)
+        reached.push_back(caller);
+  // A closure root outside an eval body that reaches a lane helper enters no
+  // lane: leave the lane queries of every helper it reaches unmarked, so the
+  // closure check rejects them. All others run under an eval body's lane.
+  DenseSet<Operation *> unheld;
+  for (auto function : module.getOps<LLVM::LLVMFuncOp>())
+    if (laneHelpers.contains(function) &&
+        ::talos::schedule::has<schedule::metadata::evalCallClosureRoot>(
+            function) &&
+        unheld.insert(function).second)
+      reached.push_back(function);
+  while (!reached.empty())
+    reached.pop_back_val().walk([&](LLVM::CallOp call) {
+      std::optional<StringRef> callee = call.getCallee();
+      auto target =
+          callee ? symbols.lookup<LLVM::LLVMFuncOp>(*callee) : LLVM::LLVMFuncOp{};
+      if (target && laneHelpers.contains(target) &&
+          unheld.insert(target).second)
+        reached.push_back(target);
+    });
+  for (auto function : module.getOps<LLVM::LLVMFuncOp>())
+    if (laneHelpers.contains(function) && !unheld.contains(function))
+      function.walk([&](LLVM::CallOp call) {
+        if (call.getCallee() == currentLane)
+          ::talos::schedule::set<schedule::Field::EvalLaneHeld>(
+              call, UnitAttr::get(module.getContext()));
+      });
+
+  MLIRContext *context = module.getContext();
+  Type pointer = LLVM::LLVMPointerType::get(context);
+  Type i8 = IntegerType::get(context, 8);
+  for (auto function : module.getOps<LLVM::LLVMFuncOp>()) {
+    if (function.isExternal() || !owner(function))
+      continue;
+    SmallVector<LLVM::CallOp> laneCalls, helperCalls;
+    function.walk([&](LLVM::CallOp call) {
+      std::optional<StringRef> callee = call.getCallee();
+      if (!callee)
+        return;
+      if (*callee == currentLane)
+        laneCalls.push_back(call);
+      else if (auto target = symbols.lookup<LLVM::LLVMFuncOp>(*callee);
+               target && laneHelpers.contains(target))
+        helperCalls.push_back(call);
+    });
+    if (laneCalls.empty() && helperCalls.empty())
+      continue;
+    Location location = function.getLoc();
+    OpBuilder builder = OpBuilder::atBlockBegin(&function.getBody().front());
+    Value one = detail::llvmConstant(builder, location, builder.getI64Type(), 1);
+    Value laneSlot =
+        LLVM::AllocaOp::create(builder, location, pointer, pointer, one, 8);
+    Value enteredSlot =
+        LLVM::AllocaOp::create(builder, location, pointer, i8, one, 1);
+    LLVM::StoreOp::create(builder, location,
+                          LLVM::ZeroOp::create(builder, location, pointer),
+                          laneSlot, 8);
+    LLVM::StoreOp::create(builder, location,
+                          detail::llvmConstant(builder, location, i8, 0), enteredSlot,
+                          1);
+    LLVM::LLVMFuncOp acquire =
+        declareNativeRuntime(module, NativeRuntimeEntry::GcEvalLaneAcquire);
+    LLVM::LLVMFuncOp release =
+        declareNativeRuntime(module, NativeRuntimeEntry::GcEvalLaneRelease);
+    auto acquireLane = [&](OpBuilder &at, Location where, Value runtimeContext) {
+      return LLVM::CallOp::create(at, where, acquire,
+                                  ValueRange{runtimeContext, laneSlot,
+                                             enteredSlot})
+          .getResult();
+    };
+    for (LLVM::CallOp call : laneCalls) {
+      OpBuilder at(call);
+      call.getResult().replaceAllUsesWith(
+          acquireLane(at, call.getLoc(), call.getArgOperands()[0]));
+      call.erase();
+    }
+    for (LLVM::CallOp call : helperCalls) {
+      OpBuilder at(call);
+      Value runtimeContext = LLVM::LoadOp::create(
+          at, call.getLoc(), pointer,
+          LLVM::AddressOfOp::create(at, call.getLoc(), pointer,
+                                    "__talos_current_context"),
+          8);
+      acquireLane(at, call.getLoc(), runtimeContext);
+    }
+    SmallVector<LLVM::ReturnOp> returns;
+    function.walk([&](LLVM::ReturnOp ret) { returns.push_back(ret); });
+    for (LLVM::ReturnOp ret : returns) {
+      Block *body = ret->getBlock();
+      Block *exit = body->splitBlock(ret);
+      Block *leave = new Block;
+      function.getBody().getBlocks().insert(exit->getIterator(), leave);
+      OpBuilder at = OpBuilder::atBlockEnd(body);
+      Value lane =
+          LLVM::LoadOp::create(at, ret.getLoc(), pointer, laneSlot, 8);
+      Value unused = LLVM::ICmpOp::create(
+          at, ret.getLoc(), LLVM::ICmpPredicate::eq, lane,
+          LLVM::ZeroOp::create(at, ret.getLoc(), pointer));
+      LLVM::CondBrOp::create(at, ret.getLoc(), unused, exit, leave);
+      at.setInsertionPointToStart(leave);
+      LLVM::CallOp::create(
+          at, ret.getLoc(), release,
+          ValueRange{lane, LLVM::LoadOp::create(at, ret.getLoc(), i8,
+                                                enteredSlot, 1)});
+      LLVM::BrOp::create(at, ret.getLoc(), exit);
+    }
+  }
+  return success();
 }
 
 LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
@@ -4766,6 +4923,8 @@ public:
       return signalPassFailure();
     timing.mark("native activation group materialization");
     if (failed(lowerNativeScheduleActionsToLLVM(module)))
+      return signalPassFailure();
+    if (failed(materializeEvalGcLanes(module)))
       return signalPassFailure();
     // A design the automatic scheduler planned for eval can still need a
     // runtime call in the eval closure, which only here is known. That is no

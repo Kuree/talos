@@ -138,6 +138,12 @@ bool isPostponedDisplaySpawn(SimSpawnOp spawn);
 /// calling the runtime.
 bool isColdRuntimeCheckpoint(::mlir::Operation *operation);
 
+/// Whether a string operator (IEEE 1800-2023 6.16) runs inline in a generated
+/// eval activation: the pure ones read their operands' words, the allocating
+/// ones use the activation's lazily entered GC lane. Formatting ($sformatf)
+/// and scanning keep their runtime service.
+bool isInlineStringOperation(::mlir::Operation *operation);
+
 /// Whether a process is startup infrastructure that must reach its first
 /// suspension or termination before ordinary initial actors begin.
 bool isStartupEntryKind(EntryKind kind);

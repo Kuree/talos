@@ -1443,6 +1443,7 @@ extern "C" talos_rt_status talos_rt_v1_string_output_format(
 
 // A generated activation's display: argument snapshots only, never the
 // $monitor callback (21.2.3), so no monitor state is consulted or changed.
+// A string variable's word is read in place (6.16), allocating nothing.
 // Channels follow talos_rt_v1_display for any other process.
 extern "C" talos_rt_status
 talos_rt_v1_eval_display(talos_rt_context *context, uint32_t descriptor,
@@ -1454,6 +1455,7 @@ talos_rt_v1_eval_display(talos_rt_context *context, uint32_t descriptor,
   for (uint64_t i = 0; i != itemCount; ++i)
     if (items[i].kind != TALOS_RT_ARG_LOGIC &&
         items[i].kind != TALOS_RT_ARG_STRING &&
+        items[i].kind != TALOS_RT_ARG_MANAGED_STRING &&
         items[i].kind != TALOS_RT_ARG_REAL &&
         items[i].kind != TALOS_RT_ARG_EMPTY)
       return TALOS_RT_INVALID_ARGUMENT;

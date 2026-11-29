@@ -754,6 +754,15 @@ TALOS_NATIVE_RUNTIME(FunctionalCoverageLoadDb,
 TALOS_NATIVE_RUNTIME(FunctionalCoverageSetDbName,
                      talos_rt_v1_functional_coverage_set_db_name,
                      SIG(I32, Ptr, I64), None)
+// A generated eval activation enters the GC lane lazily, at its first string
+// allocation or collection point, and leaves it on every exit; those calls,
+// polled collection and root ranges stay inline in it, and so does a lane
+// query in a helper the eval body entered the lane for (EvalLaneHeld).
+// Polled collection never collects inside an allocation.
+TALOS_NATIVE_RUNTIME(GcEvalLaneAcquire, talos_rt_v1_gc_eval_lane_acquire,
+                     SIG(Ptr, Ptr, Ptr, Ptr), EvalInline)
+TALOS_NATIVE_RUNTIME(GcEvalLaneRelease, talos_rt_v1_gc_eval_lane_release,
+                     SIG(V, Ptr, I8), EvalInline)
 TALOS_NATIVE_RUNTIME(GcCandidateRoot, talos_rt_v1_gc_candidate_root,
                      SIG(I64, Ptr, I64, I32), None)
 TALOS_NATIVE_RUNTIME(GcCandidateStaticRootRegister,
@@ -771,19 +780,20 @@ TALOS_NATIVE_RUNTIME(GcDesignRootRegister, talos_rt_v1_gc_design_root_register,
 TALOS_NATIVE_RUNTIME(GcDesignate, talos_rt_v1_gc_designate, SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(GcManagedRootRangePop,
                      talos_rt_v1_gc_managed_root_range_pop, SIG(I32, Ptr, Ptr),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(GcManagedRootRangePush,
                      talos_rt_v1_gc_managed_root_range_push,
-                     SIG(I32, Ptr, Ptr, Ptr, I64), None)
+                     SIG(I32, Ptr, Ptr, Ptr, I64), EvalInline)
 TALOS_NATIVE_RUNTIME(GcRootPop, talos_rt_v1_gc_root_pop, SIG(I32, Ptr, Ptr),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(GcRootPush, talos_rt_v1_gc_root_push,
-                     SIG(I32, Ptr, Ptr, Ptr), None)
+                     SIG(I32, Ptr, Ptr, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(GcRootRangePop, talos_rt_v1_gc_root_range_pop,
-                     SIG(I32, Ptr, Ptr), None)
+                     SIG(I32, Ptr, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(GcRootRangePush, talos_rt_v1_gc_root_range_push,
-                     SIG(I32, Ptr, Ptr, Ptr, I64), None)
-TALOS_NATIVE_RUNTIME(GcSafepoint, talos_rt_v1_gc_safepoint, SIG(I32, Ptr), None)
+                     SIG(I32, Ptr, Ptr, Ptr, I64), EvalInline)
+TALOS_NATIVE_RUNTIME(GcSafepoint, talos_rt_v1_gc_safepoint, SIG(I32, Ptr),
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(GcStaticRootRegister, talos_rt_v1_gc_static_root_register,
                      SIG(I32, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ImportCallNoncontext, talos_rt_v1_import_call_noncontext,
@@ -1255,44 +1265,46 @@ TALOS_NATIVE_RUNTIME(StochasticQueue, talos_rt_v1_stochastic_queue,
                      None)
 TALOS_NATIVE_RUNTIME(StrengthResolve, talos_rt_v1_strength_resolve,
                      SIG(I16, I16, I16), None)
+// String operators (IEEE 1800-2023 6.16) a generated eval activation runs
+// inline; the allocating ones use the activation's lazily entered GC lane.
 TALOS_NATIVE_RUNTIME(StringCaseConvert, talos_rt_v1_string_case_convert,
-                     SIG(I32, Ptr, I64, I32, Ptr), None)
+                     SIG(I32, Ptr, I64, I32, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringCompare, talos_rt_v1_string_compare,
-                     SIG(I32, I64, I64), None)
+                     SIG(I32, I64, I64), EvalInline)
 TALOS_NATIVE_RUNTIME(StringCompareInsensitive,
                      talos_rt_v1_string_compare_insensitive, SIG(I32, I64, I64),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(StringConcatMany, talos_rt_v1_string_concat_many,
-                     SIG(I32, Ptr, Ptr, I64, Ptr), None)
+                     SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringCreate, talos_rt_v1_string_create,
-                     SIG(I32, Ptr, Ptr, I64, Ptr), None)
+                     SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFormatInteger, talos_rt_v1_string_format_integer,
-                     SIG(I32, Ptr, I64, I32, I32, Ptr), None)
+                     SIG(I32, Ptr, I64, I32, I32, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFormatReal, talos_rt_v1_string_format_real,
-                     SIG(I32, Ptr, F64, Ptr), None)
+                     SIG(I32, Ptr, F64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFromPacked, talos_rt_v1_string_from_packed,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), None)
+                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringGetc, talos_rt_v1_string_getc, SIG(I32, I64, I64),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(StringLength, talos_rt_v1_string_length, SIG(I64, I64),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(StringOutputFields, talos_rt_v1_string_output_fields,
                      SIG(I32, Ptr, Ptr, I64, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(StringOutputFormat, talos_rt_v1_string_output_format,
                      SIG(I32, Ptr, I32, Ptr, I64, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(StringParseInteger, talos_rt_v1_string_parse_integer,
-                     SIG(I32, I64, I32, Ptr), None)
+                     SIG(I32, I64, I32, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringParseLogic, talos_rt_v1_string_parse_logic,
-                     SIG(I32, I64, I32, Ptr, Ptr), None)
+                     SIG(I32, I64, I32, Ptr, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringParseReal, talos_rt_v1_string_parse_real,
-                     SIG(I32, I64, Ptr), None)
+                     SIG(I32, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringParseRealConstant,
                      talos_rt_v1_string_parse_real_constant, SIG(I32, I64, Ptr),
-                     None)
+                     EvalInline)
 TALOS_NATIVE_RUNTIME(StringPutc, talos_rt_v1_string_putc,
-                     SIG(I32, Ptr, I64, I64, I32, Ptr), None)
+                     SIG(I32, Ptr, I64, I64, I32, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringRepeat, talos_rt_v1_string_repeat,
-                     SIG(I32, Ptr, I64, I64, Ptr), None)
+                     SIG(I32, Ptr, I64, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringScanDynamic, talos_rt_v1_string_scan_dynamic,
                      SIG(I32, Ptr, Ptr, I64, I32, I64, I32, I32, I32, I64, I64,
                          I64, Ptr, Ptr, Ptr, Ptr, Ptr),
@@ -1305,9 +1317,9 @@ TALOS_NATIVE_RUNTIME(StringScanRaw, talos_rt_v1_string_scan_raw,
                          Ptr, I64, Ptr, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(StringSubstr, talos_rt_v1_string_substr,
-                     SIG(I32, Ptr, I64, I64, I64, Ptr), None)
+                     SIG(I32, Ptr, I64, I64, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringToPacked, talos_rt_v1_string_to_packed,
-                     SIG(I32, I64, Ptr, Ptr, I64), None)
+                     SIG(I32, I64, Ptr, Ptr, I64), EvalInline)
 TALOS_NATIVE_RUNTIME(StringView, talos_rt_v1_string_view,
                      SIG(I32, I64, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(System, talos_rt_v1_system, SIG(I32, Ptr, I64, Ptr), None)

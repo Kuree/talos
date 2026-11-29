@@ -429,6 +429,27 @@ LogicalResult NativePipelineAnalysis::planState() {
       return module.emitError(
           "static-specialization NBA root policies disagree with the "
           "ordered inventory");
+    // IEEE 1800-2023 6.16: a whole string variable holds one value word, a
+    // slot of the state planes that the collector scans as a root. Without
+    // VPI publication guards or procedural overrides, generated code may read
+    // and write that word in place, as it does a fixed packed root; a
+    // generated eval body's access certifies it as direct (planSchedule).
+    if (!hasLanguageOverride && !vpi.requiresPublicationGuards())
+      for (auto storage :
+           metadataDesign.getBody().front().getOps<sim::SimStorageDeclOp>()) {
+        if (!isa<sim::StringType>(storage.getType()))
+          continue;
+        auto handle = stateLayout->storage.find(storage.getId());
+        talos_rt_stable_handle_v1 decoded{};
+        if (handle == stateLayout->storage.end() ||
+            !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+            decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+            decoded.offset != 0)
+          continue;
+        const auto *bound = stateLayout->findBound(decoded.id);
+        if (bound && bound->width == 64)
+          directStringRoots.insert(decoded.id);
+      }
   }
   if (auto mode =
           ::talos::schedule::get<::talos::schedule::Field::NativeScheduler>(
@@ -909,11 +930,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
       return entry->second;
     };
-    DenseSet<uint64_t> managedRoots;
+    DenseSet<uint64_t> managedRoots, stringRoots;
     for (auto storage :
-         metadataDesign.getBody().front().getOps<sim::SimStorageDeclOp>())
+         metadataDesign.getBody().front().getOps<sim::SimStorageDeclOp>()) {
       if (holdsManaged(storage.getType()))
         managedRoots.insert(storage.getId());
+      if (isa<sim::StringType>(storage.getType()))
+        stringRoots.insert(storage.getId());
+    }
     DenseMap<Operation *, std::unique_ptr<analysis::NativeHotPathReachability>>
         hotPaths;
     // A non-context import can have foreign side effects, but cannot reenter
@@ -1078,14 +1102,51 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 return managedRoots.contains(*found->second.descriptor);
               return holdsManaged(value);
             };
-            if (auto allocation = dyn_cast<sim::SimRefAllocOp>(operation))
+            // A whole static string variable whose word, a slot of the state
+            // planes that the collector scans, generated code may address in
+            // place (planState). An eval access to it certifies it as direct.
+            auto stringRoot = [&](Value reference) {
+              if (!isa<sim::StringType>(
+                      cast<sim::RefType>(reference.getType()).getElementType()))
+                return std::optional<uint32_t>{};
+              auto found = provenance.find(reference);
+              if (found == provenance.end() || !found->second.descriptor ||
+                  found->second.dynamic ||
+                  found->second.resource !=
+                      schedule::ComputeResourceKind::Storage ||
+                  !stringRoots.contains(*found->second.descriptor))
+                return std::optional<uint32_t>{};
+              auto handle = stateLayout->storage.find(*found->second.descriptor);
+              talos_rt_stable_handle_v1 decoded{};
+              if (handle == stateLayout->storage.end() ||
+                  !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+                  decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+                  !directStringRoots.contains(decoded.id))
+                return std::optional<uint32_t>{};
+              stateLayout->directHandles.insert(decoded.id);
+              return std::optional<uint32_t>{decoded.id};
+            };
+            // A store to one that no process, observer or dump waits on is a
+            // plain store of the new word (no transition to publish).
+            auto quietStringStore = [&](Value reference) {
+              std::optional<uint32_t> root = stringRoot(reference);
+              return root && stateLayout->transitionHandlesExact &&
+                     !stateLayout->transitionHandles.contains(*root);
+            };
+            // IEEE 1800-2023 6.16: string operators read and build values;
+            // a generated activation runs them inline (polled collection
+            // never collects inside an allocation).
+            if (sim::isInlineStringOperation(operation))
+              requiresRuntime = false;
+            else if (auto allocation = dyn_cast<sim::SimRefAllocOp>(operation))
               // A managed local still needs the actor's GC lane and roots.
               requiresRuntime =
                   !locals.lookup(allocation.getResult()) ||
                   holdsManaged(cast<sim::RefType>(allocation.getType())
                                    .getElementType());
             else if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
-              requiresRuntime = managedRootAccess(load.getReference(),
+              requiresRuntime = !stringRoot(load.getReference()) &&
+                                managedRootAccess(load.getReference(),
                                                   load.getResult().getType());
             else if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(operation))
               requiresRuntime = holdsManaged(load.getResult().getType());
@@ -1097,10 +1158,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
               requiresRuntime = true;
             else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
               requiresRuntime =
-                  isa<sim::StringType>(store.getValue().getType()) ||
-                  managedRootAccess(store.getReference(),
-                                    store.getValue().getType()) ||
-                  runtimeStore(store.getReference(), true, false, true);
+                  isa<sim::StringType>(store.getValue().getType())
+                      ? !quietStringStore(store.getReference()) ||
+                            runtimeStore(store.getReference())
+                      : managedRootAccess(store.getReference(),
+                                          store.getValue().getType()) ||
+                            runtimeStore(store.getReference(), true, false,
+                                         true);
             else if (auto copy = dyn_cast<sim::SimRefCopyOp>(operation)) {
               Type copied = cast<sim::RefType>(copy.getDestination().getType())
                                 .getElementType();
@@ -1115,10 +1179,12 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             else if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
               // LRM 4.6(b), 10.4.2: roots excluded from static NBA
               // specialization (including delayed/immediate mixtures)
-              // keep their complete owner at the ordered runtime queue.
+              // keep their complete owner at the ordered runtime queue. So
+              // does a managed payload (a string), which that queue roots.
               requiresRuntime =
-                  staticEvalIsland &&
-                  runtimeStore(enqueue.getDestination(), false, true);
+                  holdsManaged(enqueue.getValue().getType()) ||
+                  (staticEvalIsland &&
+                   runtimeStore(enqueue.getDestination(), false, true));
             }
             // A subroutine reference into a managed root reaches it too.
             else if (auto alias =
@@ -1203,6 +1269,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     for (sim::SimFuncOp actor :
          analysis::collectInWalkOrder<sim::SimFuncOp>(metadataDesign))
       admitActor(actor);
+    // An admitted eval access certified its string roots as direct
+    // (stringRoot); their lowering needs direct state as well.
+    directStaticState |= staticSpecialization && vpi.hasComputeGraph() &&
+                         !hasDynamicLanguageOverride &&
+                         !stateLayout->directHandles.empty();
     if (runtimeCalendar)
       ::talos::schedule::set<::talos::schedule::Field::EvalRuntimeCalendar>(
           module, UnitAttr::get(module.getContext()));

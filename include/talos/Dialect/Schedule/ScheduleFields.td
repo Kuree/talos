@@ -62,6 +62,11 @@ def EvalHandoffOwner : ScheduleField<"EvalHandoffOwner", "schedule.eval.handoff_
     "::mlir::UnitAttr">;
 def EvalInlineWordImport : ScheduleField<"EvalInlineWordImport", "schedule.eval.inline_word_import",
     "::mlir::UnitAttr">;
+// A GC lane query in a helper that the generated eval closure reaches only
+// through eval bodies, each of which enters the lane before calling it
+// (materializeEvalGcLanes).
+def EvalLaneHeld : ScheduleField<"EvalLaneHeld", "schedule.eval.lane_held",
+    "::mlir::UnitAttr">;
 def EvalCheckpointRoutes : ScheduleField<"EvalCheckpointRoutes", "schedule.eval.checkpoint_routes",
     "::mlir::ArrayAttr">;
 def EvalCheckpointSafe : ScheduleField<"EvalCheckpointSafe", "schedule.eval.checkpoint_safe",

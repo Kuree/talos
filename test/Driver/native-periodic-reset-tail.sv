@@ -4,10 +4,11 @@
 
 // The reset sequence's final wait is reached once (IEEE 1800-2023 9.2.1), so
 // the periodic preparation drains it before the generated loop owns the
-// clock. The string-appending process is a runtime checkpoint that fires on
-// every edge of that prefix; the bootstrap must resume through it without
-// losing the reset sequence's wake (9.4.2), then hand the clock over. The
-// last initial reaches its once-only clock wait after the handoff.
+// clock. The string-formatting process is a runtime checkpoint ($sformatf
+// keeps one) that fires on every edge of that prefix; the bootstrap must
+// resume through it without losing the reset sequence's wake (9.4.2), then
+// hand the clock over. The last initial reaches its once-only clock wait
+// after the handoff.
 module native_periodic_reset_tail;
   logic clk = 0;
   logic rst_n = 0;
@@ -22,7 +23,7 @@ module native_periodic_reset_tail;
     rst_n = 1;
   end
   assign doubled = count * 2;
-  always @(posedge clk) if (count < 4) log_s = {log_s, "x"};
+  always @(posedge clk) if (count < 4) log_s = $sformatf("%sx", log_s);
   always @(posedge clk or negedge rst_n)
     if (!rst_n) count <= 0;
     else count <= count + 1;

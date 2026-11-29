@@ -46,6 +46,16 @@ talos_rt_status talos_rt_v1_native_state_initialize_bss(
     uint64_t bitCount, const talos_rt_native_state_fill_v1 *fills,
     uint64_t fillCount);
 
+// A generated eval activation's GC lane, entered at its first use: returns
+// `*lane` when set, else enters managed execution, records the lane and
+// whether this entered it, and returns it (null on failure). The release
+// leaves what the acquire entered.
+talos_rt_gc_lane_v1 *talos_rt_v1_gc_eval_lane_acquire(talos_rt_context *context,
+                                                      talos_rt_gc_lane_v1 **lane,
+                                                      uint8_t *entered);
+void talos_rt_v1_gc_eval_lane_release(talos_rt_gc_lane_v1 *lane,
+                                      uint8_t entered);
+
 // The address of the context's termination word: nonzero once the end of the
 // simulation was requested. Valid for the lifetime of the context.
 uint32_t *talos_rt_v1_scheduler_termination_word(talos_rt_context *context);
