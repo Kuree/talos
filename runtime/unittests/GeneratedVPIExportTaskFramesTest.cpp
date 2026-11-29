@@ -105,7 +105,10 @@ void inspectTask(talos_rt_context *context, Probe &probe, unsigned phase,
   EXPECT_EQ(vpi_release_handle(thread), 1);
   EXPECT_EQ(vpi_release_handle(parent), 1);
   if (phase == 0) {
-    probe.executor = talos_rt_v1_process_current(context);
+    // IEEE 1800-2023 35.5.1.5: process::self() names the calling thread; the
+    // runtime runs the exported task in an activation of its own.
+    EXPECT_EQ(talos_rt_v1_process_current(context), probe.sourceToken);
+    probe.executor = context->activeLogicalProcessToken;
     EXPECT_NE(probe.executor, probe.sourceToken);
     probe.activation = activation;
     probe.frame = frame;

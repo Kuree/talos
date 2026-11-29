@@ -3752,6 +3752,19 @@ inline uint64_t talos_rt_dpi_host_thread(talos_rt_context *context,
   return logical;
 }
 
+/// The thread a logical process runs on: the caller of the import call whose
+/// exported task it runs, through nested import calls (IEEE 1800-2023
+/// 35.5.1.5, 35.8), or the process itself. A deeper call is pushed after the
+/// one that entered its caller, so one innermost-first pass follows a chain.
+inline uint64_t talos_rt_dpi_thread_of(const talos_rt_context *context,
+                                       uint64_t logical) {
+  for (auto host = context->dpiHostActivations.rbegin();
+       logical != 0 && host != context->dpiHostActivations.rend(); ++host)
+    if (host->exportTask == logical)
+      logical = host->logical;
+  return logical;
+}
+
 inline bool talos_rt_unstarted_actor_pending(talos_rt_context *context,
                                              uint32_t phase) {
   // Keep the steady-state empty inventory check inline. Region selection also
@@ -3917,6 +3930,11 @@ const talos_rt_class_descriptor_v1 *
 talos_rt_managed_class_lookup(talos_rt_context *context, uint64_t classID);
 talos_rt_random_state_v1 *
 talos_rt_random_active_state_unlocked(talos_rt_context *context);
+/// The generator state a logical process owns, live or terminated; null for an
+/// unknown process. Does not forward a caller parked in an import call.
+talos_rt_random_state_v1 *
+talos_rt_process_random_state_unlocked(talos_rt_context *context,
+                                       uint64_t logicalProcess);
 void talos_rt_random_split_unlocked(talos_rt_context *context,
                                     talos_rt_random_state_v1 &child);
 uint64_t

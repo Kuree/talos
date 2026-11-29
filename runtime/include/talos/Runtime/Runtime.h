@@ -4358,8 +4358,10 @@ talos_rt_v1_static_nba_specialization_guard_write(talos_rt_context *context,
 uint64_t
 talos_rt_v1_scheduler_process_token(talos_rt_context *context,
                                     talos_rt_process_instance_v1 *instance);
-// Return the shared tagged identity of the executing logical process, or zero
-// when called outside a scheduled logical-process activation.
+// Return the shared tagged identity of the thread executing, or zero when
+// called outside a scheduled logical-process activation. In an exported task
+// that is the thread of the import task's caller (IEEE 1800-2023 35.5.1.5),
+// not the activation the runtime runs the task in.
 uint64_t talos_rt_v1_process_current(talos_rt_context *context);
 // Query one nonnull logical-process identity. Completed identities remain
 // valid through the context-owned tombstone sets.

@@ -5309,7 +5309,10 @@ talos_rt_status talos_rt_execute_design_export_task(
     task.programOwner = context->activeProgramOwner;
     task.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
-    talos_rt_random_split_unlocked(context, task.random);
+    // IEEE 1800-2023 18.14.1, 35.5.1.5: the exported task draws from the
+    // generator of the thread it runs on; unlike a forked process, it is no
+    // new thread seeded from its parent's generator.
+    task.random = *talos_rt_random_active_state_unlocked(context);
     task.function = functionIndex;
     task.scheduleRank = static_cast<uint32_t>(function.initialScheduleRank);
     task.scratchOffset = scratchOffset;

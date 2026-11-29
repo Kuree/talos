@@ -3519,7 +3519,10 @@ extern "C" uint64_t talos_rt_v1_process_current(talos_rt_context *context) {
     return 0;
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
-    return context->activeLogicalProcessToken;
+    // IEEE 1800-2023 9.7, 35.5.1.5, 35.8: an exported task runs on the thread
+    // of its import task's caller, which process::self() names there too.
+    return talos_rt_dpi_thread_of(context,
+                                  context->activeLogicalProcessToken);
   }
   TALOS_RT_CATCH_ALL { return 0; }
 }
@@ -8774,10 +8777,26 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     // thread (35.5.1.5); the import call reports the kill, and the caller's
     // status check ends the caller.
     if (state == TALOS_RT_PROCESS_FINISHED ||
-        state == TALOS_RT_PROCESS_KILLED)
+        state == TALOS_RT_PROCESS_KILLED) {
+      // IEEE 1800-2023 18.14.1: the thread goes on with the generator state
+      // its exported task left.
+      {
+        ContextMutexLock lock(context);
+        talos_rt_random_state_v1 *caller =
+            active.random ? active.random
+            : active.logical
+                ? talos_rt_process_random_state_unlocked(context,
+                                                         active.logical)
+                : &context->random;
+        if (auto *task =
+                talos_rt_process_random_state_unlocked(context, logical);
+            caller && task)
+          *caller = *task;
+      }
       return active.logical != 0 && active.callerKilled()
                  ? TALOS_RT_PROCESS_KILLED_CURRENT
                  : TALOS_RT_OK;
+    }
     uint64_t progress = 0, time = 0, epoch = 0, selectionGeneration = 0;
     uint64_t enteredSlot = 0;
     bool runningFinals = false;
@@ -8816,10 +8835,12 @@ talos_rt_v1_dpi_export_task_run(talos_rt_context *context,
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     uint32_t home = TALOS_RT_REGION_ACTIVE;
+    talos_rt_random_state_v1 callerRandom{};
     {
       ContextMutexLock lock(context);
       if (context->activeHomeRegion <= TALOS_RT_REGION_POSTPONED)
         home = context->activeHomeRegion;
+      callerRandom = *talos_rt_random_active_state_unlocked(context);
     }
     talos_rt_status status = talos_rt_v1_scheduler_add(
         context, instance, TALOS_RT_SCHEDULE_HOME(home));
@@ -8830,6 +8851,15 @@ talos_rt_v1_dpi_export_task_run(talos_rt_context *context,
     uint64_t logical = talos_rt_v1_scheduler_process_token(context, instance);
     if (logical == 0)
       return TALOS_RT_INVALID_LIFECYCLE;
+    {
+      // IEEE 1800-2023 18.14.1, 35.5.1.5: the exported task draws from the
+      // generator of the thread it runs on; unlike a forked process, it is no
+      // new thread seeded from its parent's generator.
+      ContextMutexLock lock(context);
+      *talos_rt_random_active_state_unlocked(context) = callerRandom;
+      if (auto *own = talos_rt_process_random_state_unlocked(context, logical))
+        *own = callerRandom;
+    }
     return talos_rt_run_dpi_export_task_logical(context, logical);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

@@ -1,0 +1,9 @@
+// RUN: %target_clang %target_pic -c \
+// RUN:   %S/Inputs/dpi_export_task_self_impl.c \
+// RUN:   -I%resource_dir/include -o %t.o
+// RUN: talos --execution-tier=bytecode %S/dpi-export-task-self.sv %t.o -o %t
+// RUN: %t | FileCheck %S/dpi-export-task-self.sv
+
+// The bytecode tier of dpi-export-task-self.sv: process::self() in an
+// exported task names the calling thread, which keeps one generator across
+// the import call (IEEE 1800-2023 9.7, 18.14, 35.5.1.5).

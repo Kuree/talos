@@ -126,8 +126,9 @@ talos_rt_random_active_state_unlocked(talos_rt_context *context) {
   return &context->random;
 }
 
-static talos_rt_random_state_v1 *
-processRandomStateUnlocked(talos_rt_context *context, uint64_t logicalProcess) {
+talos_rt_random_state_v1 *
+talos_rt_process_random_state_unlocked(talos_rt_context *context,
+                                       uint64_t logicalProcess) {
   if (!context || logicalProcess == 0)
     return nullptr;
   if (context->activeLogicalProcessToken == logicalProcess &&
@@ -144,6 +145,17 @@ processRandomStateUnlocked(talos_rt_context *context, uint64_t logicalProcess) {
     if (task.id == logicalProcess && !task.terminated)
       return &task.random;
   return context->terminatedDesignTasks.randomState(logicalProcess);
+}
+
+// IEEE 1800-2023 18.13.3-18.13.5, 18.14.1, 35.5.1.5: a caller parked in an
+// import call runs on in the exported task it called, which draws from the
+// thread's generator; srandom(), get_randstate() and set_randstate() on the
+// thread reach that generator.
+static talos_rt_random_state_v1 *
+processRandomStateUnlocked(talos_rt_context *context, uint64_t logicalProcess) {
+  if (context)
+    logicalProcess = talos_rt_dpi_host_thread(context, logicalProcess);
+  return talos_rt_process_random_state_unlocked(context, logicalProcess);
 }
 
 void talos_rt_random_split_unlocked(talos_rt_context *context,
