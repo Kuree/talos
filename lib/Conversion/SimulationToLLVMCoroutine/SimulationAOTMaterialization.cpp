@@ -1872,9 +1872,10 @@ FailureOr<bool> makeNativeEvalPlan(
   // A bit per ordered root that has a generated record in the queue during
   // this NBA window. With the shared calendar a queued record marks its root
   // dirty instead. Without it, an exclusive read-only FIFO root keeps its own
-  // bit, and so does an ordered root whose unchanged wide captures may be
-  // dropped: such a capture then tests its own root's earlier records rather
-  // than whether the queue holds any record (IEEE 1800-2023 4.6(b), 10.4.2).
+  // bit, and so does an ordered root whose wide captures may be dropped when
+  // unchanged or recorded only in their changed lanes: such a capture then
+  // tests its own root's earlier records rather than whether the queue holds
+  // any record (IEEE 1800-2023 4.6(b), 10.4.2).
   constexpr StringLiteral fifoPendingName =
       "__talos_eval_fifo_pending_roots_v1";
   const bool sharedCalendar =
@@ -3222,7 +3223,8 @@ FailureOr<bool> makeNativeEvalPlan(
             if ((!changeBanks[root->second].empty() &&
                  staticNBAPlan.unchangedSafeRoots[root->second]) ||
                 (orderedWide && width > 64 &&
-                 !atomicOrderedWidth(root->second, width) && sharedCalendar))
+                 !atomicOrderedWidth(root->second, width) &&
+                 (sharedCalendar || ownPending)))
               orderedChunkDifferences.push_back(delta);
           }
           Value dirty = loadNBAIndex(

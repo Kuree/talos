@@ -20,17 +20,14 @@
 // CHECK: %[[WORD:[^ ]+]] = llvm.load %[[BITS]] {
 // CHECK-NEXT: %[[OWN:[^ ]+]] = llvm.and %[[WORD]],
 // CHECK-NEXT: %[[LOCAL:[^ ]+]] = llvm.or %{{[^ ]+}}, %[[OWN]]
-// The runtime is asked only when nothing of `wide` is pending here and the
-// capture leaves it unchanged; otherwise the capture is recorded anyway.
+// The runtime is asked only when nothing of `wide` is pending here; the
+// capture then records only its changed lanes, and with none it is dropped.
 // CHECK-NEXT: %[[QUIET:[^ ]+]] = llvm.icmp "eq" %[[LOCAL]],
-// CHECK-NEXT: %[[SAME:[^ ]+]] = llvm.icmp "eq" %[[CHANGE:[^ ]+]],
-// CHECK-NEXT: %[[ASK:[^ ]+]] = llvm.and %[[QUIET]], %[[SAME]]
-// CHECK-NEXT: llvm.cond_br %[[ASK]], ^[[QUERY:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](
+// CHECK-NEXT: llvm.cond_br %[[QUIET]], ^[[QUERY:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](
 // CHECK: ^[[QUERY]]:
 // CHECK-NEXT: llvm.call @talos_rt_v1_eval_nba_runtime_pending(
 // CHECK: ^[[JOIN]](%[[ANSWER:[^:]+]]: i64):
-// CHECK-NEXT: %[[PENDING:[^ ]+]] = llvm.or %[[LOCAL]], %[[ANSWER]]
-// CHECK-NEXT: llvm.or %[[CHANGE]], %[[PENDING]]
+// CHECK-NEXT: llvm.or %[[LOCAL]], %[[ANSWER]]
 // A queued capture sets its root's bit.
 // CHECK: llvm.load %[[BITS]] {
 // CHECK-NEXT: llvm.or
