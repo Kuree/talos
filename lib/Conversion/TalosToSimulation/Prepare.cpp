@@ -11524,8 +11524,14 @@ void TalosSimPreparePass::runOnOperation() {
     // clocking block is declared lexically inside a program.
     // A checker's solve has to precede the Observed region and the checker's
     // Reactive processes wherever the checker is instantiated (17.7.2, 17.7.3).
+    // IEEE 1800-2023 23.3.3, 24.3.2: a program's input port is a continuous
+    // assignment from the design object it connects, made by the design.
+    // Only the program-driven side of a port updates in the reactive region
+    // set, so an input copy settles in the active set, before program code.
+    bool designDrivenPort = unit.entryKind == sim::EntryKind::PortInput ||
+                            unit.entryKind == sim::EntryKind::PortInitialize;
     bool programCodeUnit =
-        !clockingEventMonitor &&
+        !clockingEventMonitor && !designDrivenPort &&
         !unit.source->hasAttr("talos.free_solve_process") &&
         isProgramCodeUnit(unit.source, programDefinitionsByName,
                           programInstances);
