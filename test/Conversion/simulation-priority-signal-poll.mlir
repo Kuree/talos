@@ -26,4 +26,31 @@ module attributes {schedule.eval.runtime_calendar, schedule.eval.assertion_obser
     %total = llvm.add %sum, %c : i32
     llvm.return %total : i32
   }
+  // A single poll that the owner loop reaches on every turn reads the latch
+  // inline too; a single poll outside any loop stays one runtime call.
+  // CHECK-LABEL: llvm.func @owner_loop(
+  // CHECK: %[[LOOP_FLAG:.*]] = llvm.call @talos_rt_v1_scheduler_priority_signal_flag(
+  // CHECK: llvm.load %[[LOOP_FLAG]]
+  // CHECK: llvm.cond_br
+  // CHECK: llvm.call @talos_rt_v1_scheduler_priority_signal_pending(
+  // CHECK-LABEL: llvm.func @once(
+  // CHECK-NOT: priority_signal_flag
+  // CHECK: llvm.call @talos_rt_v1_scheduler_priority_signal_pending(
+  // CHECK-NEXT: llvm.return
+  llvm.func @owner_loop(%ctx: !llvm.ptr, %n: i32) -> i32 attributes {schedule.eval.role = #schedule.eval_role<dispatch>} {
+    llvm.br ^loop(%n : i32)
+  ^loop(%i: i32):
+    %p = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%ctx) : (!llvm.ptr) -> i32
+    %zero = llvm.mlir.constant(0 : i32) : i32
+    %one = llvm.mlir.constant(1 : i32) : i32
+    %done = llvm.icmp "eq" %i, %zero : i32
+    %next = llvm.sub %i, %one : i32
+    llvm.cond_br %done, ^exit, ^loop(%next : i32)
+  ^exit:
+    llvm.return %p : i32
+  }
+  llvm.func @once(%ctx: !llvm.ptr) -> i32 attributes {schedule.eval.role = #schedule.eval_role<dispatch>} {
+    %p = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%ctx) : (!llvm.ptr) -> i32
+    llvm.return %p : i32
+  }
 }

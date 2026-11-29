@@ -45,6 +45,8 @@ constexpr StringLiteral evalWriteRootsGuardName =
 // A priority wait must preempt the next generated owner at the same poll
 // point (1800-2023 4.5, 16.12). Keep the address across the sweep and reload
 // the latch at every poll. A set latch still takes the runtime's live check.
+// This pays off where a function polls more than once: at several sites, or
+// at one inside a loop, such as the coordinator's owner loop.
 void lowerNativePrioritySignalPolls(ModuleOp module) {
   if (!schedule::has<schedule::Field::EvalRuntimeCalendar>(module) ||
       !schedule::has<schedule::Field::EvalAssertionObservers>(module))
@@ -63,8 +65,21 @@ void lowerNativePrioritySignalPolls(ModuleOp module) {
           if (arg.getOwner() == &fn.getBody().front())
             groups[arg].push_back(call);
     });
+    // Whether `block` lies on a cycle of the function's CFG.
+    auto repeats = [](Block *block) {
+      SmallVector<Block *> pending(block->getSuccessors());
+      llvm::SmallPtrSet<Block *, 16> visited;
+      while (!pending.empty()) {
+        Block *next = pending.pop_back_val();
+        if (next == block)
+          return true;
+        if (visited.insert(next).second)
+          llvm::append_range(pending, next->getSuccessors());
+      }
+      return false;
+    };
     for (auto &[context, calls] : groups) {
-      if (calls.size() < 2)
+      if (calls.size() < 2 && !repeats(calls.front()->getBlock()))
         continue;
       auto address = declareNativeRuntime(
           module, NativeRuntimeEntry::SchedulerPrioritySignalFlag);
