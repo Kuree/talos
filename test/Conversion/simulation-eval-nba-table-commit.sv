@@ -3,7 +3,9 @@
 
 // IEEE 1800-2023 6.3.1 and 10.4.2: when eight or more scalar NBA roots would
 // cost more as straight-line commits than as one bounded loop, the eval NBA
-// commit walks constant per-root tables instead.
+// commit walks constant per-root tables instead, unless every process runs in
+// the static schedule, which commits at every NBA region. The forking process
+// keeps this design out of it (a spawn without static multiplicity, 9.3.2).
 // The tables keep each root's state offset, its width mask, and its consumers.
 // `g[7].q`, whose bit 0 two processes watch, also records the posedge (1) and
 // negedge (2) of its two edge observers.
@@ -54,6 +56,8 @@ module native_nba_table_commit;
   end
   integer rises = 0;
   integer falls = 0;
+  integer forks = 0;
+  always @(posedge clk) fork forks++; join_none
   always @(posedge g[7].q[0]) rises++;
   always @(negedge g[7].q[0]) falls++;
   initial begin

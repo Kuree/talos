@@ -1869,9 +1869,29 @@ FailureOr<bool> makeNativeEvalPlan(
            staticNBAPlan.readOrderedHoldRoots.test(root) &&
            orderedNBARoots.contains(root);
   };
+  // A bit per ordered root that has a generated record in the queue during
+  // this NBA window. With the shared calendar a queued record marks its root
+  // dirty instead. Without it, an exclusive read-only FIFO root keeps its own
+  // bit, and so does an ordered root whose unchanged wide captures may be
+  // dropped: such a capture then tests its own root's earlier records rather
+  // than whether the queue holds any record (IEEE 1800-2023 4.6(b), 10.4.2).
   constexpr StringLiteral fifoPendingName =
       "__talos_eval_fifo_pending_roots_v1";
-  bool trackFIFO = llvm::any_of(orderedNBARoots, holdsInFIFO);
+  const bool sharedCalendar =
+      schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+  llvm::DenseSet<uint32_t> wideSiteRoots;
+  for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
+    if (auto width = staticNBAPlan.siteWidths.find(site.site);
+        width != staticNBAPlan.siteWidths.end() && width->second > 64)
+      wideSiteRoots.insert(site.root);
+  auto tracksPending = [&](uint32_t root) {
+    return holdsInFIFO(root) ||
+           (!sharedCalendar && orderedNBARoots.contains(root) &&
+            wideSiteRoots.contains(root) &&
+            root < staticNBAPlan.unchangedSafeRoots.size() &&
+            staticNBAPlan.unchangedSafeRoots[root]);
+  };
+  bool trackFIFO = llvm::any_of(orderedNBARoots, tracksPending);
   size_t fifoWords = (nbaRoots.size() + 63) / 64;
   auto fifoWord = [&](OpBuilder &b, Location loc, uint32_t root) -> Value {
     Value base = LLVM::AddressOfOp::create(b, loc, pointer, fifoPendingName);
@@ -3177,9 +3197,9 @@ FailureOr<bool> makeNativeEvalPlan(
         // value after an earlier pulse (1800-2023 4.6(b), 9.4.2, 10.4.2).
         auto fixedTarget = staticNBAPlan.siteFixedOffsets.find(site);
         bool readHold = holdsInFIFO(root->second);
+        bool ownPending = tracksPending(root->second);
         bool inertCandidate =
-            (readHold || width > 64 ||
-             schedule::has<schedule::Field::EvalRuntimeCalendar>(module)) &&
+            (readHold || width > 64 || sharedCalendar) &&
             fixedTarget != staticNBAPlan.siteFixedOffsets.end() &&
             (readHold || staticNBAPlan.canDiscardUnchanged(
                              root->second, site, fixedTarget->second, width)) &&
@@ -3202,8 +3222,7 @@ FailureOr<bool> makeNativeEvalPlan(
             if ((!changeBanks[root->second].empty() &&
                  staticNBAPlan.unchangedSafeRoots[root->second]) ||
                 (orderedWide && width > 64 &&
-                 !atomicOrderedWidth(root->second, width) &&
-                 schedule::has<schedule::Field::EvalRuntimeCalendar>(module)))
+                 !atomicOrderedWidth(root->second, width) && sharedCalendar))
               orderedChunkDifferences.push_back(delta);
           }
           Value dirty = loadNBAIndex(
@@ -3213,9 +3232,11 @@ FailureOr<bool> makeNativeEvalPlan(
               nbaBuilder, nbaStage.getLoc(), dirty,
               llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
                            uint64_t{1} << (root->second % 64)));
-          if (readHold) {
+          if (ownPending) {
             // 4.6(b), 10.4.2: an earlier capture for this root can still
             // produce a pulse. A different FIFO root cannot change its bits.
+            // Nor can the generated records of another root; the runtime
+            // reports its own pending writes.
             auto loc = nbaStage.getLoc();
             Value word = LLVM::LoadOp::create(
                 nbaBuilder, loc, i64, fifoWord(nbaBuilder, loc, root->second),
@@ -3223,6 +3244,29 @@ FailureOr<bool> makeNativeEvalPlan(
             Value mask = llvmConstant(nbaBuilder, loc, i64,
                                       uint64_t{1} << (root->second % 64));
             Value fifo = arith::AndIOp::create(nbaBuilder, loc, word, mask);
+            pending = arith::OrIOp::create(nbaBuilder, loc, pending, fifo);
+            // Ask the runtime only when its answer can matter: nothing of
+            // this root is pending here, and the capture leaves its value
+            // unchanged or records only its changed lanes. Otherwise the
+            // capture is recorded whole anyway.
+            Value ask = arith::CmpIOp::create(
+                nbaBuilder, loc, arith::CmpIPredicate::eq, pending, zero64);
+            if (orderedChunkDifferences.empty())
+              ask = arith::AndIOp::create(
+                  nbaBuilder, loc, ask,
+                  arith::CmpIOp::create(nbaBuilder, loc,
+                                        arith::CmpIPredicate::eq, difference,
+                                        zero64));
+            Block *before = nbaStage->getBlock();
+            Block *join = before->splitBlock(nbaStage->getIterator());
+            join->addArgument(i64, loc);
+            auto *query = new Block;
+            before->getParent()->getBlocks().insert(Region::iterator(join),
+                                                    query);
+            nbaBuilder.setInsertionPointToEnd(before);
+            cf::CondBranchOp::create(nbaBuilder, loc, ask, query, ValueRange{},
+                                     join, ValueRange{zero64});
+            nbaBuilder.setInsertionPointToStart(query);
             Value runtimePending =
                 LLVM::CallOp::create(
                     nbaBuilder, loc, TypeRange{i32},
@@ -3234,18 +3278,23 @@ FailureOr<bool> makeNativeEvalPlan(
                             nbaBuilder, loc, i32,
                             staticNBAPlan.roots[root->second].static_state)})
                     .getResult();
-            pending = arith::OrIOp::create(nbaBuilder, loc, pending, fifo);
-            pending = arith::OrIOp::create(
-                nbaBuilder, loc, pending,
-                arith::ExtUIOp::create(nbaBuilder, loc, i64, runtimePending));
-          } else if (orderedWide &&
-                     !schedule::has<schedule::Field::EvalRuntimeCalendar>(
-                         module))
+            cf::BranchOp::create(
+                nbaBuilder, loc, join,
+                ValueRange{
+                    arith::ExtUIOp::create(nbaBuilder, loc, i64,
+                                           runtimePending)});
+            nbaBuilder.setInsertionPoint(nbaStage);
+            pending = arith::OrIOp::create(nbaBuilder, loc, pending,
+                                           join->getArgument(0));
+          } else if (orderedWide && !sharedCalendar) {
+            // A root without its own bit: any queued record may be one of
+            // its own.
             pending = arith::OrIOp::create(
                 nbaBuilder, nbaStage.getLoc(), pending,
                 arith::ExtUIOp::create(
                     nbaBuilder, nbaStage.getLoc(), i64,
                     evalNBAQueueSize(nbaBuilder, nbaStage.getLoc())));
+          }
           if (!orderedWide && proof->second.coalescedWholeRoot) {
             // Unlike a once-per-barrier slot, this slot may already contain a
             // different value. An equal-to-current capture must overwrite it.
@@ -3317,9 +3366,7 @@ FailureOr<bool> makeNativeEvalPlan(
                              llvmConstant(nbaBuilder, loc, i64, site),
                              requestedStart, staged64, stagedUnknown64})
                   .getResult();
-          bool shared =
-              schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
-          if (shared || readHold) {
+          if (sharedCalendar || ownPending) {
             auto *mark = new Block;
             before->getParent()->getBlocks().insert(
                 Region::iterator(continuation), mark);
@@ -3328,7 +3375,7 @@ FailureOr<bool> makeNativeEvalPlan(
                 llvmConstant(nbaBuilder, loc, i32, TALOS_RT_OK));
             cf::CondBranchOp::create(nbaBuilder, loc, ok, mark, continuation);
             nbaBuilder.setInsertionPointToStart(mark);
-            if (shared) {
+            if (sharedCalendar) {
               // The canonical capture and its proof use the same typed indices.
               markPendingNBARoot(nbaBuilder, loc, root->second);
             } else {
@@ -3524,9 +3571,9 @@ FailureOr<bool> makeNativeEvalPlan(
           LLVM::StoreOp::create(nbaBuilder, loc, cursor,
                                 evalNBAQueueField(nbaBuilder, loc, 1), 4);
           // The common calendar drains all pending roots in NBA (4.4.2.4).
-          if (schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+          if (sharedCalendar)
             markPendingNBARoot(nbaBuilder, loc, root->second);
-          else if (readHold) {
+          else if (ownPending) {
             Value at = fifoWord(nbaBuilder, loc, root->second);
             Value prior = LLVM::LoadOp::create(nbaBuilder, loc, i64, at, 8);
             Value mask = llvmConstant(nbaBuilder, loc, i64,
@@ -8454,8 +8501,21 @@ FailureOr<bool> makeNativeEvalPlan(
   // Compare the actual generated direct footprint with the bounded loop
   // footprint. A handful of heavily observed roots can be larger than many
   // sparse simple roots; root count alone does not capture that tradeoff.
+  // The loop spends more instructions on each dirty root to save footprint.
+  // A fully static schedule commits every NBA root through these barriers at
+  // each NBA region, where that cost dominated (the assertion-free CVA6
+  // commits about 128 dirty roots per cycle), so it keeps the direct commits.
+  // An eval island keeps the footprint choice.
   uint64_t tableScalarCost = 512 + 16 * scalarRootsByWord.size();
-  if (scalarCount >= 8 && directScalarCost > tableScalarCost) {
+  bool scalarCommitLoop =
+      scalarCount >= 8 && directScalarCost > tableScalarCost && !fullyStatic;
+  if (native::has<native::DebugTiming>(module) && scalarCount != 0)
+    llvm::errs() << "talos static NBA scalar commits: roots=" << scalarCount
+                 << " direct-cost=" << directScalarCost
+                 << " loop-cost=" << tableScalarCost
+                 << " fully-static=" << fullyStatic
+                 << " form=" << (scalarCommitLoop ? "loop" : "direct") << '\n';
+  if (scalarCommitLoop) {
     // IEEE 1800-2023 6.3.1, 10.4.2: retain separate canonicalizing and
     // value-only commits. The latter already has a destination proof.
     scalarEntry->getTerminator()->erase();

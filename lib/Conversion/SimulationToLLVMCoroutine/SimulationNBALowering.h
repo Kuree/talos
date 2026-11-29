@@ -76,8 +76,10 @@ struct NativeStaticNBAPlan {
   // after declaration initialization. With no pending NBA, assigning their
   // current four-state value cannot change state before or at the barrier.
   llvm::SmallVector<bool> unchangedSafeRoots;
-  // The same source writer proof for an exclusive read-only FIFO. Only its
-  // ordered staging path checks both the private FIFO and runtime queues.
+  // The same source writer proof for an exclusive read-only FIFO. Its ordered
+  // staging path checks both the root's private pending bit and the runtime
+  // queues, as an unchanged-safe ordered root's does without the shared
+  // calendar.
   llvm::SmallBitVector readOrderedHoldRoots;
   // For a fixed site on a mixed-writer root, the extent starting at its
   // captured offset that is disjoint from every immediate write.

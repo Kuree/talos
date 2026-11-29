@@ -10,6 +10,8 @@
 // needs explicit metadata clearing; the private compact captures do not.
 // NBA order and four-state
 // payloads are unchanged (IEEE 1800-2023 4.3, 4.6, 6.3.1, 10.4.2).
+// The forking process keeps the design out of the fully static schedule,
+// whose commit runs at every NBA region and so keeps direct commits.
 // CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_nba_commit_accumulators_v1() {{.*}} : !llvm.array<9 x ptr>
 // CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_nba_commit_clear_v1(dense<[0, 0, 0, 0, 0, 0, 0, 0, 1]>
 // CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_nba_commit_edges_v1(dense<[0, 0, 0, 0, 0, 0, 0, 0, 1]>
@@ -63,11 +65,14 @@ module attributes {
     simulation.code_unit.decl 18 in 0 always hierarchy "columns.watch8"
     simulation.storage.decl 17 in 0 : !simulation.logic<8> design
     simulation.code_unit.decl 19 in 0 always hierarchy "columns.watch9"
+    simulation.code_unit.decl 20 in 0 always hierarchy "columns.forker"
+    simulation.code_unit.decl 21 in 0 fork hierarchy "columns.forker.child"
     simulation.storage.decl 18 in 0 : !simulation.logic<8> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.spawn @writer(%ctx, %clk) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
+      %f = simulation.spawn @forker(%ctx, %clk) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
       %src1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %w1 = simulation.spawn @watch1(%ctx, %src1) : !simulation.context, !simulation.ref<!simulation.logic<8>> -> !simulation.process
       %src2 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
@@ -233,6 +238,23 @@ module attributes {
       %dst = simulation.context.storage %ctx[18] : !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %value to %dst : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       cf.br ^wait
+    }
+    // A spawn without static multiplicity (IEEE 1800-2023 9.3.2) keeps this
+    // process out of the static schedule, so the design is only partly static.
+    simulation.func @forker(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        attributes {entry_kind = 3 : i32, code_unit_id = 20 : i64} {
+      cf.br ^wait
+    ^wait:
+      simulation.suspend.edge posedge %clk to ^fork {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+    ^fork:
+      %child = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
+      cf.br ^wait
+    }
+    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {entry_kind = 13 : i32, code_unit_id = 21 : i64} {
+      simulation.return
     }
   }
 }
