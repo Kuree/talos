@@ -269,6 +269,8 @@ bool nativeStaticRootDirty(const talos_rt_context *context,
 
 static void restoreNativeRootSubscriptionsUnlocked(talos_rt_context *,
                                                    uint32_t);
+static void restoreNativeSubscriptionUnlocked(talos_rt_context *,
+                                              ScheduledProcess &);
 
 void markNativeDirtyRootUnlocked(talos_rt_context *context, uint32_t id,
                                  bool persistent) {
@@ -683,6 +685,14 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   invalidateNativeStaticSpecializationFastUnlocked(context);
   context->nativeScheduleGuardedFanoutActive = false;
   context->nativeStaticEvalIslandCertified = false;
+  // A live observer also turns static fanout off (canUseStaticAOTFanout), so
+  // a wait armed only through it would miss its event (IEEE 1800-2023 9.4.2,
+  // 38.36.2). Give every such wait its runtime subscription, as for an
+  // intervening write. A subscription left after the observer goes away
+  // reaches the same ready bit as the fanout.
+  if (context->nativeSchedulePlan && !context->nativeScheduleDeoptimized)
+    for (ScheduledProcess &scheduled : context->scheduledProcesses)
+      restoreNativeSubscriptionUnlocked(context, scheduled);
 }
 
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
