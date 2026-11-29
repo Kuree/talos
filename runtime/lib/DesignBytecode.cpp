@@ -5966,6 +5966,14 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         uint64_t token = (UINT64_C(1) << 63) | process.token;
         if (!process.instance || !contains(token) || token == root)
           continue;
+        // IEEE 1800-2023 9.6.3: the disabled subprocesses end as a kill ends
+        // them (cancelLogicalProcessTree), program membership (24.3) and
+        // pending deferred reports (16.4.4) included.
+        talos_rt_program_complete_unlocked(context, token,
+                                           process.programOwner);
+        if (!process.started)
+          talos_rt_unregister_unstarted_actor(context, process.phase, token);
+        talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
         nativeInstances.push_back(process.instance);
         nativeInstances.insert(nativeInstances.end(), process.callers.begin(),
                                process.callers.end());
@@ -5987,6 +5995,10 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
       for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
         if (task.terminated || !contains(task.id) || task.id == root)
           continue;
+        talos_rt_program_complete_unlocked(context, task.id, task.programOwner);
+        if (!task.started)
+          talos_rt_unregister_unstarted_actor(context, task.phase, task.id);
+        talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
         designTasks.push_back({task.id, task.function, task.scratchOffset,
                                std::move(task.frame)});
         for (DesignActivation &activation : task.callers)
