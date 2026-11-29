@@ -6,10 +6,11 @@
 // clocked through port connections of one clock run as one clocked kernel,
 // whose NBAs to roots nothing can observe early become direct stores. The
 // testbench calls a task with an output formal, which has storage of its own
-// that the caller copies to the actual on return (13.5.1). The task's writes
+// that the caller copies to the actual on return (13.5). The task's writes
 // to that storage reach no design root, so they must not hide the clock's
 // port copies or make every root look written in every phase. Its possible
-// $fatal keeps the task an activation of its own (13.3, 20.10).
+// $fatal makes the call a function copy after which the caller polls
+// termination, before the copy to the actual (13.3, 20.10).
 
 module clkgen(output logic clk);
   initial begin
@@ -59,7 +60,10 @@ endmodule
 // The stages and `count`, clocked through port copies of one clock, run in one
 // kernel that stores their registers directly.
 // CHECK: simulation.spawn @[[KERNEL:__talos_clocked_[0-9_]+]](
-// CHECK: simulation.task.call
+// CHECK: %[[STOPPING:.*]] = simulation.termination.requested
+// CHECK-NEXT: cf.cond_br %[[STOPPING]], ^{{bb[0-9]+}}, ^[[COPY:bb[0-9]+]]
+// CHECK: ^[[COPY]](
+// CHECK-NEXT: simulation.ref.store
 // CHECK: simulation.func private @[[KERNEL]](
 // CHECK: simulation.suspend.edge posedge
 // CHECK-NOT: simulation.nba.enqueue

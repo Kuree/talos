@@ -168,10 +168,11 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
       design, [&](sim::SimDPICallOp call) {
         return effects.mayReachDesignThroughExports(call);
       });
-  // A task that may end the simulation or its program (20.2, 20.10, 24.7)
-  // keeps its own activation, and so does every task that enables it: only
-  // the runtime's return from a task activation leaves the rest of the caller
-  // unexecuted. Likewise for a disable of a named block outside the task
+  // A task that may end its program (24.7) keeps its own activation, and so
+  // does every task that enables it: only the runtime's return from a task
+  // activation leaves the rest of the caller unexecuted. A task that may end
+  // the simulation (20.2, 20.10) becomes a copy whose caller polls instead,
+  // below. Likewise for a disable of a named block outside the task
   // (9.6.2), whose exit the runtime takes through the caller's frame, for an
   // output format without a frozen scope (%m, 21.2.1.5), which names the code
   // unit it runs in, and for a class task, which has a synchronous native body
@@ -253,9 +254,11 @@ uint64_t callNonSuspendingTasks(sim::SimDesignOp design) {
     sim::SimFuncOp copy = getCopy(task);
     if (created)
       copy.walk([&](sim::SimTaskCallOp nested) { calls.push_back(nested); });
-    // A $finish, $stop or $fatal in a function the task calls ends the
-    // caller too (20.2, 20.10); a task activation's return never resumes it
-    // then, so poll as after any call that may latch termination.
+    // A $finish, $stop or $fatal in the task, or in a subroutine it calls or
+    // enables, ends the caller too (20.2, 20.10). The copy returns to the
+    // caller like a function, so the caller polls as after any call that may
+    // latch termination and skips the rest, its output copy-out included
+    // (13.5).
     Location location = call.getLoc();
     OpBuilder builder(call);
     sim::SimCallOp::create(builder, location, TypeRange{},

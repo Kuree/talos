@@ -3,11 +3,12 @@
 // RUN: %t | FileCheck %s
 
 // A plan that may become an eval plan keeps on the runtime what an eval plan
-// cannot own: here processes that enable tasks which keep their own
-// activation ($fatal, IEEE 1800-2023 20.10; an always_comb, 9.2.2.2.1). When
-// that leaves no profitable plan, auto declines the eval plan and takes the
-// AOT admission, which keeps those processes native and schedules the whole
-// design, before the generic scheduler.
+// cannot own: here an always_comb that enables a task, which keeps its own
+// activation (IEEE 1800-2023 9.2.2.2.1); the clocked process's $fatal task
+// becomes a function copy its caller polls after (20.10). When that leaves no
+// profitable plan, auto declines the eval plan and takes the AOT admission,
+// which keeps those processes native and schedules the whole design, before
+// the generic scheduler.
 // PLAN: talos native eligibility: eligible=1 fully_eligible=0 cost_effective=0
 // PLAN: talos native eligibility without eval plan: fully_eligible=1
 // CHECK: n=5 m=6

@@ -37,14 +37,15 @@ public:
     /// Enables a task itself.
     EnablesTask = 1 << 1,
     /// Has to keep a task activation of its own when it is enabled: it may
-    /// end the simulation or its program (20.2, 20.10, 24.7), whose rest its
-    /// caller must not run; exits a named block outside it (9.6.2) through
-    /// the caller's frame; formats %m without a frozen scope (21.2.1.5); is
-    /// a class method, which has synchronous native bodies of its own; or
-    /// enables such a task.
+    /// end its program (24.7); exits a named block outside it (9.6.2)
+    /// through the caller's frame; formats %m without a frozen scope
+    /// (21.2.1.5); is a class method, which has synchronous native bodies of
+    /// its own; or enables such a task.
     KeepsActivation = 1 << 2,
-    /// Tests whether termination was requested, as after a call that may
-    /// request it (20.2, 20.10), or enables a task that does.
+    /// May end the simulation, whose rest its caller must not run (20.2,
+    /// 20.10; $stop under the batch policy): requests termination itself,
+    /// tests whether termination was requested, as after a call that may
+    /// request it, or enables a task that does.
     LatchesTermination = 1 << 3,
     /// May kill the process that called it, or an ancestor of it (9.7),
     /// itself or through a function it calls or a status it checks.

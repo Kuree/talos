@@ -180,10 +180,15 @@ uint8_t localFacts(Operation *operation,
   auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation);
   if ((display && !display.getScopeAttr()) ||
       (format && !format.getScopeAttr()) ||
-      isa<sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
-          sim::SimProgramExitOp, sim::SimControlNonlocalExitOp>(operation))
+      isa<sim::SimProgramExitOp, sim::SimControlNonlocalExitOp>(operation))
     facts |= Fact::KeepsActivation;
-  if (isa<sim::SimTerminationRequestedOp>(operation))
+  // IEEE 1800-2023 20.2, 20.10: $finish and $fatal end the simulation; $stop
+  // suspends it, which ends it under the batch policy that the synchronous
+  // task rewrite requires (no interactive VPI client). The rest of the caller
+  // must not run then; a poll after the call ends it as after a function
+  // that may request termination.
+  if (isa<sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
+          sim::SimTerminationRequestedOp>(operation))
     facts |= Fact::LatchesTermination;
   // A checked status that may report a killed caller is returned in turn.
   auto check = dyn_cast<sim::SimStatusCheckOp>(operation);

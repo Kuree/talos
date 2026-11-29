@@ -6,15 +6,16 @@
 // frame (37.12, 37.43). Its enable becomes an ordinary call of a function copy
 // of the task, nested enables included, so every tier runs it inside the
 // caller's activation; the inliner then treats the copy like any function
-// (inlining is disabled here to show the copies). A $finish in a function the
-// task calls still ends the caller (20.2): where the task polls after such a
-// call, its caller polls after the copy too. The copy is no DPI export; C
-// still enables the task (35.8).
+// (inlining is disabled here to show the copies). A $finish, $fatal or, in
+// batch mode, $stop in the task, or in a function it calls, still ends the
+// caller (20.2, 20.10), so the caller polls after the copy. The copy is no DPI export; C still enables
+// the task (35.8).
 //
-// A task keeps its enable when it may suspend, may end the simulation, has an
-// output format that names the running code unit (%m, 21.2.1.5), or enables
-// such a task. An always_comb also keeps its enables: it is sensitive to what
-// its tasks write, unlike what it writes itself (9.2.2.2.1).
+// A task keeps its enable when it may suspend, may end its program ($exit,
+// 24.7), has an output format that names the running code unit (%m,
+// 21.2.1.5), or enables such a task. An always_comb also keeps its enables:
+// it is sensitive to what its tasks write, unlike what it writes itself
+// (9.2.2.2.1).
 
 module {
   simulation.design @synchronous_tasks {
@@ -29,6 +30,9 @@ module {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "comb"
     simulation.code_unit.decl 9 in 0 function hierarchy "helper"
     simulation.code_unit.decl 10 in 0 task hierarchy "quiet"
+    simulation.code_unit.decl 11 in 0 task hierarchy "fails"
+    simulation.code_unit.decl 12 in 0 task hierarchy "exits"
+    simulation.code_unit.decl 13 in 0 task hierarchy "stops"
 
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
@@ -48,7 +52,16 @@ module {
       simulation.task.call @calls_unscoped(%ctx) arguments 1 to ^finishes
           : !simulation.context
     ^finishes:
-      simulation.task.call @finishes(%ctx) arguments 1 to ^done
+      simulation.task.call @finishes(%ctx) arguments 1 to ^fails
+          : !simulation.context
+    ^fails:
+      simulation.task.call @fails(%ctx) arguments 1 to ^stops
+          : !simulation.context
+    ^stops:
+      simulation.task.call @stops(%ctx) arguments 1 to ^exits
+          : !simulation.context
+    ^exits:
+      simulation.task.call @exits(%ctx) arguments 1 to ^done
           : !simulation.context
     ^done:
       simulation.return
@@ -144,6 +157,29 @@ module {
       simulation.finish %ctx, %verbosity
       simulation.return
     }
+
+    simulation.func private @fails(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {code_unit_id = 11 : i64, entry_kind = 12 : i32} {
+      %verbosity = arith.constant 1 : i32
+      simulation.fatal %ctx, %verbosity
+      simulation.return
+    }
+
+    simulation.func private @stops(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {code_unit_id = 13 : i64, entry_kind = 12 : i32} {
+      %verbosity = arith.constant 1 : i32
+      simulation.stop %ctx, %verbosity
+      simulation.return
+    }
+
+    simulation.func private @exits(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        attributes {code_unit_id = 12 : i64, entry_kind = 12 : i32} {
+      simulation.program.exit %ctx
+      simulation.return
+    }
   }
 }
 
@@ -159,7 +195,25 @@ module {
 // CHECK: ^[[WAITS]]:
 // CHECK-NEXT: simulation.task.call @waits(
 // CHECK: simulation.task.call @calls_unscoped(
-// CHECK: simulation.task.call @finishes(
+// CHECK: simulation.call @[[FINISHES:finishes.__talos_call[A-Za-z0-9_]*]](%[[CTX]])
+// CHECK-NEXT: %[[FINISHED:.*]] = simulation.termination.requested %[[CTX]]
+// CHECK-NEXT: cf.cond_br %[[FINISHED]], ^[[FINISH_END:bb[0-9]+]], ^[[FAILS:bb[0-9]+]]
+// CHECK: ^[[FAILS]]:
+// CHECK-NEXT: simulation.call @[[FAILS_COPY:fails.__talos_call[A-Za-z0-9_]*]](%[[CTX]])
+// CHECK-NEXT: %[[FAILED:.*]] = simulation.termination.requested %[[CTX]]
+// CHECK-NEXT: cf.cond_br %[[FAILED]], ^[[FAIL_END:bb[0-9]+]], ^[[STOPS:bb[0-9]+]]
+// CHECK: ^[[STOPS]]:
+// CHECK-NEXT: simulation.call @[[STOPS_COPY:stops.__talos_call[A-Za-z0-9_]*]](%[[CTX]])
+// CHECK-NEXT: %[[STOPPED:.*]] = simulation.termination.requested %[[CTX]]
+// CHECK-NEXT: cf.cond_br %[[STOPPED]], ^[[STOP_END:bb[0-9]+]], ^[[EXITS:bb[0-9]+]]
+// CHECK: ^[[EXITS]]:
+// CHECK-NEXT: simulation.task.call @exits(
+// CHECK: ^[[STOP_END]]:
+// CHECK-NEXT: simulation.return
+// CHECK: ^[[FAIL_END]]:
+// CHECK-NEXT: simulation.return
+// CHECK: ^[[FINISH_END]]:
+// CHECK-NEXT: simulation.return
 // CHECK: ^[[END]]:
 // CHECK-NEXT: simulation.return
 
@@ -182,6 +236,19 @@ module {
 
 // CHECK: simulation.func private @calls_unscoped(
 // CHECK-NEXT: simulation.task.call @unscoped(
+// CHECK: simulation.func private @[[FINISHES]](
+// CHECK-SAME: entry_kind = 8 : i32
+// CHECK: simulation.finish
+// CHECK-NEXT: simulation.return
+// CHECK: simulation.func private @[[FAILS_COPY]](
+// CHECK-SAME: entry_kind = 8 : i32
+// CHECK: simulation.fatal
+// CHECK-NEXT: simulation.return
+// CHECK: simulation.func private @[[STOPS_COPY]](
+// CHECK-SAME: entry_kind = 8 : i32
+// CHECK: simulation.stop
+// CHECK-NEXT: simulation.return
+// CHECK-NOT: exits.__talos_call
 // CHECK-DAG: simulation.code_unit.decl [[OUTER_UNIT]] in 0 function hierarchy "[[OUTER]]"
 // CHECK-DAG: simulation.code_unit.decl {{[0-9]+}} in 0 function hierarchy "[[INNER]]"
 

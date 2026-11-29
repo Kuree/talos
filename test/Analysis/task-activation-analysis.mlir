@@ -12,7 +12,7 @@
 // CHECK-LABEL: @actor: enables-task keeps-activation latches-termination kills-caller controls-processes{{$}}
 // CHECK-NEXT: @outer: enables-task latches-termination nonsuspending{{$}}
 // CHECK-NEXT: @inner: latches-termination nonsuspending leaf{{$}}
-// CHECK-NEXT: @helper: keeps-activation{{$}}
+// CHECK-NEXT: @helper: latches-termination{{$}}
 // CHECK-NEXT: @waits: suspends{{$}}
 // CHECK-NEXT: @calls_waits: suspends enables-task{{$}}
 // CHECK-NEXT: @unscoped: keeps-activation nonsuspending leaf{{$}}
