@@ -35,7 +35,7 @@ add_mlir_library(TalosAnalysisTestPasses
   DEPENDS
   TalosSimulationOpsIncGen
 
-  LINK_COMPONENTS Core
+  LINK_COMPONENTS Core TargetParser
   LINK_LIBS PUBLIC
   TalosCoverage
   TalosSimulationAnalysis

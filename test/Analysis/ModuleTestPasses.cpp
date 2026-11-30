@@ -35,6 +35,7 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace mlir;
 
@@ -245,6 +246,9 @@ public:
       llvm::cl::desc("dictionary attribute merged into the module, replacing "
                      "attributes of the same name; \\\" spells a quote "
                      "inside a quoted option value")};
+  Option<std::string> targetTriple{
+      *this, "target-triple",
+      llvm::cl::desc("set the LLVM target triple and its native data layout")};
   Option<std::string> bytesAttribute{
       *this, "bytes-attr",
       llvm::cl::desc("module attribute set to the contents of `bytes-file` "
@@ -255,9 +259,22 @@ public:
   void runOnOperation() final {
     ModuleOp module = getOperation();
     if (bytesAttribute.empty() != bytesFile.empty() ||
-        (attributes.empty() && bytesAttribute.empty())) {
-      module.emitError("give attrs, or bytes-attr with bytes-file");
+        (attributes.empty() && bytesAttribute.empty() && targetTriple.empty())) {
+      module.emitError(
+          "give target-triple, attrs, or bytes-attr with bytes-file");
       return signalPassFailure();
+    }
+    if (!targetTriple.empty()) {
+      llvm::Triple triple(llvm::Triple::normalize(targetTriple));
+      std::string layout = triple.computeDataLayout();
+      if (layout.empty()) {
+        module.emitError() << "no LLVM data layout for " << targetTriple;
+        return signalPassFailure();
+      }
+      module->setAttr("llvm.target_triple",
+                      StringAttr::get(&getContext(), triple.str()));
+      module->setAttr("llvm.data_layout",
+                      StringAttr::get(&getContext(), layout));
     }
     if (!bytesAttribute.empty()) {
       auto buffer = llvm::MemoryBuffer::getFile(bytesFile, /*IsText=*/false);

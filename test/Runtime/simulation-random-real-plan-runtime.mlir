@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --allow-unregistered-dialect --test-talos-encode-random-programs --talos-sim-compile-random-plans | FileCheck %s --check-prefix=PLAN
 // RUN: talos-opt %s --allow-unregistered-dialect --test-talos-encode-random-programs --talos-sim-compile-random-plans --talos-sim-compile-random-plans --mlir-print-ir-after=talos-sim-compile-random-plans --mlir-print-ir-after-change -o /dev/null 2>&1 | FileCheck %s --check-prefix=ONCE --implicit-check-not='IR Dump After'
-// RUN: talos-opt %s --allow-unregistered-dialect --test-talos-encode-random-programs --talos-sim-compile-random-plans '--encode-talos-sim-to-bytecode=vpi=off' --convert-talos-sim-processes-to-llvm-coroutines | talos-translate --mlir-to-llvmir | %llvm_dist/bin/opt -passes='coro-early,cgscc(coro-split<reuse-storage>),coro-cleanup' | %llc -filetype=obj -relocation-model=pic -o %t.o
+// RUN: talos-opt %s --test-talos-set-module-attributes=target-triple=%target_triple --allow-unregistered-dialect --test-talos-encode-random-programs --talos-sim-compile-random-plans '--encode-talos-sim-to-bytecode=vpi=off' --convert-talos-sim-processes-to-llvm-coroutines | talos-translate --mlir-to-llvmir | %llvm_dist/bin/opt -passes='coro-early,cgscc(coro-split<reuse-storage>),coro-cleanup' | %llc -filetype=obj -relocation-model=pic -o %t.o
 // RUN: %target_cxx %t.o %runtime_link_flags -o %t.exe
 // RUN: %t.exe --seed=13 | FileCheck %s --check-prefix=RUNTIME
 // REQUIRES: compiled-sampler
