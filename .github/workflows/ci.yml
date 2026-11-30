@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install generator build tools
         run: |
@@ -65,7 +65,7 @@ jobs:
             -DTALOS_ENABLE_Z3=OFF
           cmake --build build-generated --target talos-generated-files
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: talos-generated-files
           path: build-generated/generated
@@ -132,9 +132,9 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
           architecture: ${{ matrix.python_arch }}
@@ -194,7 +194,7 @@ jobs:
       # Reserve cache space for compiled objects. Per-attempt keys allow updates
       # to immutable entries; the prefix restores the latest compatible cache.
       - name: Restore compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -274,7 +274,7 @@ jobs:
 
       - name: Upload timing reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-timings-${{ matrix.ccache }}
           path: |
@@ -309,7 +309,7 @@ jobs:
       - name: Build and test full native archive
         run: python utils/packaging/build_archive.py --build build --output-dir native-archives
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         with:
           name: talos-archive-${{ matrix.ccache }}
@@ -332,7 +332,7 @@ jobs:
             --pre --no-index --find-links wheelhouse talos-sv
           PATH="$smoke_bin:$PATH" "$smoke_python" utils/packaging/check_install.py
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         with:
           name: talos-wheel-${{ matrix.wheel_platform }}
@@ -351,7 +351,7 @@ jobs:
             -b dirhtml -W --keep-going -c docs docs/reference docs/_site
           python3 utils/docs/check.py docs/_site
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.os == 'ubuntu-24.04' && github.ref == 'refs/heads/main'
         with:
           name: talos-docs-site
@@ -385,7 +385,7 @@ jobs:
       # A failed build still saves: ccache never stores a failed compile.
       - name: Save compiler cache
         if: always() && github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -405,15 +405,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: talos-wheel-*
           path: wheelhouse
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: talos-archive-*
           path: native-archives
@@ -449,7 +449,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: talos-wheel-*
           path: dist
@@ -468,22 +468,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set development version
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: python utils/packaging/dev_version.py "${{ needs.version.outputs.timestamp }}"
 
       - name: Download generated files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: talos-generated-files
           path: build-host-generated
 
-      - uses: docker/setup-buildx-action@v3
+      # The image ID pins the configuration and root filesystem tested at release.
+      # A changed recipe or a new release still runs through the build below.
+      - name: Reuse the released x86-64 wasm SDK
+        id: released_sdk
+        if: ${{ !inputs.publish_wasm_sdk }}
+        env:
+          RELEASED_IMAGE: ghcr.io/kuree/obelisk-llvm-wasm32:23.1.6
+          RELEASED_IMAGE_ID: sha256:f4d5c018840df8dc8419c8e13c6723b33f6b1a7ff2dbe3a922a949f502c7bfa1
+          RELEASED_RECIPE_SHA256: f14a614fd822fe00d1b37a25a21a594d4d3f65ffeaf9852a5ae2854a0ed20d7d
+        run: |
+          if echo "$RELEASED_RECIPE_SHA256  docker/Dockerfile.llvm-wasm" | sha256sum --check --status &&
+             docker pull --platform linux/amd64 "$RELEASED_IMAGE"; then
+            test "$(docker inspect --format '{{.Id}}' "$RELEASED_IMAGE")" = "$RELEASED_IMAGE_ID"
+            docker tag "$RELEASED_IMAGE_ID" "$WASM_IMAGE"
+            echo "loaded=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.released_sdk.outputs.loaded != 'true'
 
       - name: Build matching wasm32 SDK image
-        uses: docker/build-push-action@v6
+        if: steps.released_sdk.outputs.loaded != 'true'
+        uses: docker/build-push-action@v7
         with:
           context: docker
           file: docker/Dockerfile.llvm-wasm
@@ -496,7 +515,7 @@ jobs:
           cache-to: type=gha,scope=llvm-wasm-sdk,mode=min
 
       - name: Restore compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-wasm-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -543,7 +562,7 @@ jobs:
 
       - name: Upload build timings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-timings-wasm
           path: |
@@ -571,7 +590,7 @@ jobs:
 
       - name: Save compiler cache
         if: always() && github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-wasm-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
@@ -648,7 +667,7 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src -e TALOS_WEB_SITE=site \
             "$WASM_IMAGE" node test/web/examples-test.mjs -O0
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: talos-playground-site
@@ -662,7 +681,7 @@ jobs:
         run: |
           docker save "$WASM_IMAGE" | zstd -T2 -3 -o "$RUNNER_TEMP/wasm-sdk.tar.zst"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.publish_wasm_sdk
         with:
           name: tested-wasm-sdk-linux-amd64
@@ -684,8 +703,8 @@ jobs:
       group: publish-wasm-sdk
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tested-wasm-sdk-linux-amd64
           path: ${{ runner.temp }}/sdk
@@ -729,7 +748,7 @@ jobs:
       # Retries never overwrite the objects used by an active deployment.
       SITE_RELEASE: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check deployment credentials
         env:
@@ -746,16 +765,16 @@ jobs:
               raise SystemExit("Configure GitHub Actions credentials: " + ", ".join(missing))
           PY
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: talos-playground-site
           path: build-sites/playground
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: talos-docs-site
           path: build-sites/docs
