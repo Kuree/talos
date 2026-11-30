@@ -1,8 +1,8 @@
 // RUN: talos -O3 --vpi=off --top=top --mlir-timing %s -o %t 2> %t.plan
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
-// RUN: %t | diff -u %S/Inputs/native-clocked-constant-string.out -
+// RUN: %t | diff -u --strip-trailing-cr %S/Inputs/native-clocked-constant-string.out -
 // RUN: talos -O0 --execution-tier=bytecode --top=top %s -o %t.bc
-// RUN: %t.bc | diff -u %S/Inputs/native-clocked-constant-string.out -
+// RUN: %t.bc | diff -u --strip-trailing-cr %S/Inputs/native-clocked-constant-string.out -
 // RUN: talos -O3 --vpi=off --top=top -emit-sim %s -o - | FileCheck %s --check-prefix=IR
 
 module watch_counter #(parameter string LABEL = "", EMPTY = "") (input bit clk, input int count);
