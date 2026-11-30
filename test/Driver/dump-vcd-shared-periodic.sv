@@ -15,7 +15,7 @@
 // The port copy d.din holds top.din at every slot end and shares its
 // identifier code (21.7), as d.dout shares acc's (its continuous assignment);
 // the clock port and top.dout also follow their respective sources.
-module dut(input logic clk, input logic [7:0] din, output logic [7:0] dout);
+module dut(input var logic clk, input var logic [7:0] din, output logic [7:0] dout);
   logic [7:0] acc = 0;
   always_ff @(posedge clk) acc <= acc + din;
   assign dout = acc;

@@ -15,25 +15,33 @@ compiler-rt (matching the pinned LLVM SDK)
 https://github.com/llvm/llvm-project/tree/main/compiler-rt
 See compiler-rt-LICENSE.TXT and compiler-rt-CREDITS.TXT.
 
-Slang 11.0
-https://github.com/MikePopoloski/slang/tree/v11.0
+Slang 12.2
+https://github.com/MikePopoloski/slang/tree/v12.2
 See slang-LICENSE (MIT).
 
 Z3 4.13.4 (when TALOS_ENABLE_Z3 is enabled)
 https://github.com/Z3Prover/z3/tree/z3-4.13.4
 See z3-LICENSE.txt (MIT).
 
-{fmt} 12.1.0
-https://github.com/fmtlib/fmt/tree/12.1.0
-See fmt-LICENSE (MIT with an optional binary-distribution exception).
+{fmt} 12.2.0
+https://github.com/fmtlib/fmt/tree/12.2.0
+See fmt-LICENSE (MIT).
 
 BS::thread_pool 5.1.0 (vendored by Slang)
 https://github.com/bshoshany/thread-pool/tree/v5.1.0
 See BS-thread-pool-LICENSE.txt (MIT).
 
 Boost.Unordered, Boost.ContainerHash, and expected-lite (vendored by Slang)
-https://github.com/MikePopoloski/slang/tree/v11.0/external
+https://github.com/MikePopoloski/slang/tree/v12.2/external
 See BSL-1.0.txt (Boost Software License).
+
+Boost.Regex (header-only, used by Slang)
+https://github.com/MikePopoloski/regex/tree/boost-1.91.0
+See BSL-1.0.txt (Boost Software License).
+
+toml++ 3.4.0 (used by Slang)
+https://github.com/marzer/tomlplusplus/tree/v3.4.0
+See tomlplusplus-LICENSE (MIT).
 
 Zstandard (linked through LLVM; version supplied by the build host)
 https://github.com/facebook/zstd

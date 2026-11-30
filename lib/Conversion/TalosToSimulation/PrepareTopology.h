@@ -57,6 +57,7 @@ struct PreparedPortAliases {
   llvm::StringMap<std::string> interfaceAliases;
   llvm::StringMap<StaticStorageView> interfaceViews;
   llvm::StringSet<> eventCellPaths;
+  llvm::StringSet<> valueInputPorts;
   mlir::SmallVector<ir::SVPortConnectionOp> connections;
   /// Aliases whose members are not all whole nets of one type. They join
   /// bit by bit through static net connections.
@@ -76,7 +77,9 @@ mlir::LogicalResult expandModportExpressions(mlir::ModuleOp module);
 
 /// Analyze ref/interface aliases without materializing target descriptors.
 mlir::FailureOr<PreparedPortAliases>
-analyzePortAliases(ir::SVRootSymbolOp semanticRoot);
+analyzePortAliases(ir::SVRootSymbolOp semanticRoot,
+                   const llvm::StringMap<mlir::Operation *> &symbols,
+                   bool optimizeInputs);
 
 /// Whether a semantic symbol uses activation-local automatic storage.
 bool isAutomaticLocalSymbol(mlir::Operation *operation);

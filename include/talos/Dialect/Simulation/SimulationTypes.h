@@ -54,6 +54,13 @@ std::optional<unsigned> getArrayElementOrdinal(::mlir::Type type,
 /// struct/array children. Managed handles occupy one 64-bit aligned word.
 std::optional<uint64_t> getProvenanceSpan(::mlir::Type type);
 
+/// Physical storage extent, including an unpacked tagged union's tag.
+/// For a reference, this is the extent of the referenced object.
+std::optional<uint64_t> getElementStorageSpan(::mlir::Type type);
+
+/// Width of a sampled integral or real value, or a fixed aggregate of them.
+std::optional<unsigned> getSampledValueWidth(::mlir::Type type);
+
 /// Natural bit alignment used by structural provenance layout.
 std::optional<uint64_t> getProvenanceAlignment(::mlir::Type type);
 

@@ -8,7 +8,7 @@
 // its source (u.d and q) and of an output port and its sink (u.data_o and r)
 // while dumping too; each eliminated name keeps its declaration and reads the
 // surviving root's bits, so it shares that root's identifier code.
-module leaf(input logic clk, input logic [3:0] d, output logic [3:0] data_o);
+module leaf(input var logic clk, input var logic [3:0] d, output logic [3:0] data_o);
   always_ff @(posedge clk) data_o <= d;
 endmodule
 module top;

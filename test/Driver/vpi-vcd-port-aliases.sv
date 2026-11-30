@@ -23,7 +23,7 @@
 // STOPWAVE: b1 [[Q]]
 // STOPWAVE-NOT: b1 [[D]]
 //--- top.sv
-module leaf(input logic clk, input logic [3:0] d, output logic [3:0] data_o, inout wire [3:0] pad);
+module leaf(input var logic clk, input var logic [3:0] d, output logic [3:0] data_o, inout wire [3:0] pad);
   always_ff @(posedge clk) data_o <= d;
 endmodule
 module top;

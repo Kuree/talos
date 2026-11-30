@@ -2545,7 +2545,7 @@ LogicalResult SimDriverDeclOp::verify() {
     // A driver on one element of an unpacked array of nets covers a run of the
     // array's storage, which is laid out by provenance span rather than packed
     // width. Both agree for a packed net.
-    std::optional<uint64_t> typeWidth = getProvenanceSpan(getType());
+    std::optional<uint64_t> typeWidth = getElementStorageSpan(getType());
     if (width == 0)
       return emitOpError("driven width must be positive");
     if (!typeWidth || low > *typeWidth || width > *typeWidth - low)
@@ -5844,9 +5844,9 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (backing == nets.end())
       return identity.emitOpError("references an unknown backing net ID");
     std::optional<uint64_t> backingWidth =
-        getProvenanceSpan(backing->second.getType());
+        getElementStorageSpan(backing->second.getType());
     std::optional<uint64_t> identityWidth =
-        getProvenanceSpan(identity.getType());
+        getElementStorageSpan(identity.getType());
     if (!backingWidth || !identityWidth || *backingWidth != *identityWidth)
       return identity.emitOpError(
           "net identity width does not match its backing net");
@@ -6956,8 +6956,8 @@ LogicalResult SimDesignOp::verifyRegions() {
             "references an unknown scope or net descriptor");
       // A connection can name a run of an unpacked array of nets, whose
       // storage is laid out by provenance span. Both agree for a packed net.
-      std::optional<uint64_t> lhsWidth = getProvenanceSpan(lhs->second);
-      std::optional<uint64_t> rhsWidth = getProvenanceSpan(rhs->second);
+      std::optional<uint64_t> lhsWidth = getElementStorageSpan(lhs->second);
+      std::optional<uint64_t> rhsWidth = getElementStorageSpan(rhs->second);
       uint64_t width = connection.getWidth();
       uint64_t lhsOffset = connection.getLhsOffset();
       uint64_t rhsOffset = connection.getRhsOffset();
@@ -7036,7 +7036,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     SmallVector<NetResolutionKind> resolutionByBit;
     for (uint64_t id = 0; id != netIds.size(); ++id) {
       SimNetDeclOp net = nets.lookup(id);
-      std::optional<uint64_t> width = getProvenanceSpan(net.getType());
+      std::optional<uint64_t> width = getElementStorageSpan(net.getType());
       if (!width || *width > UINT64_MAX - resolutionByBit.size())
         return net.emitOpError(
             "cannot verify omitted charge decay for this net type");

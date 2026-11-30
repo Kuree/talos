@@ -184,6 +184,8 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       declaration.emitError("native storage must have a fixed packed width");
       return failure();
     }
+    layout.bounds.back().initiallyUndriven =
+        sim::has<sim::metadata::InitiallyUndriven>(declaration);
     layout.storage[declaration.getId()] = handle;
     layout.storageOffsets[declaration.getId()] = offset;
     return success();

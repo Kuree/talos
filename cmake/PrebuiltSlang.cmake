@@ -11,18 +11,19 @@ function(talos_import_prebuilt_slang)
   load_cache("${build}" READ_WITH_PREFIX prebuilt_
     CMAKE_PROJECT_NAME CMAKE_CXX_COMPILER CMAKE_BUILD_TYPE
     CMAKE_CONFIGURATION_TYPES CMAKE_TOOLCHAIN_FILE
-    BUILD_SHARED_LIBS Boost_DIR slang_SOURCE_DIR slang_BINARY_DIR
-    SLANG_LIB_NAME SLANG_USE_THREADS SLANG_USE_MIMALLOC SLANG_USE_CPPTRACE
-    SLANG_INCLUDE_PYLIB FMT_SOURCE_DIR FMT_DEBUG_POSTFIX FMT_MODULE
-    FMT_SAFE_DURATION_CAST)
+    BUILD_SHARED_LIBS slang_SOURCE_DIR slang_BINARY_DIR
+    SLANG_USE_SYSTEM_BOOST SLANG_USE_SYSTEM_FMT
+    SLANG_LIB_NAME SLANG_USE_THREADS SLANG_USE_MIMALLOC
+    SLANG_INCLUDE_PYLIB SLANG_USE_SYSTEM_TOMLPLUSPLUS)
   if(NOT prebuilt_CMAKE_PROJECT_NAME STREQUAL "talos" OR
      prebuilt_CMAKE_CONFIGURATION_TYPES OR prebuilt_BUILD_SHARED_LIBS OR
      prebuilt_SLANG_INCLUDE_PYLIB OR prebuilt_SLANG_USE_MIMALLOC OR
-     prebuilt_SLANG_USE_CPPTRACE OR prebuilt_Boost_DIR OR prebuilt_FMT_MODULE)
+     prebuilt_SLANG_USE_SYSTEM_BOOST OR
+     prebuilt_SLANG_USE_SYSTEM_FMT OR prebuilt_SLANG_USE_SYSTEM_TOMLPLUSPLUS)
     message(FATAL_ERROR
       "TALOS_SLANG_PREBUILT_BUILD_DIR requires a single-configuration "
-      "Talos build with static Slang, vendored Boost, and no mimalloc, "
-      "cpptrace, Python library, or fmt modules")
+      "Talos build with static Slang, bundled dependencies, and no mimalloc "
+      "or Python library")
   endif()
   if(CMAKE_CROSSCOMPILING OR prebuilt_CMAKE_TOOLCHAIN_FILE)
     message(FATAL_ERROR
@@ -37,10 +38,6 @@ function(talos_import_prebuilt_slang)
 
   set(source "${prebuilt_slang_SOURCE_DIR}")
   set(binary "${prebuilt_slang_BINARY_DIR}")
-  set(fmt_library "${binary}/lib/libfmt.a")
-  if(prebuilt_CMAKE_BUILD_TYPE STREQUAL "Debug")
-    set(fmt_library "${binary}/lib/libfmt${prebuilt_FMT_DEBUG_POSTFIX}.a")
-  endif()
   set(slang_library "${binary}/lib/lib${prebuilt_SLANG_LIB_NAME}.a")
   foreach(artifact IN ITEMS
       "${source}/CMakeLists.txt"
@@ -49,8 +46,8 @@ function(talos_import_prebuilt_slang)
       "${binary}/source/slang/slang_export.h"
       "${binary}/source/slang/syntax/AllSyntax.h"
       "${binary}/source/slang/diagnostics/AllDiags.h"
-      "${prebuilt_FMT_SOURCE_DIR}/include/fmt/format.h"
-      "${slang_library}" "${fmt_library}")
+      "${source}/external/boost_concurrent.hpp"
+      "${slang_library}")
     if(NOT EXISTS "${artifact}")
       message(FATAL_ERROR "Prebuilt Slang is missing ${artifact}")
     endif()
@@ -65,25 +62,13 @@ function(talos_import_prebuilt_slang)
     message(FATAL_ERROR "Prebuilt Slang must be v${TALOS_SLANG_VERSION}")
   endif()
 
-  add_library(fmt::fmt STATIC IMPORTED GLOBAL)
-  set_target_properties(fmt::fmt PROPERTIES
-    IMPORTED_LOCATION "${fmt_library}"
-    INTERFACE_INCLUDE_DIRECTORIES "${prebuilt_FMT_SOURCE_DIR}/include")
-  if(prebuilt_FMT_SAFE_DURATION_CAST)
-    target_compile_definitions(fmt::fmt INTERFACE FMT_SAFE_DURATION_CAST)
-  endif()
-  # Keep the upstream target name: the MLIR frontend's object library uses its
-  # presence to propagate the vendored Boost header ABI explicitly.
-  add_library(boost_unordered INTERFACE IMPORTED GLOBAL)
-  target_compile_definitions(boost_unordered INTERFACE SLANG_BOOST_SINGLE_HEADER)
-  add_library(Boost::headers ALIAS boost_unordered)
   add_library(slang::slang STATIC IMPORTED GLOBAL)
   set_target_properties(slang::slang PROPERTIES
     IMPORTED_LOCATION "${slang_library}"
     INTERFACE_INCLUDE_DIRECTORIES
       "${source}/include;${binary}/source;${source}/external")
+  target_compile_features(slang::slang INTERFACE cxx_std_20)
   target_compile_definitions(slang::slang INTERFACE SLANG_STATIC_DEFINE)
-  target_link_libraries(slang::slang INTERFACE fmt::fmt Boost::headers)
   if(prebuilt_CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(slang::slang INTERFACE SLANG_DEBUG)
   endif()

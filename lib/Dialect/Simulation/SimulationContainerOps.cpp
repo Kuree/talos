@@ -149,7 +149,13 @@ std::optional<unsigned> getArrayElementOrdinal(Type type, int64_t sourceIndex) {
 // payload -- that is what locates the tag within the union itself -- so laying
 // a member out by it alone would let the parent place its next member, or its
 // own tag, over the nested tag.
-static std::optional<uint64_t> getElementStorageSpan(Type type) {
+std::optional<uint64_t> getElementStorageSpan(Type type) {
+  if (auto ref = dyn_cast<RefType>(type))
+    type = ref.getElementType();
+  else if (auto net = dyn_cast<NetType>(type))
+    type = net.getElementType();
+  else if (auto driver = dyn_cast<DriverType>(type))
+    type = driver.getElementType();
   std::optional<uint64_t> span = getProvenanceSpan(type);
   auto unionType = dyn_cast<UnpackedUnionType>(type);
   if (!span || !unionType || !unionType.getIsTagged())
@@ -159,6 +165,27 @@ static std::optional<uint64_t> getElementStorageSpan(Type type) {
   if (tagBits > std::numeric_limits<uint64_t>::max() - *span)
     return std::nullopt;
   return *span + tagBits;
+}
+
+std::optional<unsigned> getSampledValueWidth(Type type) {
+  if (auto width = getPackedWidth(type))
+    return width;
+  if (auto real = dyn_cast<FloatType>(type))
+    return real.getWidth();
+  if (auto array = dyn_cast<UnpackedArrayType>(type)) {
+    if (!getSampledValueWidth(array.getElementType()))
+      return std::nullopt;
+  } else if (isa<UnpackedStructType, UnpackedUnionType>(type)) {
+    for (unsigned i = 0, n = getAggregateNumElements(type); i < n; ++i)
+      if (!getSampledValueWidth(getAggregateElementType(type, i)))
+        return std::nullopt;
+  } else {
+    return std::nullopt;
+  }
+  auto span = getElementStorageSpan(type);
+  if (!span || !*span || *span > std::numeric_limits<unsigned>::max())
+    return std::nullopt;
+  return static_cast<unsigned>(*span);
 }
 
 static StorageLayoutAttr getStorageLayout(Type type) {

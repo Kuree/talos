@@ -21,6 +21,7 @@
 #include "PrepareUnits.h"
 #include "PrepareValidation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
@@ -2630,7 +2631,10 @@ void TalosSimPreparePass::runOnOperation() {
     return scopes->lookup(operation);
   };
 
-  FailureOr<PreparedPortAliases> portAliases = analyzePortAliases(semanticRoot);
+  FailureOr<PreparedPortAliases> portAliases =
+      analyzePortAliases(semanticRoot, semanticSymbols,
+                         optimizeInputNets && !cov::get<cov::Metrics>(module) &&
+                             !saif::has<saif::Output>(module));
   if (failed(portAliases)) {
     abort();
     return;

@@ -418,6 +418,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$delay_scale,
     "::mlir::UnitAttr":$delayed_net,
     "::mlir::UnitAttr":$initial_driver_x,
+    // Private value storage backing an input wire starts undriven (Z).
+    "::mlir::UnitAttr":$initially_undriven,
     // A fixed unpacked `interconnect` can acquire a distinct data/net type for
     // every leaf (IEEE 1800 6.6.8). Prepare represents those typeless
     // structural aggregates as independent typed descriptors and freezes the

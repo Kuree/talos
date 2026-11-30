@@ -945,13 +945,16 @@ bool UnitLowering::isSampledReference(Value reference) {
   Value root = reference;
   while (Operation *view = root.getDefiningOp()) {
     if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-             sim::SimRefSubelementOp, sim::SimRefArrayElementOp>(view))
+             sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+             sim::SimNetExtractOp>(view))
       break;
     root = view->getOperand(0);
   }
   if (currentValueReferences.contains(root) ||
       root.getDefiningOp<sim::SimRefAllocOp>())
     return false;
+  if (isa<sim::NetType>(root.getType()))
+    return true;
   if (auto argument = dyn_cast<BlockArgument>(root);
       argument && argument.getOwner() == &function.getBody().front())
     if (auto kind = function.getArgAttrOfType<sim::CaptureKindAttr>(
@@ -977,6 +980,15 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
           .getResult();
     }
     return sim::SimRefLoadOp::create(builder, location, type.getElementType(),
+                                     reference)
+        .getResult();
+  }
+  if (auto type = dyn_cast<sim::NetType>(reference.getType())) {
+    if (sampleAssertionValues && isSampledReference(reference))
+      return emitPreponedSampleRead(builder, location,
+                                    function.getBody().front().getArgument(0),
+                                    reference, type.getElementType());
+    return sim::SimNetReadOp::create(builder, location, type.getElementType(),
                                      reference)
         .getResult();
   }

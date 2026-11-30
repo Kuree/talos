@@ -31,9 +31,6 @@ add_mlir_library(TalosFrontend
   slang::slang
 )
 target_compile_features(obj.TalosFrontend PRIVATE cxx_std_20)
-# slang v11.0's vendored Boost mode is part of its public header ABI, but the
-# definition is not propagated through add_mlir_library's object target.
-if(TARGET boost_unordered)
-  target_compile_definitions(obj.TalosFrontend
-    PRIVATE SLANG_BOOST_SINGLE_HEADER)
-endif()
+# add_mlir_library compiles these sources in a separate object target.
+# Slang's thread, Boost and debug settings are part of its public header ABI.
+target_link_libraries(obj.TalosFrontend PRIVATE slang::slang)

@@ -88,6 +88,24 @@ struct Root {
   }
 };
 
+/// Project a physical bit range through fixed unpacked arrays. The entire
+/// range must fit within one packed element, excluding its alignment padding.
+Type packedArrayLeaf(Type type, uint64_t &low, uint64_t width,
+                     SmallVectorImpl<int64_t> *path = nullptr) {
+  while (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+    auto stride = sim::getArrayElementStorageStride(array);
+    if (!stride || !*stride ||
+        low / *stride >= sim::getAggregateNumElements(array))
+      return {};
+    if (path)
+      path->push_back(low / *stride);
+    low %= *stride;
+    type = array.getElementType();
+  }
+  auto bits = sim::getPackedWidth(type);
+  return bits && low < *bits && width <= *bits - low ? type : Type{};
+}
+
 struct SourceRead {
   Operation *read; // ref.load / net.read inside the copy
   Root root;
@@ -1937,9 +1955,21 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     sink.pieces.push_back({copy->sinkLow, copy->width, copy});
     for (const SourceRead &read : copy->reads) {
       auto source = types.find(read.root);
-      if (source == types.end() || !sim::getPackedWidth(source->second) ||
-          !sim::getPackedScalarType(source->second))
+      Type leaf = source == types.end() ? Type{} : source->second;
+      if (leaf && !sim::getPackedScalarType(leaf)) {
+        uint64_t low = copy->sourceLow;
+        leaf = copy->relocation && !state.waveforms
+                   ? packedArrayLeaf(leaf, low, copy->width)
+                   : Type{};
+      }
+      if (!leaf || !sim::getPackedScalarType(leaf))
         sink.block("source not packed");
+      // Relocations preserve the selected leaf's value domain. Expression
+      // copies into storage retain their explicit domain conversions.
+      else if ((copy->sink.net || copy->relocation) &&
+               isa<sim::LogicType>(sim::getPackedScalarType(sink.type)) !=
+                   isa<sim::LogicType>(sim::getPackedScalarType(leaf)))
+        sink.block("domain");
     }
   }
   // Coverage and value domains.
@@ -1958,16 +1988,6 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     }
     if (next != sink.width)
       sink.block("uncovered bits");
-    // A relocation preserves its source domain. Storage expressions keep
-    // their explicit from_bits/to_bits conversions when cloned, so they can
-    // cross domains without reinterpreting X/Z as integer value bits. Retain
-    // the existing same-domain admission for net expressions.
-    for (const Piece &piece : sink.pieces)
-      for (const SourceRead &read : piece.copy->reads)
-        if ((root.net || piece.copy->relocation) &&
-            isa<sim::LogicType>(sim::getPackedScalarType(sink.type)) !=
-                isa<sim::LogicType>(sim::getPackedScalarType(types[read.root])))
-          sink.block("domain");
   }
   // IEEE 1800-2023 21.7: a waveform dump may name any sink, and records its
   // value at the end of each time slot (4.4.2.9). A copy of one whole source
@@ -2794,6 +2814,25 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
            "forward-copies: view of an unchecked root");
     Value handle = handleFor(builder, loc, function, root);
     Type element = types[root];
+    if (!sim::getPackedScalarType(element)) {
+      SmallVector<int64_t> path;
+      Type leaf = packedArrayLeaf(element, low, width, &path);
+      assert(leaf && "forwarded slice must stay within its proven leaf");
+      if (root.net) {
+        for (int64_t ordinal : path) {
+          auto field = sim::getAggregateProvenanceSubelement(element, ordinal);
+          element = sim::getAggregateElementType(element, ordinal);
+          handle = sim::SimNetExtractOp::create(
+              builder, loc, sim::NetType::get(context, element), handle,
+              field->first);
+        }
+      } else {
+        handle = sim::SimRefSubelementOp::create(
+            builder, loc, sim::RefType::get(context, leaf), handle,
+            builder.getDenseI64ArrayAttr(path));
+      }
+      element = leaf;
+    }
     Type scalar = sim::getPackedScalarType(element);
     Type vector = vectorTypeLike(context, scalar, unsigned(width));
     if (low == 0 && *sim::getPackedWidth(element) == width && element == vector)

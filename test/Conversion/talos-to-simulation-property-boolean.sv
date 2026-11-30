@@ -69,7 +69,7 @@
 // CHECK-NOT: simulation.logic.compare case_eq
 // Without a default, no matching label is a vacuous success. The pass action
 // executes for that path as well as for a matching label with a true body.
-// CHECK: simulation.func private @[[CASE_PASS:unit_7\.fork\.93\.0\.0]](
+// CHECK: simulation.func private @[[CASE_PASS:unit_7\.fork\.[0-9]+\.0\.0]](
 // CHECK: simulation.ref.load
 // CHECK: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_7(

@@ -183,6 +183,12 @@ void materializeNativeStatePlanes(ModuleOp module,
   for (const auto &bound : layout.bounds) {
     if (!storageOffsets.contains(bound.offset))
       continue;
+    // IEEE 1800-2023 6.7: an input wire reads Z until its implicit driver
+    // runs. Give its private backing the same initial planes as a wire.
+    if (bound.initiallyUndriven) {
+      roots[bound.offset] = {bound.width, bound.fourState, bound.fourState};
+      continue;
+    }
     // IEEE 1800-2023 7.2.2: struct member defaults are part of the type's
     // default value, so such storage starts from its exact default planes.
     if (analysis::hasMemberDefaults(bound.type)) {

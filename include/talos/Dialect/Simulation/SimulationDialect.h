@@ -529,6 +529,7 @@ using ComputedPortInput = TalosSimulationDialect::ComputedPortInputAttrHelper;
 using DelayQuantum = TalosSimulationDialect::DelayQuantumAttrHelper;
 using DelayScale = TalosSimulationDialect::DelayScaleAttrHelper;
 using DelayedNet = TalosSimulationDialect::DelayedNetAttrHelper;
+using InitiallyUndriven = TalosSimulationDialect::InitiallyUndrivenAttrHelper;
 using InitialDriverX = TalosSimulationDialect::InitialDriverXAttrHelper;
 using InterconnectLeafPath =
     TalosSimulationDialect::InterconnectLeafPathAttrHelper;

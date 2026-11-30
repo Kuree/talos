@@ -1414,10 +1414,9 @@ LogicalResult SimSampledReadOp::verify() {
     return emitOpError("source must be a storage or net reference");
   // IEEE 1800-2023 16.5.1 samples real variables too; their storage is the
   // IEEE 754 bit pattern.
-  if (element != getResult().getType() ||
-      (!getPackedWidth(element) && !isa<FloatType>(element)))
+  if (element != getResult().getType() || !getSampledValueWidth(element))
     return emitOpError(
-        "source element and result must have one packed or real type");
+        "source element and result must have the same sampleable value type");
   return success();
 }
 
@@ -2450,6 +2449,20 @@ LogicalResult SimReleaseOverrideOp::verify() {
 LogicalResult SimNetExtractOp::verify() {
   Type inputType = getInput().getType().getElementType();
   Type resultType = getResult().getType().getElementType();
+  if (isa<UnpackedStructType, UnpackedUnionType>(inputType)) {
+    // The view must name an entire declared field, including its type.
+    // Padding between fields belongs to the storage layout.
+    for (unsigned i = 0, count = getAggregateNumElements(inputType); i < count;
+         ++i) {
+      if (getAggregateElementType(inputType, i) != resultType)
+        continue;
+      auto field = getAggregateProvenanceSubelement(inputType, i);
+      if (field && getLowBit() == field->first)
+        return success();
+    }
+    return emitOpError(
+        "aggregate selection must identify one exact unpacked field");
+  }
   if (auto array = dyn_cast<UnpackedArrayType>(inputType)) {
     if (getLowBitAttr().getValue().isNegative())
       return emitOpError(

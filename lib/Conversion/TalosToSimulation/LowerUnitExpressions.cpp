@@ -143,41 +143,6 @@ LogicalResult emitClockedSampleUpdate(OpBuilder &builder, Location location,
   return success();
 }
 
-FailureOr<Value> emitPreponedSampleRead(OpBuilder &builder, Location location,
-                                        Value context, Value source,
-                                        Type type) {
-  if (sim::getPackedWidth(type))
-    return sim::SimSampledReadOp::create(builder, location, type, context,
-                                         source)
-        .getResult();
-  if (!isClockedSampleAggregate(type))
-    return emitError(location)
-               << "clocking input sampling does not support type " << type,
-           failure();
-  if (!isa<sim::RefType>(source.getType()))
-    return emitError(location)
-               << "fixed unpacked #1step clocking input must name variable "
-                  "storage",
-           failure();
-
-  SmallVector<Value> elements;
-  unsigned count = sim::getAggregateNumElements(type);
-  elements.reserve(count);
-  for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
-    Type elementType = sim::getAggregateElementType(type, ordinal);
-    Value elementRef = sim::SimRefSubelementOp::create(
-        builder, location, sim::RefType::get(type.getContext(), elementType),
-        source, builder.getDenseI64ArrayAttr({static_cast<int64_t>(ordinal)}));
-    FailureOr<Value> element = emitPreponedSampleRead(
-        builder, location, context, elementRef, elementType);
-    if (failed(element))
-      return failure();
-    elements.push_back(*element);
-  }
-  return sim::SimAggregateConstructOp::create(builder, location, type, elements)
-      .getResult();
-}
-
 FailureOr<uint64_t> parseClockingInputSkew(Operation *op, StringRef delayName,
                                            StringRef delayIsRealName,
                                            StringRef timeUnitName,
@@ -230,6 +195,41 @@ FailureOr<uint64_t> parseClockingInputSkew(Operation *op, StringRef delayName,
 }
 
 } // namespace
+
+FailureOr<Value> UnitLowering::emitPreponedSampleRead(OpBuilder &builder,
+                                                      Location location,
+                                                      Value context,
+                                                      Value source, Type type) {
+  // A built-in net is one physical range. Sampling it directly preserves
+  // overlapping union members and their tag, and a dynamic array selection
+  // does not need a separate sampled-read operation for every element.
+  if (isa<sim::NetType>(source.getType()) || sim::getPackedWidth(type) ||
+      isa<FloatType>(type))
+    return sim::SimSampledReadOp::create(builder, location, type, context,
+                                         source)
+        .getResult();
+  if (!isClockedSampleAggregate(type) || !isa<sim::RefType>(source.getType()))
+    return emitError(location)
+               << "clocking input sampling does not support type " << type,
+           failure();
+
+  SmallVector<Value> elements;
+  unsigned count = sim::getAggregateNumElements(type);
+  elements.reserve(count);
+  for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
+    Type elementType = sim::getAggregateElementType(type, ordinal);
+    Value elementRef = sim::SimRefSubelementOp::create(
+        builder, location, sim::RefType::get(type.getContext(), elementType),
+        source, builder.getDenseI64ArrayAttr({static_cast<int64_t>(ordinal)}));
+    FailureOr<Value> element = emitPreponedSampleRead(
+        builder, location, context, elementRef, elementType);
+    if (failed(element))
+      return failure();
+    elements.push_back(*element);
+  }
+  return sim::SimAggregateConstructOp::create(builder, location, type, elements)
+      .getResult();
+}
 
 //===----------------------------------------------------------------------===//
 // Expressions
@@ -574,6 +574,27 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
   return lowerReferencedValue(op, op.getReferencedPath(), lvalue);
 }
 
+bool UnitLowering::selectsSampledReferences(Operation *base) const {
+  if (!sampleAssertionValues || clockedHistoryRead)
+    return false;
+  // A variable can supply a dynamic subreference. A built-in net can only
+  // supply constant windows. Sample the net at its root, then evaluate
+  // the entire selection chain (including dynamic indices) on that value.
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVElementSelectExpressionOp>(base)) {
+    auto children = getChildren(base);
+    if (children.empty())
+      break;
+    base = children.front();
+  }
+  if (auto path = base->getAttrOfType<StringAttr>("referenced_path"))
+    if (Value bound = values.lookup(path.getValue()))
+      if (isa<sim::NetType>(bound.getType()))
+        return false;
+  return true;
+}
+
 bool UnitLowering::isBorrowedAggregate(Operation *base) {
   while (isa<semantic::SVMemberAccessExpressionOp,
              semantic::SVElementSelectExpressionOp>(base)) {
@@ -706,19 +727,12 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
         .getResult();
   if (isa<sim::ReferencePathType>(value.getType()))
     return loadReference(value, location);
-  if (auto net = dyn_cast<sim::NetType>(value.getType())) {
+  if (isa<sim::NetType>(value.getType())) {
     recordSensitivity(value);
-    if (sampleAssertionValues && !currentValueReferences.contains(value)) {
-      if (clockedHistoryRead)
-        return lowerClockedHistoryOperand(op, location);
-      Value context = function.getBody().front().getArgument(0);
-      return sim::SimSampledReadOp::create(builder, location,
-                                           net.getElementType(), context, value)
-          .getResult();
-    }
-    return sim::SimNetReadOp::create(builder, location, net.getElementType(),
-                                     value)
-        .getResult();
+    if (sampleAssertionValues && clockedHistoryRead &&
+        isSampledReference(value))
+      return lowerClockedHistoryOperand(op, location);
+    return loadReference(value, location);
   }
   if (isa<sim::DriverType>(value.getType())) {
     emitError(location) << "driver handle cannot be used as an rvalue";
@@ -4124,7 +4138,8 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
         succeeded(baseType) && isa<sim::UnpackedStructType>(*baseType);
   }
   FailureOr<Value> input = lowerExpression(
-      children.front(), lvalue || selectsSampledReferences() || structMember);
+      children.front(),
+      lvalue || selectsSampledReferences(children.front()) || structMember);
   if (failed(resultType) || failed(input))
     return failure();
   Type inputValueType = (*input).getType();
@@ -4183,6 +4198,26 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
         builder.getDenseI64ArrayAttr(descriptor.traceOffsets),
         builder.getDenseI32ArrayAttr(descriptor.traceKinds));
     return lvalue ? FailureOr<Value>(path) : loadReference(path, location);
+  }
+  if (auto net = dyn_cast<sim::NetType>(inputValueType)) {
+    if (isTaggedUnionType(net.getElementType())) {
+      auto aggregate = loadReference(*input, location);
+      if (failed(aggregate) ||
+          failed(guardTaggedUnionMember(*aggregate, ordinal, location)))
+        return failure();
+    }
+    auto field =
+        sim::getAggregateProvenanceSubelement(net.getElementType(), ordinal);
+    if (!field || sim::getAggregateElementType(net.getElementType(), ordinal) !=
+                      *resultType)
+      return emitError(location)
+             << "member ordinal does not match the net type";
+    Value selected = sim::SimNetExtractOp::create(
+        builder, location,
+        sim::NetType::get(function.getContext(), *resultType), *input,
+        builder.getI64IntegerAttr(field->first));
+    return lvalue ? FailureOr<Value>(selected)
+                  : loadReference(selected, location);
   }
   if (auto driver = dyn_cast<sim::DriverType>(inputValueType)) {
     if (sim::getAggregateElementType(driver.getElementType(), ordinal) !=
@@ -5596,7 +5631,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   // variable still reads the whole value; recordStaticReadWindow separately
   // records its longest static prefix for implicit sensitivity (9.2.2.2.1).
   Value selectedNet;
-  if (!lvalue && !sampleAssertionValues && !sampleAssertionDefaults &&
+  if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
       !fixedArrayElement &&
       isa<semantic::SVNamedValueExpressionOp>(children.front()) &&
       llvm::all_of(ArrayRef(children).drop_front(), isIntegerConstant))
@@ -5604,16 +5639,19 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
             children.front()->getAttrOfType<StringAttr>("referenced_path"))
       if (!coverageInputs.lookup(path.getValue()).formal)
         if (Value bound = values.lookup(path.getValue())) {
-          if (isa<sim::NetType>(bound.getType()))
+          if (auto net = dyn_cast<sim::NetType>(bound.getType());
+              net && (!sampleAssertionValues ||
+                      isa<sim::UnpackedArrayType>(net.getElementType())))
             selectedNet = bound;
         }
   FailureOr<Value> input;
   {
     input = selectedNet
                 ? FailureOr<Value>(selectedNet)
-                : lowerExpression(children.front(),
-                                  lvalue || selectsSampledReferences() ||
-                                      fixedArrayElement);
+                : lowerExpression(
+                      children.front(),
+                      lvalue || selectsSampledReferences(children.front()) ||
+                          fixedArrayElement);
   }
   if (failed(resultType) || failed(input))
     return failure();
@@ -5659,6 +5697,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     return sim::getAggregateProvenanceSubelement(sourceValueType, *ordinal);
   };
   if (selectedNet) {
+    if (sampleAssertionValues &&
+        children.front()->hasAttr("talos.current_sampled_value"))
+      currentValueReferences.insert(selectedNet);
     std::optional<uint64_t> lowBit;
     if (element &&
         isa<sim::PackedArrayType, sim::UnpackedArrayType>(sourceValueType)) {
@@ -5681,15 +5722,14 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           sim::NetType::get(function.getContext(), *resultType), selectedNet,
           builder.getI64IntegerAttr(*lowBit));
       recordNetViewSensitivity(view, selectedNet);
-      return sim::SimNetReadOp::create(builder, location, *resultType, view)
-          .getResult();
+      return loadReference(view, location);
     }
     // An unknown or out-of-range constant selects no stable window: read the
     // whole net and apply the ordinary value selection below.
     recordSensitivity(selectedNet);
-    input = sim::SimNetReadOp::create(builder, location, sourceValueType,
-                                      selectedNet)
-                .getResult();
+    input = loadReference(selectedNet, location);
+    if (failed(input))
+      return failure();
   }
 
   // Select the physical window of a borrowed fixed array without loading or
@@ -6196,7 +6236,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   // canonical sampled state range.  Snapshot the statically addressed base
   // and perform the dynamic extraction on its sampled value.
   if (!lvalue && sampleAssertionValues && !constant &&
-      isa<sim::RefType>((*input).getType())) {
+      isa<sim::RefType, sim::NetType>((*input).getType())) {
     FailureOr<Value> sampled = loadReference(*input, location);
     if (failed(sampled))
       return failure();
@@ -6226,9 +6266,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       return failure();
     }
     Type selected = sim::NetType::get(function.getContext(), *resultType);
-    return sim::SimNetExtractOp::create(builder, location, selected, *input,
-                                        builder.getI64IntegerAttr(lowBit))
-        .getResult();
+    Value view = sim::SimNetExtractOp::create(
+        builder, location, selected, *input, builder.getI64IntegerAttr(lowBit));
+    return lvalue ? FailureOr<Value>(view) : loadReference(view, location);
   }
   if (isa<sim::DriverType>((*input).getType())) {
     Type selected = sim::DriverType::get(function.getContext(), *resultType);

@@ -118,7 +118,7 @@ public:
     };
     auto declare = [&](Value result, schedule::ComputeResourceKind resource,
                        std::optional<uint64_t> descriptor) {
-      auto width = sim::getProvenanceSpan(result.getType());
+      auto width = sim::getElementStorageSpan(result.getType());
       if (!width || resource == schedule::ComputeResourceKind::Unknown)
         return put(ReferenceValue::unknown());
       ReferenceValue value{
@@ -147,7 +147,7 @@ public:
     auto select = [&](Value result, std::optional<uint64_t> offset,
                       bool array) {
       ReferenceValue value = operands.front()->getValue();
-      auto width = sim::getProvenanceSpan(result.getType());
+      auto width = sim::getElementStorageSpan(result.getType());
       if (!value.initialized)
         return;
       if (value.target.resource == schedule::ComputeResourceKind::Unknown ||
@@ -159,7 +159,8 @@ public:
                      *width > p.rootWidth - p.low - *offset))
         return forgetSelection();
       if (offset) {
-        auto parentWidth = sim::getProvenanceSpan(op->getOperand(0).getType());
+        auto parentWidth =
+            sim::getElementStorageSpan(op->getOperand(0).getType());
         if (!parentWidth || *offset > *parentWidth ||
             *width > *parentWidth - *offset || p.width < *parentWidth)
           return forgetSelection();
@@ -199,7 +200,7 @@ public:
         // ref.array_element.
         std::optional<std::pair<int64_t, int64_t>> validSelectors;
         if (!array) {
-          auto parentWidth = sim::getProvenanceSpan(parentType);
+          auto parentWidth = sim::getElementStorageSpan(parentType);
           if (parentWidth && *width <= *parentWidth &&
               *parentWidth - *width <= uint64_t(INT64_MAX))
             validSelectors = {0, int64_t(*parentWidth - *width)};
@@ -379,7 +380,7 @@ private:
       return propagateIfChanged(lattice, lattice->join(value));
     unsigned index = argument.getArgNumber();
     auto resource = resourceKind(argument.getType());
-    auto width = sim::getProvenanceSpan(argument.getType());
+    auto width = sim::getElementStorageSpan(argument.getType());
     if (resource == schedule::ComputeResourceKind::Unknown || !width ||
         (isa<sim::DriverType>(argument.getType()) &&
          function.getArgAttr(index,
@@ -389,7 +390,7 @@ private:
     auto rootType = function.getArgAttrOfType<TypeAttr>(
         index, sim::metadata::DescriptorRootType::getNameStr());
     if (rootType) {
-      auto root = sim::getProvenanceSpan(rootType.getValue());
+      auto root = sim::getElementStorageSpan(rootType.getValue());
       auto low = function.getArgAttrOfType<IntegerAttr>(
           index, sim::metadata::DescriptorLow::getNameStr());
       if (!root || !low || low.getValue().isNegative() ||

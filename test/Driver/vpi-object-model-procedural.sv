@@ -95,7 +95,7 @@ endmodule
 // CHECK: null objects=1 properties=3/5 relations=3/12 answers=6
 // CHECK-NEXT: vpiAssignStmt objects=1 properties=5/6 relations=1/5 answers=6
 // CHECK-NEXT: vpiAssignment objects=11 properties=7/8 relations=4/8 answers=104
-// CHECK-NEXT: vpiBegin objects=5 properties=5/7 relations=3/21 answers=36
+// CHECK-NEXT: vpiBegin objects=5 properties=5/7 relations=3/21 answers=37
 // CHECK-NEXT: vpiCase objects=2 properties=7/8 relations=3/5 answers=20
 // CHECK-NEXT: vpiCaseItem objects=5 properties=5/5 relations=2/2 answers=31
 // CHECK-NEXT: vpiConstant objects=45 properties=8/10 relations=3/5 answers=350

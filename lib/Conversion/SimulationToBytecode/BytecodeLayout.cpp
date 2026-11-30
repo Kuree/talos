@@ -336,6 +336,11 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
     scalar = next;
   }
 
+  // Sampled nets can occupy an earlier range than their declaration order.
+  // Runtime net lookup binary-searches disjoint records by physical offset.
+  llvm::sort(result.netLayouts, [](const auto &lhs, const auto &rhs) {
+    return lhs.offset < rhs.offset;
+  });
   return result;
 }
 

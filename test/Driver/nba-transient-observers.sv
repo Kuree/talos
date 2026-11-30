@@ -19,7 +19,7 @@
 // CHECK-DAG: storage.decl 5 in {{[0-9]+}} : {{.*}} hierarchy "nba_transient_observers.edged"
 // CHECK-DAG: storage.decl 10 in {{[0-9]+}} : {{.*}} hierarchy "nba_transient_observers.u.clk"
 
-module sub(input logic clk);
+module sub(input var logic clk);
   logic [7:0] single = 0;
   int n = 0;
   always @(single) n = n + 1;

@@ -9,7 +9,7 @@
 // source's bits at every slot end: w, w2 (a copy of the copy), the port copies
 // s.i and s.o, and p share q's code; hi reads bits [3:2] of q under its own
 // code. The expression net nq keeps its own process and code.
-module sub(input logic [3:0] i, output logic [3:0] o);
+module sub(input var logic [3:0] i, output logic [3:0] o);
   assign o = i;
 endmodule
 module top;

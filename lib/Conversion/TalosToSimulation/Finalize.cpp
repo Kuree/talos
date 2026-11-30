@@ -895,6 +895,8 @@ static void buildTalosToSimulationPipelineImpl(
     bool enableUPF, bool pruneVPIInventory, bool closedModel,
     bool observedKernels, bool evalHandoffs) {
   TalosSimPreparePassOptions prepareOptions;
+  prepareOptions.optimizeInputNets =
+      closedModel && vpiMode == "off" && !enableUPF;
   prepareOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
   // Source inventory may outlive executable code. Only a VPI profile needs
   // method bindings to retain otherwise unreachable implementations for

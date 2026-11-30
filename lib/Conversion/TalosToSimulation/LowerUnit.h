@@ -1272,9 +1272,11 @@ private:
   /// Whether a sampled rvalue selection addresses its base by reference, so
   /// that only the selected state range is sampled. A clocked sampler records
   /// whole variables, so clocked history selects from their values instead.
-  bool selectsSampledReferences() const {
-    return sampleAssertionValues && !clockedHistoryRead;
-  }
+  bool selectsSampledReferences(::mlir::Operation *base) const;
+  static ::mlir::FailureOr<::mlir::Value>
+  emitPreponedSampleRead(::mlir::OpBuilder &builder, ::mlir::Location location,
+                         ::mlir::Value context, ::mlir::Value source,
+                         ::mlir::Type type);
   struct AlternateClockSamplePlan {
     uint64_t id;
     uint64_t depth;

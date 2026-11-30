@@ -79,12 +79,13 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=4 properties=11/11 relations=4/10 answers=60
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=15/51 answers=62
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=16/51 answers=61
 // CHECK-NEXT: vpiNamedBegin objects=8 properties=7/7 relations=3/21 answers=75
+// CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=4/22 answers=116
 // CHECK-NEXT: vpiNullStmt objects=3 properties=5/6 relations=1/3 answers=18
 // CHECK-NEXT: vpiOperation objects=2 properties=7/11 relations=4/7 answers=22
 // CHECK-NEXT: vpiPort objects=4 properties=12/14 relations=5/7 answers=68
-// CHECK-NEXT: vpiReg objects=10 properties=21/24 relations=8/24 answers=277
+// CHECK-NEXT: vpiReg objects=6 properties=21/24 relations=8/24 answers=169
 // CHECK-NEXT: vpiSysTaskCall objects=1 properties=7/9 relations=1/6 answers=8
 // CHECK-NEXT: vpiTimeQueue objects=3 properties=3/3 relations=0/1 answers=9
 // CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18

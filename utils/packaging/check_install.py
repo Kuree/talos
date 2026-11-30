@@ -72,7 +72,7 @@ def main():
         assert resource == package / "lib/talos", resource
         for header in ("svdpi.h", "vpi_user.h", "sv_vpi_user.h"):
             assert (resource / "include" / header).is_file(), header
-        for notice in ("slang-LICENSE", "z3-LICENSE.txt", "fmt-LICENSE",
+        for notice in ("slang-LICENSE", "z3-LICENSE.txt", "fmt-LICENSE", "tomlplusplus-LICENSE",
                        "BS-thread-pool-LICENSE.txt", "llvm-LICENSE.TXT", "zstd-LICENSE"):
             assert (package / "share/talos/licenses" / notice).is_file(), notice
         run(coverage, "report", "--help", cwd=workdir)

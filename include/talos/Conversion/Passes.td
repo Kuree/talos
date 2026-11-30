@@ -22,6 +22,8 @@ def TalosSimPreparePass
     : Pass<"talos-sim-prepare", "mlir::ModuleOp"> {
   let summary = "Resolve and freeze semantic IR into isolated simulation units";
   let options = [
+    Option<"optimizeInputNets", "optimize-input-nets", "bool", "false",
+           "Use value storage for private single-driver input wires">,
     Option<"pruneUnusedCoverage", "prune-unused-coverage", "bool", "true",
            "Prune unreferenced embedded covergroups before declaration materialization">,
     Option<"preserveVPIMethodBindings", "preserve-vpi-method-bindings", "bool", "true",

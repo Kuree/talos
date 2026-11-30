@@ -25,6 +25,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 
 #include <cmath>
 #include <algorithm>
@@ -373,8 +374,83 @@ LogicalResult expandModportExpressions(ModuleOp module) {
   return success();
 }
 
+// Only value observations can be implemented by an ordinary continuous
+// assignment to private storage (IEEE 1800-2023 23.3.3). Unknown system
+// tasks may inspect a net or the surrounding hierarchy. Keep their nets.
+static bool systemCallObservesNets(semantic::SVCallExpressionOp call) {
+  StringRef name = call.getCalleeName();
+  if (!call.getIsSystemCall() || !name.starts_with("$"))
+    return false;
+  if (name == "$sformat" || name == "$sformatf") {
+    auto args = getChildren(call);
+    unsigned format = name == "$sformat" ? 1 : 0;
+    if (format >= args.size() ||
+        !isa<semantic::SVStringLiteralOp>(args[format]))
+      return true;
+  }
+  return !llvm::StringSwitch<bool>(name)
+              .Cases({"$bits", "$clog2", "$high", "$low", "$left", "$right",
+                      "$size", "$signed", "$unsigned", "$isunknown", "$onehot",
+                      "$onehot0", "$countones", "$past", "$stable", "$rose",
+                      "$fell"},
+                     true)
+              .Cases({"$display", "$write", "$fdisplay", "$fwrite", "$sformat",
+                      "$sformatf", "$fatal", "$error", "$warning", "$info"},
+                     true)
+              .Cases({"$time", "$stime", "$realtime", "$timeformat", "$finish",
+                      "$stop", "$fopen", "$fclose", "$feof", "$fflush",
+                      "$fscanf", "$sscanf", "$readmemh", "$readmemb",
+                      "$urandom", "$system", "$test$plusargs",
+                      "$value$plusargs"},
+                     true)
+              .Default(false);
+}
+
+static bool requiresResolvedNets(Operation *op) {
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
+    return systemCallObservesNets(call);
+  if (auto literal = dyn_cast<semantic::SVStringLiteralOp>(op)) {
+    // IEEE 1800-2023 21.2.1.4: %v displays a signal's resolved strength.
+    StringRef format = literal.getConstantValue();
+    for (size_t pos; (pos = format.find('%')) != StringRef::npos;) {
+      format = format.drop_front(pos + 1);
+      if (!format.consume_front("%") &&
+          format.ltrim("-+0123456789. ").starts_with_insensitive("v"))
+        return true;
+    }
+  }
+  if (auto net = dyn_cast<semantic::SVNetSymbolOp>(op))
+    return net.getNetKind() != semantic::SVNetKind::Wire || net.getDelayFs() ||
+           net.getUnsupportedDelay() || net.getDriveStrength0() ||
+           net.getDriveStrength1();
+  if (auto assign = dyn_cast<semantic::SVContinuousAssignSymbolOp>(op))
+    return assign.getDriveStrength0() || assign.getDriveStrength1();
+  if (auto port = dyn_cast<semantic::SVPortConnectionOp>(op);
+      port && port.getIsNet() && !isCompileTimeOnlyInstanceMember(port)) {
+    // A port driven from inside its instance can drive its parent and
+    // siblings too. Preserve the connected network in that case.
+    return port.getDriveStrength0() || port.getDriveStrength1() ||
+           (port.getDirection() != semantic::SVArgumentDirection::Out &&
+            (port.getDirection() != semantic::SVArgumentDirection::In ||
+             !port->hasAttr("driven_only_by_input_port")));
+  }
+  return isa<
+      semantic::SVNetAliasSymbolOp, semantic::SVPrimitiveInstanceSymbolOp,
+      semantic::SVProceduralAssignStatementOp,
+      semantic::SVProceduralDeassignStatementOp, semantic::SVTimingPathSymbolOp,
+      semantic::SVSystemTimingCheckSymbolOp>(op);
+}
+
+static bool supportsInputNetStorage(Type type) {
+  while (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    type = array.getElementType();
+  return bool(sim::getPackedScalarType(type));
+}
+
 FailureOr<PreparedPortAliases>
-analyzePortAliases(semantic::SVRootSymbolOp semanticRoot) {
+analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
+                   const llvm::StringMap<Operation *> &symbols,
+                   bool optimizeInputs) {
   PreparedPortAliases result;
   bool invalid = false;
 
@@ -481,6 +557,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot) {
 
   // Fold alias, port, and event-cell collection into one semantic-tree walk.
   semanticRoot->walk([&](Operation *op) {
+    if (optimizeInputs && requiresResolvedNets(op))
+      optimizeInputs = false;
     if (auto net = dyn_cast<semantic::SVNetSymbolOp>(op)) {
       if (!isCompileTimeOnlyInstanceMember(net))
         nets[getHierarchyName(net)] = net;
@@ -747,6 +825,39 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot) {
   // IEEE 1800-2023 23.3.3.3, 23.3.3.6, 23.3.3.7: whole, identically typed
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
   // conversions retain their continuous assignments under 23.3.3.2.
+  // Keep the source port kind and type in semantic IR. A passive wire in a
+  // closed value-only design needs just the value of its one continuous
+  // assignment (23.3.3). Unconnected ports keep their net descriptors.
+  if (optimizeInputs && !hasAnnotatedTimingOrSwitches) {
+    for (semantic::SVPortConnectionOp connection : result.connections) {
+      if (connection.getDirection() != semantic::SVArgumentDirection::In ||
+          !connection->hasAttr("driven_only_by_input_port") ||
+          !getPortActualLValue(connection))
+        continue;
+      StringRef path = connection.getInternalPath().value_or(StringRef{});
+      auto net = nets.lookup(path);
+      if (!net || !getChildren(net).empty())
+        continue;
+      auto type = getNormalizedSemanticType(net);
+      if (failed(type) || !supportsInputNetStorage(*type))
+        continue;
+      if (!net->hasAttr("inferred_input_net")) {
+        // A variable actual cannot collapse with the port net (23.3.3.2).
+        // In a two-state datapath the wire and its private value storage
+        // also have the same initial value.
+        auto *actual = getPortActualLValue(connection);
+        if (sim::containsFourStateLeaf(*type) ||
+            !isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVHierarchicalValueExpressionOp>(actual))
+          continue;
+        auto ref = actual->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        if (!ref || !isa_and_nonnull<semantic::SVVariableSymbolOp>(
+                        symbols.lookup(ref.getLeafReference().getValue())))
+          continue;
+      }
+      result.valueInputPorts.insert(path);
+    }
+  }
   if (!hasAnnotatedTimingOrSwitches)
     for (semantic::SVPortConnectionOp connection : result.connections) {
       if (connection.getDirection() != semantic::SVArgumentDirection::In &&
@@ -759,6 +870,9 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot) {
         continue;
       FailureOr<StaticStorageView> view = getStaticStorageView(actual);
       if (failed(view) || !isWholeRefView(*view))
+        continue;
+      if (result.valueInputPorts.contains(internal) ||
+          result.valueInputPorts.contains(view->path))
         continue;
       auto external = nets.find(view->path);
       if (external == nets.end())
@@ -4593,10 +4707,11 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       };
 
   auto emitDescriptor = [&](Operation *op) {
+    StringRef path = getHierarchyName(op);
     bool storage =
         isa<semantic::SVVariableSymbolOp, semantic::SVFormalArgumentSymbolOp,
-            semantic::SVClassPropertySymbolOp>(op);
-    StringRef path = getHierarchyName(op);
+            semantic::SVClassPropertySymbolOp>(op) ||
+        portAliases.valueInputPorts.contains(path);
     if (path.empty()) {
       emitError(getSemanticLocation(op))
           << "design object is missing a hierarchy name";
@@ -4857,6 +4972,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           builder, getSemanticLocation(op), id, scopeId, *type, lifetime,
           hierarchy, debug, schedule::ComputeObservabilityKindAttr{},
           retainedVPIType);
+      if (portAliases.valueInputPorts.contains(path))
+        sim::mark<sim::metadata::InitiallyUndriven>(declaration);
       auto *owner = op->getParentOp();
       if (preserveVPIMethodBindings && isa<semantic::SVVariableSymbolOp>(op) &&
           !anchorSymbols.count(op) &&

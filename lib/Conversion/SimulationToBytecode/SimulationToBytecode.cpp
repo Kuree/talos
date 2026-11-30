@@ -98,13 +98,10 @@ collectSampledAccesses(sim::SimDesignOp design) {
       }
       auto found = provenance->find(sampled.getSource());
       Type resultType = sampled.getResult().getType();
-      std::optional<unsigned> width =
-          isa<FloatType>(resultType)
-              ? std::optional<unsigned>(resultType.getIntOrFloatBitWidth())
-              : sim::getPackedWidth(resultType);
+      std::optional<unsigned> width = sim::getSampledValueWidth(resultType);
       if (found == provenance->end() || !found->second.descriptor || !width) {
-        sampled.emitOpError(
-            "requires a proven canonical descriptor and a packed result");
+        sampled.emitOpError("requires a proven canonical descriptor and a "
+                            "fixed-width sampled result");
         invalidSampledRange = true;
         return;
       }

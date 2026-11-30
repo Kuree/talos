@@ -7,14 +7,14 @@
 // statically. The drive asks the runtime whether that clock had its event
 // earlier in the time step, so the root initializer tracks the clock member of
 // every instance from time zero.
-// Descriptors 2 and 4 are the clk ports of instances i and j.
+// Net descriptors 0 and 1 are the clk ports of instances i and j.
 // CHECK-LABEL: simulation.func @__talos_root(
-// CHECK: %[[ICLK:.+]] = simulation.context.storage %arg0{{\[}}2{{\]}} : !simulation.ref<i1>
-// CHECK: %[[JCLK:.+]] = simulation.context.storage %arg0{{\[}}4{{\]}} : !simulation.ref<i1>
+// CHECK: %[[ICLK:.+]] = simulation.context.net %arg0{{\[}}0{{\]}} : !simulation.net<i1>
+// CHECK: %[[JCLK:.+]] = simulation.context.net %arg0{{\[}}1{{\]}} : !simulation.net<i1>
 // CHECK: simulation.clocking_output.track posedge %[[ICLK]] width 1
 // CHECK-NEXT: simulation.clocking_output.track posedge %[[JCLK]] width 1
 // CHECK-LABEL: $clocking_output
-// CHECK: %[[CURRENT:.+]] = simulation.clocking_output.current posedge %{{.+}} width 1 descriptors {{\[}}2, 4{{\]}}
+// CHECK: %[[CURRENT:.+]] = simulation.clocking_output.current posedge %{{.+}} width 1 descriptors {{\[}}0, 1{{\]}}
 // CHECK-NEXT: cf.cond_br %[[CURRENT]]
 
 interface ifc(input bit clk);

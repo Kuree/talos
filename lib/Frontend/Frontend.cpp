@@ -5088,6 +5088,9 @@ private:
                   slangir::NetKindAttr::get(builder.getContext(),
                                             convertEnum(node.netType.netKind)));
       SET_OP_ATTR(IsImplicit, builder.getBoolAttr(node.isImplicit));
+      if (node.getDeclaredType()->getFlags().has(
+              slang::ast::DeclaredTypeFlags::ImplicitInputNet))
+        attrs.set("inferred_input_net", builder.getUnitAttr());
       if (node.expansionHint != slang::ast::NetSymbol::None)
         SET_OP_ATTR(ExpansionHint,
                     slangir::NetExpansionHintAttr::get(
@@ -8302,6 +8305,7 @@ private:
       Type formalType = slangir::UntypedType::get(builder.getContext());
       bool isNet = false;
       bool isAnsi = false;
+      bool drivenOnlyByInput = false;
       const slang::ast::Expression *internal = nullptr;
       if (formal.kind == slang::ast::SymbolKind::Port) {
         const auto &port = formal.as<slang::ast::PortSymbol>();
@@ -8311,7 +8315,8 @@ private:
         isAnsi = port.isAnsiPort;
         internal = port.getInternalExpr();
         if (isNet && direction != slang::ast::ArgumentDirection::InOut &&
-            isPortCoercedToInOut(instance, *connection, port))
+            isPortCoercedToInOut(instance, *connection, port,
+                                 drivenOnlyByInput))
           direction = slang::ast::ArgumentDirection::InOut;
       }
 
@@ -8335,6 +8340,8 @@ private:
           attrs.set("sdf_interconnect", builder.getUnitAttr());
       }
       attrs.set("is_net", builder.getBoolAttr(isNet));
+      if (drivenOnlyByInput)
+        attrs.set("driven_only_by_input_port", builder.getUnitAttr());
       attrs.set("is_ansi", builder.getBoolAttr(isAnsi));
       bool actualIsConstant = false;
       if (const slang::ast::Expression *actual = connection->getExpression()) {
@@ -8426,9 +8433,58 @@ private:
     }
   }
 
+  // Slang analyzes one body per equivalent instance. Descendants of a skipped
+  // body may have no canonical-body pointer of their own. Follow the lexical
+  // path through the ancestor's canonical copy to find their driver facts.
+  const slang::ast::Scope *
+  analyzedPortScope(const slang::ast::Scope &scope) const {
+    using namespace slang::ast;
+    if (analysisManager.getAnalyzedScope(scope))
+      return &scope;
+    auto found = analyzedPortScopes.find(&scope);
+    if (found != analyzedPortScopes.end())
+      return found->second;
+
+    const Symbol &symbol = scope.asSymbol();
+    const auto *body = symbol.as_if<InstanceBodySymbol>();
+    const Symbol *member = body ? body->parentInstance : &symbol;
+    const Scope *result = nullptr;
+    if (member) {
+      const Scope *owner = member->getParentScope();
+      const Scope *mappedOwner = owner ? analyzedPortScope(*owner) : nullptr;
+      if (owner && mappedOwner != owner) {
+        const Symbol *counterpart = nullptr;
+        if (mappedOwner)
+          for (const Symbol &candidate : mappedOwner->members())
+            if (candidate.kind == member->kind &&
+                candidate.name == member->name &&
+                candidate.getIndex() == member->getIndex() &&
+                candidate.getSyntax() == member->getSyntax()) {
+              if (counterpart) {
+                counterpart = nullptr;
+                break;
+              }
+              counterpart = &candidate;
+            }
+        member = counterpart;
+      }
+      if (member && body) {
+        const auto &instance = member->as<InstanceSymbol>();
+        result = instance.getCanonicalBody();
+        if (!result)
+          result = &instance.body;
+      } else if (member) {
+        result = member->as_if<Scope>();
+      }
+    }
+    analyzedPortScopes.try_emplace(&scope, result);
+    return result;
+  }
+
   bool isPortCoercedToInOut(const slang::ast::InstanceSymbol &instance,
                             const slang::ast::PortConnection &connection,
-                            const slang::ast::PortSymbol &port) const {
+                            const slang::ast::PortSymbol &port,
+                            bool &drivenOnlyByInput) const {
     using slang::analysis::DriverFlags;
     using slang::analysis::ValueDriver;
     using slang::ast::ArgumentDirection;
@@ -8453,10 +8509,12 @@ private:
       // Slang analyzes one canonical body for equivalent instances. Query its
       // corresponding endpoint as well so coercion is preserved on every
       // elaborated instance, not only the canonical representative.
-      if (const slang::ast::InstanceBodySymbol *canonical =
-              instance.getCanonicalBody())
+      if (const slang::ast::Scope *canonical = analyzedPortScope(instance.body);
+          canonical && canonical != &instance.body)
         if (const slang::ast::Symbol *canonicalPortSymbol =
-                canonical->findPort(port.name))
+                canonical->asSymbol()
+                    .as<slang::ast::InstanceBodySymbol>()
+                    .findPort(port.name))
           if (canonicalPortSymbol->kind == slang::ast::SymbolKind::Port) {
             const auto &canonicalPort =
                 canonicalPortSymbol->as<slang::ast::PortSymbol>();
@@ -8494,10 +8552,16 @@ private:
       return lhsBounds.first <= rhsBounds.second &&
              rhsBounds.first <= lhsBounds.second;
     };
+    bool sawInputDriver = false;
+    bool sawOtherDriver = false;
     for (const ValueSymbol *endpoint : endpoints) {
       std::vector<const ValueDriver *> drivers =
           analysisManager.getDrivers(*endpoint);
+      if (drivers.size() > 1)
+        sawOtherDriver = true;
       for (const ValueDriver *portDriver : drivers) {
+        sawInputDriver |= portDriver->isInputPort();
+        sawOtherDriver |= !portDriver->isInputPort();
         if (!portDriver->flags.has(portFlag))
           continue;
         if (port.direction == ArgumentDirection::Out &&
@@ -8509,6 +8573,8 @@ private:
             return true;
       }
     }
+    drivenOnlyByInput = port.direction == ArgumentDirection::In &&
+                        sawInputDriver && !sawOtherDriver;
     return false;
   }
 
@@ -8548,6 +8614,8 @@ private:
   const slang::SourceManager &sourceManager;
   const slang::ast::Compilation &compilation;
   const slang::analysis::AnalysisManager &analysisManager;
+  mutable llvm::DenseMap<const slang::ast::Scope *, const slang::ast::Scope *>
+      analyzedPortScopes;
   const SDFAnnotationDatabase &sdfAnnotations;
   bool twoState;
   // Synthesized packages have no user-authored coverage obligations. Track

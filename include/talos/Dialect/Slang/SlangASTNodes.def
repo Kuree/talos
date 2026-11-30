@@ -1,4 +1,4 @@
-// Exhaustive semantic-AST inventory for slang v11.0.
+// Exhaustive semantic-AST inventory for slang v12.2.
 //
 // SLANG_AST_NODE(Category, dispatch kind, concrete C++ type)
 // The invalid statement and expression sentinels are deliberately absent:

@@ -40,6 +40,7 @@ struct NativeStateLayoutAnalysis {
     unsigned containerWidth = 0;
     // Retain the source field boundaries for native packed access units.
     mlir::Type type;
+    bool initiallyUndriven = false;
   };
   struct Net {
     uint64_t id;

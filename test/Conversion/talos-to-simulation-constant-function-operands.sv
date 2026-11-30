@@ -6,7 +6,7 @@
 // user call must keep these operands constant, while an executable use of the
 // same call still runs it.
 module constant_function_operands(
-    input logic [7:0] a, output logic [3:0] y, output logic [1:0] z,
+    input var logic [7:0] a, output logic [3:0] y, output logic [1:0] z,
     output logic [1:0] p [2], output logic [1:0] r [2], output int q);
   function int w(int n);
     return n - 8;

@@ -165,13 +165,13 @@ endpackage
 // definition member. These seven bindings point at seven distinct physical
 // formal objects while the declaration and specialization records above stay
 // shared.
-// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_A]] expr <kind = storage, id = {{[0-9]+}} : i64>
+// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_A]] expr <kind = net, id = {{[0-9]+}} : i64>
 // FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_Z]] expr <kind = storage, id = {{[0-9]+}} : i64>
-// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_A]] expr <kind = storage, id = {{[0-9]+}} : i64>
+// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_A]] expr <kind = net, id = {{[0-9]+}} : i64>
 // FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[CELL_Z]] expr <kind = storage, id = {{[0-9]+}} : i64>
-// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = storage, id = {{[0-9]+}} : i64>
-// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = storage, id = {{[0-9]+}} : i64>
-// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = storage, id = {{[0-9]+}} : i64>
+// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = net, id = {{[0-9]+}} : i64>
+// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = net, id = {{[0-9]+}} : i64>
+// FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = net, id = {{[0-9]+}} : i64>
 // FRONTEND-DAG: simulation.vpi_definition.decl @[[INTERFACE:[^ ]+]] type 601 name "iftop"
 // FRONTEND-DAG: simulation.scope.decl {{.*}} hierarchy "top.i" {{.*}} vpi_kind 601 definition @[[INTERFACE]]
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 7 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "top">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>

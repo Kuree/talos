@@ -813,6 +813,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::ContributionMirrorsNet, metadata::ContinuousStore,
       metadata::PowerMonitor, metadata::ComputedPortInput,
       metadata::DelayQuantum, metadata::DelayScale, metadata::DelayedNet,
+      metadata::InitiallyUndriven,
       metadata::InitialDriverX, metadata::InterconnectLeafPath,
       metadata::InterconnectLeaves, metadata::InterconnectNettype,
       metadata::InterconnectVpiType, metadata::MosTopologyIds,

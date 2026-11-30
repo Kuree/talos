@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.28)
 
 include(FetchContent)
 
@@ -536,13 +536,13 @@ endif()
 # compiler SDK's private copy. Offline builds can point
 # TALOS_SLANG_SOURCE_DIR at an extracted copy of this exact release.
 #===------------------------------------------------------------------------===
-set(TALOS_SLANG_VERSION "11.0")
+set(TALOS_SLANG_VERSION "12.2")
 set(TALOS_SLANG_ARCHIVE_SHA256
-    "50676d5a9adbefb97d266a4b174e6b0513901afd5ac57a6cdfea0a61149c3704")
+    "29c8dee801e489e10f84ebc8a65b641bbcee18614fd183223b35e85c2461b6ab")
 set(TALOS_SLANG_SOURCE_DIR "" CACHE PATH
     "Extracted slang v${TALOS_SLANG_VERSION} source tree (offline builds)")
 set(TALOS_SLANG_PREBUILT_BUILD_DIR "" CACHE PATH
-    "Existing Talos CMake build providing compiled static Slang and fmt")
+    "Existing Talos CMake build providing compiled static Slang")
 
 # Z3 is a host-side compiler dependency only. Build a pinned static library
 # from source so the compiler does not inherit the glibc floor of Z3's release
@@ -709,13 +709,24 @@ if(TALOS_SLANG_PREBUILT_BUILD_DIR)
   include("${PROJECT_SOURCE_DIR}/cmake/PrebuiltSlang.cmake")
   talos_import_prebuilt_slang()
 else()
-  # slang v11.0 declares these dependencies by git tag. Declare checksummed
+  # slang declares these dependencies by git tag. Declare checksummed
   # release archives first (FetchContent's first declaration wins) so Talos's
   # dependency graph is immutable and works without git.
   FetchContent_Declare(fmt
-    URL "https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz"
+    URL "https://github.com/fmtlib/fmt/archive/refs/tags/12.2.0.tar.gz"
     URL_HASH
-      "SHA256=ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea"
+      "SHA256=8b852bb5aa6e7d8564f9e81394055395dd1d1936d38dfd3a17792a02bebd7af0"
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_Declare(boost_regex
+    URL "https://github.com/MikePopoloski/regex/archive/refs/tags/boost-1.91.0.tar.gz"
+    URL_HASH
+      "SHA256=b159cea3bf570394dd19f5fed7320005290809ba53fea15c630c3a6c2685db75"
+    SOURCE_SUBDIR _no_build_
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_Declare(tomlplusplus
+    URL "https://github.com/marzer/tomlplusplus/archive/refs/tags/v3.4.0.tar.gz"
+    URL_HASH
+      "SHA256=8517f65938a4faae9ccf8ebb36631a38c1cadfb5efa85d9a72e15b9e97d25155"
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   if(TALOS_SLANG_SOURCE_DIR)
     FetchContent_Declare(talos_slang
@@ -749,6 +760,12 @@ else()
   endfunction()
   set(SLANG_VERSION_PRERELEASE "" CACHE STRING "" FORCE)
   FetchContent_MakeAvailable(talos_slang)
+  get_directory_property(_talos_slang_version
+    DIRECTORY "${talos_slang_SOURCE_DIR}" DEFINITION SLANG_VERSION_STRING)
+  if(NOT _talos_slang_version STREQUAL "${TALOS_SLANG_VERSION}.0")
+    message(FATAL_ERROR
+      "Expected slang v${TALOS_SLANG_VERSION}, found ${_talos_slang_version} in ${talos_slang_SOURCE_DIR}")
+  endif()
   get_directory_property(_talos_slang_version_hash
     DIRECTORY "${talos_slang_SOURCE_DIR}" DEFINITION SLANG_VERSION_HASH)
   if(NOT _talos_slang_version_hash STREQUAL "0")

@@ -36,8 +36,8 @@
 // CHECK-SAME: simulation.vacuous_sequence_alternatives = 2 : i64
 // CHECK-COUNT-3: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_0.fork.14.0.0
-// CHECK-NOT: simulation.spawn @unit_0.fork.14.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_0:unit_0\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_0]]
 // `iff` keeps only !a&&!c vacuous. The other four successful regions are
 // nonvacuous, including equality through two false operand evaluations.
 // CHECK-LABEL: simulation.func private @unit_1(
@@ -46,8 +46,8 @@
 // CHECK-SAME: simulation.vacuous_sequence_alternatives = 1 : i64
 // CHECK-COUNT-4: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_1.fork.28.0.0
-// CHECK-NOT: simulation.spawn @unit_1.fork.28.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_1:unit_1\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_1]]
 // The case form retains one selector comparison while producing the same
 // 4->3 solver reduction and two vacuous success regions as the conditional.
 // CHECK-LABEL: simulation.func private @unit_2(
@@ -57,8 +57,8 @@
 // CHECK-COUNT-3: simulation.assert.sampled_read
 // CHECK: simulation.logic.compare case_eq
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_2.fork.44.0.0
-// CHECK-NOT: simulation.spawn @unit_2.fork.44.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_2:unit_2\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_2]]
 // Nested false-vacuous results remain distinct until the outer iff is
 // classified. The generated monitor still samples each semantic atom once and
 // dispatches one cover-property action for the single source evaluation.
@@ -68,8 +68,8 @@
 // CHECK-SAME: simulation.vacuous_sequence_alternatives = 5 : i64
 // CHECK-COUNT-6: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_3.fork.59.0.0
-// CHECK-NOT: simulation.spawn @unit_3.fork.59.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_3:unit_3\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_3]]
 // Nested not/or/and lowering preserves false-vacuous results and minimizes
 // only within each successful classification before materializing the monitor.
 // CHECK-LABEL: simulation.func private @unit_4(
@@ -78,8 +78,8 @@
 // CHECK-SAME: simulation.vacuous_sequence_alternatives = 2 : i64
 // CHECK-COUNT-6: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_4.fork.83.0.0
-// CHECK-NOT: simulation.spawn @unit_4.fork.83.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_4:unit_4\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_4]]
 // The double-negated implication is truth-equivalent to the original and its
 // false-antecedent success remains vacuous across both negations.
 // CHECK-LABEL: simulation.func private @unit_5(
@@ -88,8 +88,8 @@
 // CHECK-SAME: simulation.vacuous_sequence_alternatives = 1 : i64
 // CHECK-COUNT-2: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
-// CHECK-COUNT-1: simulation.spawn @unit_5.fork.108.0.0
-// CHECK-NOT: simulation.spawn @unit_5.fork.108.0.0
+// CHECK-COUNT-1: simulation.spawn @[[ACTION_5:unit_5\.fork\.[0-9]+\.0\.0]]
+// CHECK-NOT: simulation.spawn @[[ACTION_5]]
 // CHECK-NOT: talos.sv.assertion
 
 `timescale 1ns / 1ns

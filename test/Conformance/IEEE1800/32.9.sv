@@ -1,6 +1,5 @@
 // CLAUSE: $sdf_annotate omits its optional arguments
-// XFAIL: *
-// Slang v11 rejects the empty optional arguments that Syntax 32-1 allows ("empty argument not allowed").
+// SINCE: 0.3.0
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK: at 6 y=0{{$}}

@@ -15,7 +15,7 @@
 module top #(parameter int W = 8) (
     output logic [7:0] narrow,
     output logic [7:0] filled,
-    input logic [15:0] wide);
+    input var logic [15:0] wide);
   localparam int L = W;
   assign narrow = wide[L-1:0];
   assign filled = {{W-1{1'b0}}, 1'b1};
@@ -24,7 +24,7 @@ endmodule
 //--- literal.sv
 // Nothing here is computed, so nothing needs a folded value: the literals
 // already carry their own.
-module top (output logic [7:0] narrow, input logic [15:0] wide);
+module top (output logic [7:0] narrow, input var logic [15:0] wide);
   assign narrow = wide[7:0];
 endmodule
 

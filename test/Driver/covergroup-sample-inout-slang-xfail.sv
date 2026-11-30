@@ -2,7 +2,7 @@
 // RUN: %talos --std=1800-2023 -emit-talos %s | FileCheck %s
 
 // IEEE 1800-2023 19.8.1 prohibits output sample arguments, but permits inout.
-// Pinned Slang v11.0 rejects inout before producing an AST. Keep the legal
+// Slang v12.2 rejects inout before producing an AST. Keep the legal
 // source as an expected failure without patching the frontend dependency.
 module sample_inout;
   int value;
