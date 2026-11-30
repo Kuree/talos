@@ -10,7 +10,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.ref.load %source :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %truth = simulation.logic.is_true %value : !simulation.logic<1>
@@ -23,9 +23,10 @@ module {
             {simulation.capture_kind = 1 : i32},
         %source: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000002 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 9000002 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.timing_check_coordinator} {
       %condition = simulation.observer.bind @condition
           values(%source, %source : !simulation.ref<!simulation.logic<1>>,
                  !simulation.ref<!simulation.logic<1>>) captures 1 :

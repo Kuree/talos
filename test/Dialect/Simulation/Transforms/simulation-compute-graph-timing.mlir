@@ -12,7 +12,7 @@ module {
     simulation.func @constant_choice(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %five = simulation.time.constant 5
       %ten = simulation.time.constant 10
       cf.cond_br %choose, ^left, ^right
@@ -33,7 +33,7 @@ module {
     simulation.func @same_constants(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.time.constant 5
       %b = simulation.time.constant 5
       cf.cond_br %choose, ^left, ^right
@@ -51,7 +51,7 @@ module {
     simulation.func @forward_loop(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %repeat: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %five = simulation.time.constant 5
       cf.br ^loop(%five : !simulation.time)
     ^loop(%current: !simulation.time):

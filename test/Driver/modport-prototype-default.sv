@@ -34,20 +34,20 @@ module top;
 endmodule
 
 // Through a virtual interface bound to the modport.
-// CHECK-LABEL: slang.symbol.subroutine @{{[^ ]+}}.get attributes
+// CHECK-LABEL: slang.symbol.subroutine @{{[^ ]+}}.get <{
 // CHECK: callee_name = "f",{{.*}}defaulted_arguments = array<i64: 1>
-// CHECK: slang.expression.integer_literal attributes {constant_value = "2"
+// CHECK: slang.expression.integer_literal <{constant_value = "2"
 
 // Through an interface port.
-// CHECK-LABEL: slang.symbol.instance_body @{{[^ ]+}}.Reader attributes
+// CHECK-LABEL: slang.symbol.instance_body @{{[^ ]+}}.Reader <{
 // CHECK: callee_name = "f",{{.*}}defaulted_arguments = array<i64: 1>
-// CHECK-NEXT: slang.expression.integer_literal attributes {constant_value = "2"
+// CHECK-NEXT: slang.expression.integer_literal <{constant_value = "2"
 
 // Through an element of an interface port array.
-// CHECK-LABEL: slang.symbol.instance_body @{{[^ ]+}}.ArrayReader attributes
+// CHECK-LABEL: slang.symbol.instance_body @{{[^ ]+}}.ArrayReader <{
 // CHECK: callee_name = "f",{{.*}}defaulted_arguments = array<i64: 1>
-// CHECK-NEXT: slang.expression.integer_literal attributes {constant_value = "2"
+// CHECK-NEXT: slang.expression.integer_literal <{constant_value = "2"
 
 // Directly into the interface, without the prototype.
 // CHECK: callee_name = "f",{{.*}}defaulted_arguments = array<i64: 1>
-// CHECK-NEXT: slang.expression.integer_literal attributes {constant_value = "1"
+// CHECK-NEXT: slang.expression.integer_literal <{constant_value = "1"

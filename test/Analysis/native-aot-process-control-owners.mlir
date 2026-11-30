@@ -38,13 +38,13 @@ module {
     simulation.code_unit.decl 12 in 0 function hierarchy "direct_grab"
     simulation.code_unit.decl 13 in 0 always hierarchy "via_chain"
     simulation.code_unit.decl 14 in 0 task hierarchy "outer_note"
-    simulation.class.decl @Base id 1 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Grabber id 2 extends @Base {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.method @Base_grab of @Base slot 0 signature_id 1000 implemented_by @base_grab : (!simulation.context, !simulation.class_handle<@Base>) -> !simulation.process {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @Grabber_grab of @Grabber slot 0 signature_id 1000 implemented_by @grab : (!simulation.context, !simulation.class_handle<@Grabber>) -> !simulation.process {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
+    simulation.class.decl @Base id 1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Grabber id 2 extends @Base <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.method @Base_grab of @Base slot 0 signature_id 1000 implemented_by @base_grab : (!simulation.context, !simulation.class_handle<@Base>) -> !simulation.process <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Grabber_grab of @Grabber slot 0 signature_id 1000 implemented_by @grab : (!simulation.context, !simulation.class_handle<@Grabber>) -> !simulation.process <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %clock = simulation.ref.alloc %zero : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %null = simulation.process.null
@@ -64,7 +64,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32},
         %object: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 11 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -76,7 +76,7 @@ module {
 
     simulation.func private @direct_grab(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> !simulation.process
-        attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %self = simulation.process.current
       simulation.return %self : !simulation.process
     }
@@ -84,7 +84,7 @@ module {
     // Two levels: via_chain -> outer_note -> note.
     simulation.func private @via_chain(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 13 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -93,7 +93,7 @@ module {
     }
 
     simulation.func private @outer_note(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 14 : i64}> {
       simulation.task.call @note(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
       simulation.return
@@ -101,7 +101,7 @@ module {
 
     simulation.func private @unrelated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -113,7 +113,7 @@ module {
     simulation.func private @direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -125,13 +125,13 @@ module {
     }
 
     simulation.func private @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 10 : i64}> {
       simulation.return
     }
 
     simulation.func private @via_task(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -140,7 +140,7 @@ module {
     }
 
     simulation.func private @note(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 7 : i64}> {
       %self = simulation.process.current
       simulation.return
     }
@@ -149,7 +149,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32},
         %object: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -161,21 +161,21 @@ module {
 
     simulation.func private @base_grab(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> !simulation.process
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %null = simulation.process.null
       simulation.return %null : !simulation.process
     }
 
     simulation.func private @grab(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Grabber> {simulation.capture_kind = 1 : i32}) -> !simulation.process
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %self = simulation.process.current
       simulation.return %self : !simulation.process
     }
 
     simulation.func private @controller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %target = simulation.ref.load %handle : !simulation.ref<!simulation.process> -> !simulation.process
       simulation.process.control kill %target to ^done
     ^done:
@@ -200,7 +200,7 @@ module {
     simulation.code_unit.decl 2 in 0 always hierarchy "direct"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %clock = simulation.ref.alloc %zero : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %direct = simulation.spawn @direct(%ctx, %clock) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
@@ -209,7 +209,7 @@ module {
 
     simulation.func private @direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -239,7 +239,7 @@ module {
     simulation.code_unit.decl 4 in 0 initial hierarchy "tb.watcher"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %clock = simulation.ref.alloc %zero : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %dut = simulation.spawn @dut(%ctx, %clock) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
@@ -250,7 +250,7 @@ module {
 
     simulation.func private @dut(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -260,8 +260,7 @@ module {
 
     simulation.func private @exiting(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64,
-                    schedule.program_owner_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> attributes {schedule.program_owner_id = 7 : i64} {
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
     ^body:
       simulation.program.exit %ctx
@@ -271,8 +270,7 @@ module {
     // Never calls $exit itself, but its program's $exit kills it.
     simulation.func private @watcher(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64,
-                    schedule.program_owner_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> attributes {schedule.program_owner_id = 7 : i64} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -300,7 +298,7 @@ module {
     simulation.code_unit.decl 3 in 0 initial hierarchy "controller"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %clock = simulation.ref.alloc %zero : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %self = simulation.process.current
@@ -312,7 +310,7 @@ module {
 
     simulation.func private @kept(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -322,7 +320,7 @@ module {
 
     simulation.func private @controller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %target = simulation.ref.load %handle : !simulation.ref<!simulation.process> -> !simulation.process
       simulation.process.control kill %target to ^done
     ^done:
@@ -352,7 +350,7 @@ module {
     simulation.code_unit.decl 4 in 0 always hierarchy "bystander"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %clock = simulation.ref.alloc %zero : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %null = simulation.process.null
@@ -365,7 +363,7 @@ module {
     simulation.func private @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %handle: !simulation.ref<!simulation.process> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -377,7 +375,7 @@ module {
 
     simulation.func private @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.process.control kill %target to ^done
     ^done:
       simulation.return
@@ -385,7 +383,7 @@ module {
 
     simulation.func private @bystander(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>

@@ -20,7 +20,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %pick: i1 {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> i1 attributes {code_unit_id = 80 : i64, entry_kind = 8 : i32} {
+        -> i1 <{code_unit_id = 80 : i64, entry_kind = 8 : i32}> {
       %entry_truth = simulation.logic.is_true %value : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %bumped = simulation.logic.binary add %value, %one : !simulation.logic<8>
@@ -34,7 +34,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 81 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 81 : i64, entry_kind = 1 : i32}> {
       %true = arith.constant true
       %false = arith.constant false
       %first = simulation.logic.constant 41 : i8, 0 : i8 :

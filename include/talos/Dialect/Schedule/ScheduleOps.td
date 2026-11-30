@@ -14,7 +14,7 @@ include "mlir/Dialect/LLVMIR/LLVMTypes.td"
 include "talos/Dialect/Runtime/RuntimeTypes.td"
 class ScheduleNativeOp<string mnemonic, list<Trait> traits = []>
     : Op<ScheduleDialect, mnemonic, traits> {
-  let assemblyFormat = "operands attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }
 def NativeWordRegionOp : ScheduleNativeOp<"word.region", [
     RecursiveMemoryEffects,
@@ -38,14 +38,14 @@ def NativeWordRegionOp : ScheduleNativeOp<"word.region", [
   let arguments = (ins I32Attr:$width,
                        DefaultValuedAttr<I32Attr, "0">:$lane_count);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "$width $body attr-dict";
+  let assemblyFormat = "$width $body prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def NativeWordYieldOp : ScheduleNativeOp<"word.yield",
     [Terminator, HasParent<"NativeWordRegionOp">, Pure,
      DeclareOpInterfaceMethods<RegionBranchTerminatorOpInterface>]> {
   let summary = "finish a native packed computation region";
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 def NativeWordTableOp : ScheduleNativeOp<"word.table", [Pure]> {
   let summary = "evaluate an exact scalar truth table independently in each lane";
@@ -213,7 +213,7 @@ def NativeTransitionOp
     observers/callbacks. It is never a final-value-only notification and may
     not be moved across another effect or coalesced with another occurrence.
   }];
-  let arguments = (ins LLVM_AnyPointer:$context, I64:$offset, I64:$old_value,
+  let arguments = (ins LLVM_AnyPointer:$execution_context, I64:$offset, I64:$old_value,
       I64:$old_unknown, I64:$new_value, I64:$new_unknown, I64Attr:$static_state,
       I64Attr:$width, OptionalAttr<ScheduleSourceOwnerAttr>:$source_owner);
   let hasVerifier = 1;
@@ -248,7 +248,7 @@ def NativeHandleTransitionOp
   let assemblyFormat = [{
     $runtime_context `,` $handle `from` $old_value (`unknown` $old_unknown^)?
     `to` $new_value (`unknown` $new_unknown^)?
-    (`nba_equivalent` $nba_equivalent^)? attr-dict `:` type($old_value)
+    (`nba_equivalent` $nba_equivalent^)? prop-dict attr-dict `:` type($old_value)
   }];
   let extraClassDeclaration = [{
     /// The number of bits the store publishes.
@@ -291,7 +291,7 @@ def NativeHandleTransitionBytesOp
   let assemblyFormat = [{
     $runtime_context `,` $handle `from` $old_value (`unknown` $old_unknown^)?
     `to` $new_value (`unknown` $new_unknown^)?
-    (`nba_equivalent` $nba_equivalent^)? attr-dict
+    (`nba_equivalent` $nba_equivalent^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -318,7 +318,7 @@ def NativeReadyUpdateOp
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, I64:$mask, I64Attr:$capacity,
       I64Attr:$word, BoolAttr:$consume);
-  let assemblyFormat = "$set `[` $word `]` `,` $mask attr-dict";
+  let assemblyFormat = "$set `[` $word `]` `,` $mask prop-dict attr-dict";
   let builders = [OpBuilder<(ins "::talos::schedule::ReadySet":$set,
                                  "::mlir::Value":$mask, "uint64_t":$capacity,
                                  "uint64_t":$word, "bool":$consume)>];
@@ -343,7 +343,7 @@ def NativeReadyCommitOp
   let arguments = (ins FlatSymbolRefAttr:$set, I64:$remove_mask,
       I64:$add_mask, I64Attr:$capacity, I64Attr:$word);
   let assemblyFormat =
-      "$set `[` $word `]` `,` $remove_mask `,` $add_mask attr-dict";
+      "$set `[` $word `]` `,` $remove_mask `,` $add_mask prop-dict attr-dict";
   let extraClassDeclaration = [{
     ::talos::schedule::ReadySet getReadySet();
   }];
@@ -376,7 +376,7 @@ def NativeReadyMergeOp
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, LLVM_DefaultPointer:$source,
       I64Attr:$capacity);
-  let assemblyFormat = "$set `,` $source attr-dict";
+  let assemblyFormat = "$set `,` $source prop-dict attr-dict";
   let builders = [OpBuilder<(ins "::talos::schedule::ReadySet":$set,
                                  "::mlir::Value":$source,
                                  "uint64_t":$capacity)>];
@@ -400,7 +400,7 @@ def NativeReadyReadOp : ScheduleNativeOp<"ready.read", [
   let arguments = (ins FlatSymbolRefAttr:$set, I64Attr:$capacity,
       I64Attr:$word);
   let results = (outs I64:$value);
-  let assemblyFormat = "$set `[` $word `]` attr-dict";
+  let assemblyFormat = "$set `[` $word `]` prop-dict attr-dict";
   let builders = [OpBuilder<(ins "::talos::schedule::ReadySet":$set,
                                  "uint64_t":$capacity, "uint64_t":$word)>];
   let extraClassDeclaration = [{
@@ -432,7 +432,7 @@ def NativeReadyWordLoadOp : ScheduleNativeOp<"ready.word.load", [
                        OptionalAttr<I32Attr>:$owner);
   let results = (outs I64:$result);
   let assemblyFormat = [{
-    $set `[` custom<StateOffset>($dynamic_word, $static_word) `]` attr-dict
+    $set `[` custom<StateOffset>($dynamic_word, $static_word) `]` prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::talos::schedule::ReadySet":$set,
                                  "::mlir::Value":$dynamicWord,
@@ -458,7 +458,7 @@ def NativeReadyWordStoreOp : ScheduleNativeOp<"ready.word.store", [
                        OptionalAttr<I32Attr>:$owner);
   let assemblyFormat = [{
     $value `,` $set `[` custom<StateOffset>($dynamic_word, $static_word) `]`
-    attr-dict
+    prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value,
                                  "::talos::schedule::ReadySet":$set,
@@ -491,7 +491,7 @@ def NativeMaskLoadOp : ScheduleNativeOp<"mask.load", [
                        OptionalAttr<I32Attr>:$owner);
   let results = (outs I64:$result);
   let assemblyFormat = [{
-    $mask `[` custom<StateOffset>($dynamic_word, $static_word) `]` attr-dict
+    $mask `[` custom<StateOffset>($dynamic_word, $static_word) `]` prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::talos::schedule::EvalMask":$mask,
                                  "::mlir::Value":$dynamicWord,
@@ -517,7 +517,7 @@ def NativeMaskStoreOp : ScheduleNativeOp<"mask.store", [
                        OptionalAttr<I32Attr>:$owner);
   let assemblyFormat = [{
     $value `,` $mask `[` custom<StateOffset>($dynamic_word, $static_word) `]`
-    attr-dict
+    prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value,
                                  "::talos::schedule::EvalMask":$mask,
@@ -583,12 +583,12 @@ def NativeNBABatchOp : ScheduleNativeOp<"nba.batch", [SingleBlock,
     observer during this NBA drain. The runtime checks that observation
     environment before any root is consumed.
   }];
-  let arguments = (ins LLVM_AnyPointer:$context, I32:$barrier,
+  let arguments = (ins LLVM_AnyPointer:$execution_context, I32:$barrier,
       LLVM_AnyPointer:$changed, OptionalAttr<NBABatchLayoutAttr>:$layout,
       OptionalAttr<UnitAttr>:$barrier_local);
   let results = (outs I32:$status);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = [{ $context `,` $barrier `,` $changed $body attr-dict
+  let assemblyFormat = [{ $execution_context `,` $barrier `,` $changed $body prop-dict attr-dict
     `:` functional-type(operands, results) }];
   let hasVerifier = 1;
 }
@@ -598,13 +598,13 @@ def NativeNBACommitOp : ScheduleNativeOp<"nba.commit",
        MemRead<SimSchedulerResource>, MemWrite<SimSchedulerResource>]>]> {
   let summary = "consume certified private accumulator or fixed-slot staging";
   let arguments = (ins I64Attr:$root, OptionalAttr<NBACommitLayoutAttr>:$layout);
-  let assemblyFormat = "$root attr-dict";
+  let assemblyFormat = "$root prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def NativeNBAYieldOp : ScheduleNativeOp<"nba.yield",
     [Terminator, HasParent<"NativeNBABatchOp">, Pure]> {
   let summary = "finish a private NBA commit region";
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 class ScheduleNativeSuspendOp<string mnemonic, dag extraArgs = (ins),
                    list<Trait> extraTraits = []>
@@ -634,13 +634,13 @@ def NativeSuspendDelayOp : ScheduleNativeSuspendOp<"suspend.delay", (ins SimTime
     OptionalAttr<SimTimingSiteAttr>:$timing)> {
   let summary = "suspend for a delay in design-precision ticks";
   let assemblyFormat = [{$delay `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def NativeSuspendChangeOp : ScheduleNativeSuspendOp<"suspend.change", (ins I64:$watched)> {
   let summary = "suspend until the value at a physical handle changes";
   let assemblyFormat = [{$watched `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict `:` type($watched)}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict `:` type($watched)}];
 }
 
 def NativeSuspendEdgeOp : ScheduleNativeSuspendOp<"suspend.edge", (ins
@@ -648,7 +648,7 @@ def NativeSuspendEdgeOp : ScheduleNativeSuspendOp<"suspend.edge", (ins
   let summary = "suspend until a physical handle observes the requested edge";
   let assemblyFormat = [{$edge $watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched)}];
+    prop-dict attr-dict `:` type($watched)}];
 }
 
 def NativeSuspendEdgeIffOp : ScheduleNativeSuspendOp<"suspend.edge_iff", (ins
@@ -665,7 +665,7 @@ def NativeSuspendEdgeIffOp : ScheduleNativeSuspendOp<"suspend.edge_iff", (ins
   }];
   let assemblyFormat = [{$edge $watched `iff` $condition `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched) `,` type($condition)}];
+    prop-dict attr-dict `:` type($watched) `,` type($condition)}];
 }
 
 def NativeSuspendLevelOp : ScheduleNativeSuspendOp<"suspend.level", (ins I64:$watched)> {
@@ -678,7 +678,7 @@ def NativeSuspendLevelOp : ScheduleNativeSuspendOp<"suspend.level", (ins I64:$wa
   }];
   let assemblyFormat = [{$watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched)}];
+    prop-dict attr-dict `:` type($watched)}];
 }
 
 def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
@@ -697,7 +697,7 @@ def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `edges` $edges `to` $continuation
-   attr-dict `:` type($values)}];
+   prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getWatched();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -737,7 +737,7 @@ def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
   let assemblyFormat = [{
     $values `conditions` $condition_count `edges` $edges
     `indices` $condition_indices `site` $occurrence_site
-    `to` $continuation attr-dict `:` type($values)
+    `to` $continuation prop-dict attr-dict `:` type($values)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getPrimaries();
@@ -751,7 +751,7 @@ def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
 def NativeSuspendEventOp : ScheduleNativeSuspendOp<"suspend.event", (ins I64:$event)> {
   let summary = "suspend until a physical named-event handle is triggered";
   let assemblyFormat = [{$event `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def NativeSuspendEventOrderOp : ScheduleNativeOp<"suspend.event_order", [
@@ -773,7 +773,7 @@ def NativeSuspendEventOrderOp : ScheduleNativeOp<"suspend.event_order", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `events` $event_count `to` $continuation
-    attr-dict `:` type($values)}];
+    prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getEvents();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -792,7 +792,7 @@ def NativeSuspendMailboxOp : ScheduleNativeSuspendOp<"suspend.mailbox", (
   }];
   let assemblyFormat = [{$mailbox $kind `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($mailbox)}];
+    prop-dict attr-dict `:` type($mailbox)}];
   let hasVerifier = 1;
 }
 
@@ -807,7 +807,7 @@ def NativeSuspendSemaphoreOp : ScheduleNativeSuspendOp<"suspend.semaphore", (
   }];
   let assemblyFormat = [{$keys `from` $semaphore `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($semaphore)}];
+    prop-dict attr-dict `:` type($semaphore)}];
   let hasVerifier = 1;
 }
 
@@ -833,7 +833,7 @@ def NativeSuspendObserveOp : ScheduleNativeOp<"suspend.observe", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{
     $values `conditions` $condition_count `edges` $edges
-    `indices` $condition_indices `to` $continuation attr-dict
+    `indices` $condition_indices `to` $continuation prop-dict attr-dict
     `:` type($values)
   }];
   let extraClassDeclaration = [{
@@ -850,7 +850,7 @@ def NativeSuspendForeverOp : ScheduleNativeSuspendOp<"suspend.forever"> {
   let summary = "permanently suspend the current logical process";
   let assemblyFormat = [{`to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
 }
 
 def NativeSuspendAwaitOp : ScheduleNativeSuspendOp<"suspend.await", (ins I64:$process)> {
@@ -861,7 +861,7 @@ def NativeSuspendAwaitOp : ScheduleNativeSuspendOp<"suspend.await", (ins I64:$pr
     fork/join synchronization uses `suspend.join`.
   }];
   let assemblyFormat = [{$process `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def NativeSuspendJoinOp : ScheduleNativeOp<"suspend.join", [
@@ -880,7 +880,7 @@ def NativeSuspendJoinOp : ScheduleNativeOp<"suspend.join", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $values `processes` $process_count `to`
-    $continuation attr-dict `:` type($values)}];
+    $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getProcesses();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -901,7 +901,7 @@ def NativeSuspendChildrenOp : ScheduleNativeOp<"suspend.children", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{`to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -919,7 +919,7 @@ def NativeSpawnOp : ScheduleNativeOp<"spawn", [
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs);
   let results = (outs I64:$process);
-  let assemblyFormat = [{$callee `(` $operands `)` attr-dict
+  let assemblyFormat = [{$callee `(` $operands `)` prop-dict attr-dict
     `:` type($operands) `->` qualified(type($process))}];
   let extraClassDeclaration = [{
     ::mlir::CallInterfaceCallable getCallableForCallee() { return getCalleeAttr(); }
@@ -938,9 +938,9 @@ def NativeSpawnOp : ScheduleNativeOp<"spawn", [
 // Explicit projection at the semantic-context/native-ABI boundary.
 def NativeContextOp : ScheduleNativeOp<"context", [Pure]> {
   let summary = "project a simulation context to its native runtime pointer";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs LLVM_AnyPointer:$result);
-  let assemblyFormat = "$context attr-dict `:` type($result)";
+  let assemblyFormat = "$execution_context attr-dict `:` type($result)";
 }
 def NativeTimeOp : ScheduleNativeOp<"time", [Pure]> {
   let summary = "convert a simulation time value to native tick bits";
@@ -974,7 +974,7 @@ def NativeProcessControlOp : ScheduleNativeOp<"process.control", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $process `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 def NativeControlBoundaryOp : ScheduleNativeOp<"control.boundary", [
@@ -995,7 +995,7 @@ def NativeControlBoundaryOp : ScheduleNativeOp<"control.boundary", [
                                AnySuccessor:$body);
   let assemblyFormat = [{$activation `resume` $resume
     (`(` $resume_operands^ `:` type($resume_operands) `)`)?
-    `body` $body attr-dict}];
+    `body` $body prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 def NativeTaskCallOp : ScheduleNativeOp<"task.call", [
@@ -1024,7 +1024,7 @@ def NativeTaskCallOp : ScheduleNativeOp<"task.call", [
                        OptionalAttr<SimContinuationSiteAttr>:$site);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$callee `(` $values `)` `arguments`
-    $argument_count `to` $continuation attr-dict `:` type($values)}];
+    $argument_count `to` $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getArguments();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -1066,7 +1066,7 @@ def NativeClassVirtualTaskCallOp : ScheduleNativeOp<"class.virtual_task_call", [
     $receiver `[` $method `]` `slot` $slot
     `signature_id` $signature_id
     `(` $values `)` `arguments` $argument_count `to` $continuation
-    attr-dict `:` functional-type(operands, results)
+    prop-dict attr-dict `:` functional-type(operands, results)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getArguments();
@@ -1081,7 +1081,7 @@ def NativeExecuteOp : ScheduleNativeOp<"execute", [
   let arguments = (ins SymbolRefAttr:$callee, Variadic<AnyType>:$operands,
                        OptionalAttr<UnitAttr>:$status_result);
   let results = (outs Variadic<AnyType>:$results);
-  let assemblyFormat = "$callee `(` $operands `)` attr-dict `:` functional-type($operands, $results)";
+  let assemblyFormat = "$callee `(` $operands `)` prop-dict attr-dict `:` functional-type($operands, $results)";
 }
 
 def NativeSynchronousClassCallOp : ScheduleNativeOp<"class.synchronous_call", [
@@ -1127,7 +1127,7 @@ def NativeMethodOp : ScheduleNativeOp<"class.method", [
     $sym_name `of` $owner (`slot` $slot^)?
     (`signature_id` $signature_id^)?
     (`interface_ordinal` $interface_ordinal^)?
-    (`implemented_by` $implementation^)? `:` $function_type attr-dict
+    (`implemented_by` $implementation^)? `:` $function_type prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -1245,7 +1245,7 @@ def NativeStateLoadOp : ScheduleNativeOp<"state.load", [
   let results = (outs StateAccessValue:$result);
   let assemblyFormat = [{
     $global `[` custom<StateOffset>($dynamic_offset, $static_offset) `]`
-    attr-dict `:` type($result)
+    prop-dict attr-dict `:` type($result)
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$type,
                                  "::talos::schedule::StatePlane":$plane,
@@ -1282,7 +1282,7 @@ def NativeStateStoreOp : ScheduleNativeOp<"state.store", [
                        OptionalAttr<I32Attr>:$owner);
   let assemblyFormat = [{
     $value `,` $global `[` custom<StateOffset>($dynamic_offset, $static_offset)
-    `]` attr-dict `:` type($value)
+    `]` prop-dict attr-dict `:` type($value)
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value,
                                  "::talos::schedule::StatePlane":$plane,
@@ -1349,7 +1349,7 @@ def NativeNBAAccumulatorLoadOp : ScheduleNativeOp<"nba.acc.load"> {
                        OptionalAttr<I32Attr>:$owner);
   let results = (outs AnySignlessInteger:$result);
   let assemblyFormat = [{
-    $record `[` custom<AccumulatorField>($field, $offset) `]` attr-dict `:`
+    $record `[` custom<AccumulatorField>($field, $offset) `]` prop-dict attr-dict `:`
     type($result)
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$type, "::mlir::Value":$record,
@@ -1373,7 +1373,7 @@ def NativeNBAAccumulatorStoreOp : ScheduleNativeOp<"nba.acc.store"> {
                        OptionalAttr<I32Attr>:$owner);
   let assemblyFormat = [{
     $value `,` $record `[` custom<AccumulatorField>($field, $offset) `]`
-    attr-dict `:` type($value)
+    prop-dict attr-dict `:` type($value)
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value, "::mlir::Value":$record,
                                  "::talos::schedule::NBAAccumulatorField":$field,
@@ -1413,7 +1413,7 @@ def NativeNBAIndexLoadOp : ScheduleNativeOp<"nba.index.load", [
                        OptionalAttr<I32Attr>:$owner);
   let results = (outs I64:$result);
   let assemblyFormat = [{
-    $global `[` custom<StateOffset>($dynamic_word, $static_word) `]` attr-dict
+    $global `[` custom<StateOffset>($dynamic_word, $static_word) `]` prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::talos::schedule::NBAIndex":$index,
                                  "::mlir::Value":$dynamicWord,
@@ -1442,7 +1442,7 @@ def NativeNBAIndexStoreOp : ScheduleNativeOp<"nba.index.store", [
                        OptionalAttr<I32Attr>:$owner);
   let assemblyFormat = [{
     $value `,` $global `[` custom<StateOffset>($dynamic_word, $static_word)
-    `]` attr-dict
+    `]` prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value,
                                  "::talos::schedule::NBAIndex":$index,
@@ -1475,7 +1475,7 @@ def NativeNBAStageOp : ScheduleNativeOp<"nba.stage"> {
                        Optional<LLVM_DefaultPointer>:$unknown,
                        I64Attr:$site, I64Attr:$state_bits, I64Attr:$width);
   let assemblyFormat = [{
-    $runtime_context `,` $handle `,` $value (`,` $unknown^)? attr-dict
+    $runtime_context `,` $handle `,` $value (`,` $unknown^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -1598,7 +1598,7 @@ def NativeStateLoadHandleOp : ScheduleNativeOp<"state.load_handle", [
                        I64Attr:$state_bits);
   let results = (outs AnySignlessInteger:$result);
   let assemblyFormat = [{
-    $global `[` $handle `]` attr-dict `:` type($result)
+    $global `[` $handle `]` prop-dict attr-dict `:` type($result)
   }];
   let builders = [OpBuilder<(ins "::mlir::Type":$type,
                                  "::talos::schedule::StatePlane":$plane,
@@ -1625,7 +1625,7 @@ def NativeStateLoadHandleBytesOp
                        LLVM_DefaultPointer:$buffer, I64Attr:$state_bits,
                        I64Attr:$width);
   let assemblyFormat = [{
-    $global `[` $handle `]` `into` $buffer attr-dict
+    $global `[` $handle `]` `into` $buffer prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::talos::schedule::StatePlane":$plane,
                                  "::mlir::Value":$handle,
@@ -1659,7 +1659,7 @@ def NativeStateStoreHandleOp : ScheduleNativeOp<"state.store_handle", [
                        UnitAttr:$continuous);
   let results = (outs I1:$changed);
   let assemblyFormat = [{
-    $value `,` $global `[` $handle `]` (`continuous` $continuous^)? attr-dict
+    $value `,` $global `[` $handle `]` (`continuous` $continuous^)? prop-dict attr-dict
     `:` type($value)
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$value,
@@ -1691,7 +1691,7 @@ def NativeStateStoreHandleBytesOp
                        UnitAttr:$continuous);
   let assemblyFormat = [{
     $buffer `,` $global `[` $handle `]` `changed` $changed
-    (`continuous` $continuous^)? attr-dict
+    (`continuous` $continuous^)? prop-dict attr-dict
   }];
   let builders = [OpBuilder<(ins "::mlir::Value":$buffer,
                                  "::talos::schedule::StatePlane":$plane,
@@ -1729,7 +1729,7 @@ def NativeStateFrameStoreOp : ScheduleNativeOp<"state.frame_store"> {
                        UnitAttr:$continuous);
   let assemblyFormat = [{
     $value (`,` $unknown^)? `to` $handle (`four_state` $four_state^)?
-    (`continuous` $continuous^)? attr-dict `:` type($value)
+    (`continuous` $continuous^)? prop-dict attr-dict `:` type($value)
     (`,` type($unknown)^)?
   }];
   let hasVerifier = 1;
@@ -1757,7 +1757,7 @@ def NativeStateLoadAutomaticOp : ScheduleNativeOp<"state.load_automatic"> {
   let results = (outs I32:$status);
   let assemblyFormat = [{
     $runtime_context `,` $handle `into` $buffer (`unknown` $unknown^)?
-    attr-dict
+    prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -1831,7 +1831,7 @@ def NativeLifecycleFinishOp : ScheduleNativeOp<"lifecycle.finish", [
     Runs the cbEndOfSimulation callbacks (IEEE 1800-2023 38.36.3). The result
     is `status` when it reports a failure, else the callbacks' status.
   }];
-  let arguments = (ins LLVM_AnyPointer:$context, I32:$status);
+  let arguments = (ins LLVM_AnyPointer:$execution_context, I32:$status);
   let results = (outs I32:$result);
 }
 def NativeLifecycleShutdownOp : ScheduleNativeOp<"lifecycle.shutdown", [
@@ -1839,7 +1839,7 @@ def NativeLifecycleShutdownOp : ScheduleNativeOp<"lifecycle.shutdown", [
                    MemWrite<SimSchedulerResource>]>
   ]> {
   let summary = "release the VPI session before the context is destroyed";
-  let arguments = (ins LLVM_AnyPointer:$context);
+  let arguments = (ins LLVM_AnyPointer:$execution_context);
 }
 // A designated managed-heap collection point. Generated schedules place
 // these where no activation is running, such as between time slots, and the
@@ -1867,7 +1867,7 @@ def NativeGCCollectOp : ScheduleNativeOp<"gc.collect", [
                        UnitAttr:$posedge);
   let results = (outs I32:$status);
   let assemblyFormat = [{
-    $runtime_context (`if` $edge^)? attr-dict `:`
+    $runtime_context (`if` $edge^)? prop-dict attr-dict `:`
     qualified(type($runtime_context))
   }];
   let hasVerifier = 1;

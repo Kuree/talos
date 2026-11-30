@@ -21,7 +21,6 @@ def TalosSDFDialect : Dialect {
     executable simulation IR.
   }];
   let useDefaultAttributePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
 }
 
 #endif // TALOS_DIALECT_SDF_SDFDIALECT_TD

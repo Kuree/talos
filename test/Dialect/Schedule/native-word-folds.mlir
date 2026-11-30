@@ -5,17 +5,17 @@
 // integer bits and a logic constant without X/Z have a known unknown plane.
 
 // CHECK-LABEL: func.func @reverse
-// CHECK-NEXT: %[[KEEP:.*]] = schedule.word.reverse %arg0 {lane_width = 8 : i32}
-// CHECK-NEXT: %[[ONCE:.*]] = schedule.word.reverse %arg0 {lane_width = 8 : i32}
-// CHECK-NEXT: %[[OTHER:.*]] = schedule.word.reverse %[[ONCE]] {lane_width = 4 : i32}
+// CHECK-NEXT: %[[KEEP:.*]] = schedule.word.reverse %arg0 <{lane_width = 8 : i32}>
+// CHECK-NEXT: %[[ONCE:.*]] = schedule.word.reverse %arg0 <{lane_width = 8 : i32}>
+// CHECK-NEXT: %[[OTHER:.*]] = schedule.word.reverse %[[ONCE]] <{lane_width = 4 : i32}>
 // CHECK-NEXT: return %arg0, %arg0, %[[KEEP]], %[[OTHER]]
 func.func @reverse(%x: !simulation.logic<16>) -> (!simulation.logic<16>, !simulation.logic<16>, !simulation.logic<16>, !simulation.logic<16>) {
-  %whole = schedule.word.reverse %x {lane_width = 16 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
-  %once = schedule.word.reverse %x {lane_width = 8 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
-  %twice = schedule.word.reverse %once {lane_width = 8 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
-  %keep = schedule.word.reverse %x {lane_width = 8 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
-  %once4 = schedule.word.reverse %x {lane_width = 8 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
-  %other = schedule.word.reverse %once4 {lane_width = 4 : i32} : (!simulation.logic<16>) -> !simulation.logic<16>
+  %whole = schedule.word.reverse %x <{lane_width = 16 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
+  %once = schedule.word.reverse %x <{lane_width = 8 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
+  %twice = schedule.word.reverse %once <{lane_width = 8 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
+  %keep = schedule.word.reverse %x <{lane_width = 8 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
+  %once4 = schedule.word.reverse %x <{lane_width = 8 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
+  %other = schedule.word.reverse %once4 <{lane_width = 4 : i32}> : (!simulation.logic<16>) -> !simulation.logic<16>
   return %whole, %twice, %keep, %other : !simulation.logic<16>, !simulation.logic<16>, !simulation.logic<16>, !simulation.logic<16>
 }
 
@@ -23,8 +23,8 @@ func.func @reverse(%x: !simulation.logic<16>) -> (!simulation.logic<16>, !simula
 // CHECK-NEXT: %[[WIDE:.*]] = schedule.word.resize_lanes %arg0
 // CHECK-NEXT: return %arg0, %[[WIDE]]
 func.func @resize(%x: i16) -> (i16, i32) {
-  %same = schedule.word.resize_lanes %x {input_lane_width = 8 : i32, result_lane_width = 8 : i32} : (i16) -> i16
-  %wide = schedule.word.resize_lanes %x {input_lane_width = 8 : i32, result_lane_width = 16 : i32} : (i16) -> i32
+  %same = schedule.word.resize_lanes %x <{input_lane_width = 8 : i32, result_lane_width = 8 : i32}> : (i16) -> i16
+  %wide = schedule.word.resize_lanes %x <{input_lane_width = 8 : i32, result_lane_width = 16 : i32}> : (i16) -> i32
   return %same, %wide : i16, i32
 }
 

@@ -45,69 +45,70 @@ module {
             !simulation.ref<!simulation.unpacked_array<2 : 0 x i1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 9300001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.destination",
                 argument = 1, kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.replacement",
                 argument = 2, kind = direct, copyOut = false>
-          ],
-          code_unit_id = 9300001 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
             node_id = 2 : i64, assignment_kind = 0 : i32,
-            semantic_type = !simple_slice} {
-          talos.sv.expression.range_select attributes {
+            semantic_type = !simple_slice}> {
+          talos.sv.expression.range_select <{
               node_id = 3 : i64, selection_kind = 0 : i32,
-              semantic_type = !simple_slice} {
-            talos.sv.expression.named_value attributes {
+              semantic_type = !simple_slice}> {
+            talos.sv.expression.named_value <{
                 node_id = 4 : i64, referenced_path = "top.destination",
                 referenced_symbol = @destination,
-                semantic_type = !destination} {
+                semantic_type = !destination}> {
             }
-            talos.sv.expression.integer_literal attributes {
+            talos.sv.expression.integer_literal <{
                 node_id = 5 : i64, constant_value = "5",
-                semantic_type = !int} {
+                semantic_type = !int}> {
             }
-            talos.sv.expression.integer_literal attributes {
+            talos.sv.expression.integer_literal <{
                 node_id = 6 : i64, constant_value = "3",
-                semantic_type = !int} {
+                semantic_type = !int}> {
             }
           }
-          talos.sv.expression.named_value attributes {
+          talos.sv.expression.named_value <{
               node_id = 7 : i64, referenced_path = "top.replacement",
               referenced_symbol = @replacement,
-              semantic_type = !replacement} {
+              semantic_type = !replacement}> {
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 8 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 8 : i64}> {
+        talos.sv.expression.assignment <{
             node_id = 9 : i64, assignment_kind = 0 : i32,
-            semantic_type = !indexed_slice} {
-          talos.sv.expression.range_select attributes {
+            semantic_type = !indexed_slice}> {
+          talos.sv.expression.range_select <{
               node_id = 10 : i64, selection_kind = 1 : i32,
-              semantic_type = !indexed_slice} {
-            talos.sv.expression.named_value attributes {
+              semantic_type = !indexed_slice}> {
+            talos.sv.expression.named_value <{
                 node_id = 11 : i64, referenced_path = "top.destination",
                 referenced_symbol = @destination,
-                semantic_type = !destination} {
+                semantic_type = !destination}> {
             }
-            talos.sv.expression.integer_literal attributes {
+            talos.sv.expression.integer_literal <{
                 node_id = 12 : i64, constant_value = "4",
-                semantic_type = !int} {
+                semantic_type = !int}> {
             }
-            talos.sv.expression.integer_literal attributes {
+            talos.sv.expression.integer_literal <{
                 node_id = 13 : i64, constant_value = "3",
-                semantic_type = !int} {
+                semantic_type = !int}> {
             }
           }
-          talos.sv.expression.named_value attributes {
+          talos.sv.expression.named_value <{
               node_id = 14 : i64, referenced_path = "top.replacement",
               referenced_symbol = @replacement,
-              semantic_type = !replacement} {
+              semantic_type = !replacement}> {
           }
         }
       }

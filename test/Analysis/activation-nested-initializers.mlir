@@ -18,7 +18,7 @@ module {
     // MEM-NEXT: must-write s1[0,32)
     // MEM-NEXT: may-write s1[0,32)
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "increasing_init"
-    simulation.func @increasing_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @increasing_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -62,7 +62,7 @@ module {
     // MEM-NEXT: must-write s1[0,24)
     // MEM-NEXT: may-write s1[0,24)
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "descending_init"
-    simulation.func @descending_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @descending_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -102,7 +102,7 @@ module {
     }
     // CHECK-LABEL: regions @descending_break valid=1
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "descending_break"
-    simulation.func @descending_break(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @descending_break(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -147,7 +147,7 @@ module {
     // MEM-NEXT: must-write s1[0,32)
     // MEM-NEXT: may-write s1[0,32)
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "reversed_init"
-    simulation.func @reversed_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @reversed_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -191,7 +191,7 @@ module {
     // MEM-NEXT: must-write s1[0,32)
     // MEM-NEXT: may-write s1[0,32)
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "unsigned_init"
-    simulation.func @unsigned_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @unsigned_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -235,7 +235,7 @@ module {
     // MEM-NEXT: must-write s1[0,16)
     // MEM-NEXT: may-write s1[0,16)
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "partly_zero_trip"
-    simulation.func @partly_zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @partly_zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -275,7 +275,7 @@ module {
     }
     // CHECK-LABEL: regions @all_zero_trip valid=1
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "all_zero_trip"
-    simulation.func @all_zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @all_zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -319,7 +319,7 @@ module {
     // MEM-NEXT: must-write s1[0,48)
     // MEM-NEXT: may-write s1[0,48)
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "stride_residues"
-    simulation.func @stride_residues(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @stride_residues(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -359,7 +359,7 @@ module {
     }
     // CHECK-LABEL: regions @initializer_wrap valid=0 reason=termination
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "initializer_wrap"
-    simulation.func @initializer_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @initializer_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -399,7 +399,7 @@ module {
     }
     // CHECK-LABEL: regions @unsigned_underflow valid=0 reason=termination
     simulation.code_unit.decl 10 in 0 always_comb hierarchy "unsigned_underflow"
-    simulation.func @unsigned_underflow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+    simulation.func @unsigned_underflow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -442,7 +442,7 @@ module {
     // index range that start allows is too wide for an exact memory model.
     // CHECK-LABEL: regions @loaded_initializer valid=0 reason=memory effects
     simulation.code_unit.decl 11 in 0 always_comb hierarchy "loaded_initializer"
-    simulation.func @loaded_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 11 : i64} {
+    simulation.func @loaded_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 11 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -483,7 +483,7 @@ module {
     }
     // CHECK-LABEL: regions @zero_stride_init valid=0 reason=termination
     simulation.code_unit.decl 12 in 0 always_comb hierarchy "zero_stride_init"
-    simulation.func @zero_stride_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 12 : i64} {
+    simulation.func @zero_stride_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 12 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -523,7 +523,7 @@ module {
     }
     // CHECK-LABEL: regions @varying_equality valid=0 reason=termination
     simulation.code_unit.decl 13 in 0 always_comb hierarchy "varying_equality"
-    simulation.func @varying_equality(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 13 : i64} {
+    simulation.func @varying_equality(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 13 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %control = simulation.context.storage %ctx[2] : !simulation.ref<i8>

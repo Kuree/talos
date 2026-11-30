@@ -27,8 +27,8 @@ module {
   // CHECK: ^bb2:
   // CHECK-NEXT: llvm.store %[[BITS]], %[[INGRESS]] {alignment = 8 : i64} : i64, !llvm.ptr
   llvm.func @words(%word: i64, %bits: i64, %c: i1) -> i64 {
-    %leaf = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
-    %dirty = schedule.ready.word.load @__talos_aot_model_ingress_v1[2] {owner = 3 : i32}
+    %leaf = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
+    %dirty = schedule.ready.word.load @__talos_aot_model_ingress_v1[2] <{owner = 3 : i32}>
     llvm.cond_br %c, ^dynamic, ^done
   ^dynamic:
     schedule.ready.word.store %bits, @__talos_eval_nba_held_wakes_v1[%word]

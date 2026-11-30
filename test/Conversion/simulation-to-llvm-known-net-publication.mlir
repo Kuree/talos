@@ -19,16 +19,16 @@ module attributes {
     simulation.code_unit.decl 3 in 0 root_initializer hierarchy "known_net_publication.root"
     simulation.code_unit.decl 4 in 0 initial hierarchy "known_net_publication.initial"
     simulation.net.decl 0 in 0 : !simulation.logic<32> design
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<32> design {driven_low = 24 : i64, driven_width = 8 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<32> design <{driven_low = 24 : i64, driven_width = 8 : i64}>
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 3 : i64}> {
       %process = simulation.spawn @initial(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
       // Establish the hand-authored certificate's old-net precondition.
       %raw = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<32>>
@@ -42,7 +42,7 @@ module attributes {
     simulation.func @read_net(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.logic<32>
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<32>>
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.return %value : !simulation.logic<32>
@@ -50,7 +50,7 @@ module attributes {
     simulation.func @drive_net(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<32> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<32>>
       %view = simulation.driver.extract %driver from 24 : !simulation.driver<!simulation.logic<32>> -> !simulation.driver<!simulation.logic<8>>
       %known = simulation.logic.constant 7 : i8, 0 : i8 : !simulation.logic<8>

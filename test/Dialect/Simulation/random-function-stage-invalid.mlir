@@ -3,7 +3,7 @@
 module {
   func.func @truncated(%ctx: !simulation.context, %start: i1, %state: i64) {
     // expected-error @+1 {{requires a complete version-2 program header}}
-    %r:5 = simulation.random.function_stage %ctx, %start, %start, %state, %state, %state, %state {program = "ODR1"} : (!simulation.context, i1, i1, i64, i64, i64, i64) -> (i1, i1, i64, i1, i1)
+    %r:5 = simulation.random.function_stage %ctx, %start, %start, %state, %state, %state, %state <{program = "ODR1"}> : (!simulation.context, i1, i1, i64, i64, i64, i64) -> (i1, i1, i64, i1, i1)
     return
   }
 }

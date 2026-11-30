@@ -10,20 +10,20 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 task hierarchy "Base.run"
     simulation.code_unit.decl 2 in 0 initial hierarchy "caller"
-    simulation.class.decl @Base id 1 {is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @Base id 1 <{is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.method @method of @Base slot 0 signature_id 17 implemented_by @run :
-      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () {
+      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.func @run(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}, %ref: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %value: !simulation.logic<9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}> {
       simulation.class.virtual_task_call %this[@method] slot 0 signature_id 17 (%ref, %value) arguments 2 to ^done :
         (!simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> ()
     ^done:
       simulation.return
     }
     simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}, %ref: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %value: !simulation.logic<9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       simulation.class.virtual_task_call %this[@method] slot 0 signature_id 17 (%ref, %value) arguments 2 to ^done :
         (!simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> ()
     ^done:

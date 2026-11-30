@@ -21,7 +21,7 @@ module attributes {
     simulation.func @five_drivers(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<1> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       simulation.driver.drive %driver = %value :
@@ -55,7 +55,7 @@ module attributes {
     simulation.func @reversed_offsets(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<72> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<72>>
       simulation.driver.drive %driver = %value :
@@ -102,7 +102,7 @@ module attributes {
     simulation.func @integer_member(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<i8>
       simulation.driver.drive %driver = %value : !simulation.driver<i8>, i8
       simulation.return
@@ -141,7 +141,7 @@ module attributes {
     simulation.func @two_state_own(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %bits: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<8>>
       %value = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
@@ -174,15 +174,15 @@ module attributes {
   simulation.design @tri1 {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "tri1"
-    simulation.net.decl 0 in 0 : !simulation.logic<4> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<4> design <{
       resolution_kind = 6 : i32
-    }
+    }>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design
         {resolution_kind = 6 : i32}
     simulation.func @tri1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<4> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<4>>
       simulation.driver.drive %driver = %value :
@@ -214,14 +214,14 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "supply0"
     simulation.code_unit.decl 2 in 0 function hierarchy "wor"
-    simulation.net.decl 0 in 0 : !simulation.logic<2> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<2> design <{
       resolution_kind = 7 : i32
-    }
+    }>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<2> design
         {resolution_kind = 7 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<2> design {
+    simulation.net.decl 1 in 0 : !simulation.logic<2> design <{
       resolution_kind = 4 : i32
-    }
+    }>
     simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<2> design
         {resolution_kind = 4 : i32}
     simulation.driver.decl 2 in 0 drives 1 : !simulation.logic<2> design
@@ -229,7 +229,7 @@ module attributes {
     simulation.func @supply0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<2> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       simulation.driver.drive %driver = %value :
@@ -238,7 +238,7 @@ module attributes {
     }
     simulation.func @wor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[1] :
           !simulation.driver<!simulation.logic<2>>
       %ones = simulation.logic.constant 3 : i2, 0 : i2 : !simulation.logic<2>

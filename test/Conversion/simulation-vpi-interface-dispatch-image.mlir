@@ -21,12 +21,12 @@ module attributes {
     simulation.scope.decl 5 parent 4 hierarchy "second.bus" vpi_kind 601
     simulation.scope.decl 6 parent 4 hierarchy "second.different" vpi_kind 601
     simulation.scope.decl 7 parent 4 hierarchy "second.dpi" vpi_kind 601
-    simulation.vpi_object.anchor @owner id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
-    simulation.vpi_typespec.decl @bus id 0 in 1 owner @owner hierarchy "bus" debug "bus" {origin = 1 : i32, target_type = #bus}
-    simulation.vpi_typespec.decl @other id 1 in 1 owner @owner hierarchy "bus#(2)" debug "bus#(2)" {origin = 1 : i32, target_type = #other}
-    simulation.vpi_typespec.decl @different id 2 in 1 owner @owner hierarchy "different" debug "different" {origin = 1 : i32, target_type = #different}
-    simulation.vpi_typespec.decl @dpi id 3 in 1 owner @owner hierarchy "dpi" debug "dpi" {origin = 1 : i32, target_type = #dpi}
-    simulation.vpi_object.anchor @dpi_scope id 1 type 601 in 7 ordinal 1 hierarchy "second.dpi" debug "dpi" {backing = #simulation.vpi_backing<kind = scope, id = 7 : i64>}
+    simulation.vpi_object.anchor @owner id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
+    simulation.vpi_typespec.decl @bus id 0 in 1 owner @owner hierarchy "bus" debug "bus" <{origin = 1 : i32, target_type = #bus}>
+    simulation.vpi_typespec.decl @other id 1 in 1 owner @owner hierarchy "bus#(2)" debug "bus#(2)" <{origin = 1 : i32, target_type = #other}>
+    simulation.vpi_typespec.decl @different id 2 in 1 owner @owner hierarchy "different" debug "different" <{origin = 1 : i32, target_type = #different}>
+    simulation.vpi_typespec.decl @dpi id 3 in 1 owner @owner hierarchy "dpi" debug "dpi" <{origin = 1 : i32, target_type = #dpi}>
+    simulation.vpi_object.anchor @dpi_scope id 1 type 601 in 7 ordinal 1 hierarchy "second.dpi" debug "dpi" <{backing = #simulation.vpi_backing<kind = scope, id = 7 : i64>}>
     simulation.vpi_object.anchor @dpi_f_source id 2 type 20 in 7 parent @dpi_scope ordinal 0 hierarchy "second.dpi.dpi_f" debug "dpi_f"
     simulation.vpi_object.anchor @dpi_t_source id 3 type 59 in 7 parent @dpi_scope ordinal 1 hierarchy "second.dpi.dpi_t" debug "dpi_t"
     simulation.code_unit.decl 100 in 7 function hierarchy "second.dpi.dpi_f" debug "dpi_f" {dpi.import}
@@ -51,11 +51,11 @@ module attributes {
     simulation.code_unit.decl 80 in 6 function hierarchy "second.different.f" debug "f"
     simulation.code_unit.decl 90 in 3 function hierarchy "top.provider.wrong_abi" debug "wrong_abi"
     simulation.vpi_interface_member.decl @f of @bus name "f" function signature () -> i32 directions []
-    simulation.vpi_interface_member.decl @g of @bus name "g" function signature (i32) -> i32 directions [3] {is_extern}
+    simulation.vpi_interface_member.decl @g of @bus name "g" function signature (i32) -> i32 directions [3] <{is_extern}>
     simulation.vpi_interface_member.decl @empty of @other name "f" function signature () -> i32 directions []
-    simulation.vpi_interface_member.decl @h of @bus name "h" task signature () -> () directions [] {is_extern}
-    simulation.vpi_interface_member.decl @j of @bus name "j" task signature () -> () directions [] {is_extern}
-    simulation.vpi_interface_member.decl @different_f of @different name "f" function signature (i64) -> i32 directions [1] {is_extern}
+    simulation.vpi_interface_member.decl @h of @bus name "h" task signature () -> () directions [] <{is_extern}>
+    simulation.vpi_interface_member.decl @j of @bus name "j" task signature () -> () directions [] <{is_extern}>
+    simulation.vpi_interface_member.decl @different_f of @different name "f" function signature (i64) -> i32 directions [1] <{is_extern}>
     simulation.vpi_interface_member.decl @dpi_f of @dpi name "dpi_f" function signature () -> i32 directions []
     simulation.vpi_interface_member.decl @dpi_t of @dpi name "dpi_t" task signature () -> () directions []
     simulation.vpi_interface_instance.bind 7 to @dpi
@@ -66,30 +66,30 @@ module attributes {
     simulation.vpi_interface_instance.bind 5 to @bus
     simulation.vpi_callable.decl 45 signature () -> i32 directions [] member @f
     simulation.vpi_callable.decl 54 signature () -> i32 directions [] member @f
-    simulation.vpi_callable.decl 57 signature (i32) -> i32 directions [3] member @g {interface_exports = array<i64: 48>}
-    simulation.vpi_callable.decl 47 signature (i32) -> i32 directions [3] member @g {interface_exports = array<i64: 48>}
+    simulation.vpi_callable.decl 57 signature (i32) -> i32 directions [3] member @g <{interface_exports = array<i64: 48>}>
+    simulation.vpi_callable.decl 47 signature (i32) -> i32 directions [3] member @g <{interface_exports = array<i64: 48>}>
     simulation.vpi_callable.decl 48 signature (i32) -> i32 directions [3]
-    simulation.vpi_callable.decl 70 signature () -> () directions [] member @h {interface_exports = array<i64: 72, 73>, is_fork_join}
-    simulation.vpi_callable.decl 71 signature () -> () directions [] member @h {interface_exports = array<i64>, is_fork_join}
+    simulation.vpi_callable.decl 70 signature () -> () directions [] member @h <{interface_exports = array<i64: 72, 73>, is_fork_join}>
+    simulation.vpi_callable.decl 71 signature () -> () directions [] member @h <{interface_exports = array<i64>, is_fork_join}>
     simulation.vpi_callable.decl 72 signature () -> () directions []
     simulation.vpi_callable.decl 73 signature () -> () directions []
-    simulation.vpi_callable.decl 74 signature () -> () directions [] member @j {interface_exports = array<i64: 76>}
-    simulation.vpi_callable.decl 75 signature () -> () directions [] member @j {interface_exports = array<i64: 76>}
+    simulation.vpi_callable.decl 74 signature () -> () directions [] member @j <{interface_exports = array<i64: 76>}>
+    simulation.vpi_callable.decl 75 signature () -> () directions [] member @j <{interface_exports = array<i64: 76>}>
     simulation.vpi_callable.decl 76 signature () -> () directions []
-    simulation.vpi_callable.decl 80 signature (i64) -> i32 directions [1] member @different_f {interface_exports = array<i64: 90>}
+    simulation.vpi_callable.decl 80 signature (i64) -> i32 directions [1] member @different_f <{interface_exports = array<i64: 90>}>
     simulation.vpi_callable.decl 90 signature (i64) -> i32 directions [1]
     simulation.statement.decl 11 in 44 scope 1 type 60
     simulation.statement_site.decl 111 on 11 phase 0
-    simulation.vpi_call.decl @forkjoin id 15 in 44 scope 1 type 60 name "h" statement 11 within 11 {is_indirect}
-    simulation.vpi_call.decl @different_call id 16 in 44 scope 1 type 19 name "f" {is_indirect}
-    simulation.vpi_call.decl @extern_task id 17 in 44 scope 1 type 60 name "j" {is_indirect}
-    simulation.vpi_call.decl @dpi_f_call id 18 in 44 scope 1 type 19 name "dpi_f" {is_indirect}
-    simulation.vpi_call.decl @dpi_t_call id 19 in 44 scope 1 type 60 name "dpi_t" {is_indirect}
-    simulation.vpi_call.decl @call id 10 in 44 scope 1 type 19 name "f" {is_indirect}
-    simulation.vpi_call.decl @export id 11 in 44 scope 1 type 19 name "g" {is_indirect}
-    simulation.vpi_call.decl @no_target id 12 in 44 scope 1 type 19 name "f" {is_indirect}
-    simulation.vpi_call.decl @global id 13 in 60 scope 0 type 19 name "f" {is_indirect}
-    simulation.vpi_call.decl @second id 14 in 64 scope 4 type 19 name "f" {is_indirect}
+    simulation.vpi_call.decl @forkjoin id 15 in 44 scope 1 type 60 name "h" statement 11 within 11 <{is_indirect}>
+    simulation.vpi_call.decl @different_call id 16 in 44 scope 1 type 19 name "f" <{is_indirect}>
+    simulation.vpi_call.decl @extern_task id 17 in 44 scope 1 type 60 name "j" <{is_indirect}>
+    simulation.vpi_call.decl @dpi_f_call id 18 in 44 scope 1 type 19 name "dpi_f" <{is_indirect}>
+    simulation.vpi_call.decl @dpi_t_call id 19 in 44 scope 1 type 60 name "dpi_t" <{is_indirect}>
+    simulation.vpi_call.decl @call id 10 in 44 scope 1 type 19 name "f" <{is_indirect}>
+    simulation.vpi_call.decl @export id 11 in 44 scope 1 type 19 name "g" <{is_indirect}>
+    simulation.vpi_call.decl @no_target id 12 in 44 scope 1 type 19 name "f" <{is_indirect}>
+    simulation.vpi_call.decl @global id 13 in 60 scope 0 type 19 name "f" <{is_indirect}>
+    simulation.vpi_call.decl @second id 14 in 64 scope 4 type 19 name "f" <{is_indirect}>
     simulation.vpi_interface_call.dispatch @forkjoin member @h access 2
     simulation.vpi_interface_call.dispatch @different_call member @different_f access 0
     simulation.vpi_interface_call.dispatch @extern_task member @j access 0
@@ -100,7 +100,7 @@ module attributes {
     simulation.vpi_interface_call.dispatch @no_target member @empty access 0
     simulation.vpi_interface_call.dispatch @global member @f access 0
     simulation.vpi_interface_call.dispatch @second member @f access 1
-    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 44 : i64} {
+    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 44 : i64}> {
       simulation.return
     }
   }

@@ -53,9 +53,9 @@ func.func @illegal_transfer(%ctx: !runtime.context) {
 
 func.func @bad_radix(%ctx: !runtime.context, %fd: !runtime.fd,
     %args: !runtime.args, %env: !runtime.format_env, %newline: i1) {
-  // expected-error @+1 {{attribute 'default_radix' failed to satisfy constraint}}
+  // expected-error @+1 {{Invalid attribute `default_radix` in property conversion}}
   %status = runtime.display %ctx, %fd, %newline, %args, %env
-      {default_radix = 3 : i32} :
+      <{default_radix = 3 : i32}> :
       (!runtime.context, !runtime.fd, i1, !runtime.args,
        !runtime.format_env) -> !runtime.status
   return
@@ -82,7 +82,7 @@ func.func @bad_byte_container(%value: i32) {
 func.func @bad_unknown_plane(%value: i8, %unknown: i16) {
   // expected-error @+1 {{unknown plane must match the value plane type}}
   %argument = runtime.argument.packed %value, %unknown
-      {is_signed = false} : (i8, i16) -> !runtime.arg
+      <{is_signed = false}> : (i8, i16) -> !runtime.arg
   return
 }
 
@@ -91,7 +91,7 @@ func.func @bad_unknown_plane(%value: i8, %unknown: i16) {
 func.func @bad_designated_bytes(%value: !runtime.bytes) {
   // expected-error @+1 {{designated format must also be a format string}}
   %argument = runtime.argument.bytes %value
-      {designated_format = true, is_format_string = false} :
+      <{designated_format = true, is_format_string = false}> :
       (!runtime.bytes) -> !runtime.arg
   return
 }
@@ -101,7 +101,7 @@ func.func @bad_designated_bytes(%value: !runtime.bytes) {
 func.func @bad_designated_managed_string(%value: i64) {
   // expected-error @+1 {{designated format must also be a format string}}
   %argument = runtime.argument.managed_string %value
-      {designated_format = true, is_format_string = false} :
+      <{designated_format = true, is_format_string = false}> :
       (i64) -> !runtime.arg
   return
 }
@@ -145,7 +145,7 @@ func.func @scratch_escape(%count: i64) -> !runtime.mut_bytes {
 
 func.func @bad_time_multiplier() {
   // expected-error @+1 {{time multiplier must be positive}}
-  %env = runtime.format.environment {time_multiplier = 0 : i64}
+  %env = runtime.format.environment <{time_multiplier = 0 : i64}>
   return
 }
 
@@ -153,8 +153,8 @@ func.func @bad_time_multiplier() {
 
 func.func @raw_status(%status: !runtime.status) -> i1 {
   // Generic syntax is needed to give the enum attribute a raw integer type.
-  // expected-error @+1 {{attribute 'value' failed to satisfy constraint}}
-  %ok = "runtime.status.is"(%status) {value = 0 : i32} : (!runtime.status) -> i1
+  // expected-error @+1 {{Invalid attribute `value` in property conversion}}
+  %ok = "runtime.status.is"(%status) <{value = 0 : i32}> : (!runtime.status) -> i1
   return %ok : i1
 }
 
@@ -162,7 +162,7 @@ func.func @raw_status(%status: !runtime.status) -> i1 {
 
 func.func @wrong_enum(%status: !runtime.status) -> i1 {
   // Generic syntax is needed to use an attribute from the wrong enum.
-  // expected-error @+1 {{attribute 'value' failed to satisfy constraint}}
-  %ok = "runtime.status.is"(%status) {value = #runtime.radix<binary>} : (!runtime.status) -> i1
+  // expected-error @+1 {{Invalid attribute `value` in property conversion}}
+  %ok = "runtime.status.is"(%status) <{value = #runtime.radix<binary>}> : (!runtime.status) -> i1
   return %ok : i1
 }

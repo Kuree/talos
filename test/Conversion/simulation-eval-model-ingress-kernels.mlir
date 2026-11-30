@@ -51,7 +51,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 8 in 0 always hierarchy "kernels.follower1"
     simulation.code_unit.decl 9 in 0 always hierarchy "kernels.follower2"
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !bitref
       %q0 = simulation.context.storage %ctx[1] : !bitref
       %q1 = simulation.context.storage %ctx[2] : !bitref
@@ -75,11 +75,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
 
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !bitref -> !bit
       %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
@@ -87,65 +87,65 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       cf.br ^wait
     }
 
-    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^update {site = #schedule.continuation<id = 2>} : !bitref
+      simulation.suspend.change %clk to ^update <{site = #schedule.continuation<id = 2>}> : !bitref
     ^update:
       %value = simulation.ref.load %clk : !bitref -> !bit
       simulation.nba.enqueue %value to %q : (!bit, !bitref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^update {site = #schedule.continuation<id = 3>} : !bitref
+      simulation.suspend.change %clk to ^update <{site = #schedule.continuation<id = 3>}> : !bitref
     ^update:
       %value = simulation.ref.load %clk : !bitref -> !bit
       simulation.nba.enqueue %value to %q : (!bit, !bitref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^update {site = #schedule.continuation<id = 4>} : !bitref
+      simulation.suspend.change %clk to ^update <{site = #schedule.continuation<id = 4>}> : !bitref
     ^update:
       %value = simulation.ref.load %clk : !bitref -> !bit
       simulation.nba.enqueue %value to %q : (!bit, !bitref) -> ()
       cf.br ^wait
     }
 
-    simulation.func @follower0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @follower0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^copy {site = #schedule.continuation<id = 5>} : !bitref
+      simulation.suspend.change %q to ^copy <{site = #schedule.continuation<id = 5>}> : !bitref
     ^copy:
       %value = simulation.ref.load %q : !bitref -> !bit
       simulation.ref.store %value to %f : !bit, !bitref
       cf.br ^wait
     }
-    simulation.func @follower1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 8 : i64} {
+    simulation.func @follower1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 3 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^copy {site = #schedule.continuation<id = 6>} : !bitref
+      simulation.suspend.change %q to ^copy <{site = #schedule.continuation<id = 6>}> : !bitref
     ^copy:
       %value = simulation.ref.load %q : !bitref -> !bit
       simulation.ref.store %value to %f : !bit, !bitref
       cf.br ^wait
     }
-    simulation.func @follower2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9 : i64} {
+    simulation.func @follower2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %f: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^copy {site = #schedule.continuation<id = 7>} : !bitref
+      simulation.suspend.change %q to ^copy <{site = #schedule.continuation<id = 7>}> : !bitref
     ^copy:
       %value = simulation.ref.load %q : !bitref -> !bit
       simulation.ref.store %value to %f : !bit, !bitref
       cf.br ^wait
     }
 
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %delay = simulation.time.constant 9
-      simulation.suspend.delay %delay to ^done {site = #schedule.continuation<id = 8>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^done <{site = #schedule.continuation<id = 8>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^done:
       %status = arith.constant 0 : i32
       simulation.finish %ctx, %status

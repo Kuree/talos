@@ -24,7 +24,7 @@ module {
     // UNROLL-LABEL: simulation.func @brk
     // UNROLL: arith.cmpi slt
     // UNROLL: cf.cond_br
-    simulation.func @brk(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %req: !simulation.ref<i4> {simulation.capture_kind = 1 : i32}, %sel: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @brk(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %req: !simulation.ref<i4> {simulation.capture_kind = 1 : i32}, %sel: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -54,7 +54,7 @@ module {
     // UNROLL-LABEL: simulation.func @finish
     // UNROLL: arith.cmpi slt
     // UNROLL: simulation.termination.requested
-    simulation.func @finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -79,7 +79,7 @@ module {
     // is a DAG apart from its own backedge.
     // CHECK-LABEL: simulation.func @nested
     // CHECK-COUNT-2: {schedule.bounded_loop_latch}
-    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %req: !simulation.ref<i4> {simulation.capture_kind = 1 : i32}, %sel: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %req: !simulation.ref<i4> {simulation.capture_kind = 1 : i32}, %sel: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^outer(%zero : i32)
     ^outer(%p: i32):
@@ -119,7 +119,7 @@ module {
     // CHECK-LABEL: simulation.func @reentry
     // CHECK-NOT: bounded_loop
     // CHECK: simulation.return
-    simulation.func @reentry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @reentry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       cf.br ^start
     ^start:
       %zero = arith.constant 0 : i32
@@ -145,7 +145,7 @@ module {
     // CHECK: cf.br ^{{.*}}(%{{.*}}, %{{.*}} : i32, i8) {schedule.bounded_loop_latch}
     // UNROLL-LABEL: simulation.func @carried
     // UNROLL: arith.cmpi slt
-    simulation.func @carried(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @carried(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %zero = arith.constant 0 : i32
       %seed = arith.constant 0 : i8
       cf.br ^head(%zero, %seed : i32, i8)

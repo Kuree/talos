@@ -35,7 +35,7 @@ module {
     // FOLD-LABEL: simulation.func @unknown_neighbors(
     // FOLD: arith.constant 8 : i32
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "top.unknown_neighbors"
-    simulation.func @unknown_neighbors(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unknown_neighbors(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !aref
       %dst = simulation.context.storage %ctx[1] : !aref
       %bits = simulation.logic.constant 128 : i40, 1030792151055 : i40 : !simulation.logic<40>
@@ -63,7 +63,7 @@ module {
     // FOLD-LABEL: simulation.func @wide_bound(
     // FOLD: arith.constant 8 : i32
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "top.wide_bound"
-    simulation.func @wide_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @wide_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !aref
       %dst = simulation.context.storage %ctx[1] : !aref
       %bits = simulation.logic.constant 10141204801825835211973625643008 : i200, 0 : i200 : !simulation.logic<200>
@@ -88,7 +88,7 @@ module {
     }
     // CHECK-LABEL: regions @mutable_bound valid=0 reason=termination
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "top.mutable_bound"
-    simulation.func @mutable_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @mutable_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %src = simulation.context.storage %ctx[0] : !aref
       %dst = simulation.context.storage %ctx[1] : !aref
       %parameter = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<40>>
@@ -114,7 +114,7 @@ module {
     }
     // CHECK-LABEL: regions @wrapping_bound valid=0 reason=termination
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "top.wrapping_bound"
-    simulation.func @wrapping_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @wrapping_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %src = simulation.context.storage %ctx[0] : !aref
       %dst = simulation.context.storage %ctx[1] : !aref
       %bits = simulation.logic.constant 7 : i4, 0 : i4 : !simulation.logic<4>

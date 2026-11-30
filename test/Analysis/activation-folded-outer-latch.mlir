@@ -20,7 +20,7 @@ module {
     // CHECK-NEXT: node cf.br read:s0[8,32) read:s1[0,24) write:s1[0,32)
     // CHECK-NOT: node
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "triangular"
-    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %zero = arith.constant 0 : i8
@@ -55,7 +55,7 @@ module {
     // nothing and the activation still has an unproven cycle.
     // CHECK-LABEL: regions @loaded_bound valid=0 reason=termination
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "loaded_bound"
-    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %count = simulation.context.storage %ctx[2] : !simulation.ref<i8>

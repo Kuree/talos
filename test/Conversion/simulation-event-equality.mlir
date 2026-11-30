@@ -12,7 +12,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.exercise"
     simulation.func @exercise(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %first = simulation.event.null
       %second = simulation.event.null
       %same = simulation.event.equal %first, %second

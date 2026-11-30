@@ -101,7 +101,7 @@ class SlangASTNodeOp<string mnemonic, list<Trait> traits = [],
     OptionalAttr<StrAttr>:$macro_name
   ), semanticArgs);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 class SlangInvalidASTNodeOp<string mnemonic>
@@ -118,7 +118,7 @@ class SlangSymbolASTNodeOp<string mnemonic, list<Trait> traits = [],
           OptionalAttr<TypeArrayAttr>:$declared_selection_types,
           OptionalAttr<DenseBoolArrayAttr>:$declared_selection_signedness
         ), symbolArgs)> {
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
 
 // Every semantic scope is a symbol table and is isolated from above. The AST is
@@ -450,7 +450,7 @@ def PortConnectionOp : Op<SlangDialect, "port.connection", [
     OptionalAttr<StrAttr>:$unsupported_delay
   );
   let regions = (region AnyRegion:$internal, AnyRegion:$actual);
-  let assemblyFormat = "attr-dict-with-keyword $internal $actual";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $internal $actual";
 }
 
 class SlangContinuousAssignASTNodeOp<string mnemonic>
@@ -497,7 +497,7 @@ class SlangTypeASTNodeOp<string mnemonic, list<Trait> traits = [],
           OptionalAttr<StrAttr>:$hierarchical_name,
           TypeAttr:$semantic_type
         ), typeArgs)> {
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
 
 class SlangScopeTypeASTNodeOp<string mnemonic, dag typeArgs = (ins),

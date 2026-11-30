@@ -37,12 +37,12 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "top.wrapped"
     simulation.code_unit.decl 4 in 0 function hierarchy "C.die"
     simulation.code_unit.decl 5 in 0 function hierarchy "top.use"
-    simulation.class.decl @C id 1 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.method @C_die of @C slot 0 signature_id 1 implemented_by @c_die : (!simulation.context, !simulation.class_handle<@C>, !simulation.process) -> () {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
+    simulation.class.decl @C id 1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.method @C_die of @C slot 0 signature_id 1 implemented_by @c_die : (!simulation.context, !simulation.class_handle<@C>, !simulation.process) -> () <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.spawn @caller(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @wrapped(%ctx) : !simulation.context -> !simulation.process
       simulation.return
@@ -50,7 +50,7 @@ module attributes {
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %object = simulation.class.null : !simulation.class_handle<@C>
       %current = simulation.process.current
       simulation.class.virtual_call %object[@C_die] slot 0 signature_id 1 (%current) : (!simulation.class_handle<@C>, !simulation.process) -> ()
@@ -59,7 +59,7 @@ module attributes {
 
     simulation.func @wrapped(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %object = simulation.class.null : !simulation.class_handle<@C>
       %current = simulation.process.current
       simulation.call @use(%ctx, %object, %current) : (!simulation.context, !simulation.class_handle<@C>, !simulation.process) -> ()
@@ -70,7 +70,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.process.control kill %target to ^after
     ^after:
       simulation.return
@@ -80,7 +80,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       simulation.class.virtual_call %this[@C_die] slot 0 signature_id 1 (%target) : (!simulation.class_handle<@C>, !simulation.process) -> ()
       simulation.return
     }

@@ -20,15 +20,16 @@ module {
         %snapshot: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9943001 : i64,
-                    simulation.timing_path_rules = [
+        <{entry_kind = 7 : i32, code_unit_id = 9943001 : i64}> attributes {
+          simulation.timing_path_rules = [
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot"], polarity = 0, delays = [1, 2, 3, 4],
                         selection = #simulation.timing_path_selection<inputLows = [0], inputWidths = [1], outputLow = 0, outputWidth = 1, outputRootWidth = 1>,
                         condition = #simulation.timing_path_condition<kind = none, group = 0>>],
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.snapshot", argument = 3, kind = direct, copyOut = false>]} {
+                      #simulation.argument_binding<path = "top.snapshot", argument = 3, kind = direct, copyOut = false>]
+        } {
       simulation.return
     }
   }

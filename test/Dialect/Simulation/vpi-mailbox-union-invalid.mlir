@@ -9,8 +9,8 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{mailbox void storage requires a tagged union member}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" {
-      origin = 4 : i32, message_type = i1, target_type = #mailbox}
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" <{
+      origin = 4 : i32, message_type = i1, target_type = #mailbox}>
   }
 }
 
@@ -32,7 +32,7 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{does not normalize to executable type}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" {
-      origin = 4 : i32, message_type = !wrong, target_type = #mailbox}
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" <{
+      origin = 4 : i32, message_type = !wrong, target_type = #mailbox}>
   }
 }

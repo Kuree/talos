@@ -53,10 +53,10 @@ module {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     // expected-error @below {{references an unknown backing net ID}}
     simulation.vpi_net_identity.decl 0 backed_by 99 in 0
-        : !simulation.logic<1> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<1> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -69,10 +69,10 @@ module {
         hierarchy "top.n" debug "n"
     // expected-error @below {{net identity width does not match its backing net}}
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
-        : !simulation.logic<2> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<2> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [1, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -85,10 +85,10 @@ module {
         hierarchy "top.n" debug "n"
     // expected-error @below {{duplicates declared net hierarchy}}
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
-        : !simulation.logic<1> hierarchy "top.n" debug "n" {
+        : !simulation.logic<1> hierarchy "top.n" debug "n" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -101,10 +101,10 @@ module {
         hierarchy "top.n" debug "n"
     // expected-error @below {{requires one vpiSimNet relation to its backing net}}
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
-        : !simulation.logic<1> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<1> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -118,10 +118,10 @@ module {
     simulation.net.decl 1 in 0 : !simulation.logic<1> design
         hierarchy "top.b" debug "b"
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
-        : !simulation.logic<1> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<1> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     // expected-error @below {{vpiSimNet target does not match the net identity's backing net}}
     simulation.vpi_relation.decl <kind = net_identity, id = 0 : i64>
         selector 126 handle ordinal 0 to <kind = net, id = 1 : i64>
@@ -137,10 +137,10 @@ module {
         hierarchy "top.n" debug "n"
     // expected-error @below {{references an unknown scope ID}}
     simulation.vpi_net_identity.decl 0 backed_by 0 in 99
-        : !simulation.logic<1> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<1> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_relation.decl <kind = net_identity, id = 0 : i64>
         selector 126 handle ordinal 0 to <kind = net, id = 0 : i64>
   }

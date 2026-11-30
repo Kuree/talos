@@ -13,79 +13,79 @@
 //--- topology.mlir
 
 module {
-  talos.sv.symbol.definition @m_def attributes {definition_kind = 0 : i32,
+  talos.sv.symbol.definition @m_def <{definition_kind = 0 : i32,
       hierarchical_name = "m", name = "m", node_id = 0 : i64
-  } {}
-  talos.sv.symbol.definition @i_def attributes {definition_kind = 1 : i32,
+  }> {}
+  talos.sv.symbol.definition @i_def <{definition_kind = 1 : i32,
       hierarchical_name = "i", name = "i", node_id = 1 : i64
-  } {}
-  talos.sv.symbol.definition @p_def attributes {definition_kind = 2 : i32,
+  }> {}
+  talos.sv.symbol.definition @p_def <{definition_kind = 2 : i32,
       hierarchical_name = "p", name = "p", node_id = 2 : i64
-  } {}
-  talos.sv.symbol.definition @host_def attributes {definition_kind = 0 : i32,
+  }> {}
+  talos.sv.symbol.definition @host_def <{definition_kind = 0 : i32,
       hierarchical_name = "host", name = "host", node_id = 3 : i64
-  } {}
-  talos.sv.symbol.root @root attributes {hierarchical_name = "\\$root ",
-      name = "$root", node_id = 4 : i64} {
-    talos.sv.symbol.compilation_unit @cu attributes {
-        hierarchical_name = "$unit", node_id = 5 : i64} {}
+  }> {}
+  talos.sv.symbol.root @root <{hierarchical_name = "\\$root ",
+      name = "$root", node_id = 4 : i64}> {
+    talos.sv.symbol.compilation_unit @cu <{
+        hierarchical_name = "$unit", node_id = 5 : i64}> {}
         loc("unit.sv":1:1)
-    talos.sv.symbol.instance @host_i attributes {hierarchical_name = "host",
+    talos.sv.symbol.instance @host_i <{hierarchical_name = "host",
         is_uninstantiated = false, name = "host", node_id = 16 : i64,
         referenced_path = "host", referenced_symbol = @host_def
-    } {
-      talos.sv.symbol.instance_body @host_b attributes {hierarchical_name = "host",
-          name = "host", node_id = 17 : i64} {
-        talos.sv.symbol.instance_array @m_nested_a attributes {
+    }> {
+      talos.sv.symbol.instance_body @host_b <{hierarchical_name = "host",
+          name = "host", node_id = 17 : i64}> {
+        talos.sv.symbol.instance_array @m_nested_a <{
             array_range = array<i64: 0, 0>, hierarchical_name = "host.m_nested",
-            name = "m_nested", node_id = 18 : i64} {
-          talos.sv.symbol.instance @m_nested_i attributes {
+            name = "m_nested", node_id = 18 : i64}> {
+          talos.sv.symbol.instance @m_nested_i <{
               hierarchical_name = "host.m_nested[0]",
               is_uninstantiated = false, node_id = 19 : i64,
               referenced_path = "m", referenced_symbol = @m_def
-          } {
-            talos.sv.symbol.instance_body @m_nested_b attributes {
+          }> {
+            talos.sv.symbol.instance_body @m_nested_b <{
                 hierarchical_name = "host.m_nested[0]", name = "m",
-                node_id = 20 : i64} {}
+                node_id = 20 : i64}> {}
           }
         }
-        talos.sv.symbol.instance_array @i_nested_a attributes {
+        talos.sv.symbol.instance_array @i_nested_a <{
             array_range = array<i64: 0, 0>, hierarchical_name = "host.i_nested",
-            name = "i_nested", node_id = 21 : i64} {
-          talos.sv.symbol.instance @i_nested_i attributes {
+            name = "i_nested", node_id = 21 : i64}> {
+          talos.sv.symbol.instance @i_nested_i <{
               hierarchical_name = "host.i_nested[0]",
               is_uninstantiated = false, node_id = 22 : i64,
               referenced_path = "i", referenced_symbol = @i_def
-          } {
-            talos.sv.symbol.instance_body @i_nested_b attributes {
+          }> {
+            talos.sv.symbol.instance_body @i_nested_b <{
                 hierarchical_name = "host.i_nested[0]", name = "i",
-                node_id = 23 : i64} {}
+                node_id = 23 : i64}> {}
           }
         }
-        talos.sv.symbol.instance_array @p_nested_a attributes {
+        talos.sv.symbol.instance_array @p_nested_a <{
             array_range = array<i64: 0, 0>, hierarchical_name = "host.p_nested",
-            name = "p_nested", node_id = 24 : i64} {
-          talos.sv.symbol.instance @p_nested_i attributes {
+            name = "p_nested", node_id = 24 : i64}> {
+          talos.sv.symbol.instance @p_nested_i <{
               hierarchical_name = "host.p_nested[0]",
               is_uninstantiated = false, node_id = 25 : i64,
               referenced_path = "p", referenced_symbol = @p_def
-          } {
-            talos.sv.symbol.instance_body @p_nested_b attributes {
+          }> {
+            talos.sv.symbol.instance_body @p_nested_b <{
                 hierarchical_name = "host.p_nested[0]", name = "p",
-                node_id = 26 : i64} {}
+                node_id = 26 : i64}> {}
           }
         }
       }
     }
   }
-  talos.sv.symbol.package @pkg attributes {hierarchical_name = "pkg",
-      name = "pkg", node_id = 27 : i64} {}
+  talos.sv.symbol.package @pkg <{hierarchical_name = "pkg",
+      name = "pkg", node_id = 27 : i64}> {}
       loc("pkg.sv":7:1)
 }
 
-// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "host.m_nested[0]" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "m">]>
-// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 601 {{.*}} hierarchy "host.i_nested[0]" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "i">]>
-// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 602 {{.*}} hierarchy "host.p_nested[0]" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "p">]>
+// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "host.m_nested[0]" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "m">]>
+// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 601 {{.*}} hierarchy "host.i_nested[0]" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "i">]>
+// CHECK-DAG: simulation.vpi_object.anchor {{.*}} type 602 {{.*}} hierarchy "host.p_nested[0]" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "p">]>
 // Ordinary packages are top-level instance objects. Compilation units use the
 // implementation-defined `$unit` spelling for vpiDefName and additionally set
 // vpiUnit.
@@ -174,17 +174,17 @@ endpackage
 // FRONTEND-DAG: simulation.vpi_definition_member.bind scope {{[0-9]+}} member @[[PARAM_P]] expr <kind = net, id = {{[0-9]+}} : i64>
 // FRONTEND-DAG: simulation.vpi_definition.decl @[[INTERFACE:[^ ]+]] type 601 name "iftop"
 // FRONTEND-DAG: simulation.scope.decl {{.*}} hierarchy "top.i" {{.*}} vpi_kind 601 definition @[[INTERFACE]]
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 7 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "top">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 7 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "top">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
 // The automatic task and named events freeze declaration-specific lifetime.
 // Events remain queryable even when no activation frame is alive.
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 59 {{.*}} hierarchy "top.work" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 620 : i32, value = 1 : i32>, #simulation.vpi_property<selector = 635 : i32, value = false>]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 59 {{.*}} hierarchy "top.work" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 620 : i32, value = 1 : i32>, #simulation.vpi_property<selector = 635 : i32, value = false>]>
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 34 {{.*}} hierarchy "top.work.ready" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 129 {{.*}} hierarchy "top.work.events" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 34 {{.*}} hierarchy "top.work.events[0]" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.u" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.v" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 601 {{.*}} hierarchy "top.i" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "iftop">]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 602 {{.*}} hierarchy "ptop" {{.*}} vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "ptop">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 129 {{.*}} hierarchy "top.work.events" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 34 {{.*}} hierarchy "top.work.events[0]" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.u" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.v" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 601 {{.*}} hierarchy "top.i" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "iftop">]>
+// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 602 {{.*}} hierarchy "ptop" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "ptop">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 600 {{.*}} hierarchy "pkg" {{.*}}definition_loc = #loc{{[0-9]+}}, {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "pkg">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
 // PACKAGE-NOT: simulation.vpi_definition.decl {{.*}} type 600
 // LOCATION-DAG: #[[MAPPED_LOC:loc[0-9]*]] = loc("mapped_pkg.sv":700:1)

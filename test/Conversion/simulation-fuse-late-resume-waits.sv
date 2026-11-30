@@ -10,7 +10,7 @@
 // takes one wait of each process, so neither always joins one.
 // CHECK-LABEL: simulation.design
 // CHECK-NOT: static_fusion
-// CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} {resume_region = 9 : i32
+// CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} <{resume_region = 9 : i32
 
 module top;
   bit clk = 0;

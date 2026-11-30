@@ -15,7 +15,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %writeIndex: i64 {simulation.capture_kind = 2 : i32},
         %readIndex: i64 {simulation.capture_kind = 2 : i32},
         %value: i3 {simulation.capture_kind = 2 : i32}) -> i3
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %mask = arith.constant 31 : i64
       %w = arith.andi %writeIndex, %mask : i64

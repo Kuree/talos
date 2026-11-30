@@ -23,14 +23,14 @@ module attributes {
     simulation.net.decl 1 in 0 : !simulation.logic<2> design
         hierarchy "top.alias"
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<2> design
-        {driven_low = 0 : i64, driven_width = 1 : i64}
+        <{driven_low = 0 : i64, driven_width = 1 : i64}>
     simulation.net.pass.decl 0 in 0 0[0] to 1[1] width 1 reversed = false
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "top.member"
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %source = simulation.context.net %ctx[0] :
@@ -56,7 +56,7 @@ module attributes {
         %alias: !simulation.net<!simulation.logic<2>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %bit = simulation.driver.extract %driver from 0 :
           !simulation.driver<!simulation.logic<2>> ->
           !simulation.driver<!simulation.logic<1>>

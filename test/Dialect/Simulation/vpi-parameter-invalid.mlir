@@ -38,10 +38,10 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{immutable source type and value must be present together}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {
+        hierarchy "p" debug "p" <{
       immutable_value = #simulation.frozen_constant<
           value = [1 : i32, 0 : i32], isSigned = true> : i32
-    }
+    }>
   }
 }
 
@@ -52,10 +52,10 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{immutable source type and value must be present together}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {
+        hierarchy "p" debug "p" <{
       vpi_type = #simulation.vpi_type<kind = int, isSigned = true,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -66,12 +66,12 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{immutable value is supported only on parameters and constants}}
     simulation.vpi_object.anchor @event id 0 type 34 in 0 ordinal 0
-        hierarchy "event" debug "event" {
+        hierarchy "event" debug "event" <{
       immutable_value = #simulation.frozen_constant<
           value = [1 : i32, 0 : i32], isSigned = true> : i32,
       vpi_type = #simulation.vpi_type<kind = int, isSigned = true,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -82,13 +82,13 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{scope backing requires a module, interface, or program anchor}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {
+        hierarchy "p" debug "p" <{
       backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>,
       immutable_value = #simulation.frozen_constant<
           value = [1 : i32, 0 : i32], isSigned = true> : i32,
       vpi_type = #simulation.vpi_type<kind = int, isSigned = true,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -99,12 +99,12 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{immutable parameter value and VPI type signedness must agree}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {
+        hierarchy "p" debug "p" <{
       immutable_value = #simulation.frozen_constant<
           value = [1 : i32, 0 : i32], isSigned = true> : i32,
       vpi_type = #simulation.vpi_type<kind = int, isSigned = false,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
   }
 }
 
@@ -115,7 +115,7 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{explicit parameter range marker requires a parameter anchor}}
     simulation.vpi_object.anchor @event id 0 type 34 in 0 ordinal 0
-        hierarchy "event" debug "event" {has_explicit_parameter_range}
+        hierarchy "event" debug "event" <{has_explicit_parameter_range}>
   }
 }
 
@@ -126,7 +126,7 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{explicit parameter range marker requires immutable type and value}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {has_explicit_parameter_range}
+        hierarchy "p" debug "p" <{has_explicit_parameter_range}>
   }
 }
 
@@ -137,12 +137,12 @@ module {
     simulation.scope.decl 0
     // expected-error @+1 {{explicit parameter range requires a packed-array semantic root}}
     simulation.vpi_object.anchor @p id 0 type 41 in 0 ordinal 0
-        hierarchy "p" debug "p" {
+        hierarchy "p" debug "p" <{
       has_explicit_parameter_range,
       immutable_value = #simulation.frozen_constant<
           value = [1 : i32, 0 : i32], isSigned = true> : i32,
       vpi_type = #simulation.vpi_type<kind = int, isSigned = true,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
   }
 }

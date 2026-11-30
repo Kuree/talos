@@ -3,6 +3,7 @@
 #ifndef TALOS_DIALECT_RUNTIME_RUNTIMEOPS_H
 #define TALOS_DIALECT_RUNTIME_RUNTIMEOPS_H
 
+#include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -13,7 +14,7 @@ namespace talos::runtime {
 
 #define TALOS_RT_RESOURCE(Name, Text)                                          \
   struct Name : public ::mlir::SideEffects::Resource::Base<Name> {             \
-    ::llvm::StringRef getName() final { return Text; }                         \
+    ::llvm::StringRef getName() const final { return Text; }                   \
   }
 
 TALOS_RT_RESOURCE(RuntimeResource, "runtime.runtime");

@@ -26,7 +26,7 @@ module {
     // READ-LABEL: simulation.func @root
     // READ: simulation.spawn @waiter
     // READ: simulation.spawn @checker
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !ref
       %b = simulation.context.storage %ctx[1] : !ref
       %p0 = simulation.spawn @waiter(%ctx, %a) : !simulation.context, !ref -> !simulation.process
@@ -38,7 +38,7 @@ module {
     }
     // CHECK-NOT: simulation.func private @waiter
     // READ: simulation.func private @waiter
-    simulation.func private @waiter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @waiter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %a : !ref -> !bit
@@ -46,7 +46,7 @@ module {
       simulation.suspend.change %a to ^body : !ref
     }
     // CHECK: simulation.func private @copy
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %a : !ref -> !bit
@@ -54,7 +54,7 @@ module {
       simulation.suspend.change %a to ^body : !ref
     }
     // CHECK: simulation.func private @reporter
-    simulation.func private @reporter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reporter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %b : !ref -> !bit
@@ -65,7 +65,7 @@ module {
     }
     // A delay keeps the simulation alive; the process stays.
     // CHECK: simulation.func private @timed
-    simulation.func private @timed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @timed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 5
       cf.br ^body
     ^body:
@@ -76,7 +76,7 @@ module {
     // assertion that no input can fail) only waits for its clock edge.
     // CHECK-NOT: simulation.func private @checker
     // READ: simulation.func private @checker
-    simulation.func private @checker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %v: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @checker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %v: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !ref

@@ -47,116 +47,130 @@ module {
     // CHECK: simulation.return
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64,
-                    simulation.delay_scale = 1 : i64} {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.integer_literal attributes {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> attributes {simulation.delay_scale = 1 : i64} {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'h1f", node_id = 2 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 3 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 3 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "5'O77", node_id = 4 : i64,
-            semantic_type = !bit5} {
+            semantic_type = !bit5}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 5 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 5 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "3'b1011", node_id = 6 : i64,
-            semantic_type = !bit3} {
+            semantic_type = !bit3}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 7 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 7 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'd31", node_id = 8 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 9 : i64} {
-        talos.sv.expression.integer_literal attributes {
-            constant_value = "4'sd31", is_signed = true, node_id = 10 : i64,
-            semantic_type = !signed_bit4} {
+      talos.sv.statement.expression_statement <{node_id = 9 : i64}> {
+        talos.sv.expression.integer_literal <{
+          constant_value = "4'sd31", node_id = 10 : i64,
+          semantic_type = !signed_bit4
+        }> attributes {
+          is_signed = true
+        } {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 11 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 11 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'd32", node_id = 12 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 13 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 13 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'H1_F", node_id = 14 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 23 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 23 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-4'd31", node_id = 24 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 25 : i64} {
-        talos.sv.expression.integer_literal attributes {
-            constant_value = "-4'sd15", is_signed = true, node_id = 26 : i64,
-            semantic_type = !signed_bit4} {
+      talos.sv.statement.expression_statement <{node_id = 25 : i64}> {
+        talos.sv.expression.integer_literal <{
+          constant_value = "-4'sd15", node_id = 26 : i64,
+          semantic_type = !signed_bit4
+        }> attributes {
+          is_signed = true
+        } {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 27 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 27 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "+4'd31", node_id = 28 : i64,
-            semantic_type = !bit4} {
+            semantic_type = !bit4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 29 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 29 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'h8", node_id = 30 : i64,
-            semantic_type = !bit8} {
+            semantic_type = !bit8}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 31 : i64} {
-        talos.sv.expression.integer_literal attributes {
-            constant_value = "4'sh8", is_signed = true, node_id = 32 : i64,
-            semantic_type = !signed_bit8} {
+      talos.sv.statement.expression_statement <{node_id = 31 : i64}> {
+        talos.sv.expression.integer_literal <{
+          constant_value = "4'sh8", node_id = 32 : i64,
+          semantic_type = !signed_bit8
+        }> attributes {
+          is_signed = true
+        } {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 33 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 33 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4'hx", node_id = 34 : i64,
-            semantic_type = !logic8} {
+            semantic_type = !logic8}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 35 : i64} {
-        talos.sv.expression.integer_literal attributes {
-            constant_value = "4'shx", is_signed = true, node_id = 36 : i64,
-            semantic_type = !signed_logic8} {
+      talos.sv.statement.expression_statement <{node_id = 35 : i64}> {
+        talos.sv.expression.integer_literal <{
+          constant_value = "4'shx", node_id = 36 : i64,
+          semantic_type = !signed_logic8
+        }> attributes {
+          is_signed = true
+        } {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 37 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 37 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4294967295'h1f", node_id = 38 : i64,
-            semantic_type = !bit64} {
+            semantic_type = !bit64}> {
         }
       }
-      talos.sv.statement.timed attributes {node_id = 15 : i64} {
-        talos.sv.timing.delay attributes {node_id = 16 : i64} {
-          talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.timed <{node_id = 15 : i64}> {
+        talos.sv.timing.delay <{node_id = 16 : i64}> {
+          talos.sv.expression.integer_literal <{
               constant_value = "4'h1f", node_id = 17 : i64,
-              semantic_type = !bit4} {
+              semantic_type = !bit4}> {
           }
         }
-        talos.sv.statement.empty attributes {node_id = 18 : i64} {
+        talos.sv.statement.empty <{node_id = 18 : i64}> {
         }
       }
-      talos.sv.statement.timed attributes {node_id = 19 : i64} {
-        talos.sv.timing.delay attributes {node_id = 20 : i64} {
-          talos.sv.expression.integer_literal attributes {
-              constant_value = "4'sh1f", is_signed = true, node_id = 21 : i64,
-              semantic_type = !signed_bit4} {
+      talos.sv.statement.timed <{node_id = 19 : i64}> {
+        talos.sv.timing.delay <{node_id = 20 : i64}> {
+          talos.sv.expression.integer_literal <{
+            constant_value = "4'sh1f", node_id = 21 : i64,
+            semantic_type = !signed_bit4
+          }> attributes {
+            is_signed = true
+          } {
           }
         }
-        talos.sv.statement.empty attributes {node_id = 22 : i64} {
+        talos.sv.statement.empty <{node_id = 22 : i64}> {
         }
       }
       simulation.return

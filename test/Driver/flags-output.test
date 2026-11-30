@@ -8,12 +8,12 @@
 // RUN: talos -emit-talos -emit-slang %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-SLANG
 // RUN: talos -emit-slang -emit-talos %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-TALOS
 
-// OUTPUT: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "macro_was_undefined"
-// DEBUG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "macro_was_undefined"
+// OUTPUT: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
+// DEBUG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
 // DEBUG: loc(
 // DASH-DASH: hierarchical_name = "dash_dash_input"
 // STDIN: hierarchical_name = "macro_was_undefined"
-// LAST-SLANG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "macro_was_undefined"
+// LAST-SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
 // LAST-SLANG-NOT: talos.
-// LAST-TALOS: talos.sv.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "macro_was_undefined"
+// LAST-TALOS: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
 // LAST-TALOS-NOT: slang.

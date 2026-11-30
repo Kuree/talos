@@ -23,7 +23,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9940000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9940000 : i64}> {
       %parent = simulation.spawn @parent(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -31,7 +31,7 @@ module attributes {
 
     simulation.func private @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9940001 : i64}> {
       %a = simulation.event.create
       %b = simulation.event.create
       %child = simulation.spawn @child(%ctx, %a, %b) :
@@ -61,8 +61,8 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9940002 : i64,
-                    internal} {
+        <{entry_kind = 13 : i32, code_unit_id = 9940002 : i64,
+                    internal}> {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:

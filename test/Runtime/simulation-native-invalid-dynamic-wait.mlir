@@ -27,7 +27,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9951000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9951000 : i64}> {
       %array = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.unpacked_array<15 : 0 x !simulation.logic<1>>>
       %selector = simulation.context.storage %ctx[1] :
@@ -53,7 +53,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %array: !simulation.ref<!simulation.unpacked_array<15 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %selector: !simulation.ref<!simulation.packed_array<4 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9951001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9951001 : i64}> {
       %selected = simulation.ref.load %selector :
           !simulation.ref<!simulation.packed_array<4 : 0 x !simulation.logic<1>>> ->
           !simulation.packed_array<4 : 0 x !simulation.logic<1>>
@@ -79,7 +79,7 @@ module attributes {
     simulation.func private @setter(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %selector: !simulation.ref<!simulation.packed_array<4 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9951002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9951002 : i64}> {
       %tick = simulation.time.constant 1
       simulation.suspend.delay %tick to ^set
     ^set:

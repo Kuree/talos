@@ -31,11 +31,11 @@ module attributes {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %seed: i32 {simulation.capture_kind = 2 : i32}) -> (i32, i32)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %low = arith.constant 5 : i32
       %high = arith.constant 10 : i32
       %result, %next_seed = simulation.random.distribution
-          %ctx, %seed, %low, %high {distribution = #simulation.random_distribution<uniform>} :
+          %ctx, %seed, %low, %high <{distribution = #simulation.random_distribution<uniform>}> :
           (!simulation.context, i32, i32, i32) -> (i32, i32)
       simulation.return %result, %next_seed : i32, i32
     }
@@ -43,7 +43,7 @@ module attributes {
     simulation.func private @legacy(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %result = simulation.random.legacy %ctx : (!simulation.context) -> i32
       simulation.return %result : i32
     }

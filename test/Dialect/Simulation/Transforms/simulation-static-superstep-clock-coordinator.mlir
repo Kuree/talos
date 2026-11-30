@@ -13,10 +13,10 @@
 
 //--- positive.mlir
 module {
-  // POSITIVE: simulation.design @mixed attributes {
+  // POSITIVE: simulation.design @mixed <{
   // POSITIVE-SAME: schedule.static_superstep = #schedule.static_superstep<version = 1
   // POSITIVE-SAME: actors = [@root, @ordinary]
-  simulation.design @mixed attributes {
+  simulation.design @mixed <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -52,7 +52,7 @@ module {
             feedback = []>]>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
@@ -61,7 +61,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %coordinator = simulation.spawn @coordinator(%ctx, %clock) :
@@ -77,9 +77,10 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 2 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.timing_check_coordinator} {
       cf.br ^wait
     ^wait:
       simulation.suspend.clock_set %clock conditions 0 edges [1]
@@ -89,8 +90,8 @@ module {
 
     simulation.func @ordinary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64,
-                    domain = 0 : i32, home_region = 8 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64,
+                    domain = 0 : i32, home_region = 8 : i32}> {
       simulation.return
     }
   }
@@ -101,10 +102,10 @@ module {
 
 //--- residual-cycle.mlir
 module {
-  // PARTIAL: simulation.design @residual_cycle attributes {
+  // PARTIAL: simulation.design @residual_cycle <{
   // PARTIAL-SAME: schedule.static_superstep = #schedule.static_superstep<version = 1
   // PARTIAL-SAME: actors = [@root, @ordinary_a, @ordinary_b]
-  simulation.design @residual_cycle attributes {
+  simulation.design @residual_cycle <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -146,7 +147,7 @@ module {
             feedback = []>]>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
@@ -156,7 +157,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %coordinator = simulation.spawn @coordinator(%ctx, %clock) :
@@ -174,9 +175,10 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 2 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.timing_check_coordinator} {
       cf.br ^wait
     ^wait:
       simulation.suspend.clock_set %clock conditions 0 edges [1]
@@ -186,15 +188,15 @@ module {
 
     simulation.func @ordinary_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64,
-                    domain = 0 : i32, home_region = 8 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64,
+                    domain = 0 : i32, home_region = 8 : i32}> {
       simulation.return
     }
 
     simulation.func @ordinary_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64,
-                    domain = 0 : i32, home_region = 8 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64,
+                    domain = 0 : i32, home_region = 8 : i32}> {
       simulation.return
     }
   }

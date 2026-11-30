@@ -22,11 +22,11 @@ module attributes {
     // O0-SAME: !simulation.context
     // O0-SAME: }, %arg1: i32
     // O1-LABEL: simulation.func private @process(
-    // O1-SAME: !simulation.context {simulation.capture_kind = 0 : i32}) attributes
+    // O1-SAME: !simulation.context {simulation.capture_kind = 0 : i32}) <{
     simulation.func private @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
 
@@ -37,7 +37,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %storage: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.ref.store %value to %storage : i32, !simulation.ref<i32>
       simulation.return %value : i32
     }
@@ -51,7 +51,7 @@ module attributes {
     // BOUNDARY: simulation.call @writer(%arg0, %{{.*}}, %{{.*}}) : (!simulation.context, !simulation.ref<i32>, i32) -> ()
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %zero = arith.constant 0 : i32
       %child = simulation.spawn @process(%ctx, %zero)
           : !simulation.context, i32 -> !simulation.process

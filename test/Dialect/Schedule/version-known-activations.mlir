@@ -46,7 +46,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: known_
     // CHECK: }
     simulation.func @activation(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %wide = simulation.context.storage %ctx[0] : !r16
       %m = simulation.context.storage %ctx[1] : !r8
       %d = simulation.context.storage %ctx[2] : !r8
@@ -89,7 +89,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.roots
     // CHECK: simulation.return
     simulation.func @islands(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %y = simulation.ref.load %a : !r8 -> !l8
@@ -146,7 +146,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: ^[[LEAVE]]:
     // CHECK-NEXT: cf.br ^[[REST]](%[[P2]], %[[E2]] :
     simulation.func @transfer(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %d = simulation.context.storage %ctx[1] : !r8
       %mem = simulation.context.storage %ctx[2] : !simulation.ref<!memory>
@@ -201,7 +201,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>
     // CHECK-NEXT: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>
     simulation.func @stores(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %i = simulation.context.storage %ctx[0] : !r3
       %mem = simulation.context.storage %ctx[1] : !simulation.ref<!memory>
       %out = simulation.context.storage %ctx[2] : !r8
@@ -249,7 +249,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>{{$}}
     // CHECK-NEXT: simulation.ref.load %{{.*}} : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>{{$}}
     simulation.func @steady(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %in = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -303,7 +303,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // SEGMENTS-NEXT: simulation.ref.load %[[B]] {schedule.native.known_read}
     // SEGMENTS: simulation.ref.load %{{.*}} {schedule.native.known_read}
     simulation.func @slots(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %c = simulation.context.storage %ctx[2] : !r16
@@ -363,7 +363,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // SEGMENTS: ^[[COPY]]:
     // SEGMENTS: simulation.logic.binary xor %{{.*}}, %[[E]]
     simulation.func @crossing(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %mem = simulation.context.storage %ctx[2] : !simulation.ref<!memory>
@@ -412,7 +412,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // SEGMENTS: schedule.known.roots %{{.*}}, %{{.*}} :
     // SEGMENTS-NOT: schedule.known.
     simulation.func @untestable(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %us = simulation.context.storage %ctx[2] : !ru
@@ -461,7 +461,7 @@ module attributes {native.optimization_level = 3 : i32} {
         %ctx: !c {simulation.capture_kind = 0 : i32},
         %out: !r8 {simulation.capture_kind = 1 : i32},
         %v: !l8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %p = simulation.logic.binary mul %v, %v : !l8
       simulation.ref.store %p to %out : !l8, !r8
       simulation.return
@@ -469,7 +469,7 @@ module attributes {native.optimization_level = 3 : i32} {
     simulation.func private @taint(
         %ctx: !c {simulation.capture_kind = 0 : i32},
         %out: !r8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !l8
       simulation.ref.store %x to %out : !l8, !r8
       simulation.return
@@ -486,7 +486,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>
     // CHECK-NEXT: simulation.return
     simulation.func @caller(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %d = simulation.context.storage %ctx[2] : !r8
@@ -545,7 +545,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>
     // CHECK-NEXT: simulation.return
     simulation.func @fields(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %d = simulation.context.storage %ctx[2] : !r8
@@ -592,7 +592,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: ^[[COPY]]:
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} {schedule.native.known_store}
     simulation.func @merges(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %cond = simulation.context.storage %ctx[0] : !r1
       %a = simulation.context.storage %ctx[1] : !r8
       %d = simulation.context.storage %ctx[2] : !r8

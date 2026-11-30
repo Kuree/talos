@@ -1,47 +1,47 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 module {
-  talos.sv.symbol.definition @s0.nested_container_methods attributes {
+  talos.sv.symbol.definition @s0.nested_container_methods <{
     definition_kind = 0 : i32,
     hierarchical_name = "nested_container_methods",
     name = "nested_container_methods",
     node_id = 0 : i64
-  } {
+  }> {
   }
-  talos.sv.symbol.root @s1.$root attributes {
+  talos.sv.symbol.root @s1.$root <{
     hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64
-  } {
-    talos.sv.symbol.compilation_unit @s2 attributes {
+  }> {
+    talos.sv.symbol.compilation_unit @s2 <{
       hierarchical_name = "$unit", node_id = 2 : i64
-    } {
+    }> {
     }
-    talos.sv.symbol.instance @s3.nested_container_methods attributes {
+    talos.sv.symbol.instance @s3.nested_container_methods <{
       hierarchical_name = "nested_container_methods",
       is_uninstantiated = false,
       name = "nested_container_methods",
       node_id = 3 : i64,
       referenced_path = "nested_container_methods",
       referenced_symbol = @s0.nested_container_methods
-    } {
-      talos.sv.symbol.instance_body @s4.nested_container_methods attributes {
+    }> {
+      talos.sv.symbol.instance_body @s4.nested_container_methods <{
         hierarchical_name = "nested_container_methods",
         name = "nested_container_methods",
         node_id = 4 : i64
-      } {
-        talos.sv.symbol.variable @s5.all attributes {
+      }> {
+        talos.sv.symbol.variable @s5.all <{
           hierarchical_name = "nested_container_methods.all",
           lifetime = 1 : i32,
           name = "all",
           node_id = 5 : i64,
           semantic_type = !talos.assoc<!talos.integral<32, true, false, 31 : 0, int>, !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>, false>
-        } {
+        }> {
         }
-        talos.sv.symbol.statement_block @s20 attributes {
+        talos.sv.symbol.statement_block @s20 <{
           block_kind = 0 : i32,
           hierarchical_name = "nested_container_methods",
           node_id = 20 : i64
-        } {
-          talos.sv.symbol.iterator @s21.assoc_index attributes {
+        }> {
+          talos.sv.symbol.iterator @s21.assoc_index <{
             array_type = !talos.assoc<!talos.integral<32, true, false, 31 : 0, int>, !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>, false>,
             hierarchical_name = "nested_container_methods.assoc_index",
             index_method_name = "",
@@ -49,9 +49,9 @@ module {
             name = "assoc_index",
             node_id = 21 : i64,
             semantic_type = !talos.integral<32, true, false, 31 : 0, int>
-          } {
+          }> {
           }
-          talos.sv.symbol.iterator @s22.queue_index attributes {
+          talos.sv.symbol.iterator @s22.queue_index <{
             array_type = !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>,
             hierarchical_name = "nested_container_methods.queue_index",
             index_method_name = "",
@@ -59,22 +59,23 @@ module {
             name = "queue_index",
             node_id = 22 : i64,
             semantic_type = !talos.integral<32, true, false, 31 : 0, int>
-          } {
+          }> {
           }
         }
 
         // UVM's resource pool uses all[precedence].push_front(resource).
-        talos.sv.symbol.procedural_block @s6 attributes {
+        talos.sv.symbol.procedural_block @s6 <{
           hierarchical_name = "nested_container_methods",
           node_id = 6 : i64,
-          procedure_kind = 0 : i32,
+          procedure_kind = 0 : i32
+        }> attributes {
           time_precision_fs = 1000000 : i64,
           time_unit_fs = 1000000 : i64
         } {
-          talos.sv.statement.expression_statement attributes {
+          talos.sv.statement.expression_statement <{
             node_id = 7 : i64
-          } {
-            talos.sv.expression.call attributes {
+          }> {
+            talos.sv.expression.call <{
               argument_count = 2 : i64,
               callee_name = "push_front",
               constraint_restrictions = [],
@@ -87,31 +88,33 @@ module {
               node_id = 8 : i64,
               semantic_type = !talos.void,
               subroutine_kind = 0 : i32
-            } {
-              talos.sv.expression.element_select attributes {
+            }> {
+              talos.sv.expression.element_select <{
                 node_id = 9 : i64,
                 semantic_type = !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>
-              } {
-                talos.sv.expression.named_value attributes {
+              }> {
+                talos.sv.expression.named_value <{
                   node_id = 10 : i64,
                   referenced_path = "nested_container_methods.all",
                   referenced_symbol = @s1.$root::@s3.nested_container_methods::@s4.nested_container_methods::@s5.all,
                   semantic_type = !talos.assoc<!talos.integral<32, true, false, 31 : 0, int>, !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>, false>
-                } {
+                }> {
                 }
-                talos.sv.expression.integer_literal attributes {
+                talos.sv.expression.integer_literal <{
                   constant_value = "7",
-                  is_signed = true,
                   node_id = 11 : i64,
                   semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+                }> attributes {
+                  is_signed = true
                 } {
                 }
               }
-              talos.sv.expression.integer_literal attributes {
+              talos.sv.expression.integer_literal <{
                 constant_value = "42",
-                is_signed = true,
                 node_id = 12 : i64,
                 semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+              }> attributes {
+                is_signed = true
               } {
               }
             }
@@ -119,17 +122,18 @@ module {
         }
 
         // The companion UVM path uses all[precedence].push_back(resource).
-        talos.sv.symbol.procedural_block @s13 attributes {
+        talos.sv.symbol.procedural_block @s13 <{
           hierarchical_name = "nested_container_methods",
           node_id = 13 : i64,
-          procedure_kind = 0 : i32,
+          procedure_kind = 0 : i32
+        }> attributes {
           time_precision_fs = 1000000 : i64,
           time_unit_fs = 1000000 : i64
         } {
-          talos.sv.statement.expression_statement attributes {
+          talos.sv.statement.expression_statement <{
             node_id = 14 : i64
-          } {
-            talos.sv.expression.call attributes {
+          }> {
+            talos.sv.expression.call <{
               argument_count = 2 : i64,
               callee_name = "push_back",
               constraint_restrictions = [],
@@ -142,31 +146,33 @@ module {
               node_id = 15 : i64,
               semantic_type = !talos.void,
               subroutine_kind = 0 : i32
-            } {
-              talos.sv.expression.element_select attributes {
+            }> {
+              talos.sv.expression.element_select <{
                 node_id = 16 : i64,
                 semantic_type = !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>
-              } {
-                talos.sv.expression.named_value attributes {
+              }> {
+                talos.sv.expression.named_value <{
                   node_id = 17 : i64,
                   referenced_path = "nested_container_methods.all",
                   referenced_symbol = @s1.$root::@s3.nested_container_methods::@s4.nested_container_methods::@s5.all,
                   semantic_type = !talos.assoc<!talos.integral<32, true, false, 31 : 0, int>, !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>, false>
-                } {
+                }> {
                 }
-                talos.sv.expression.integer_literal attributes {
+                talos.sv.expression.integer_literal <{
                   constant_value = "7",
-                  is_signed = true,
                   node_id = 18 : i64,
                   semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+                }> attributes {
+                  is_signed = true
                 } {
                 }
               }
-              talos.sv.expression.integer_literal attributes {
+              talos.sv.expression.integer_literal <{
                 constant_value = "43",
-                is_signed = true,
                 node_id = 19 : i64,
                 semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+              }> attributes {
+                is_signed = true
               } {
               }
             }
@@ -175,14 +181,15 @@ module {
 
         // When the inner queue traversal finishes, its exit edge must carry
         // the current associative key to the outer traversal step.
-        talos.sv.symbol.procedural_block @s23 attributes {
+        talos.sv.symbol.procedural_block @s23 <{
           hierarchical_name = "nested_container_methods",
           node_id = 23 : i64,
-          procedure_kind = 0 : i32,
+          procedure_kind = 0 : i32
+        }> attributes {
           time_precision_fs = 1000000 : i64,
           time_unit_fs = 1000000 : i64
         } {
-          talos.sv.statement.foreach_loop attributes {
+          talos.sv.statement.foreach_loop <{
             loop_dimensions = [
               {
                 has_iterator = true,
@@ -200,15 +207,15 @@ module {
               }
             ],
             node_id = 24 : i64
-          } {
-            talos.sv.expression.named_value attributes {
+          }> {
+            talos.sv.expression.named_value <{
               node_id = 25 : i64,
               referenced_path = "nested_container_methods.all",
               referenced_symbol = @s1.$root::@s3.nested_container_methods::@s4.nested_container_methods::@s5.all,
               semantic_type = !talos.assoc<!talos.integral<32, true, false, 31 : 0, int>, !talos.queue<!talos.integral<32, true, false, 31 : 0, int>, 0>, false>
-            } {
+            }> {
             }
-            talos.sv.statement.empty attributes {node_id = 26 : i64} {
+            talos.sv.statement.empty <{node_id = 26 : i64}> {
             }
           }
         }
@@ -243,8 +250,10 @@ module {
 
 // CHECK-LABEL: simulation.func private @unit_2
 // CHECK: simulation.assoc.traverse
+// CHECK: ^[[HEADER:bb[0-9]+]](%[[KEY:.*]]: i32, %[[VALID:.*]]: i1):
+// CHECK: cf.cond_br %[[VALID]]
 // CHECK: simulation.container.size
-// CHECK: ^[[OUTER_STEP:bb[0-9]+]](%[[STEP_KEY:.*]]: i32):
-// CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^[[OUTER_STEP]](%{{.*}} : i32)
-// CHECK: simulation.assoc.traverse {{.*}}, %[[STEP_KEY]]
+// CHECK: cf.cond_br %{{.*}}, ^[[HEADER]](%[[KEY]], %{{.*}} : i32, i1), ^[[STEP:bb[0-9]+]]
+// CHECK: ^[[STEP]]:
+// CHECK: simulation.assoc.traverse {{.*}}, %[[KEY]]
 // CHECK-NOT: talos.sv.

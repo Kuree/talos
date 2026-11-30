@@ -67,7 +67,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 5 in 0 function hierarchy "top.known_rhs_dynamic"
     simulation.code_unit.decl 6 in 0 function hierarchy "top.canonical_dynamic"
     simulation.func @known(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src {schedule.native.known_read} : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
@@ -76,14 +76,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     }
     simulation.func @known_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                                     %dst: !simulation.ref<!simulation.logic<256>> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src {schedule.native.known_read} : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
       simulation.ref.store %v to %dst {schedule.native.known_store} : !simulation.logic<256>, !simulation.ref<!simulation.logic<256>>
       simulation.return
     }
     simulation.func @known_rhs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src {schedule.native.known_read} : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
@@ -91,7 +91,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
     simulation.func @canonical(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
@@ -100,7 +100,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     }
     simulation.func @known_rhs_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                                          %dst: !simulation.ref<!simulation.logic<256>> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src {schedule.native.known_read} : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
       simulation.ref.store %v to %dst : !simulation.logic<256>, !simulation.ref<!simulation.logic<256>>
@@ -108,7 +108,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     }
     simulation.func @canonical_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                                          %dst: !simulation.ref<!simulation.logic<256>> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<256>>
       %v = simulation.ref.load %src : !simulation.ref<!simulation.logic<256>> -> !simulation.logic<256>
       simulation.ref.store %v to %dst : !simulation.logic<256>, !simulation.ref<!simulation.logic<256>>

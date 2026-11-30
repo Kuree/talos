@@ -27,7 +27,7 @@ module {
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "copy"
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "reader"
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "writer"
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %b = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       cf.br ^body
@@ -36,7 +36,7 @@ module {
       simulation.ref.store %v to %a : i8, !simulation.ref<i8>
       simulation.suspend.change %b to ^body : !simulation.ref<i8>
     }
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %b = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       cf.br ^body
@@ -45,7 +45,7 @@ module {
       simulation.ref.store %v to %b : i8, !simulation.ref<i8>
       simulation.suspend.change %a to ^body : !simulation.ref<i8>
     }
-    simulation.func @sel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @sel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %way = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<3>>
       %sel = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<1>>
       cf.br ^body
@@ -55,7 +55,7 @@ module {
       simulation.ref.store %bit to %sel : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.suspend.change %way to ^body : !simulation.ref<!simulation.logic<3>>
     }
-    simulation.func @mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %way = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<3>>
       %sel = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<1>>
       %lru = simulation.context.storage %ctx[4] : !simulation.ref<!simulation.logic<2>>
@@ -69,7 +69,7 @@ module {
       simulation.ref.store %picked to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.suspend.any %sel, %lru edges [0, 0] to ^body : !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<2>>
     }
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<4>>
       %out = simulation.context.storage %ctx[6] : !simulation.ref<!simulation.logic<4>>
       cf.br ^body
@@ -78,7 +78,7 @@ module {
       simulation.ref.store %v to %out : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       simulation.suspend.change %in to ^body : !simulation.ref<!simulation.logic<4>>
     }
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %out = simulation.context.storage %ctx[6] : !simulation.ref<!simulation.logic<4>>
       %flag = simulation.context.storage %ctx[7] : !simulation.ref<!simulation.logic<1>>
       %mode = simulation.context.storage %ctx[8] : !simulation.ref<!simulation.logic<1>>
@@ -91,7 +91,7 @@ module {
       simulation.ref.store %f to %flag : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.suspend.any %bit0, %mode edges [0, 0] to ^body : !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %in = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<4>>
       %flag = simulation.context.storage %ctx[7] : !simulation.ref<!simulation.logic<1>>
       %bit3 = simulation.ref.extract %in from 3 : !simulation.ref<!simulation.logic<4>> -> !simulation.ref<!simulation.logic<1>>

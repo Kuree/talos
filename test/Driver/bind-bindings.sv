@@ -42,10 +42,10 @@ bind target bound_checker inserted_checker();
 // REPORT-NEXT: binding bind_bindings.selected.inserted_checker -> work.bound_checker from-bind
 // REPORT-NEXT: binding bind_bindings.selected.inserted_checker.nested -> work.nested_checker below-bind
 
-// LAST-SLANG: slang.symbol.checker_instance @{{[^ ]+}} attributes
+// LAST-SLANG: slang.symbol.checker_instance @{{[^ ]+}} <{
 // LAST-SLANG-SAME: is_from_bind = true
 // LAST-SLANG-SAME: selected_cell = "work.bound_checker"
-// LAST-SLANG: slang.symbol.checker_instance @{{[^ ]+}} attributes
+// LAST-SLANG: slang.symbol.checker_instance @{{[^ ]+}} <{
 // LAST-SLANG-SAME: is_below_bind = true
 // LAST-SLANG-SAME: selected_cell = "work.nested_checker"
 

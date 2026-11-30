@@ -130,7 +130,7 @@
 // instead of escaping cancellation.
 // CHECK-LABEL: simulation.func private @unit_6.$concurrent_cancel.129(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store

@@ -13,12 +13,12 @@ module {
     // the entire prefix where they could survive in stable IR order.
     simulation.func private @unused_definition(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
     simulation.func private @unused_declaration(
         !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     // CHECK-NOT: @unused_definition
     // CHECK-NOT: @unused_declaration
@@ -27,7 +27,7 @@ module {
     // CHECK: simulation.spawn @live_process
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       simulation.call @recursive_a(%ctx) : (!simulation.context) -> ()
       %process = simulation.spawn @live_process(%ctx) : !simulation.context -> !simulation.process
       simulation.return
@@ -38,7 +38,7 @@ module {
     // CHECK: simulation.call @recursive_b
     simulation.func private @recursive_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       simulation.call @recursive_b(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -47,7 +47,7 @@ module {
     // CHECK: simulation.call @recursive_a
     simulation.func private @recursive_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       simulation.call @recursive_a(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -57,7 +57,7 @@ module {
     // CHECK: simulation.spawn @live_child
     simulation.func private @live_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %child = simulation.spawn @live_child(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -65,7 +65,7 @@ module {
     // CHECK-LABEL: simulation.func private @live_child
     simulation.func private @live_child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000005 : i64}> {
       simulation.return
     }
   }

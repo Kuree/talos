@@ -18,7 +18,7 @@ LogicalResult normalizeUPFPortDesignAttributes(ModuleOp module) {
     if (op.getModel())
       continue;
     for (StringRef name : {"UPF_retention", "UPF_simstate_behavior"})
-      if (op.getProperties().get(name)) {
+      if (op.getUpfProperties().get(name)) {
         if (++work > 1048576)
           return op.emitError(
               "port policy normalization exceeds 1048576 work units");
@@ -47,7 +47,7 @@ LogicalResult normalizeUPFPortDesignAttributes(ModuleOp module) {
   SmallVector<Pending> pending;
   for (auto &[path, properties] : ports) {
     auto previous = existing[path];
-    NamedAttrList merged(previous ? previous.getPropertiesAttr()
+    NamedAttrList merged(previous ? previous.getUpfPropertiesAttr()
                                   : DictionaryAttr{});
     auto retention =
         previous ? previous.getRetentionAttr() : upf::RetentionPurposeAttr{};
@@ -56,11 +56,11 @@ LogicalResult normalizeUPFPortDesignAttributes(ModuleOp module) {
       llvm::sort(windows,
                  [](auto a, auto b) { return a.getOffset() < b.getOffset(); });
       source = windows.front();
-      Attribute value = source.getProperties().get(name);
+      Attribute value = source.getUpfProperties().get(name);
       uint64_t end = 0, width = source.getSourceWidth();
       for (auto window : windows) {
         if (window.getOffset() != end || window.getSourceWidth() != width ||
-            window.getProperties().get(name) != value)
+            window.getUpfProperties().get(name) != value)
           return window.emitError("partial or differing per-bit predefined "
                                   "port policies are not implemented");
         end += window.getWidth();
@@ -91,7 +91,7 @@ LogicalResult normalizeUPFPortDesignAttributes(ModuleOp module) {
   OpBuilder builder(module.getBodyRegion());
   for (auto &entry : pending) {
     if (entry.previous) {
-      entry.previous.setPropertiesAttr(entry.properties);
+      entry.previous.setUpfPropertiesAttr(entry.properties);
       if (entry.retention)
         entry.previous.setRetentionAttr(entry.retention);
       continue;

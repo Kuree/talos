@@ -17,7 +17,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK: %[[VALUE:.*]] = simulation.logic.constant 47 : i16, -4096 : i16
     // CHECK: simulation.return %[[VALUE]]
-    simulation.func @overlap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<16> attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @overlap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<16> <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %x = simulation.logic.constant 0 : i16, -1 : i16 : !simulation.logic<16>
       %local = simulation.ref.alloc %x : !simulation.logic<16> -> !simulation.ref<!simulation.logic<16>>
       %low = simulation.ref.extract %local from 0 : !simulation.ref<!simulation.logic<16>> -> !simulation.ref<!simulation.logic<8>>
@@ -34,7 +34,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK: cf.cond_br
     // CHECK: simulation.return
-    simulation.func @branch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %a: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @branch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %a: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %x = simulation.logic.constant 0 : i16, -1 : i16 : !simulation.logic<16>
       %local = simulation.ref.alloc %x : !simulation.logic<16> -> !simulation.ref<!simulation.logic<16>>
       %view = simulation.ref.extract %local from 4 : !simulation.ref<!simulation.logic<16>> -> !simulation.ref<!simulation.logic<8>>
@@ -55,7 +55,7 @@ module {
     // CHECK: simulation.ref.alloc
     // CHECK: simulation.ref.extract
     // CHECK: simulation.ref.store
-    simulation.func @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %x = simulation.logic.constant 0 : i16, -1 : i16 : !simulation.logic<16>
       %local = simulation.ref.alloc %x : !simulation.logic<16> -> !simulation.ref<!simulation.logic<16>>
       %view = simulation.ref.extract %local from 4 : !simulation.ref<!simulation.logic<16>> -> !simulation.ref<!simulation.logic<8>>
@@ -63,7 +63,7 @@ module {
       simulation.call @consume(%ctx, %local) : (!simulation.context, !simulation.ref<!simulation.logic<16>>) -> ()
       simulation.return
     }
-    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %reference: !simulation.ref<!simulation.logic<16>> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32}
+    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %reference: !simulation.ref<!simulation.logic<16>> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32}>
 
     // Source-language packed arrays use the same logical slot, despite their
     // non-scalar types and nonzero declared slice bounds.
@@ -74,7 +74,7 @@ module {
     // CHECK: %[[BITS:.*]] = simulation.packed.flatten %[[DEFAULT]]
     // CHECK: %[[INSERT:.*]] = simulation.logic.insert %[[PART]] into %[[BITS]] at 4
     // CHECK: simulation.return %[[INSERT]]
-    simulation.func @packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<16> attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<16> <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %x = simulation.aggregate.default : !simulation.packed_array<15 : 0 x !simulation.logic<1>>
       %local = simulation.ref.alloc %x : !simulation.packed_array<15 : 0 x !simulation.logic<1>> -> !simulation.ref<!simulation.packed_array<15 : 0 x !simulation.logic<1>>>
       %view = simulation.ref.extract %local from 4 : !simulation.ref<!simulation.packed_array<15 : 0 x !simulation.logic<1>>> -> !simulation.ref<!simulation.packed_array<11 : 4 x !simulation.logic<1>>>
@@ -93,7 +93,7 @@ module {
     // CHECK: %[[RESET:.*]] = simulation.logic.constant 0 : i16, -1 : i16
     // CHECK: %[[RESET_VALUE:.*]] = simulation.logic.insert %arg2 into %[[RESET]] at 4
     // CHECK: simulation.return %[[RESET_VALUE]]
-    simulation.func @reentry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %again: i1 {simulation.capture_kind = 2 : i32}, %part: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @reentry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %again: i1 {simulation.capture_kind = 2 : i32}, %part: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       cf.br ^loop
     ^loop:
       %x = simulation.logic.constant 0 : i16, -1 : i16 : !simulation.logic<16>
@@ -116,7 +116,7 @@ module {
     // CHECK: simulation.logic.from_bits
     // CHECK: simulation.logic.insert {{.*}} at 8
     // CHECK: simulation.return
-    simulation.func @nested_union(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %initial: !simulation.logic<24> {simulation.capture_kind = 2 : i32}, %part: i8 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<24>, i16) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @nested_union(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %initial: !simulation.logic<24> {simulation.capture_kind = 2 : i32}, %part: i8 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<24>, i16) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %local = simulation.ref.alloc %initial : !simulation.logic<24> -> !simulation.ref<!simulation.logic<24>>
       %union = simulation.ref.extract %local from 4 : !simulation.ref<!simulation.logic<24>> -> !simulation.ref<!mixed>
       %two = simulation.ref.subelement %union[[1]] : !simulation.ref<!mixed> -> !simulation.ref<i16>

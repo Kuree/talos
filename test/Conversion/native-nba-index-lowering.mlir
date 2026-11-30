@@ -29,9 +29,9 @@ module {
   // CHECK-NEXT: %[[LEAF2:.*]] = llvm.getelementptr %[[DIRTY2]][8] : (!llvm.ptr) -> !llvm.ptr, i8
   // CHECK-NEXT: llvm.store %[[BIT]], %[[LEAF2]] {alignment = 8 : i64} : i64, !llvm.ptr
   llvm.func @index(%word: i64, %bit: i64, %c: i1) -> i64 {
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[1] {root = 65 : i32}
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[1] <{root = 65 : i32}>
     %new = llvm.or %old, %bit : i64
-    schedule.nba.index.store %new, @__talos_aot_nba_dirty_roots_v1[1] {root = 65 : i32, test.tag}
+    schedule.nba.index.store %new, @__talos_aot_nba_dirty_roots_v1[1] <{root = 65 : i32}> {test.tag}
     %page = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0]
     %any = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[%word] {test.tag}
     %next = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[%word + 1]

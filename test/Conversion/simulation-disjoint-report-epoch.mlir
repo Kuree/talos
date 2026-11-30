@@ -13,11 +13,11 @@ module {
   simulation.design @pure_actor {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i32 design
-    simulation.storage.decl 1 in 0 : i20 design {observability = 2 : i32}
+    simulation.storage.decl 1 in 0 : i20 design <{observability = 2 : i32}>
     simulation.storage.decl 2 in 0 : i20 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "pure_actor"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @pure_actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -28,7 +28,7 @@ module {
     // CHECK-NOT: simulation.context.storage %{{.*}}[0]
     // CHECK: simulation.suspend.change
     // TRACE: regions @pure_actor valid=1
-    simulation.func @pure_actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @pure_actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %epoch_ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i20>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i20>
@@ -97,11 +97,11 @@ module {
   simulation.design @checked_actor {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i32 design
-    simulation.storage.decl 1 in 0 : i20 design {observability = 2 : i32}
+    simulation.storage.decl 1 in 0 : i20 design <{observability = 2 : i32}>
     simulation.storage.decl 2 in 0 : i20 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "checked_actor"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @checked_actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -111,7 +111,7 @@ module {
     // CHECK-NOT: simulation.assert.deferred_enqueue 1
     // CHECK: simulation.assert.deferred_enqueue 2
     // TRACE: regions @checked_actor valid=0
-    simulation.func @checked_actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @checked_actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %epoch_ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i20>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i20>

@@ -174,5 +174,5 @@ endmodule
 // CHECK-NOT: cancelled-task-returned
 
 // SIM-DAG: simulation.code_unit.decl {{[0-9]+}} in {{[0-9]+}} task hierarchy "native_tasks.arguments"
-// SIM-DAG: simulation.func private @{{.*}} attributes {{.*}}entry_kind = 12 : i32
+// SIM-DAG: simulation.func private @{{.*}} <{{.*}}entry_kind = 12 : i32
 // SIM-DAG: simulation.task.call @

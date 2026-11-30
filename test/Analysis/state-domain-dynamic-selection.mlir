@@ -14,7 +14,7 @@ module {
     simulation.func @rules(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %runtime: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %bits = arith.constant 165 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %array = simulation.packed.unflatten %known : (!simulation.logic<8>) -> !array

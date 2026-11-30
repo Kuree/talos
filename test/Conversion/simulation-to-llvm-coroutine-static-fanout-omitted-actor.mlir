@@ -13,7 +13,7 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   schedule.native_scheduler = 3 : i32
 } {
-  simulation.design @mixed attributes {
+  simulation.design @mixed <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -93,7 +93,7 @@ module attributes {
             feedback = []>]>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
@@ -103,7 +103,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %coordinator = simulation.spawn @coordinator(%ctx, %clock) :
@@ -122,9 +122,10 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 2 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.timing_check_coordinator} {
       cf.br ^wait
     ^wait:
       simulation.suspend.clock_set %clock conditions 0 edges [1]
@@ -134,14 +135,14 @@ module attributes {
 
     simulation.func @ordinary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64,
-                    domain = 0 : i32, home_region = 8 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64,
+                    domain = 0 : i32, home_region = 8 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^wait
-          {site = #schedule.continuation<id = 2>} :
+          <{site = #schedule.continuation<id = 2>}> :
           !simulation.ref<!simulation.logic<1>>
     }
 
@@ -150,14 +151,14 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64,
-                    domain = 0 : i32, home_region = 2 : i32} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64,
+                    domain = 0 : i32, home_region = 2 : i32}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

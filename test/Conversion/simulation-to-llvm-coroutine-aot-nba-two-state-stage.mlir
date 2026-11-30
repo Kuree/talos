@@ -49,7 +49,7 @@ module @inductive attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %clock_slow = simulation.context.storage %ctx[2] :
@@ -79,7 +79,7 @@ module @inductive attributes {
         %bit_destination: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {schedule.eval.inductive_two_state, entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.inductive_two_state} {
       %value = simulation.logic.constant 42 : i8, 0 : i8 :
           !simulation.logic<8>
       simulation.nba.enqueue %value to %destination :
@@ -98,11 +98,11 @@ module @inductive attributes {
         %source: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %source to ^resume
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<8>>
     ^resume:
       cf.br ^wait
@@ -113,13 +113,13 @@ module @inductive attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 2>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 2>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -135,13 +135,13 @@ module @inductive attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 3>,
-           timing = #schedule.timing_site<id = 1, kind = calendar>}
+          <{site = #schedule.continuation<id = 3>,
+           timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -203,7 +203,7 @@ module @selected attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %clock_slow = simulation.context.storage %ctx[2] :
@@ -233,7 +233,7 @@ module @selected attributes {
         %bit_destination: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {schedule.eval.selected_two_state, entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.selected_two_state} {
       %value = simulation.logic.constant 42 : i8, 0 : i8 :
           !simulation.logic<8>
       simulation.nba.enqueue %value to %destination :
@@ -252,11 +252,11 @@ module @selected attributes {
         %source: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %source to ^resume
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<8>>
     ^resume:
       cf.br ^wait
@@ -267,13 +267,13 @@ module @selected attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 2>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 2>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -289,13 +289,13 @@ module @selected attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 3>,
-           timing = #schedule.timing_site<id = 1, kind = calendar>}
+          <{site = #schedule.continuation<id = 3>,
+           timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

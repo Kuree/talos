@@ -2,8 +2,8 @@
 
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -11,7 +11,7 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
@@ -26,8 +26,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -35,7 +35,7 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
@@ -50,8 +50,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -59,7 +59,7 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       // expected-error@+1 {{bit index must have canonical unsigned decimal spelling}}
@@ -74,8 +74,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -83,7 +83,7 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       // expected-error@+1 {{identifier must contain 1..16384 non-whitespace characters}}
@@ -98,8 +98,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -107,7 +107,7 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       // expected-error@+1 {{backward signal name must be a simple identifier}}
@@ -122,8 +122,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -131,13 +131,13 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
         saif.conditions {
           // expected-error@+1 {{condition requires 1..4096 postfix tokens}}
-          saif.when attributes {condition = #saif.condition<[]>} { saif.metric TC #saif.number<"1"> }
+          saif.when <{condition = #saif.condition<[]>}> { saif.metric TC #saif.number<"1"> }
         }
       }
     }
@@ -148,8 +148,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -157,13 +157,13 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
         saif.conditions {
           // expected-error@+1 {{condition postfix stack underflow}}
-          saif.when attributes {condition = #saif.condition<[#saif.condition_token<opcode = and>]>} { saif.metric TC #saif.number<"1"> }
+          saif.when <{condition = #saif.condition<[#saif.condition_token<opcode = and>]>}> { saif.metric TC #saif.number<"1"> }
         }
       }
     }
@@ -174,8 +174,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -183,13 +183,13 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
         saif.conditions {
           // expected-error@+1 {{condition must produce exactly one value}}
-          saif.when attributes {condition = #saif.condition<[#saif.condition_token<opcode = pin, pin = <name = "a">>, #saif.condition_token<opcode = pin, pin = <name = "b">>]>} { saif.metric TC #saif.number<"1"> }
+          saif.when <{condition = #saif.condition<[#saif.condition_token<opcode = pin, pin = <name = "a">>, #saif.condition_token<opcode = pin, pin = <name = "b">>]>}> { saif.metric TC #saif.number<"1"> }
         }
       }
     }
@@ -200,8 +200,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -209,13 +209,13 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
         saif.conditions {
           // expected-error@+1 {{pin token requires an identifier}}
-          saif.when attributes {condition = #saif.condition<[#saif.condition_token<opcode = pin>]>} { saif.metric TC #saif.number<"1"> }
+          saif.when <{condition = #saif.condition<[#saif.condition_token<opcode = pin>]>}> { saif.metric TC #saif.number<"1"> }
         }
       }
     }
@@ -226,8 +226,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -235,13 +235,13 @@ module {
     saif.header program_version
     saif.header divider
     saif.header timescale
-    saif.header duration {value = #saif.number<"1">}
+    saif.header duration <{value = #saif.number<"1">}>
     saif.instance #saif.path<[#saif.identifier<name = "top">]> {
     saif.ports {
       saif.signal #saif.path<[#saif.identifier<name = "q">]> {
         saif.conditions {
           // expected-error@+1 {{operator cannot carry a pin}}
-          saif.when attributes {condition = #saif.condition<[#saif.condition_token<opcode = pin, pin = <name = "a">>, #saif.condition_token<opcode = not, pin = <name = "a">>]>} { saif.metric TC #saif.number<"1"> }
+          saif.when <{condition = #saif.condition<[#saif.condition_token<opcode = pin, pin = <name = "a">>, #saif.condition_token<opcode = not, pin = <name = "a">>]>}> { saif.metric TC #saif.number<"1"> }
         }
       }
     }
@@ -252,8 +252,8 @@ module {
 // -----
 module {
   saif.file "raw" {
-    saif.header version {text = "2.0"}
-    saif.header direction {text = "backward"}
+    saif.header version <{text = "2.0"}>
+    saif.header direction <{text = "backward"}>
     saif.header design
     saif.header date
     saif.header vendor
@@ -261,8 +261,8 @@ module {
     saif.header program_version
     saif.header divider
     // expected-error@+1 {{TIMESCALE amount must be the integer 1, 10, or 100}}
-    saif.header timescale {scale = #saif.timescale<amount = <"1e0">, unit = "ns">}
-    saif.header duration {value = #saif.number<"1">}
+    saif.header timescale <{scale = #saif.timescale<amount = <"1e0">, unit = "ns">}>
+    saif.header duration <{value = #saif.number<"1">}>
 
   }
 }
@@ -271,14 +271,14 @@ module {
 module {
   saif.file "raw" {
     // expected-error@+1 {{SAIF strings must be single-line}}
-    saif.header design {text = "two\0Alines"}
+    saif.header design <{text = "two\0Alines"}>
   }
 }
 
 // -----
 module {
   // expected-error@+1 {{'saif.header' op has an illegal parent}}
-  saif.header version {text = "2.0"}
+  saif.header version <{text = "2.0"}>
 }
 
 // -----

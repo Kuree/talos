@@ -13,23 +13,23 @@
 module {
   llvm.mlir.global external @__talos_aot_model_ingress_v1() : !llvm.array<8400 x i64>
   llvm.func @merge_1(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 1 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 1 : i64}>
     llvm.return
   }
   llvm.func @merge_63(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 63 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 63 : i64}>
     llvm.return
   }
   llvm.func @merge_64(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 64 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 64 : i64}>
     llvm.return
   }
   llvm.func @merge_65(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 65 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 65 : i64}>
     llvm.return
   }
   llvm.func @merge_128(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 128 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 128 : i64}>
     llvm.return
   }
   // Fewer than two eight-word groups of unmasked words are merged word by
@@ -38,7 +38,7 @@ module {
   // CHECK-NOT: vector
   // CHECK: llvm.return
   llvm.func @merge_1023(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 1023 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 1023 : i64}>
     llvm.return
   }
   // CHECK-LABEL: llvm.func @merge_1024(
@@ -46,7 +46,7 @@ module {
   // CHECK-NOT: -> vector<
   // CHECK: llvm.return
   llvm.func @merge_1024(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 1024 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 1024 : i64}>
     llvm.return
   }
   // CHECK-LABEL: llvm.func @merge_1216(
@@ -56,19 +56,19 @@ module {
   // CHECK-NOT: -> vector<
   // CHECK: llvm.return
   llvm.func @merge_1216(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 1216 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 1216 : i64}>
     llvm.return
   }
   llvm.func @merge_2048(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 2048 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 2048 : i64}>
     llvm.return
   }
   llvm.func @merge_2049(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 2049 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 2049 : i64}>
     llvm.return
   }
   llvm.func @merge_4096(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 4096 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 4096 : i64}>
     llvm.return
   }
   // Groups of eight words are tested at once, then the words after the last
@@ -138,7 +138,7 @@ module {
   // CHECK-NOT: schedule.ready
   // CHECK: llvm.return
   llvm.func @merge_7553(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 7553 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 7553 : i64}>
     llvm.return
   }
   // Every add sets its dirty bit at both levels, without testing the leaf.
@@ -167,7 +167,7 @@ module {
   // CHECK-NOT: llvm.call
   // CHECK: llvm.return
   llvm.func @merge_262145(%source: !llvm.ptr) {
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 262145 : i64}
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 262145 : i64}>
     llvm.return
   }
   llvm.func @ready_merge_observe()
@@ -185,11 +185,11 @@ module {
   llvm.func @merge_observed(%source: !llvm.ptr) -> i64 {
     %one = arith.constant 1 : i64
     %eight = arith.constant 8 : i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 128 : i64, consume = false}
-    schedule.ready.merge @__talos_aot_model_ingress_v1, %source {capacity = 128 : i64}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 128 : i64, consume = false}>
+    schedule.ready.merge @__talos_aot_model_ingress_v1, %source <{capacity = 128 : i64}>
     llvm.call @ready_merge_observe() : () -> ()
-    schedule.ready.update @__talos_aot_model_ingress_v1[1], %eight {capacity = 128 : i64, consume = false}
-    %result = schedule.ready.read @__talos_aot_model_ingress_v1[1] {capacity = 128 : i64}
+    schedule.ready.update @__talos_aot_model_ingress_v1[1], %eight <{capacity = 128 : i64, consume = false}>
+    %result = schedule.ready.read @__talos_aot_model_ingress_v1[1] <{capacity = 128 : i64}>
     llvm.return %result : i64
   }
 }

@@ -12,7 +12,7 @@ module {
     // CHECK-NEXT: node simulation.ref.store write:s0[0,8)
     // CHECK-NEXT: publication read:s4611686018427387904[0,8) write:s0[0,8)
     // CHECK: publication graph: acyclic
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       cf.br ^body

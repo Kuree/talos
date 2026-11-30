@@ -10,7 +10,7 @@
 // The runtime weight w of [1:3] := w is zero-extended (IEEE 1800-2023 18.5.3
 // interprets weights as unsigned bit patterns) and captured as a solver input;
 // the weight arithmetic is evaluated by the sampling plan, not lowered to IR.
-// DIST: simulation.class.field @[[W_FIELD:[^ ]+]] {{.*}} : i32 {debug_name = "w"
+// DIST: simulation.class.field @[[W_FIELD:[^ ]+]] {{.*}} : i32 <{debug_name = "w"
 // DIST: %[[W_REF:.*]] = simulation.class.field_ref {{.*}}[@[[W_FIELD]]]
 // DIST: %[[W:.*]] = simulation.managed.load %[[W_REF]]
 // DIST: %[[W64:.*]] = arith.extui %[[W]] : i32 to i64
@@ -27,8 +27,8 @@
 // DIST-SIGNED: simulation.random.solve
 
 // RANDC: simulation.class.field @[[VALUE:[^ ]+]] {{.*}}simulation.random_cycle_key_field = @[[KEY:[^, }]+]]{{.*}}simulation.random_cycle_position_field = @[[POSITION:[^, }]+]]{{.*}}simulation.random_variable_kind = 2 : i32
-// RANDC: simulation.class.field @[[KEY]] {{.*}} {debug_name = "__talos_randc_key"
-// RANDC: simulation.class.field @[[POSITION]] {{.*}} {debug_name = "__talos_randc_position"
+// RANDC: simulation.class.field @[[KEY]] {{.*}} <{debug_name = "__talos_randc_key"
+// RANDC: simulation.class.field @[[POSITION]] {{.*}} <{debug_name = "__talos_randc_position"
 // RANDC: %[[KEY_REF:.*]] = simulation.class.field_ref {{.*}}[@[[KEY]]]
 // RANDC: %[[POSITION_REF:.*]] = simulation.class.field_ref {{.*}}[@[[POSITION]]]
 // RANDC: %[[KEY_VALUE:.*]] = simulation.managed.load %[[KEY_REF]]
@@ -38,7 +38,7 @@
 // RANDC-PLAN: simulation.random.cycle_sample {{.*}}, %[[STAGED_KEY]], %[[STAGED_POSITION]], %[[STAGED_DOMAIN]],
 // RANDC-PLAN-SAME: SAMP
 // RANDC-FALLBACK: cf.br {{.*}}%[[POSITION_VALUE]]
-// RANDC-FALLBACK: %[[NEXT_POSITION:.*]], %[[VALUE:.*]] = simulation.random.cycle_next {{.*}} {width = 4 : i32}
+// RANDC-FALLBACK: %[[NEXT_POSITION:.*]], %[[VALUE:.*]] = simulation.random.cycle_next {{.*}} <{width = 4 : i32}>
 // RANDC-NOT: simulation.managed.store {{.*}} to %[[POSITION_REF]]
 // RANDC: simulation.random.solve
 // RANDC: simulation.managed.store {{.*}} to %[[KEY_REF]]

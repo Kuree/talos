@@ -7,7 +7,7 @@
 !counter = !simulation.logic<8>
 module {
   // An initial activation and a resume need not use the same initializer.
-  simulation.func @different_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @different_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):
@@ -29,7 +29,7 @@ module {
   }
 
   // An unknown reset is not an integer initializer (LRM 12.7.1).
-  simulation.func @unknown_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @unknown_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):
@@ -51,7 +51,7 @@ module {
   }
 
   // A dynamic reset must remain a load at each resume, not a captured value.
-  simulation.func @loaded_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @loaded_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):
@@ -73,7 +73,7 @@ module {
   }
 
   // Common known initializers do not justify a step containing Z.
-  simulation.func @unknown_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @unknown_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):
@@ -95,7 +95,7 @@ module {
   }
 
   // The final stride wraps before the next test (LRM 11.6.1/12.7.1).
-  simulation.func @signed_overflow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @signed_overflow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %start = simulation.logic.constant 126 : i8, 0 : i8 : !counter
     cf.br ^head(%start : !counter)
   ^head(%i: !counter):
@@ -118,7 +118,7 @@ module {
 
   // A suspension inside the procedural body cannot become a finite native
   // recurrence just because a separate suspension follows the loop.
-  simulation.func @body_suspension(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @body_suspension(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):
@@ -143,7 +143,7 @@ module {
   }
 
   // The header argument has an unrepaired direct use outside the loop.
-  simulation.func @escaping_induction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32} {
+  simulation.func @escaping_induction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32}> {
     %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
     cf.br ^head(%zero : !counter)
   ^head(%i: !counter):

@@ -31,20 +31,23 @@ module {
         %value: !simulation.ref<!record>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 8 : i32,
+          code_unit_id = 9600001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.value", argument = 1,
                 kind = direct, copyOut = false>
           ],
-          code_unit_id = 9600001 : i64,
           simulation.void_function
         } {
-      talos.sv.expression.integer_literal attributes {
-          node_id = 1 : i64, constant_value = "4'h5",
-          semantic_type = !bit4,
-          simulation.initialize_static = "top.value",
-          simulation.initialize_subelement = 0 : i64} {
+      talos.sv.expression.integer_literal <{
+        node_id = 1 : i64, constant_value = "4'h5",
+        semantic_type = !bit4
+      }> attributes {
+        simulation.initialize_static = "top.value",
+        simulation.initialize_subelement = 0 : i64
+      } {
       }
       simulation.return
     }
@@ -61,23 +64,28 @@ module {
     simulation.func @initialize_local(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 8 : i32,
+          code_unit_id = 9600002 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.local_binding<path = "local", type = !record,
                 automatic = true, patternVariable = false, isReturn = false>
           ],
-          code_unit_id = 9600002 : i64,
           simulation.void_function
         } {
-      talos.sv.statement.variable_declaration attributes {
-          node_id = 2 : i64, referenced_path = "local",
-          referenced_symbol = @local,
-          simulation.aggregate_member_initializers} {
-        talos.sv.expression.integer_literal attributes {
-            node_id = 3 : i64, constant_value = "4'h5",
-            semantic_type = !bit4,
-            simulation.initialize_subelement = 0 : i64} {
+      talos.sv.statement.variable_declaration <{
+        node_id = 2 : i64, referenced_path = "local",
+        referenced_symbol = @local
+      }> attributes {
+        simulation.aggregate_member_initializers
+      } {
+        talos.sv.expression.integer_literal <{
+          node_id = 3 : i64, constant_value = "4'h5",
+          semantic_type = !bit4
+        }> attributes {
+          simulation.initialize_subelement = 0 : i64
+        } {
         }
       }
       simulation.return

@@ -11,28 +11,28 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu"
 } {
   simulation.design @vpi_class_variable {
-    simulation.class.decl @item id 1 {debug_name = "item",
-      is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @item id 1 <{debug_name = "item",
+      is_abstract = false, is_final = false, is_interface = false}>
     simulation.scope.decl 0 hierarchy "\\$root " debug "$root"
     simulation.vpi_definition.decl @top_definition type 32 name "top"
     simulation.scope.decl 1 parent 0 hierarchy "top" debug "top"
       source_definition "top" vpi_kind 32 definition @top_definition
     simulation.vpi_object.anchor @top_anchor id 0 type 32 in 1 ordinal 0
-      hierarchy "top" debug "top" {
-        backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
+      hierarchy "top" debug "top" <{
+        backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
     simulation.vpi_object.anchor @item_anchor id 1 type 652 in 1
-      parent @top_anchor ordinal 0 hierarchy "top.item" debug "item" {
-        backing = #simulation.vpi_backing<kind = class, symbol = @item>}
+      parent @top_anchor ordinal 0 hierarchy "top.item" debug "item" <{
+        backing = #simulation.vpi_backing<kind = class, symbol = @item>}>
     simulation.storage.decl 0 in 1 : !simulation.class_handle<@item> design
-      hierarchy "top.obj" {
+      hierarchy "top.obj" <{
         vpi_type = #simulation.vpi_type<kind = class, isSigned = false,
           isFourState = false, symbol = @item, range = [], children = [],
-          childNames = []>}
+          childNames = []>}>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

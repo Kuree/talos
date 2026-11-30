@@ -26,7 +26,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9981000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9981000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -34,7 +34,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9981001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9981001 : i64}> {
       %first_ticket = simulation.assert.deferred_enqueue 41
       %second_ticket = simulation.assert.deferred_enqueue 41
       %first = simulation.assert.deferred_mature %first_ticket : i64

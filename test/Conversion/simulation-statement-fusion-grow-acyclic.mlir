@@ -85,7 +85,7 @@ module {
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "woken"
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "island"
     simulation.code_unit.decl 8 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %sink = simulation.spawn @sink(%ctx) : !c -> !simulation.process
       %0 = simulation.spawn @producer_and_consumer(%ctx) : !c -> !simulation.process
       %1 = simulation.spawn @transform(%ctx) : !c -> !simulation.process
@@ -96,14 +96,14 @@ module {
       %6 = simulation.spawn @island(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %s7 = simulation.context.storage %ctx[7] : !r
       %l7 = simulation.ref.load %s7 : !r -> i8
       %s8 = simulation.context.storage %ctx[8] : !r
       %l8 = simulation.ref.load %s8 : !r -> i8
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %address = simulation.context.storage %ctx[0] : !r
       %bank_address = simulation.context.storage %ctx[1] : !r
       %bank_result = simulation.context.storage %ctx[2] : !r
@@ -116,7 +116,7 @@ module {
       simulation.ref.store %b to %result : i8, !r
       simulation.suspend.any %address, %bank_result edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !r
       %result = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -127,7 +127,7 @@ module {
       simulation.ref.store %b to %result : i8, !r
       simulation.suspend.change %address to ^body : !r
     }
-    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[5] : !b
       %d = simulation.context.storage %ctx[10] : !r
       %q4 = simulation.context.storage %ctx[4] : !r
@@ -141,7 +141,7 @@ module {
       simulation.ref.store %v to %q6 : i8, !r
       cf.br ^wait
     }
-    simulation.func @before(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @before(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %in4 = simulation.context.storage %ctx[4] : !r
       %out = simulation.context.storage %ctx[0] : !r
       cf.br ^body
@@ -150,7 +150,7 @@ module {
       simulation.ref.store %v4 to %out : i8, !r
       simulation.suspend.change %in4 to ^body : !r
     }
-    simulation.func @after(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @after(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in3 = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[7] : !r
       cf.br ^body
@@ -159,7 +159,7 @@ module {
       simulation.ref.store %v3 to %out : i8, !r
       simulation.suspend.change %in3 to ^body : !r
     }
-    simulation.func @woken(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @woken(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %in6 = simulation.context.storage %ctx[6] : !r
       %out = simulation.context.storage %ctx[8] : !r
       cf.br ^body
@@ -168,7 +168,7 @@ module {
       simulation.ref.store %v6 to %out : i8, !r
       simulation.suspend.change %in6 to ^body : !r
     }
-    simulation.func @island(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @island(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %in9 = simulation.context.storage %ctx[9] : !r
       %out = simulation.context.storage %ctx[10] : !r
       cf.br ^body
@@ -240,7 +240,7 @@ module {
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "gate"
     simulation.code_unit.decl 10 in 0 always_comb hierarchy "after"
     simulation.code_unit.decl 11 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %sink = simulation.spawn @sink(%ctx) : !c -> !simulation.process
       %0 = simulation.spawn @producer_and_consumer(%ctx) : !c -> !simulation.process
       %1 = simulation.spawn @transform(%ctx) : !c -> !simulation.process
@@ -254,7 +254,7 @@ module {
       %9 = simulation.spawn @after(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 11 : i64} {
+    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
       %s11 = simulation.context.storage %ctx[11] : !r
       %l11 = simulation.ref.load %s11 : !r -> i8
       %s12 = simulation.context.storage %ctx[12] : !r
@@ -265,7 +265,7 @@ module {
       %l8 = simulation.ref.load %s8 : !r -> i8
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %address = simulation.context.storage %ctx[0] : !r
       %bank_address = simulation.context.storage %ctx[1] : !r
       %bank_result = simulation.context.storage %ctx[2] : !r
@@ -278,7 +278,7 @@ module {
       simulation.ref.store %b to %result : i8, !r
       simulation.suspend.any %address, %bank_result edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !r
       %result = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -289,7 +289,7 @@ module {
       simulation.ref.store %b to %result : i8, !r
       simulation.suspend.change %address to ^body : !r
     }
-    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[5] : !b
       cf.br ^wait
     ^wait:
@@ -300,7 +300,7 @@ module {
       simulation.ref.store %one11 to %out11 : i8, !r
       cf.br ^wait
     }
-    simulation.func @clocked(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @clocked(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %in3 = simulation.context.storage %ctx[3] : !r
       %clk = simulation.context.storage %ctx[5] : !b
       %out = simulation.context.storage %ctx[4] : !r
@@ -313,7 +313,7 @@ module {
       simulation.ref.store %m to %out : i8, !r
       simulation.suspend.any %in3, %clk edges [0, 0] to ^body : !r, !b
     }
-    simulation.func @tail(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @tail(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in4 = simulation.context.storage %ctx[4] : !r
       %out = simulation.context.storage %ctx[6] : !r
       cf.br ^body
@@ -322,7 +322,7 @@ module {
       simulation.ref.store %v4 to %out : i8, !r
       simulation.suspend.change %in4 to ^body : !r
     }
-    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %in3 = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[7] : !r
       cf.br ^body
@@ -331,7 +331,7 @@ module {
       simulation.ref.store %v3 to %out : i8, !r
       simulation.suspend.change %in3 to ^body : !r
     }
-    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       %clk = simulation.context.storage %ctx[7] : !r
       cf.br ^wait
     ^wait:
@@ -342,7 +342,7 @@ module {
       simulation.ref.store %one12 to %out12 : i8, !r
       cf.br ^wait
     }
-    simulation.func @pre(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @pre(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %in9 = simulation.context.storage %ctx[9] : !r
       %out = simulation.context.storage %ctx[10] : !r
       cf.br ^body
@@ -351,7 +351,7 @@ module {
       simulation.ref.store %v9 to %out : i8, !r
       simulation.suspend.change %in9 to ^body : !r
     }
-    simulation.func @gate(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @gate(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %in10 = simulation.context.storage %ctx[10] : !r
       %clk = simulation.context.storage %ctx[5] : !b
       %out = simulation.context.storage %ctx[0] : !r
@@ -364,7 +364,7 @@ module {
       simulation.ref.store %m to %out : i8, !r
       simulation.suspend.any %in10, %clk edges [0, 0] to ^body : !r, !b
     }
-    simulation.func @after(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+    simulation.func @after(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       %in3 = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[8] : !r
       cf.br ^body
@@ -404,13 +404,13 @@ module {
     simulation.code_unit.decl 1 in 0 always hierarchy "flop"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "second"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %0 = simulation.spawn @flop(%ctx) : !c -> !simulation.process
       %1 = simulation.spawn @first(%ctx) : !c -> !simulation.process
       %2 = simulation.spawn @second(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+    simulation.func @flop(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[3] : !b
       %d = simulation.context.storage %ctx[2] : !r
       %q0 = simulation.context.storage %ctx[0] : !r
@@ -422,7 +422,7 @@ module {
       simulation.ref.store %v to %q0 : i8, !r
       cf.br ^wait
     }
-    simulation.func @first(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %in0 = simulation.context.storage %ctx[0] : !r
       %out = simulation.context.storage %ctx[1] : !r
       cf.br ^body
@@ -431,7 +431,7 @@ module {
       simulation.ref.store %v0 to %out : i8, !r
       simulation.suspend.change %in0 to ^body : !r
     }
-    simulation.func @second(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %in1 = simulation.context.storage %ctx[1] : !r
       %out = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -478,7 +478,7 @@ module {
     simulation.code_unit.decl 6 in 0 always hierarchy "watcher"
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "bridge"
     simulation.code_unit.decl 8 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %sink = simulation.spawn @sink(%ctx) : !c -> !simulation.process
       %0 = simulation.spawn @first_outer(%ctx) : !c -> !simulation.process
       %1 = simulation.spawn @first_inner(%ctx) : !c -> !simulation.process
@@ -489,7 +489,7 @@ module {
       %6 = simulation.spawn @bridge(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %s10 = simulation.context.storage %ctx[10] : !r
       %l10 = simulation.ref.load %s10 : !r -> i8
       %s8 = simulation.context.storage %ctx[8] : !r
@@ -499,7 +499,7 @@ module {
       simulation.return
     }
     // First cyclic cohort: 0 -> outer -> 1 -> inner -> 2 -> outer -> 3.
-    simulation.func @first_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !r
       %to = simulation.context.storage %ctx[1] : !r
       %back = simulation.context.storage %ctx[2] : !r
@@ -512,7 +512,7 @@ module {
       simulation.ref.store %b to %out : i8, !r
       simulation.suspend.any %in, %back edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @first_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %in = simulation.context.storage %ctx[1] : !r
       %out = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -522,7 +522,7 @@ module {
       simulation.suspend.change %in to ^body : !r
     }
     // Second cyclic cohort: 4 -> outer -> 5 -> inner -> 6 -> outer -> 7.
-    simulation.func @second_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %in = simulation.context.storage %ctx[4] : !r
       %to = simulation.context.storage %ctx[5] : !r
       %back = simulation.context.storage %ctx[6] : !r
@@ -535,7 +535,7 @@ module {
       simulation.ref.store %b to %out : i8, !r
       simulation.suspend.any %in, %back edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @second_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @second_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %in = simulation.context.storage %ctx[5] : !r
       %out = simulation.context.storage %ctx[6] : !r
       cf.br ^body
@@ -545,7 +545,7 @@ module {
       simulation.suspend.change %in to ^body : !r
     }
     // first -> observed -> second, and an edge waiter sees observed's output.
-    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[4] : !r
       cf.br ^body
@@ -554,7 +554,7 @@ module {
       simulation.ref.store %a to %out : i8, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       %w = simulation.context.storage %ctx[4] : !r
       cf.br ^wait
     ^wait:
@@ -566,7 +566,7 @@ module {
       cf.br ^wait
     }
     // @bridge reads both cohorts' outputs, which joins their islands.
-    simulation.func @bridge(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @bridge(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %in = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[8] : !r
       %in2 = simulation.context.storage %ctx[7] : !r
@@ -625,7 +625,7 @@ module {
     simulation.code_unit.decl 6 in 0 always hierarchy "watcher"
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "bridge"
     simulation.code_unit.decl 8 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %sink = simulation.spawn @sink(%ctx) : !c -> !simulation.process
       %0 = simulation.spawn @first_outer(%ctx) : !c -> !simulation.process
       %1 = simulation.spawn @first_inner(%ctx) : !c -> !simulation.process
@@ -636,7 +636,7 @@ module {
       %6 = simulation.spawn @bridge(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+    simulation.func @sink(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %s10 = simulation.context.storage %ctx[10] : !r
       %l10 = simulation.ref.load %s10 : !r -> i8
       %s8 = simulation.context.storage %ctx[8] : !r
@@ -646,7 +646,7 @@ module {
       simulation.return
     }
     // First cyclic cohort: 0 -> outer -> 1 -> inner -> 2 -> outer -> 3.
-    simulation.func @first_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !r
       %to = simulation.context.storage %ctx[1] : !r
       %back = simulation.context.storage %ctx[2] : !r
@@ -659,7 +659,7 @@ module {
       simulation.ref.store %a to %to : i8, !r
       simulation.suspend.any %in, %back edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @first_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %in = simulation.context.storage %ctx[1] : !r
       %out = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -669,7 +669,7 @@ module {
       simulation.suspend.change %in to ^body : !r
     }
     // Second cyclic cohort: 4 -> outer -> 5 -> inner -> 6 -> outer -> 7.
-    simulation.func @second_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second_outer(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %in = simulation.context.storage %ctx[4] : !r
       %to = simulation.context.storage %ctx[5] : !r
       %back = simulation.context.storage %ctx[6] : !r
@@ -682,7 +682,7 @@ module {
       simulation.ref.store %a to %to : i8, !r
       simulation.suspend.any %in, %back edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @second_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @second_inner(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %in = simulation.context.storage %ctx[5] : !r
       %out = simulation.context.storage %ctx[6] : !r
       cf.br ^body
@@ -692,7 +692,7 @@ module {
       simulation.suspend.change %in to ^body : !r
     }
     // first -> observed -> second, and an edge waiter sees observed's output.
-    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @observed(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[4] : !r
       cf.br ^body
@@ -701,7 +701,7 @@ module {
       simulation.ref.store %a to %out : i8, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @watcher(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       %w = simulation.context.storage %ctx[4] : !r
       cf.br ^wait
     ^wait:
@@ -713,7 +713,7 @@ module {
       cf.br ^wait
     }
     // @bridge reads both cohorts' outputs, which joins their islands.
-    simulation.func @bridge(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @bridge(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %in = simulation.context.storage %ctx[3] : !r
       %out = simulation.context.storage %ctx[8] : !r
       %in2 = simulation.context.storage %ctx[7] : !r

@@ -2960,7 +2960,7 @@ FailureOr<bool> makeNativeEvalPlan(
     for (auto [call, actorSlot] : ownedPublications) {
       OpBuilder publication(call);
       SmallVector<Value> arguments{
-          call.getContext(),
+          call.getExecutionContext(),
           llvmConstant(publication, call.getLoc(), i32, actorSlot),
           llvmConstant(publication, call.getLoc(), i32, call.getStaticState()),
           call.getOffset(),

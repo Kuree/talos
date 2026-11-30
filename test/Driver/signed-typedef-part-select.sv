@@ -9,4 +9,4 @@ module top;
   initial result = value[1:0];
 endmodule
 
-// CHECK: slang.expression.range_select attributes {is_signed = false
+// CHECK: slang.expression.range_select <{{.*}}> attributes {{.*}}is_signed = false

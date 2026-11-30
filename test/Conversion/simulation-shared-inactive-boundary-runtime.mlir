@@ -23,7 +23,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "boundary.peer"
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design hierarchy "boundary.value"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       simulation.ref.store %zero to %ref : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
@@ -32,12 +32,12 @@ module attributes {
       simulation.return
     }
     simulation.func @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.nba.enqueue %one to %ref : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
       %zero = simulation.time.constant 0
-      simulation.suspend.delay %zero to ^inactive {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %zero to ^inactive <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^inactive:
       %current = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %value = simulation.ref.load %current : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -45,7 +45,7 @@ module attributes {
       %message = simulation.bytes.constant "inactive value=%0d"
       simulation.display %ctx to %channel(%message, %value) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, !simulation.logic<1>
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^later {site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^later <{site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^later:
       %final = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %committed = simulation.ref.load %final : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -55,7 +55,7 @@ module attributes {
       simulation.return
     }
     simulation.func @peer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %stdout = arith.constant 1 : i32
       %message = simulation.bytes.constant "active peer"
       simulation.display %ctx to %stdout(%message) newline = true radix = <decimal> flags = [0] : !simulation.bytes

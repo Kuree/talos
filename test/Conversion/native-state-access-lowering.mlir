@@ -38,21 +38,21 @@ module {
   // CHECK-NEXT: llvm.store %{{.*}}, %[[UADDR2]] {alignment = 1 : i64} : i8, !llvm.ptr
   llvm.func @access(%v: i64, %dyn: i64, %c: i1) -> i8 {
     %a = schedule.state.address @__talos_state_value : !llvm.ptr
-    %x = schedule.state.load @__talos_state_unknown[4] {alignment = 1 : i64, owner = 3 : i32, test.tag} : i8
-    schedule.state.store %v, @__talos_state_value[%dyn] {alignment = 8 : i64, window = array<i64: 0, 16>, written_bits = array<i64: 0, 64>, latch_destination} : i64
-    %w = schedule.state.load @__talos_state_value[%dyn + 8] {alignment = 8 : i64} : i64
-    schedule.state.store %v, @__talos_state_value[%dyn + 8] {alignment = 8 : i64} : i64
+    %x = schedule.state.load @__talos_state_unknown[4] <{alignment = 1 : i64, owner = 3 : i32}> {test.tag} : i8
+    schedule.state.store %v, @__talos_state_value[%dyn] <{alignment = 8 : i64, window = array<i64: 0, 16>, written_bits = array<i64: 0, 64>, latch_destination}> : i64
+    %w = schedule.state.load @__talos_state_value[%dyn + 8] <{alignment = 8 : i64}> : i64
+    schedule.state.store %v, @__talos_state_value[%dyn + 8] <{alignment = 8 : i64}> : i64
     %window = schedule.state.window_address @__talos_state_value[%dyn + 8] : !llvm.ptr
     llvm.call @use(%window) : (!llvm.ptr) -> ()
     %unused = schedule.state.window_address @__talos_state_unknown[%dyn] : !llvm.ptr
-    %f = schedule.state.load @__talos_state_value[300000000] {alignment = 1 : i64} : i8
-    %z = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %f = schedule.state.load @__talos_state_value[300000000] <{alignment = 1 : i64}> : i8
+    %z = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.call @use(%a) : (!llvm.ptr) -> ()
     %s = llvm.add %x, %f : i8
     %t = llvm.add %s, %z : i8
     llvm.cond_br %c, ^bb1, ^bb2
   ^bb1:
-    schedule.state.store %t, @__talos_state_unknown[4] {alignment = 1 : i64} : i8
+    schedule.state.store %t, @__talos_state_unknown[4] <{alignment = 1 : i64}> : i8
     llvm.br ^bb2
   ^bb2:
     llvm.return %t : i8
@@ -73,7 +73,7 @@ module {
   // CHECK-NEXT: llvm.call @use(%[[BIND]])
   llvm.mlir.global external @__talos_continuous_mask() : !llvm.ptr
   llvm.func @contribution(%mask: i8, %d: i64) {
-    schedule.state.store %mask, @__talos_continuous_mask[3] {alignment = 1 : i64} : i8
+    schedule.state.store %mask, @__talos_continuous_mask[3] <{alignment = 1 : i64}> : i8
     %w = schedule.state.window_address @__talos_continuous_mask[%d] : !llvm.ptr
     llvm.call @use(%w) : (!llvm.ptr) -> ()
     %bind = llvm.mlir.addressof @__talos_continuous_mask : !llvm.ptr

@@ -35,6 +35,7 @@ add_mlir_library(TalosAnalysisTestPasses
   DEPENDS
   TalosSimulationOpsIncGen
 
+  LINK_COMPONENTS Core
   LINK_LIBS PUBLIC
   TalosCoverage
   TalosSimulationAnalysis
@@ -49,7 +50,6 @@ add_mlir_library(TalosAnalysisTestPasses
   MLIRSCFDialect
   MLIRSCFUtils
   MLIRUBDialect
-  LLVMCore
 )
 
 target_include_directories(TalosAnalysisTestPasses PRIVATE

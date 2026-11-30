@@ -1,21 +1,21 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 module {
-  talos.sv.symbol.definition @s0.trireg_delay attributes {definition_kind = 0 : i32, hierarchical_name = "trireg_delay", name = "trireg_delay", node_id = 0 : i64} {
+  talos.sv.symbol.definition @s0.trireg_delay <{definition_kind = 0 : i32, hierarchical_name = "trireg_delay", name = "trireg_delay", node_id = 0 : i64}> {
   }
-  talos.sv.symbol.root @s1.$root attributes {hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.compilation_unit @s2 attributes {hierarchical_name = "$unit", node_id = 2 : i64} {
+  talos.sv.symbol.root @s1.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.compilation_unit @s2 <{hierarchical_name = "$unit", node_id = 2 : i64}> {
     }
-    talos.sv.symbol.instance @s3.trireg_delay attributes {hierarchical_name = "trireg_delay", is_uninstantiated = false, name = "trireg_delay", node_id = 3 : i64, referenced_path = "trireg_delay", referenced_symbol = @s0.trireg_delay} {
-      talos.sv.symbol.instance_body @s4.trireg_delay attributes {hierarchical_name = "trireg_delay", name = "trireg_delay", node_id = 4 : i64, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-        talos.sv.symbol.net @s5.one attributes {charge_strength = 0 : i32, delay_fs = array<i64: 7000000>, hierarchical_name = "trireg_delay.one", is_implicit = false, name = "one", net_kind = 9 : i32, node_id = 5 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+    talos.sv.symbol.instance @s3.trireg_delay <{hierarchical_name = "trireg_delay", is_uninstantiated = false, name = "trireg_delay", node_id = 3 : i64, referenced_path = "trireg_delay", referenced_symbol = @s0.trireg_delay}> {
+      talos.sv.symbol.instance_body @s4.trireg_delay <{hierarchical_name = "trireg_delay", name = "trireg_delay", node_id = 4 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.net @s5.one <{charge_strength = 0 : i32, delay_fs = array<i64: 7000000>, hierarchical_name = "trireg_delay.one", is_implicit = false, name = "one", net_kind = 9 : i32, node_id = 5 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
         }
-        talos.sv.symbol.net @s6.two attributes {charge_strength = 1 : i32, delay_fs = array<i64: 7000000, 11000000>, hierarchical_name = "trireg_delay.two", is_implicit = false, name = "two", net_kind = 9 : i32, node_id = 6 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+        talos.sv.symbol.net @s6.two <{charge_strength = 1 : i32, delay_fs = array<i64: 7000000, 11000000>, hierarchical_name = "trireg_delay.two", is_implicit = false, name = "two", net_kind = 9 : i32, node_id = 6 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
         }
-        talos.sv.symbol.net @s7.three attributes {charge_strength = 2 : i32, delay_fs = array<i64: 7000000, 11000000, 13000000>, hierarchical_name = "trireg_delay.three", is_implicit = false, name = "three", net_kind = 9 : i32, node_id = 7 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+        talos.sv.symbol.net @s7.three <{charge_strength = 2 : i32, delay_fs = array<i64: 7000000, 11000000, 13000000>, hierarchical_name = "trireg_delay.three", is_implicit = false, name = "three", net_kind = 9 : i32, node_id = 7 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
         }
-        talos.sv.symbol.net @s8.initialized attributes {delay_fs = array<i64: 2000000, 5000000, 13000000>, hierarchical_name = "trireg_delay.initialized", is_implicit = false, name = "initialized", net_kind = 9 : i32, node_id = 8 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-          talos.sv.expression.integer_literal attributes {constant_value = "1'b1", node_id = 9 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+        talos.sv.symbol.net @s8.initialized <{delay_fs = array<i64: 2000000, 5000000, 13000000>, hierarchical_name = "trireg_delay.initialized", is_implicit = false, name = "initialized", net_kind = 9 : i32, node_id = 8 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+          talos.sv.expression.integer_literal <{constant_value = "1'b1", node_id = 9 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
           }
         }
       }

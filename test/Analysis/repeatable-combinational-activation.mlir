@@ -41,7 +41,7 @@ module {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "captured_snapshot"
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "conflicting_a"
     simulation.code_unit.decl 10 in 0 always_comb hierarchy "conflicting_b"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 100 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 100 : i64}> {
       %p_forwarded = simulation.spawn @forwarded_output(%ctx) : !simulation.context -> !simulation.process
       %p_copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
       %p_diamond = simulation.spawn @diamond(%ctx) : !simulation.context -> !simulation.process
@@ -68,7 +68,7 @@ module {
       simulation.return
     }
     // CHECK: repeatable @copy = 1
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[2] : !ref
@@ -79,7 +79,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @diamond = 1
-    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[3] : !ref
@@ -99,7 +99,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @unwatched = 0
-    simulation.func @unwatched(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unwatched(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[4] : !ref
@@ -110,7 +110,7 @@ module {
       simulation.suspend.change %flag to ^body : !flag
     }
     // CHECK: repeatable @incomplete = 0
-    simulation.func @incomplete(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @incomplete(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[5] : !ref
@@ -126,7 +126,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @repeated = 0
-    simulation.func @repeated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @repeated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[6] : !ref
@@ -139,7 +139,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @stateful = 0
-    simulation.func @stateful(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @stateful(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[7] : !ref
@@ -152,7 +152,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @general_always = 0
-    simulation.func @general_always(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @general_always(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[8] : !ref
@@ -163,7 +163,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @captured_snapshot = 0
-    simulation.func @captured_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @captured_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[9] : !ref
@@ -174,7 +174,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @conflicting_a = 0
-    simulation.func @conflicting_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @conflicting_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[10] : !ref
@@ -185,7 +185,7 @@ module {
       simulation.suspend.any %input, %flag edges [0, 0] to ^body : !ref, !flag
     }
     // CHECK: repeatable @conflicting_b = 0
-    simulation.func @conflicting_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+    simulation.func @conflicting_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[10] : !ref
@@ -198,7 +198,7 @@ module {
     // Distinct immutable captures can produce competing values even though
     // the writer inventory refers to the same code owner for both actors.
     // CHECK: repeatable @multiple_instances = 0
-    simulation.func @multiple_instances(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 11 : i64} {
+    simulation.func @multiple_instances(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 7 : i32, code_unit_id = 11 : i64}> {
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[11] : !ref
       cf.br ^body
@@ -208,7 +208,7 @@ module {
     }
     // One spawn operation in a loop can still create competing actors.
     // CHECK: repeatable @loop_instance = 0
-    simulation.func @loop_instance(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 12 : i64} {
+    simulation.func @loop_instance(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 7 : i32, code_unit_id = 12 : i64}> {
       %flag = simulation.context.storage %ctx[1] : !flag
       %out = simulation.context.storage %ctx[12] : !ref
       cf.br ^body
@@ -220,7 +220,7 @@ module {
     // Reaching values prove that it observes this activation's preceding
     // single store (IEEE 1800-2023 4.6), so no old output enters either result.
     // CHECK: repeatable @forwarded_output = 1
-    simulation.func @forwarded_output(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 13 : i64} {
+    simulation.func @forwarded_output(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 13 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[13] : !ref
       %output = simulation.context.storage %ctx[14] : !ref

@@ -13,7 +13,7 @@
 // CHECK: reason control-loop group requires bytecode scheduling
 
 module {
-  simulation.design @collateral attributes {
+  simulation.design @collateral <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -52,7 +52,7 @@ module {
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>
       ]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
@@ -61,7 +61,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %coordinator = simulation.spawn @coordinator(%ctx, %clock) :
@@ -77,9 +77,10 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 2 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.timing_check_coordinator} {
       cf.br ^wait
     ^wait:
       simulation.suspend.clock_set %clock conditions 0 edges [1]
@@ -89,8 +90,8 @@ module {
 
     simulation.func @ordinary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64,
-                    domain = 0 : i32, home_region = 8 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64,
+                    domain = 0 : i32, home_region = 8 : i32}> {
       simulation.return
     }
   }

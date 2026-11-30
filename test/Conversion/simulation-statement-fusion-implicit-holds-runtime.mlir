@@ -16,8 +16,8 @@
 // captures the pre-initial value instead of retaining startup X. Later test
 // disabled data changes, nonzero neighboring lanes, and an enable pulse across
 // #0 (4.4.2.2/4.4.2.3) that must capture before the pulse is deasserted.
-// FUSED-DAG: simulation.func private @__talos_region_kernel_{{[0-9]+}}_0({{.*}}attributes {code_unit_id = 2 : i64, {{.*}}entry_kind = 4 : i32
-// FUSED-DAG: simulation.func private @__talos_region_kernel_{{[0-9]+}}_0({{.*}}attributes {code_unit_id = 4 : i64, {{.*}}entry_kind = 4 : i32
+// FUSED-DAG: simulation.func private @__talos_region_kernel_{{[0-9]+}}_0({{.*}}<{code_unit_id = 2 : i64, {{.*}}entry_kind = 4 : i32
+// FUSED-DAG: simulation.func private @__talos_region_kernel_{{[0-9]+}}_0({{.*}}<{code_unit_id = 4 : i64, {{.*}}entry_kind = 4 : i32
 // STRICT-DAG: repeatable @b0_implicit = 0
 // STRICT-DAG: repeatable @b1_explicit = 0
 // FUSED-DAG: simulation.func @z0_high({{.*}}effect = watch, resource = storage, target = descriptor, descriptor = 4, formal = 0, low = 8, width = 8, dynamic = false
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 7 in 0 continuous hierarchy "z0_high"
     simulation.code_unit.decl 8 in 0 continuous hierarchy "z1_high"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %enable = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %data = simulation.context.storage %ctx[1] : !ref
       %true = arith.constant true
@@ -69,7 +69,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p7 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @a0_transport(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a0_transport(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[1] : !ref
       %request = simulation.context.storage %ctx[2] : !ref
       %response = simulation.context.storage %ctx[3] : !ref
@@ -82,7 +82,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %payload to %request : !word, !ref
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @b0_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b0_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %enable = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %request = simulation.context.storage %ctx[2] : !ref
       %response = simulation.context.storage %ctx[3] : !ref
@@ -102,7 +102,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %incoming to %response : !word, !ref
       simulation.suspend.any %enable, %request edges [0, 0] to ^body : !simulation.ref<i1>, !ref
     }
-    simulation.func @z0_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 7 : i64} {
+    simulation.func @z0_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 7 : i64}> {
       %whole = simulation.context.storage %ctx[4] : !wide_ref
       %input = simulation.ref.extract %whole from 8 : !wide_ref -> !ref
       %output = simulation.context.storage %ctx[8] : !ref
@@ -112,7 +112,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @a1_transport(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func @a1_transport(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[1] : !ref
       %request = simulation.context.storage %ctx[5] : !ref
       %response = simulation.context.storage %ctx[6] : !ref
@@ -125,7 +125,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %payload to %request : !word, !ref
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @b1_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @b1_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %enable = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %request = simulation.context.storage %ctx[5] : !ref
       %response = simulation.context.storage %ctx[6] : !ref
@@ -149,7 +149,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %incoming to %response : !word, !ref
       simulation.suspend.any %enable, %request edges [0, 0] to ^body : !simulation.ref<i1>, !ref
     }
-    simulation.func @z1_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 8 : i64} {
+    simulation.func @z1_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 8 : i64}> {
       %whole = simulation.context.storage %ctx[7] : !wide_ref
       %input = simulation.ref.extract %whole from 8 : !wide_ref -> !ref
       %output = simulation.context.storage %ctx[9] : !ref
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %enable = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %data = simulation.context.storage %ctx[1] : !ref
       %qi = simulation.context.storage %ctx[4] : !wide_ref
@@ -197,7 +197,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %false to %enable : i1, !simulation.ref<i1>
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %qi = simulation.context.storage %ctx[4] : !wide_ref
       %qe = simulation.context.storage %ctx[7] : !wide_ref
       %ri = simulation.context.storage %ctx[10] : !ref

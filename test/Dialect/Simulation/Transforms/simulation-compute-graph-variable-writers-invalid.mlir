@@ -19,7 +19,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300001 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300001 : i64}> {
       %constant = arith.constant 12 : i32
       simulation.ref.store %constant to %value : i32, !simulation.ref<i32>
       simulation.return
@@ -32,7 +32,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300002 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300002 : i64}> {
       %constant = arith.constant 13 : i32
       simulation.ref.store %constant to %value : i32, !simulation.ref<i32>
       simulation.return
@@ -59,7 +59,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300011 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300011 : i64}> {
       %constant = arith.constant 12 : i32
       simulation.ref.store %constant to %value : i32, !simulation.ref<i32>
       simulation.return
@@ -72,7 +72,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9300012 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9300012 : i64}> {
       %constant = arith.constant 13 : i32
       simulation.nba.enqueue %constant to %value :
           (i32, !simulation.ref<i32>) -> ()
@@ -107,10 +107,11 @@ module {
         %target: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300021 : i64,
-                    simulation.bindings = [
+        <{entry_kind = 7 : i32, code_unit_id = 9300021 : i64}> attributes {
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.side", argument = 1, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.first_target", argument = 2, kind = lvalue_only, copyOut = false>]} {
+                      #simulation.argument_binding<path = "top.first_target", argument = 2, kind = lvalue_only, copyOut = false>]
+        } {
       %constant = arith.constant 12 : i32
       simulation.ref.store %constant to %side : i32, !simulation.ref<i32>
       simulation.ref.store %constant to %target : i32, !simulation.ref<i32>
@@ -126,10 +127,11 @@ module {
         %target: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300022 : i64,
-                    simulation.bindings = [
+        <{entry_kind = 7 : i32, code_unit_id = 9300022 : i64}> attributes {
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.side", argument = 1, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.second_target", argument = 2, kind = lvalue_only, copyOut = false>]} {
+                      #simulation.argument_binding<path = "top.second_target", argument = 2, kind = lvalue_only, copyOut = false>]
+        } {
       %constant = arith.constant 13 : i32
       simulation.ref.store %constant to %side : i32, !simulation.ref<i32>
       simulation.ref.store %constant to %target : i32, !simulation.ref<i32>
@@ -163,7 +165,7 @@ module {
             !simulation.packed_array<7 : 0 x !simulation.logic<1>>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300021 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300021 : i64}> {
       %constant = simulation.logic.constant 0 : i4, 0 : i4 :
           !simulation.logic<4>
       %packed = simulation.packed.unflatten %constant :
@@ -189,7 +191,7 @@ module {
             !simulation.packed_array<7 : 0 x !simulation.logic<1>>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300022 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300022 : i64}> {
       %constant = simulation.logic.constant 0 : i4, 0 : i4 :
           !simulation.logic<4>
       %packed = simulation.packed.unflatten %constant :

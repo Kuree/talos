@@ -30,7 +30,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9931100 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9931100 : i64}> {
       %count = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<64>>
       %driver = simulation.context.driver %ctx[0] :
@@ -49,7 +49,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<512>>
             {simulation.capture_kind = 5 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9931101 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9931101 : i64}> {
       %zero = simulation.logic.constant 0 : i64, 0 : i64 :
           !simulation.logic<64>
       simulation.ref.store %zero to %counter :

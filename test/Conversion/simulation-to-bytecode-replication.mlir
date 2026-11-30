@@ -15,7 +15,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
         -> !simulation.logic<65536>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9100001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9100001 : i64}> {
       %result = simulation.logic.replicate %value times 8192 :
           !simulation.logic<8> -> !simulation.logic<65536>
       simulation.return %result : !simulation.logic<65536>

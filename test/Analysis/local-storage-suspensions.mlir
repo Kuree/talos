@@ -32,7 +32,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 1 : i32},
         %state: !simulation.ref<!words> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<i1>
@@ -60,7 +60,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %slot: !simulation.ref<i32> {simulation.capture_kind = 1 : i32},
         %state: !simulation.ref<!words> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %old = simulation.ref.load %state : !simulation.ref<!words> -> !words
       %copy = simulation.ref.alloc %old : !words -> !simulation.ref<!words>
       %raw = simulation.ref.load %slot : !simulation.ref<i32> -> i32
@@ -82,7 +82,7 @@ module attributes {
     simulation.func @live_across_delay(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resumed
@@ -97,7 +97,7 @@ module attributes {
     simulation.func @loop_carried(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
       %delay = simulation.time.constant 1
       cf.br ^wait
@@ -113,7 +113,7 @@ module attributes {
     simulation.func @forwarded(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resumed(%local : !simulation.ref<i64>)

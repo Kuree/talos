@@ -30,8 +30,9 @@ module attributes {
         %unused_copy_in: i32 {simulation.capture_kind = 1 : i32},
         %destination: !simulation.ref<i32>
             {simulation.capture_kind = 1 : i32})
-        attributes {
-          code_unit_id = 1 : i64, entry_kind = 12 : i32,
+        <{
+          code_unit_id = 1 : i64, entry_kind = 12 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "exported_c",
           dpi.export_id = 1 : i32,
@@ -63,7 +64,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<i32>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %zero = arith.constant 0 : i32
       simulation.task.call @exported(%ctx, %zero, %destination)
           arguments 3 to ^done : !simulation.context, i32,
@@ -74,7 +75,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 0 : i32}> {
       %destination = simulation.context.storage %ctx[0] :
           !simulation.ref<i32>
       %caller = simulation.spawn @caller(%ctx, %destination) :

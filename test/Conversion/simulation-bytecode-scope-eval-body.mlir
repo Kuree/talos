@@ -19,13 +19,13 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "eval_body_scope.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "eval_body_scope.process"
-    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" {internal}
+    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" <{internal}>
     simulation.code_unit.decl 4 in 0 function hierarchy "eval_body_scope.helper"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -39,7 +39,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.ref.store %value to %state :
@@ -49,14 +49,13 @@ module attributes {
 
     simulation.func private @process.__talos_eval_body_0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64,
-                    schedule.eval.continuation = 1 : i32} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.continuation = 1 : i32} {
       simulation.return
     }
 
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }
@@ -80,13 +79,13 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "eval_body_scope.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "eval_body_scope.process"
-    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" {internal}
+    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" <{internal}>
     simulation.code_unit.decl 4 in 0 function hierarchy "eval_body_scope.helper"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -100,8 +99,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64,
-                    schedule.eval.body = @process.__talos_eval_body_0} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.body = @process.__talos_eval_body_0} {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.ref.store %value to %state :
@@ -112,14 +110,13 @@ module attributes {
 
     simulation.func private @process.__talos_eval_body_0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64,
-                    schedule.eval.continuation = 1 : i32} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.continuation = 1 : i32} {
       simulation.return
     }
 
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }
@@ -143,14 +140,14 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "eval_body_scope.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "eval_body_scope.process"
-    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" {internal}
+    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" <{internal}>
     simulation.code_unit.decl 4 in 0 function hierarchy "eval_body_scope.helper"
     simulation.code_unit.decl 5 in 0 function hierarchy "eval_body_scope.launcher"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -164,8 +161,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64,
-                    schedule.eval.body = @process.__talos_eval_body_0} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.body = @process.__talos_eval_body_0} {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.ref.store %value to %state :
@@ -176,14 +172,13 @@ module attributes {
 
     simulation.func private @process.__talos_eval_body_0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64,
-                    schedule.eval.continuation = 1 : i32} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.continuation = 1 : i32} {
       simulation.return
     }
 
     simulation.func private @launcher(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -194,7 +189,7 @@ module attributes {
 
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }
@@ -221,13 +216,13 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "eval_body_scope.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "eval_body_scope.process"
-    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" {internal}
+    simulation.code_unit.decl 3 in 0 function hierarchy "process.__talos_eval_body_0" debug "generated native eval body" <{internal}>
     simulation.code_unit.decl 4 in 0 function hierarchy "eval_body_scope.helper"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -241,8 +236,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64,
-                    schedule.eval.body = @process.__talos_eval_body_0} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.body = @process.__talos_eval_body_0} {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.ref.store %value to %state :
@@ -255,8 +249,7 @@ module attributes {
 
     simulation.func private @process.__talos_eval_body_0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64,
-                    schedule.eval.continuation = 1 : i32} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.continuation = 1 : i32} {
       %zero = arith.constant 0 : i32
       simulation.finish %ctx, %zero
       simulation.return
@@ -264,7 +257,7 @@ module attributes {
 
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }

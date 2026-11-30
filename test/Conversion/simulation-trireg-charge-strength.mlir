@@ -11,20 +11,20 @@ module attributes {
   simulation.design @trireg_charge_strength {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "drive"
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{
       charge_strength = 1 : i32,
       resolution_kind = 9 : i32
-    }
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {
+    }>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{
       charge_strength = 4 : i32,
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false
     simulation.driver.decl 0 in 0 drives 1 :
         !simulation.logic<1> design {resolution_kind = 9 : i32}
     simulation.func @drive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %z = simulation.logic.constant true, true : !simulation.logic<1>

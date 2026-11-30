@@ -22,7 +22,7 @@ module attributes {
         %dynamic: !simulation.dynamic_array<i32> {simulation.capture_kind = 1 : i32},
         %fixed: !simulation.unpacked_array<1 : 4 x i32> {simulation.capture_kind = 1 : i32},
         %fixed_owner: !simulation.argument_ref<!simulation.unpacked_array<1 : 4 x i32>> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %path = simulation.reference_path.index %ctx, %queue[%index] watching %owner :
         (!simulation.context, !simulation.queue<i64, 0>, i64,
          !simulation.argument_ref<!simulation.queue<i64, 0>>) ->
@@ -38,7 +38,7 @@ module attributes {
          !simulation.argument_ref<!simulation.string>) ->
         !simulation.reference_path<i8>
       %aggregate_path = simulation.reference_path.aggregate_element
-          %ctx, %fixed_owner, %index {
+          %ctx, %fixed_owner, %index <{
             alignment = 1 : i64,
             bit_width = 32 : i64,
             element_flags = #simulation.element_flags<none>,
@@ -50,16 +50,16 @@ module attributes {
             trace_offsets = array<i64>,
             type_id = 1 : i64,
             value_size = 4 : i64
-          } : (!simulation.context,
+          }> : (!simulation.context,
                !simulation.argument_ref<!simulation.unpacked_array<1 : 4 x i32>>,
                i64) -> !simulation.reference_path<i32>
-      simulation.container.import_fixed %dynamic, %fixed {
+      simulation.container.import_fixed %dynamic, %fixed <{
         element_span = 32 : i64
-      } : (!simulation.dynamic_array<i32>,
+      }> : (!simulation.dynamic_array<i32>,
            !simulation.unpacked_array<1 : 4 x i32>) -> ()
-      %updated = simulation.container.export_fixed %dynamic {
+      %updated = simulation.container.export_fixed %dynamic <{
         element_span = 32 : i64
-      } : (!simulation.dynamic_array<i32>) ->
+      }> : (!simulation.dynamic_array<i32>) ->
           !simulation.unpacked_array<1 : 4 x i32>
       simulation.return
     }
@@ -68,7 +68,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %reference: !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %value = simulation.argument_ref.load %reference :
           !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>> ->
           !simulation.assoc_array<i32, i64, true, false>
@@ -84,7 +84,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %reference: !simulation.argument_ref<i32>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %view = simulation.argument_ref.retype %reference :
           !simulation.argument_ref<i32> ->
           !simulation.argument_ref<!simulation.packed_array<31 : 0 x i1>>

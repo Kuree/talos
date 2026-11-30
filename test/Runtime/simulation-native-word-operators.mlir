@@ -68,7 +68,7 @@
 !l1 = !simulation.logic<1>
 !l64 = !simulation.logic<64>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-  simulation.design @operators attributes {schedule.nba.transient_observable = array<i64>, schedule.nba.private_influence = array<i64: 3,4,5,6>, compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1, nodes = [], edges = [], regions = [#schedule.region<kind = active, groups = []>, #schedule.region<kind = nba, groups = []>, #schedule.region<kind = observed, groups = []>, #schedule.region<kind = reactive, groups = []>, #schedule.region<kind = postponed, groups = []>]>} {
+  simulation.design @operators <{compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1, nodes = [], edges = [], regions = [#schedule.region<kind = active, groups = []>, #schedule.region<kind = nba, groups = []>, #schedule.region<kind = observed, groups = []>, #schedule.region<kind = reactive, groups = []>, #schedule.region<kind = postponed, groups = []>]>}> attributes {schedule.nba.transient_observable = array<i64>, schedule.nba.private_influence = array<i64: 3,4,5,6>} {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.storage.decl 0 in 0 : !l64 design
@@ -133,7 +133,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 107 in 0 function hierarchy "word_integer_muli"
     simulation.code_unit.decl 109 in 0 function hierarchy "word_integer_select"
     simulation.code_unit.decl 111 in 0 function hierarchy "word_wide_constant_shift"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<!l64>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<!l64>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<!l64>
@@ -535,7 +535,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %ch54(%fmt54, %ok54_1) newline = true radix = <decimal> flags = [0,0] : !simulation.bytes, i1
       simulation.return
     }
-    simulation.func @word_unary_plus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_unary_plus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -558,7 +558,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_unary_negate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_unary_negate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -581,7 +581,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_unary_bit_not(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_unary_bit_not(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -604,7 +604,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_unary_logical_not(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_unary_logical_not(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -627,7 +627,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_add(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_add(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -650,7 +650,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_sub(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_sub(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -673,7 +673,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_mul(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_mul(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -696,7 +696,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_udiv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_udiv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -719,7 +719,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_sdiv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 19 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_sdiv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 19 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -742,7 +742,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_umod(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_umod(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 21 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -765,7 +765,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_smod(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 23 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_smod(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 23 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -788,7 +788,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 25 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 25 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -811,7 +811,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 27 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 27 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -834,7 +834,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_xor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 29 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_xor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 29 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -857,7 +857,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_binary_xnor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 31 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_binary_xnor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 31 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -880,7 +880,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_logical_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 33 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_logical_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 33 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -903,7 +903,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_logical_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 35 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_logical_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 35 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -926,7 +926,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 37 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 37 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -949,7 +949,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 39 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_or(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 39 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -972,7 +972,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_xor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 41 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_xor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 41 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -995,7 +995,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_nand(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 43 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_nand(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 43 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1018,7 +1018,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_nor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 45 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_nor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 45 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1041,7 +1041,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_reduction_xnor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 47 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_reduction_xnor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 47 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1064,7 +1064,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 49 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 49 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1087,7 +1087,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 51 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 51 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1110,7 +1110,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_case_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 53 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_case_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 53 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1133,7 +1133,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_case_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 55 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_case_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 55 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1156,7 +1156,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_ult(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 57 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_ult(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 57 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1179,7 +1179,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_ule(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 59 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_ule(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 59 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1202,7 +1202,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_ugt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 61 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_ugt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 61 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1225,7 +1225,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_uge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 63 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_uge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 63 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1248,7 +1248,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_slt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 65 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_slt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 65 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1271,7 +1271,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_sle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 67 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_sle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 67 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1294,7 +1294,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_sgt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 69 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_sgt(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 69 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1317,7 +1317,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_sge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 71 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_sge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 71 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1340,7 +1340,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_wild_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 73 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_wild_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 73 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1363,7 +1363,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_wild_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 75 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_wild_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 75 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1386,7 +1386,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_casez_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 77 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_casez_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 77 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1409,7 +1409,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_compare_casexz_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 79 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_compare_casexz_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 79 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1432,7 +1432,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_shift_left(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 81 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_shift_left(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 81 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1455,7 +1455,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_shift_right(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 83 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_shift_right(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 83 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1478,7 +1478,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_shift_right_arith(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 85 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_shift_right_arith(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 85 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1501,7 +1501,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_power(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 87 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_power(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 87 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1524,7 +1524,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 89 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 89 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1547,7 +1547,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_is_true(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 91 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_is_true(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 91 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1570,7 +1570,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_to_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 93 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_to_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 93 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1593,7 +1593,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_from_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 95 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_from_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 95 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1619,7 +1619,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_andi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 97 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_andi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 97 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1645,7 +1645,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_ori(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 99 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_ori(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 99 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1671,7 +1671,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_xori(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 101 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_xori(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 101 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1697,7 +1697,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_addi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 103 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_addi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 103 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1723,7 +1723,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_subi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 105 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_subi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 105 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1749,7 +1749,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_muli(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 107 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_muli(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 107 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1775,7 +1775,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_integer_select(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 109 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_integer_select(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 8 : i32, code_unit_id = 109 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -1801,7 +1801,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^exit:
       simulation.return
     }
-    simulation.func @word_wide_constant_shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 111 : i64, schedule.eval.raw_captures} {
+    simulation.func @word_wide_constant_shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r0: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r1: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r2: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !simulation.ref<!l64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 8 : i32, code_unit_id = 111 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):

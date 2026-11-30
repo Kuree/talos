@@ -39,7 +39,7 @@ module attributes {
     // Deliberately reverse declaration and site order. The wire inventory is
     // normalized by stable ID, not by mutable MLIR block order or source loc.
     simulation.statement.decl 200 in 10 scope 0 type 15 parent 100 loc("test.sv":9:3)
-    simulation.statement.decl 100 in 10 scope 0 type 33 name "body" {is_protected, is_scope} loc("test.sv":8:1)
+    simulation.statement.decl 100 in 10 scope 0 type 33 name "body" <{is_protected, is_scope}> loc("test.sv":8:1)
     // Scope-owned continuous assignments are owned directly by the exact
     // elaborated scope and therefore omit a behavioral code-unit owner.
     simulation.statement.decl 50 scope 0 type 8 loc("test.sv":7:1)
@@ -64,7 +64,7 @@ module attributes {
 
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
       // Force a VCD-only reflection image in the vpi=off run. Statement
       // inventory must still be absent from that image.
       %path = simulation.bytes.constant "/dev/null"

@@ -21,17 +21,21 @@ def cache_value(build, name):
 
 def bundle_dependencies(build, root):
     licenses = root / "share/talos/licenses"
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         # micromamba records the extracted package cache for each SDK package.
-        # Carry its original notices along with the bundled dependent DLLs.
-        sdk = Path(cache_value(build, "TALOS_LLVM_TOOLS_DIR")).parent.parent
+        # Carry its original notices with the bundled shared libraries.
+        sdk = Path(cache_value(build, "TALOS_LLVM_TOOLS_DIR")).parent
+        notice_dir = "macos-sdk"
+        if sys.platform == "win32":
+            sdk = sdk.parent
+            notice_dir = "windows-sdk"
         for metadata in (sdk / "conda-meta").glob("*.json"):
             data = json.loads(metadata.read_text())
             source = Path(data["link"]["source"]) / "info/licenses"
             if source.is_dir():
-                shutil.copytree(source, licenses / "windows-sdk" / metadata.stem,
+                shutil.copytree(source, licenses / notice_dir / metadata.stem,
                                 dirs_exist_ok=True)
-    elif sys.platform == "darwin":
+    if sys.platform == "darwin":
         from delocate.delocating import delocate_path
 
         copied = delocate_path(str(root), str(root / "lib"),

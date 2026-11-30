@@ -23,66 +23,74 @@ module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu"
 } {
-  talos.sv.symbol.definition @top_def attributes {definition_kind = 0 : i32,
+  talos.sv.symbol.definition @top_def <{definition_kind = 0 : i32,
       hierarchical_name = "top", name = "top", node_id = 0 : i64
-  } {
+  }> {
   }
-  talos.sv.symbol.root @root attributes {hierarchical_name = "\\$root ",
-      name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.instance @top attributes {hierarchical_name = "top",
+  talos.sv.symbol.root @root <{hierarchical_name = "\\$root ",
+      name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top <{hierarchical_name = "top",
         is_uninstantiated = false, name = "top", node_id = 2 : i64,
         referenced_path = "top", referenced_symbol = @top_def
-    } {
-      talos.sv.symbol.instance_body @body attributes {hierarchical_name = "top",
-          name = "top", node_id = 3 : i64} {
-        talos.sv.symbol.variable @payload attributes {hierarchical_name = "top.payload",
+    }> {
+      talos.sv.symbol.instance_body @body <{hierarchical_name = "top",
+          name = "top", node_id = 3 : i64}> {
+        talos.sv.symbol.variable @payload <{hierarchical_name = "top.payload",
             lifetime = 1 : i32, name = "payload", node_id = 4 : i64,
-            semantic_type = !payload} {
+            semantic_type = !payload}> {
         }
-        talos.sv.symbol.variable @enabled attributes {hierarchical_name = "top.enabled",
+        talos.sv.symbol.variable @enabled <{hierarchical_name = "top.enabled",
             lifetime = 1 : i32, name = "enabled", node_id = 12 : i64,
             semantic_type = !talos.integral<1, false, false, 0 : 0, bit>
-        } {
+        }> {
         }
-        talos.sv.symbol.variable @result attributes {hierarchical_name = "top.result",
+        talos.sv.symbol.variable @result <{hierarchical_name = "top.result",
             lifetime = 1 : i32, name = "result", node_id = 9 : i64,
             semantic_type = !talos.integral<32, true, false, 31 : 0, int>
-        } {
+        }> {
         }
-        talos.sv.symbol.procedural_block @always_comb attributes {hierarchical_name = "top",
-            node_id = 5 : i64, procedure_kind = 3 : i32} {
-          talos.sv.statement.conditional attributes {check_kind = 0 : i32,
+        talos.sv.symbol.procedural_block @always_comb <{hierarchical_name = "top",
+            node_id = 5 : i64, procedure_kind = 3 : i32}> {
+          talos.sv.statement.conditional <{check_kind = 0 : i32,
               condition_count = 1 : i64, condition_pattern_flags = array<i64: 0>,
-              has_else = false, node_id = 13 : i64} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 14 : i64, referenced_path = "top.enabled",
-                referenced_symbol = @root::@top::@body::@enabled,
-                semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+              has_else = false, node_id = 13 : i64}> {
+            talos.sv.expression.named_value <{
+              node_id = 14 : i64, referenced_path = "top.enabled",
+              referenced_symbol = @root::@top::@body::@enabled,
+              semantic_type = !talos.integral<1, false, false, 0 : 0, bit>
+            }> attributes {is_signed = false} {
             }
-            talos.sv.statement.expression_statement attributes {node_id = 6 : i64} {
-              talos.sv.expression.assignment attributes {
-                  assignment_kind = 0 : i32, is_signed = true, node_id = 10 : i64,
-                  semantic_type = !talos.integral<32, true, false, 31 : 0, int>} {
-                talos.sv.expression.named_value attributes {is_signed = true,
-                    node_id = 11 : i64, referenced_path = "top.result",
-                    referenced_symbol = @root::@top::@body::@result,
-                    semantic_type = !talos.integral<32, true, false, 31 : 0, int>} {
+            talos.sv.statement.expression_statement <{node_id = 6 : i64}> {
+              talos.sv.expression.assignment <{
+                assignment_kind = 0 : i32, node_id = 10 : i64,
+                semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+              }> attributes {
+                is_signed = true
+              } {
+                talos.sv.expression.named_value <{
+                  node_id = 11 : i64, referenced_path = "top.result",
+                  referenced_symbol = @root::@top::@body::@result,
+                  semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+                }> attributes {is_signed = true} {
                 }
-                talos.sv.expression.call attributes {argument_count = 1 : i64,
-                    callee_name = "$bits", constraint_restrictions = [],
-                    defaulted_arguments = array<i64: 0>,
-                    has_inline_constraints = false,
-                    has_iterator_expression = false, has_output_arguments = false,
-                    has_this_class = false, is_signed = true,
-                    is_super_class = false, is_system_call = true, node_id = 7 : i64,
-                    semantic_type = !talos.integral<32, true, true, 31 : 0, integer>,
-                    subroutine_kind = 0 : i32, system_library_cell = "work.top",
-                    system_scope_path = "top",
-                    system_scope_symbol = @root::@top::@body} {
-                  talos.sv.expression.named_value attributes {is_signed = false,
-                      node_id = 8 : i64, referenced_path = "top.payload",
-                      referenced_symbol = @root::@top::@body::@payload,
-                      semantic_type = !payload} {
+                talos.sv.expression.call <{
+                  argument_count = 1 : i64,
+                  callee_name = "$bits", constraint_restrictions = [],
+                  defaulted_arguments = array<i64: 0>,
+                  has_inline_constraints = false,
+                  has_iterator_expression = false, has_output_arguments = false,
+                  has_this_class = false,
+                  is_super_class = false, is_system_call = true, node_id = 7 : i64,
+                  semantic_type = !talos.integral<32, true, true, 31 : 0, integer>,
+                  subroutine_kind = 0 : i32, system_library_cell = "work.top",
+                  system_scope_path = "top",
+                  system_scope_symbol = @root::@top::@body
+                }> attributes {is_signed = true} {
+                  talos.sv.expression.named_value <{
+                    node_id = 8 : i64, referenced_path = "top.payload",
+                    referenced_symbol = @root::@top::@body::@payload,
+                    semantic_type = !payload
+                  }> attributes {is_signed = false} {
                   }
                 }
               }

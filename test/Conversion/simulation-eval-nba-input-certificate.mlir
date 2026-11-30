@@ -30,13 +30,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.code_unit.decl 4 in 0 initial hierarchy "test"
     simulation.code_unit.decl 5 in 0 function hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.spawn @clock(%ctx) : !simulation.context -> !simulation.process
       %work = simulation.spawn @work(%ctx) : !simulation.context -> !simulation.process
       %test = simulation.spawn @test(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !bitref
       cf.br ^wait
     ^wait:
@@ -49,7 +49,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clk : i1, !bitref
       cf.br ^wait
     }
-    simulation.func @work(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @work(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !bitref
       %selector = simulation.context.storage %ctx[1] : !bitref
       %input = simulation.context.storage %ctx[2] : !ref
@@ -65,7 +65,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %value to %target : (!byte, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[2] : !ref
       %a = simulation.logic.constant 165 : i8, 0 : i8 : !byte
       %b = simulation.logic.constant 90 : i8, 0 : i8 : !byte
@@ -97,7 +97,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.finish %ctx, %success
       simulation.return
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %output = simulation.context.storage %ctx[3] : !arrayref
       %first = simulation.ref.subelement %output[[0]] : !arrayref -> !ref
       %second = simulation.ref.subelement %output[[1]] : !arrayref -> !ref

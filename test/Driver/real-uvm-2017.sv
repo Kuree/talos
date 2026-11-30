@@ -34,6 +34,6 @@ endmodule
 // CHECK: talos.sv.symbol.constraint_block
 // CHECK: hierarchical_name = "talos_uvm_item::legal_payload"
 // CHECK: talos.sv.symbol.instance
-// CHECK: talos.sv.expression.call attributes {{.*}}callee_name = "randomize"
+// CHECK: talos.sv.expression.call <{{.*}}callee_name = "randomize"
 // CHECK-NOT: slang.
 // CHECK-NOT: !slang.

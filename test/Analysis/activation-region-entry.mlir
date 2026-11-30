@@ -22,7 +22,7 @@ module {
     // CHECK-NEXT: node simulation.ref.load read:s2[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s3[0,8)
     // CHECK-NEXT: node cf.br write:s1[0,16)
-    simulation.func @fresh_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @fresh_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 1 x i8>>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.unpacked_array<0 : 1 x i8>>
       %scalar = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -56,7 +56,7 @@ module {
     // A one-time store cannot be silently repeated on every activation.
     // CHECK: regions @initial_only_store valid=0 reason=initial/resume equivalence
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "initial_only_store"
-    simulation.func @initial_only_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @initial_only_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %source = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -71,7 +71,7 @@ module {
     // result whose defining loop header is printed later in the function.
     // CHECK: regions @forward_definition valid=1
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "forward_definition"
-    simulation.func @forward_definition(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @forward_definition(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %trigger = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -94,7 +94,7 @@ module {
     // Equal operation inventories do not prove equal operand dependencies.
     // CHECK: regions @different_wiring valid=0 reason=initial/resume equivalence
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "different_wiring"
-    simulation.func @different_wiring(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @different_wiring(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %b = simulation.context.storage %ctx[4] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>

@@ -4,7 +4,7 @@
 // completed while its body runs, so the body's own blocking update does not
 // enable that wait again; only an update made while waiting can. No
 // self-sensitivity edge connects the body to its own outer wait.
-// CHECK-LABEL: simulation.design @repeating_always attributes {compute_graph = #schedule.graph<
+// CHECK-LABEL: simulation.design @repeating_always <{compute_graph = #schedule.graph<
 // CHECK-SAME: #schedule.fragment<id = [[WAIT:[0-9]+]], function = @process, block = 1
 // CHECK-SAME: effect = watch
 // CHECK-SAME: #schedule.fragment<id = [[BODY:[0-9]+]], function = @process, block = 2
@@ -23,7 +23,7 @@ module {
         %state: !simulation.ref<!simulation.logic<1>> {
           simulation.capture_kind = 3 : i32,
           simulation.descriptor_id = 0 : i64
-        }) attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        }) <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %state to ^body {

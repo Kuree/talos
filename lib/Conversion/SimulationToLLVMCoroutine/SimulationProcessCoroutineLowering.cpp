@@ -273,7 +273,7 @@ lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
     builder.setInsertionPointToStart(yield);
     Value final = llvmConstant(builder, location, builder.getI1Type(), 0);
     Value save = LLVM::CoroSaveOp::create(
-        builder, location, LLVM::LLVMTokenType::get(builder.getContext()),
+        builder, location, TokenType::get(builder.getContext()),
         handle);
     Value state = LLVM::CoroSuspendOp::create(builder, location,
                                               builder.getI8Type(), save, final);
@@ -513,7 +513,7 @@ lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
                   TALOS_RT_FRAGMENT_FLAGS_NONE, activation, 0);
     Value final = llvmConstant(builder, location, builder.getI1Type(), 0);
     Value save = LLVM::CoroSaveOp::create(
-        builder, location, LLVM::LLVMTokenType::get(builder.getContext()),
+        builder, location, TokenType::get(builder.getContext()),
         handle);
     Value state = LLVM::CoroSuspendOp::create(builder, location,
                                               builder.getI8Type(), save, final);
@@ -553,7 +553,7 @@ lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
     }
     Value final = llvmConstant(builder, location, builder.getI1Type(), 0);
     Value save = LLVM::CoroSaveOp::create(
-        builder, location, LLVM::LLVMTokenType::get(builder.getContext()),
+        builder, location, TokenType::get(builder.getContext()),
         handle);
     Value state = LLVM::CoroSuspendOp::create(builder, location,
                                               builder.getI8Type(), save, final);
@@ -607,7 +607,7 @@ lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
 
   Value final = llvmConstant(builder, location, builder.getI1Type(), 0);
   Value save = LLVM::CoroSaveOp::create(
-      builder, location, LLVM::LLVMTokenType::get(builder.getContext()),
+      builder, location, TokenType::get(builder.getContext()),
       handle);
   Value state = LLVM::CoroSuspendOp::create(builder, location,
                                             builder.getI8Type(), save, final);
@@ -920,7 +920,7 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
   Value id;
   if (!process.directActivation)
     id = LLVM::CoroIdOp::create(builder, location,
-                                LLVM::LLVMTokenType::get(context), zero32, null,
+                                TokenType::get(context), zero32, null,
                                 null, null);
   if (process.tableProcess) {
     delete requirements;
@@ -1043,7 +1043,7 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
     builder.setInsertionPointToEnd(execute);
     Value final = llvmConstant(builder, location, builder.getI1Type(), 0);
     Value save = LLVM::CoroSaveOp::create(
-        builder, location, LLVM::LLVMTokenType::get(context), handle);
+        builder, location, TokenType::get(context), handle);
     Value state = LLVM::CoroSuspendOp::create(builder, location,
                                               builder.getI8Type(), save, final);
     SmallVector<Block *> destinations{activation, blocks.cleanup};
@@ -1289,7 +1289,7 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
     } else {
       Value final = llvmConstant(builder, location, builder.getI1Type(), 1);
       Value save = LLVM::CoroSaveOp::create(
-          builder, location, LLVM::LLVMTokenType::get(context), handle);
+          builder, location, TokenType::get(context), handle);
       Value finalState = LLVM::CoroSuspendOp::create(
           builder, location, builder.getI8Type(), save, final);
       Block *invalidFinalResume = new Block;

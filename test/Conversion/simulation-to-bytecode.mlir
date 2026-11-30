@@ -40,22 +40,22 @@ module attributes {
     simulation.storage.decl 0 in 0 : !simulation.logic<65> design
         hierarchy "top.value"
     simulation.net.decl 0 in 0 : !simulation.logic<2> design
-        {resolution_kind = 2 : i32}
+        <{resolution_kind = 2 : i32}>
     simulation.net.decl 1 in 0 : !simulation.logic<2> design
-        {resolution_kind = 2 : i32}
+        <{resolution_kind = 2 : i32}>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<2> design
-        {driven_low = 0 : i64, driven_width = 1 : i64,
-         strength0 = 5 : i32, strength1 = 0 : i32}
+        <{driven_low = 0 : i64, driven_width = 1 : i64,
+         strength0 = 5 : i32, strength1 = 0 : i32}>
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<2> design
-        {driven_low = 1 : i64, driven_width = 1 : i64}
+        <{driven_low = 1 : i64, driven_width = 1 : i64}>
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 2 reversed = false
 
     simulation.func private @add(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %lhs: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %rhs: !simulation.logic<65> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<65> attributes {code_unit_id = 70 : i64,
-                                              entry_kind = 8 : i32} {
+        -> !simulation.logic<65> <{code_unit_id = 70 : i64,
+                                              entry_kind = 8 : i32}> {
       %sum = simulation.logic.binary add %lhs, %rhs
           : !simulation.logic<65>
       simulation.return %sum : !simulation.logic<65>
@@ -63,7 +63,7 @@ module attributes {
 
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 71 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 71 : i64, entry_kind = 1 : i32}> {
       %two = simulation.logic.constant 2 : i65, 0 : i65 : !simulation.logic<65>
       %three = simulation.logic.constant 3 : i65, 0 : i65 : !simulation.logic<65>
       %narrow = simulation.logic.resize %two signed = false
@@ -104,9 +104,7 @@ module attributes {
     }
     simulation.func private @observe(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {code_unit_id = 72 : i64, entry_kind = 14 : i32,
-                    schedule.observer_width = 1 : i32,
-                    schedule.observer_four_state = false} {
+        <{code_unit_id = 72 : i64, entry_kind = 14 : i32}> attributes {schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
       %false = arith.constant false
       simulation.return %false : i1
     }

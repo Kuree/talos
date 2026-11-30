@@ -39,7 +39,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK-NEXT: simulation.ref.store %[[NEG_THREE]]
     // CHECK-NEXT: simulation.call @observe_counter
     // CHECK-NEXT: simulation.return
-    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %start = simulation.logic.constant 1 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -71,7 +71,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK-NEXT: simulation.ref.store %[[ONE]]
     // CHECK-NEXT: simulation.call @observe_counter
     // CHECK-NEXT: simulation.return
-    simulation.func @ascending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @ascending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = simulation.logic.constant -3 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -94,7 +94,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // MARK: schedule.bounded_loop_latch
     // CHECK-LABEL: simulation.func @zero_trip
     // CHECK-NEXT: simulation.return
-    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -139,7 +139,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK: simulation.ref.store
     // CHECK-NEXT: simulation.call @observe_element
     // CHECK-NEXT: simulation.return
-    simulation.func @packed_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %array: !simulation.ref<!array> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @packed_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %array: !simulation.ref<!array> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
       %seed = simulation.logic.constant 5 : i79, 3 : i79 : !element
       cf.br ^head(%zero : !simulation.logic<32>)
@@ -179,7 +179,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK-COUNT-3: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @unsigned_direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @unsigned_direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %start = simulation.logic.constant 250 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -197,14 +197,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
 
-    simulation.func @observe_counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @observe_counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %value = simulation.ref.load %out : !simulation.ref<!counter> -> !counter
       %format = simulation.bytes.constant "visit %h"
       %channel = arith.constant 1 : i32
       simulation.display %ctx to %channel(%format, %value) newline = true radix = <hex> flags = [0, 0] : !simulation.bytes, !counter
       simulation.return
     }
-    simulation.func @observe_element(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!element> {simulation.capture_kind = 1 : i32}, %expected: !element {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @observe_element(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!element> {simulation.capture_kind = 1 : i32}, %expected: !element {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %value = simulation.ref.load %out : !simulation.ref<!element> -> !element
       %same = simulation.logic.compare case_eq %value, %expected : (!element, !element) -> i1
       %format = simulation.bytes.constant "packed %0d"
@@ -212,7 +212,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %channel(%format, %same) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i1
       simulation.return
     }
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 7 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 7 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!counter>
       simulation.call @descending(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
       simulation.call @ascending(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()

@@ -26,7 +26,7 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   schedule.native_scheduler = 3 : i32
 } {
-  simulation.design @direct_scc attributes {
+  simulation.design @direct_scc <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -106,7 +106,7 @@ module attributes {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "scc.root"
     simulation.code_unit.decl 2 in 0 always hierarchy "scc.loop"
@@ -114,11 +114,11 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "scc.reset"
     simulation.code_unit.decl 5 in 0 fork hierarchy "scc.negative_commit"
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
-    simulation.storage.decl 1 in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
+    simulation.storage.decl 1 in 0 : i1 design <{observability = 0 : i32}> {simulation.internal_state}
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %loop = simulation.spawn @loop(%ctx, %storage) :
@@ -146,15 +146,14 @@ module attributes {
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64},
         %remaining: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64,
-                    schedule.initial_live_slot = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> attributes {schedule.initial_live_slot = 1 : i64} {
       cf.br ^wait
     ^wait:
       %true = arith.constant true
       %set = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       simulation.ref.store %true to %set : i1, !simulation.ref<i1>
       simulation.suspend.change %state to ^guard(%remaining : i1)
-          {site = #schedule.continuation<id = 3>} :
+          <{site = #schedule.continuation<id = 3>}> :
           !simulation.ref<!simulation.logic<1>>
     ^guard(%carried: i1):
       %read = simulation.context.storage %ctx[1] : !simulation.ref<i1>
@@ -174,10 +173,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    schedule.native.region_body,
-                    schedule.eval.reconstructs_continuation_args
-        } {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> attributes {schedule.native.region_body, schedule.eval.reconstructs_continuation_args} {
       %carried = arith.constant true
       cf.br ^wait(%carried : i1)
     ^wait(%keep: i1):
@@ -185,7 +181,7 @@ module attributes {
       // so this actor-side block argument must not make the generated region
       // look like a Tier-3 coroutine continuation.
       simulation.suspend.change %state to ^resume(%keep : i1)
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^resume(%ignored: i1):
       %value = simulation.ref.load %state :
@@ -202,13 +198,13 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 2>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 2>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -227,15 +223,16 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 5 : i64,
-                    domain = 0 : i32, home_region = 2 : i32, internal,
-                    simulation.negative_timing_delay_commit} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 5 : i64,
+          domain = 0 : i32, home_region = 2 : i32, internal
+        }> attributes {simulation.negative_timing_delay_commit} {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^publish(
           %value : !simulation.logic<1>)
-          {resume_region = 2 : i32,
+          <{resume_region = 2 : i32,
            site = #schedule.continuation<id = 4>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^publish(%delayed: !simulation.logic<1>):
       %state = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>

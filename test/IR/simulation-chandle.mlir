@@ -13,7 +13,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %value: !simulation.chandle
           {simulation.capture_kind = 1 : i32}) -> !simulation.chandle
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %null = simulation.chandle.null : !simulation.chandle
       // CHECK: simulation.chandle.equal %[[VALUE]], %{{.*}}
       %unused = simulation.chandle.equal %value, %null

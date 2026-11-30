@@ -51,7 +51,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %data = simulation.context.storage %ctx[1] :
@@ -76,15 +76,15 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %enabledWait = arith.constant true
       simulation.coverage.point_hit %ctx if %enabledWait[0] : !simulation.context
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %enabledToggle = arith.constant true
       simulation.coverage.point_hit %ctx if %enabledToggle[1] : !simulation.context
@@ -111,11 +111,11 @@ module attributes {
         %sink: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^resume
-          {site = #schedule.continuation<id = 2>} :
+          <{site = #schedule.continuation<id = 2>}> :
           !simulation.ref<!simulation.logic<1>>
     ^resume:
       %enabledBody = arith.constant true

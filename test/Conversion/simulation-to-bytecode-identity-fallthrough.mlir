@@ -20,7 +20,7 @@ module attributes {
         %bits: i32 {simulation.capture_kind = 1 : i32},
         %again: i1 {simulation.capture_kind = 1 : i32})
         -> !simulation.logic<32>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9200001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9200001 : i64}> {
       %flat = simulation.packed.flatten %packed :
           (!simulation.packed_array<3 : 0 x !simulation.logic<8>>)
           -> !simulation.logic<32>
@@ -68,7 +68,7 @@ module attributes {
         %b: !simulation.logic<32> {simulation.capture_kind = 1 : i32},
         %again: i1 {simulation.capture_kind = 1 : i32})
         -> !simulation.logic<32>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9200002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9200002 : i64}> {
       cf.br ^head(%a, %b : !simulation.logic<32>, !simulation.logic<32>)
     ^head(%x: !simulation.logic<32>, %y: !simulation.logic<32>):
       %rx = simulation.logic.resize %x signed = false :

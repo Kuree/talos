@@ -165,24 +165,24 @@ module attributes {schedule.eval.runtime_calendar, native.closed_executable} {
   llvm.func @talos_rt_v1_scheduler_prepare_quiet_eval_nba(!llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32
   llvm.func @__talos_clocked_a(%v: i64) attributes {schedule.eval.role = #schedule.eval_role<clocked_kernel>} {
     %r = schedule.nba.acc.address @acc0 : !llvm.ptr
-    schedule.nba.acc.store %v, %r[value] {alignment = 8 : i64} : i64
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] {root = 0 : i32}
+    schedule.nba.acc.store %v, %r[value] <{alignment = 8 : i64}> : i64
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] <{root = 0 : i32}>
     %bit = llvm.mlir.constant(1 : i64) : i64
     %marked = llvm.or %old, %bit : i64
-    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] {capture = array<i64: 0, 0, 8, 255, 2, 1>, root = 0 : i32}
-    %page = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] {root = 0 : i32}
+    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] <{capture = array<i64: 0, 0, 8, 255, 2, 1>, root = 0 : i32}>
+    %page = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] <{root = 0 : i32}>
     %pageBit = llvm.mlir.constant(1 : i64) : i64
     %markedPage = llvm.or %page, %pageBit : i64
-    schedule.nba.index.store %markedPage, @__talos_aot_nba_dirty_summary_v1[0] {root = 0 : i32}
+    schedule.nba.index.store %markedPage, @__talos_aot_nba_dirty_summary_v1[0] <{root = 0 : i32}>
     llvm.return
   }
   llvm.func @__talos_clocked_b(%v: i64) attributes {schedule.eval.role = #schedule.eval_role<clocked_kernel>} {
     %r = schedule.nba.acc.address @acc1 : !llvm.ptr
-    schedule.nba.acc.store %v, %r[value] {alignment = 8 : i64} : i64
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] {root = 1 : i32}
+    schedule.nba.acc.store %v, %r[value] <{alignment = 8 : i64}> : i64
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] <{root = 1 : i32}>
     %bit = llvm.mlir.constant(2 : i64) : i64
     %marked = llvm.or %old, %bit : i64
-    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] {capture = array<i64: 1, 1, 8, 255, 2, 2>, root = 1 : i32}
+    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] <{capture = array<i64: 1, 1, 8, 255, 2, 2>, root = 1 : i32}>
     llvm.return
   }
   llvm.func @__talos_eval_dispatch_v1(%ctx: !llvm.ptr, %out: !llvm.ptr, %v: i64) {
@@ -217,13 +217,13 @@ module attributes {schedule.eval.runtime_calendar, native.closed_executable} {
   llvm.func @talos_rt_v1_scheduler_prepare_quiet_eval_nba(!llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32
   llvm.func @__talos_clocked_a(%v: i64) attributes {schedule.eval.role = #schedule.eval_role<clocked_kernel>} {
     %r = schedule.nba.acc.address @acc0 : !llvm.ptr
-    schedule.nba.acc.store %v, %r[value] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %v, %r[value] <{alignment = 8 : i64}> : i64
     llvm.return
   }
   llvm.func @__talos_clocked_b(%v: i64) attributes {schedule.eval.role = #schedule.eval_role<clocked_kernel>} {
     %table = llvm.mlir.addressof @records : !llvm.ptr
     %r = llvm.load %table : !llvm.ptr -> !llvm.ptr
-    schedule.nba.acc.store %v, %r[value] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %v, %r[value] <{alignment = 8 : i64}> : i64
     llvm.return
   }
   llvm.func @__talos_eval_dispatch_v1(%ctx: !llvm.ptr, %out: !llvm.ptr, %v: i64) {

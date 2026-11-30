@@ -17,7 +17,7 @@ module attributes {
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design hierarchy "external_clock.clk"
     simulation.storage.decl 1 in 0 : !simulation.logic<32> design hierarchy "external_clock.count"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %count = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
@@ -29,10 +29,10 @@ module attributes {
     }
     simulation.func @counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^step {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^step <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<1>>
     ^step:
       %count = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %old = simulation.ref.load %count : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>

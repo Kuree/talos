@@ -18,13 +18,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @pure_call(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @pure_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @pure_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -42,7 +42,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       simulation.ref.store %sum to %output : i3, !simulation.ref<i3>
       simulation.suspend.change %input to ^body : !simulation.ref<i3>
     }
-    simulation.func private @increment(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i3 {simulation.capture_kind = 1 : i32}) -> i3 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @increment(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i3 {simulation.capture_kind = 1 : i32}) -> i3 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant 1 : i3
       %next = arith.addi %value, %one : i3
       simulation.return %next : i3
@@ -54,13 +54,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : i3 design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @scalar_bits(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @scalar_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @scalar_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -80,13 +80,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : !simulation.logic<3> design
     simulation.storage.decl 1 in 0 : !simulation.logic<3> design
     simulation.storage.decl 2 in 0 : !simulation.logic<3> design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<3>>
       %observed = simulation.ref.load %result : !simulation.ref<!simulation.logic<3>> -> !simulation.logic<3>
       %process = simulation.spawn @scalar_logic(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @scalar_logic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @scalar_logic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<3>>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<3>>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<3>>
@@ -106,13 +106,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : i3 design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @callee_capture(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @callee_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @callee_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -124,7 +124,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       simulation.ref.store %copy to %output : i3, !simulation.ref<i3>
       simulation.suspend.change %input to ^body : !simulation.ref<i3>
     }
-    simulation.func private @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i3 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i3 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %copy = simulation.ref.load %temporary : !simulation.ref<i3> -> i3
       simulation.return %copy : i3
@@ -137,13 +137,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : i3 design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @reference_formal(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @reference_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @reference_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -155,7 +155,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       simulation.ref.store %copy to %output : i3, !simulation.ref<i3>
       simulation.suspend.change %input to ^body : !simulation.ref<i3>
     }
-    simulation.func private @dereference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %reference: !simulation.ref<i3> {simulation.capture_kind = 1 : i32}) -> i3 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @dereference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %reference: !simulation.ref<i3> {simulation.capture_kind = 1 : i32}) -> i3 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %copy = simulation.ref.load %reference : !simulation.ref<i3> -> i3
       simulation.return %copy : i3
     }
@@ -168,7 +168,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 1 in 0 : i3 design
     simulation.storage.decl 2 in 0 : i3 design
     simulation.storage.decl 3 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %log = simulation.context.storage %ctx[3] : !simulation.ref<i3>
@@ -176,7 +176,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       %process = simulation.spawn @callee_writes(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @callee_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @callee_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -189,7 +189,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       simulation.ref.store %copy to %output : i3, !simulation.ref<i3>
       simulation.suspend.change %input to ^body : !simulation.ref<i3>
     }
-    simulation.func private @record(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i3 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @record(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i3 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %log = simulation.context.storage %ctx[3] : !simulation.ref<i3>
       simulation.ref.store %value to %log : i3, !simulation.ref<i3>
       simulation.return
@@ -201,13 +201,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : i3 design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @scalar_live_in(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @scalar_live_in(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @scalar_live_in(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %previous = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>

@@ -37,5 +37,5 @@ endmodule
 // CHECK: callee_name = "bump"
 // CHECK: referenced_path = "Handle::v"
 // CHECK: talos.sv.expression.binary_op
-// CHECK-NEXT: talos.sv.expression.member_access attributes {{{.*}}member_name = "base"{{.*}}referenced_path = "Handle::Bus.base"
+// CHECK-NEXT: talos.sv.expression.member_access <{{{.*}}referenced_path = "Handle::Bus.base"{{.*}}member_name = "base"
 // CHECK-NEXT: talos.sv.expression.named_value {{.*}}referenced_path = "Handle::v"

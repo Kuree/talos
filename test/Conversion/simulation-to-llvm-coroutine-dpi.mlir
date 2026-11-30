@@ -95,10 +95,10 @@ module attributes {
     simulation.func @call(
         %context: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 7 : i32
       %result:2 = simulation.dpi.call "c_add" id 17 scope 0
-          context %context : !simulation.context(%value) {
+          context %context : !simulation.context(%value) <{
             abi_signature = [
               #dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>,
@@ -111,9 +111,9 @@ module attributes {
             source_column = 3 : i32,
             source_file = "dpi.mlir",
             source_line = 12 : i32
-          } : (i32) -> (i32, !runtime.status)
+          }> : (i32) -> (i32, !runtime.status)
       %void_status = simulation.dpi.call "notify" id 18 scope 0
-          context %context : !simulation.context(%value) {
+          context %context : !simulation.context(%value) <{
             abi_signature = [
               #dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>
@@ -124,10 +124,10 @@ module attributes {
             source_column = 4 : i32,
             source_file = "dpi.mlir",
             source_line = 13 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       %text = simulation.string.literal "hello"
       %echoed:2 = simulation.dpi.call "echo" id 19 scope 0
-          context %context : !simulation.context(%text) {
+          context %context : !simulation.context(%text) <{
             abi_signature = [
               #dpi.abi<kind = string, direction = input,
                                     width = 64, fourState = false,
@@ -142,10 +142,10 @@ module attributes {
             source_column = 5 : i32,
             source_file = "dpi.mlir",
             source_line = 14 : i32
-          } : (!simulation.string) -> (!simulation.string, !runtime.status)
+          }> : (!simulation.string) -> (!simulation.string, !runtime.status)
       %handle = simulation.chandle.null : !simulation.chandle
       %bounced:2 = simulation.dpi.call "bounce_handle" id 20 scope 0
-          context %context : !simulation.context(%handle) {
+          context %context : !simulation.context(%handle) <{
             abi_signature = [
               #dpi.abi<kind = chandle, direction = input,
                                     width = 64, fourState = false,
@@ -160,9 +160,9 @@ module attributes {
             source_column = 6 : i32,
             source_file = "dpi.mlir",
             source_line = 15 : i32
-          } : (!simulation.chandle) -> (!simulation.chandle, !runtime.status)
+          }> : (!simulation.chandle) -> (!simulation.chandle, !runtime.status)
       %mutated:2 = simulation.dpi.call "mutate" id 21 scope 0
-          context %context : !simulation.context(%text) {
+          context %context : !simulation.context(%text) <{
             abi_signature = [
               #dpi.abi<kind = string, direction = inout,
                                     width = 64, fourState = false,
@@ -177,14 +177,14 @@ module attributes {
             source_column = 7 : i32,
             source_file = "dpi.mlir",
             source_line = 16 : i32
-          } : (!simulation.string) -> (!simulation.string, !runtime.status)
+          }> : (!simulation.string) -> (!simulation.string, !runtime.status)
       %real = arith.constant 2.500000e+00 : f64
       %short = arith.constant 1.500000e+00 : f32
       %short_zero = arith.constant 0.000000e+00 : f32
       %accumulated = arith.constant 4.000000e+00 : f64
       %floating:4 = simulation.dpi.call "transform" id 22 scope 0
           context %context : !simulation.context(
-            %real, %short, %short_zero, %accumulated) {
+            %real, %short, %short_zero, %accumulated) <{
             abi_signature = [
               #dpi.abi<kind = real, direction = input,
                                     width = 64, fourState = false,
@@ -214,7 +214,7 @@ module attributes {
             source_column = 8 : i32,
             source_file = "dpi.mlir",
             source_line = 17 : i32
-          } : (f64, f32, f32, f64) ->
+          }> : (f64, f32, f32, f64) ->
               (f32, f32, f64, !runtime.status)
       simulation.return
     }

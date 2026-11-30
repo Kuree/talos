@@ -11,7 +11,7 @@ module {
     // CHECK-LABEL: simulation.func @bounded
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : !simulation.packed_array<5 : 0 x i1>) {schedule.bounded_loop_latch}
-    simulation.func @bounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @bounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i6
       %initial = simulation.packed.unflatten %zero : (i6) -> !counter
       %one = arith.constant 1 : i32
@@ -34,7 +34,7 @@ module {
     // CHECK-LABEL: simulation.func @reversed
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : !simulation.packed_array<5 : 0 x i1>) {schedule.bounded_loop_latch}
-    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i6
       %initial = simulation.packed.unflatten %zero : (i6) -> !counter
       %one = arith.constant 1 : i32
@@ -57,7 +57,7 @@ module {
     // CHECK-LABEL: simulation.func @wrapping
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
-    simulation.func @wrapping(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @wrapping(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i6
       %initial = simulation.packed.unflatten %zero : (i6) -> !counter
       %one = arith.constant 1 : i32
@@ -80,7 +80,7 @@ module {
     // CHECK-LABEL: simulation.func @outside_bound
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
-    simulation.func @outside_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @outside_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i6
       %initial = simulation.packed.unflatten %zero : (i6) -> !counter
       %one = arith.constant 1 : i32
@@ -103,7 +103,7 @@ module {
     // CHECK-LABEL: simulation.func @narrowed_test
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
-    simulation.func @narrowed_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @narrowed_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %zero = arith.constant 0 : i6
       %initial = simulation.packed.unflatten %zero : (i6) -> !counter
       %one = arith.constant 1 : i32

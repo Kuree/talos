@@ -15,7 +15,7 @@ module {
   upf.supply @rail names ["/top/VDD"] writable = true
   // expected-note @+1 {{also explicitly selected by First}}
   upf.domain @First elements ["top.a", "top.a.b"] power @rail on []
-      {excluded_elements = ["top.a"]}
+      <{excluded_elements = ["top.a"]}>
   // expected-error @+1 {{design instance is selected by multiple power domains: top.a.b}}
   upf.domain @Second elements ["top.a.b"] power @rail on []
 }

@@ -1,6 +1,6 @@
 // RUN: talos-opt --split-input-file --verify-diagnostics %s
 
-simulation.design @wrong_ingress attributes {
+simulation.design @wrong_ingress <{
   compute_graph = #schedule.graph<
     version = 1, vpi = off, workers = 1,
     nodes = [#schedule.fragment<id = 0, function = @watch, block = 0,
@@ -17,7 +17,8 @@ simulation.design @wrong_ingress attributes {
       #schedule.region<kind = nba, groups = []>,
       #schedule.region<kind = observed, groups = []>,
       #schedule.region<kind = reactive, groups = []>,
-      #schedule.region<kind = postponed, groups = []>]>,
+      #schedule.region<kind = postponed, groups = []>]>
+}> attributes {
   // expected-error @+1 {{scheduler ingress is invalid or duplicated}}
   schedule.three_tier_schedule = #schedule.three_tier_schedule<
     version = 1, sourceGraph = #schedule.graph<
@@ -64,7 +65,7 @@ module attributes {
 
 // -----
 
-simulation.design @wrong_root attributes {
+simulation.design @wrong_root <{
   compute_graph = #schedule.graph<
     version = 1, vpi = off, workers = 1,
     nodes = [#schedule.fragment<id = 0, function = @writer, block = 0,
@@ -80,7 +81,8 @@ simulation.design @wrong_root attributes {
       #schedule.region<kind = nba, groups = []>,
       #schedule.region<kind = observed, groups = []>,
       #schedule.region<kind = reactive, groups = []>,
-      #schedule.region<kind = postponed, groups = []>]>,
+      #schedule.region<kind = postponed, groups = []>]>
+}> attributes {
   // expected-error @+1 {{scheduled-root owner or tier disagrees with writers}}
   schedule.three_tier_schedule = #schedule.three_tier_schedule<
     version = 1, sourceGraph = #schedule.graph<
@@ -112,7 +114,7 @@ simulation.design @wrong_root attributes {
 
 // -----
 
-simulation.design @arbitrary_mixed_writer_owner attributes {
+simulation.design @arbitrary_mixed_writer_owner <{
   compute_graph = #schedule.graph<
     version = 1, vpi = off, workers = 1,
     nodes = [
@@ -137,7 +139,8 @@ simulation.design @arbitrary_mixed_writer_owner attributes {
       #schedule.region<kind = nba, groups = []>,
       #schedule.region<kind = observed, groups = []>,
       #schedule.region<kind = reactive, groups = []>,
-      #schedule.region<kind = postponed, groups = []>]>,
+      #schedule.region<kind = postponed, groups = []>]>
+}> attributes {
   // Owner 2 is the canonical lowest-common barrier.  Owner 3 is unused and
   // must not be accepted merely because it is not a kernel owner.
   // expected-error @+1 {{scheduled-root owner or tier disagrees with writers}}

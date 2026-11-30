@@ -37,7 +37,7 @@ module {
     simulation.func private @single(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 10 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %sum = arith.addi %value, %one {test.clone = true} : i32
           loc("callee.sv":12:3)
@@ -47,7 +47,7 @@ module {
     simulation.func private @multi(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %condition: i1 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 11 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 8 : i32}> {
       cf.cond_br %condition, ^left, ^right
     ^left:
       %one = arith.constant 1 : i32
@@ -59,32 +59,31 @@ module {
 
     simulation.func private @void(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 12 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 12 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
 
     simulation.func private @io(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %fd: i32 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 13 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 13 : i64, entry_kind = 8 : i32}> {
       %format = simulation.bytes.constant "%m"
       simulation.display %ctx to %fd(%format) newline = true radix = <decimal>
-          flags = [0] {scope = "top.child.io"} : !simulation.bytes
+          flags = [0] <{scope = "top.child.io"}> : !simulation.bytes
       simulation.return
     }
 
     simulation.func private @unknown(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 14 : i64, entry_kind = 8 : i32,
-                    simulation.timing_check_coordinator} {
+        <{code_unit_id = 14 : i64, entry_kind = 8 : i32}> attributes {simulation.timing_check_coordinator} {
       simulation.return %value : i32
     }
 
     simulation.func private @unfrozen(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %fd: i32 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 16 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 16 : i64, entry_kind = 8 : i32}> {
       %format = simulation.bytes.constant "%m"
       simulation.display %ctx to %fd(%format) newline = true radix = <decimal>
           flags = [0] : !simulation.bytes
@@ -94,14 +93,14 @@ module {
     simulation.func private @boundary_target(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 19 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 19 : i64, entry_kind = 8 : i32}> {
       simulation.return %value : i32
     }
 
     simulation.func private @unknown_body(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 29 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 29 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %result = arith.addi %value, %one {simulation.placeholder} : i32
       simulation.return %result : i32
@@ -111,15 +110,14 @@ module {
     simulation.func private @dpi_export(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 32 : i64, entry_kind = 8 : i32,
-                    dpi.export} {
+        <{code_unit_id = 32 : i64, entry_kind = 8 : i32}> attributes {dpi.export} {
       simulation.return %value : i32
     }
 
     simulation.func private @nested_leaf(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 26 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 26 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %result = arith.addi %value, %one : i32
       simulation.return %result : i32
@@ -131,7 +129,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %slice: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.unpacked_array<0 : 3 x !simulation.logic<8>>, simulation.descriptor_low = 18 : i64, simulation.descriptor_indices = array<i64: 2>, simulation.descriptor_aggregate_type = !simulation.logic<8>, simulation.descriptor_packed_low = 2 : i64})
         -> !simulation.logic<4>
-        attributes {code_unit_id = 30 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 30 : i64, entry_kind = 8 : i32}> {
       %value = simulation.ref.load %slice : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       simulation.return %value : !simulation.logic<4>
     }
@@ -139,7 +137,7 @@ module {
     simulation.func private @nested_middle(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 27 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 27 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @nested_leaf(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -148,7 +146,7 @@ module {
     simulation.func private @recursive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 15 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 15 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       %done = arith.cmpi eq, %value, %zero : i32
       cf.cond_br %done, ^base, ^step
@@ -165,12 +163,12 @@ module {
     simulation.func private @external(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     simulation.func @single_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 20 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 20 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @single(%ctx, %value)
           : (!simulation.context, i32) -> i32 loc("caller.sv":20:5)
       simulation.return %result : i32
@@ -179,7 +177,7 @@ module {
     simulation.func @multi_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %condition: i1 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 21 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 21 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @multi(%ctx, %condition)
           : (!simulation.context, i1) -> i32
       simulation.return %result : i32
@@ -187,7 +185,7 @@ module {
 
     simulation.func @void_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 22 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 22 : i64, entry_kind = 8 : i32}> {
       simulation.call @void(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -195,7 +193,7 @@ module {
     simulation.func @io_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %fd: i32 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 23 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 23 : i64, entry_kind = 8 : i32}> {
       simulation.call @io(%ctx, %fd) : (!simulation.context, i32) -> ()
       simulation.return
     }
@@ -203,7 +201,7 @@ module {
     simulation.func @blocked_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 24 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 24 : i64, entry_kind = 8 : i32}> {
       %unknown = simulation.call @unknown(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.call @unfrozen(%ctx, %unknown)
@@ -213,7 +211,7 @@ module {
       %recursive = simulation.call @recursive(%ctx, %external)
           : (!simulation.context, i32) -> i32
       %boundary = simulation.call @boundary_target(%ctx, %recursive)
-          {arg_attrs = [{}, {simulation.automatic_reference_capture}]}
+          <{arg_attrs = [{}, {simulation.automatic_reference_capture}]}>
           : (!simulation.context, i32) -> i32
       %body = simulation.call @unknown_body(%ctx, %boundary)
           : (!simulation.context, i32) -> i32
@@ -225,7 +223,7 @@ module {
     simulation.func @nested_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 28 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 28 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @nested_middle(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -235,7 +233,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %slice: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.unpacked_array<0 : 3 x !simulation.logic<8>>, simulation.descriptor_low = 18 : i64, simulation.descriptor_indices = array<i64: 2>, simulation.descriptor_aggregate_type = !simulation.logic<8>, simulation.descriptor_packed_low = 2 : i64})
         -> !simulation.logic<4>
-        attributes {code_unit_id = 31 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 31 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @descriptor_target(%ctx, %slice)
           : (!simulation.context, !simulation.ref<!simulation.logic<4>>) -> !simulation.logic<4>
       simulation.return %result : !simulation.logic<4>
@@ -243,13 +241,13 @@ module {
 
     simulation.func private @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 17 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 17 : i64, entry_kind = 1 : i32}> {
       simulation.return
     }
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 25 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 25 : i64, entry_kind = 0 : i32}> {
       %handle = simulation.spawn @process(%ctx)
           : !simulation.context -> !simulation.process
       simulation.return

@@ -65,7 +65,7 @@ module attributes {
   native.startup_resolve_initial_drivers,
   native.startup_vpi
 } {
-  simulation.design @design attributes {
+  simulation.design @design <{
     compute_graph = #schedule.graph<
       version = 1, vpi = full, workers = 1,
       nodes = [#schedule.fragment<id = 0, function = @__talos_root, block = 0, region = active, action = terminate, tier = native, cost = 1, lane = 0, twoState = true, effects = []>],
@@ -78,20 +78,20 @@ module attributes {
         #schedule.region<kind = postponed, groups = []>
       ]>,
     time_precision_fs = 1000000 : i64
-  } {
+  }> {
     simulation.scope.decl 0 hierarchy "\\$root " debug "$root" {
       dpi_precision_femtoseconds = 1000000 : i64,
       dpi_unit_femtoseconds = 1000000 : i64
     }
     simulation.code_unit.decl 832639515527371617 in 0 root_initializer hierarchy "__talos_root" debug "root initializer"
-    simulation.func @__talos_root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {
+    simulation.func @__talos_root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) <{
       code_unit_id = 832639515527371617 : i64,
       domain = 0 : i32,
       effect_summary = [],
       entry_kind = 0 : i32,
       fragment_abi = #schedule.fragment_abi<version = 1, fragments = [0]>,
       home_region = 2 : i32
-    } {
+    }> {
       simulation.return
     }
   }

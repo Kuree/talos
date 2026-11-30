@@ -31,7 +31,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // SMALL-LABEL: simulation.func @indexed
     // SMALL: cf.cond_br
     // SMALL: simulation.ref.array_element
-    simulation.func @indexed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @indexed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
@@ -59,7 +59,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // SMALL: %[[SUM:.*]] = arith.constant 6 : i32
     // SMALL-NOT: cf.
     // SMALL: simulation.return %[[SUM]] : i32
-    simulation.func @carried(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @carried(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero, %zero : i32, i32)
     ^head(%i: i32, %sum: i32):
@@ -83,7 +83,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // SMALL-LABEL: simulation.func @nested
     // SMALL: cf.cond_br
     // SMALL: cf.cond_br
-    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %two = arith.constant 2 : i32
@@ -108,7 +108,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
     // The root calls each body, so every loop stays reachable from the design.
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 4 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 4 : i64}> {
       simulation.call @indexed(%ctx) : (!simulation.context) -> ()
       %sum = simulation.call @carried(%ctx) : (!simulation.context) -> i32
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i32>

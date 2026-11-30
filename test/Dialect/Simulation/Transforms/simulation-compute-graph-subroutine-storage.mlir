@@ -22,7 +22,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300001 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300001 : i64}> {
       %constant = arith.constant 12 : i32
       simulation.ref.store %constant to %value : i32, !simulation.ref<i32>
       simulation.return
@@ -34,7 +34,7 @@ module {
         %value: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9300002 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9300002 : i64}> {
       %constant = arith.constant 13 : i32
       simulation.ref.store %constant to %value : i32, !simulation.ref<i32>
       simulation.return

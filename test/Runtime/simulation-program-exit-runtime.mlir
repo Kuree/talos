@@ -48,7 +48,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9940000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9940000 : i64}> {
       %exit_parent = simulation.spawn @exit_parent(%ctx) :
           !simulation.context -> !simulation.process
       %exit_sibling = simulation.spawn @exit_sibling(%ctx) :
@@ -66,9 +66,10 @@ module attributes {
 
     simulation.func private @exit_parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940001 : i64,
-                    domain = 1 : i32, home_region = 10 : i32,
-                    schedule.program_owner_id = 1001 : i64} {
+        <{
+          entry_kind = 1 : i32, code_unit_id = 9940001 : i64,
+          domain = 1 : i32, home_region = 10 : i32
+        }> attributes {schedule.program_owner_id = 1001 : i64} {
       %descendant = simulation.spawn @exit_descendant(%ctx) :
           !simulation.context -> !simulation.process
       %hold = simulation.time.constant 20
@@ -83,9 +84,10 @@ module attributes {
 
     simulation.func private @exit_sibling(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940002 : i64,
-                    domain = 1 : i32, home_region = 10 : i32,
-                    schedule.program_owner_id = 1001 : i64} {
+        <{
+          entry_kind = 1 : i32, code_unit_id = 9940002 : i64,
+          domain = 1 : i32, home_region = 10 : i32
+        }> attributes {schedule.program_owner_id = 1001 : i64} {
       %hold = simulation.time.constant 10
       simulation.suspend.delay %hold to ^failed
     ^failed:
@@ -98,9 +100,10 @@ module attributes {
 
     simulation.func private @exit_descendant(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9940003 : i64,
-                    domain = 1 : i32, home_region = 10 : i32, internal,
-                    schedule.detached_controls} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 9940003 : i64,
+          domain = 1 : i32, home_region = 10 : i32, internal
+        }> attributes {schedule.detached_controls} {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^check
     ^check:
@@ -122,9 +125,10 @@ module attributes {
 
     simulation.func private @survivor_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940004 : i64,
-                    domain = 1 : i32, home_region = 10 : i32,
-                    schedule.program_owner_id = 2002 : i64} {
+        <{
+          entry_kind = 1 : i32, code_unit_id = 9940004 : i64,
+          domain = 1 : i32, home_region = 10 : i32
+        }> attributes {schedule.program_owner_id = 2002 : i64} {
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -137,9 +141,10 @@ module attributes {
 
     simulation.func private @survivor_parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940005 : i64,
-                    domain = 1 : i32, home_region = 10 : i32,
-                    schedule.program_owner_id = 2002 : i64} {
+        <{
+          entry_kind = 1 : i32, code_unit_id = 9940005 : i64,
+          domain = 1 : i32, home_region = 10 : i32
+        }> attributes {schedule.program_owner_id = 2002 : i64} {
       %descendant = simulation.spawn @survivor_descendant(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -147,9 +152,10 @@ module attributes {
 
     simulation.func private @survivor_descendant(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9940006 : i64,
-                    domain = 1 : i32, home_region = 10 : i32, internal,
-                    schedule.detached_controls} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 9940006 : i64,
+          domain = 1 : i32, home_region = 10 : i32, internal
+        }> attributes {schedule.detached_controls} {
       %delay = simulation.time.constant 7
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -162,7 +168,7 @@ module attributes {
 
     simulation.func private @module_hold(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9940007 : i64}> {
       %owned = simulation.program.owned %ctx
       %stdout = arith.constant 1 : i32
       cf.cond_br %owned, ^owned, ^ignored
@@ -189,7 +195,7 @@ module attributes {
 
     simulation.func private @final_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 2 : i32, code_unit_id = 9940008 : i64} {
+        <{entry_kind = 2 : i32, code_unit_id = 9940008 : i64}> {
       %message = simulation.bytes.constant "final-ran"
       %stdout = arith.constant 1 : i32
       simulation.display %ctx to %stdout(%message)

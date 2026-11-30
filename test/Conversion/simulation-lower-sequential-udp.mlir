@@ -38,19 +38,20 @@ module {
         %in: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64},
         %out: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9220001 : i64,
-                    schedule.primitive_name = "udp_edge",
-                    simulation.udp_metadata = #simulation.udp<name = "udp_edge", ports = ["out", "in"], portDirections = [2, 0], sequential = true, edgeSensitive = true, initValue = "1'b0",
+        <{entry_kind = 7 : i32, code_unit_id = 9220001 : i64}> attributes {
+          schedule.primitive_name = "udp_edge",
+          simulation.udp_metadata = #simulation.udp<name = "udp_edge", ports = ["out", "in"], portDirections = [2, 0], sequential = true, edgeSensitive = true, initValue = "1'b0",
                       rows = [#simulation.udp_row<inputs = "(b?)", state = "?", output = "1", edge = true>,
                         #simulation.udp_row<inputs = "p", state = "?", output = "1", edge = true>]>,
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.in", argument = 1, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.out", argument = 3, kind = lvalue_only, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {node_id = 2 : i64, referenced_path = "top.out", referenced_symbol = @out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {node_id = 3 : i64, semantic_type = !logic1} {}
+                      #simulation.argument_binding<path = "top.out", argument = 3, kind = lvalue_only, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.out", referenced_symbol = @out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{node_id = 3 : i64, semantic_type = !logic1}> {}
       }
-      talos.sv.expression.named_value attributes {node_id = 4 : i64, referenced_path = "top.in", referenced_symbol = @in, semantic_type = !logic1} {}
+      talos.sv.expression.named_value <{node_id = 4 : i64, referenced_path = "top.in", referenced_symbol = @in, semantic_type = !logic1}> {}
       simulation.return
     }
   }

@@ -6,7 +6,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
       %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-      attributes {entry_kind = 9 : i32} {
+      <{entry_kind = 9 : i32}> {
     cf.br ^loop
   ^loop:
     %v = simulation.ref.load %src : !ref -> i8
@@ -16,7 +16,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
       %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-      attributes {entry_kind = 9 : i32} {
+      <{entry_kind = 9 : i32}> {
     cf.br ^loop
   ^loop:
     %v = simulation.ref.load %src : !ref -> i8
@@ -36,7 +36,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   simulation.func @singleton(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
       %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-      attributes {entry_kind = 9 : i32} {
+      <{entry_kind = 9 : i32}> {
     cf.br ^loop
   ^loop:
     %v = simulation.ref.load %src : !ref -> i8

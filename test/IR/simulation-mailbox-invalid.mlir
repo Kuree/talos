@@ -15,7 +15,7 @@ module {
   simulation.func @missing_mailbox_root(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %mailbox: !simulation.mailbox<i32> {simulation.capture_kind = 1 : i32})
-      attributes {entry_kind = 1 : i32} {
+      <{entry_kind = 1 : i32}> {
     // expected-error @+1 {{requires the mailbox as a continuation operand to preserve its GC root}}
     simulation.suspend.mailbox %mailbox not_empty to ^done :
       !simulation.mailbox<i32>
@@ -29,7 +29,7 @@ module {
 module {
   func.func @wrong_element_metadata(%bound: i64) {
     // expected-error @+1 {{element metadata does not match the mailbox element type}}
-    %mailbox = simulation.mailbox.create %bound {
+    %mailbox = simulation.mailbox.create %bound <{
       alignment = 8 : i64,
       bit_width = 64 : i64,
       element_flags = #simulation.element_flags<none>,
@@ -38,7 +38,7 @@ module {
       trace_offsets = array<i64>,
       type_id = 1 : i64,
       value_size = 8 : i64
-    } : (i64) -> !simulation.mailbox<!simulation.string>
+    }> : (i64) -> !simulation.mailbox<!simulation.string>
     return
   }
 }

@@ -16,8 +16,8 @@ module attributes {
     simulation.scope.decl 1 parent 0 hierarchy "top" debug "top"
       source_definition "top" vpi_kind 32 definition @top_definition
     simulation.vpi_object.anchor @top_anchor id 0 type 32 in 1 ordinal 0
-      hierarchy "top" debug "top" {
-        backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
+      hierarchy "top" debug "top" <{
+        backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
     simulation.vpi_object.anchor @check_anchor id 1 type 686 in 1
       parent @top_anchor ordinal 0 hierarchy "top.check_one"
       debug "check_one"
@@ -27,7 +27,7 @@ module attributes {
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

@@ -31,7 +31,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %start: i8 {simulation.capture_kind = 2 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %mask = arith.constant -1 : i8
       %constraint_mask = arith.constant 0 : i64
       %limit = arith.constant 8 : i64
@@ -41,7 +41,7 @@ module attributes {
           simulation.random.solve_wide
               %ctx, %start, %mask, %constraint_mask, %limit, %state,
               %increment, %capture
-          {program = "v2"} :
+          <{program = "v2"}> :
           (!simulation.context, i8, i8, i64, i64, i64, i64, i64) ->
           (i8, i1, i64)
       simulation.return %assignment : i8
@@ -64,7 +64,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %start: i128 {simulation.capture_kind = 2 : i32},
         %capture: i128 {simulation.capture_kind = 2 : i32}) -> i128
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %mask = arith.constant -1 : i128
       %constraint_mask = arith.constant 0 : i64
       %limit = arith.constant 8 : i64
@@ -74,7 +74,7 @@ module attributes {
           simulation.random.solve_wide
               %ctx, %start, %mask, %constraint_mask, %limit, %state,
               %increment, %capture
-          {program = "v2"} :
+          <{program = "v2"}> :
           (!simulation.context, i128, i128, i64, i64, i64, i64, i128) ->
           (i128, i1, i64)
       simulation.return %assignment : i128

@@ -2,12 +2,12 @@
 // RUN: talos-opt %S/simulation-native-partitions.mlir --talos-sim-plan-native-partitions --convert-talos-sim-processes-to-llvm-coroutines --mlir-disable-threading --mlir-print-ir-after-all -o /dev/null 2>&1 | FileCheck %s --check-prefix=PARTITION
 
 // Local group promotion runs on the function whose body it rewrites.
-// GROUP: IR Dump After {{.*}}PromoteNativeGroupFunctionPass (promote-native-group-function)
+// GROUP: IR Dump After {{.*}}PromoteNativeGroupFunctionPass: promote-native-group-function
 // GROUP-NEXT: llvm.func
 
 // Inventory and finalization share one function pipeline. The inventory only
 // publishes into its stable result slot, so finalization follows on that body.
-// PARTITION: IR Dump After {{.*}}InventoryNativeFunctionSymbolsPass (inventory-native-function-symbols)
+// PARTITION: IR Dump After {{.*}}InventoryNativeFunctionSymbolsPass: inventory-native-function-symbols
 // PARTITION-NEXT: llvm.func{{( internal)?}} [[FUNCTION:@[^(]+]](
-// PARTITION: IR Dump After {{.*}}NativeFunctionFinalizationPass (talos-native-finalize-function)
+// PARTITION: IR Dump After {{.*}}NativeFunctionFinalizationPass: talos-native-finalize-function
 // PARTITION-NEXT: llvm.func{{( internal)?}} [[FUNCTION]](

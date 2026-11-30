@@ -21,7 +21,7 @@ module {
     simulation.scope.decl 0
     simulation.func @chain(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       cf.br ^top
     ^top:
       cf.br ^bottom {test.chain_length = 19998 : i64}
@@ -54,7 +54,7 @@ module {
     simulation.scope.decl 0
     simulation.func @chain(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       cf.br ^last {test.chain_length = 19999 : i64}
     ^last:
       simulation.return

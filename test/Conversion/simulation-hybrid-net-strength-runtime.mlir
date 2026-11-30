@@ -24,17 +24,17 @@ module attributes {
   simulation.design @hybrid_net_strength {
     simulation.scope.decl 0 hierarchy "top"
     simulation.net.decl 0 in 0 : !simulation.logic<1> design hierarchy "top.value"
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design {
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 6 : i32, strength1 = 6 : i32
-    }
+    }>
     simulation.code_unit.decl 9970000 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 9970001 in 0 continuous hierarchy "top.drive"
-    simulation.code_unit.decl 9970002 in 0 fork hierarchy "top.report" {internal}
+    simulation.code_unit.decl 9970002 in 0 fork hierarchy "top.report" <{internal}>
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9970000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9970000 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %net = simulation.context.net %ctx[0] :
@@ -53,7 +53,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9970001 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9970001 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive %driver = %one :
           !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
@@ -66,9 +66,11 @@ module attributes {
     simulation.func private @report(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9970002 : i64,
-                    home_region = 16 : i32, schedule.detached_controls,
-                    internal} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 9970002 : i64,
+          home_region = 16 : i32,
+          internal
+        }> attributes {schedule.detached_controls} {
       cf.br ^check
     ^check:
       %current = simulation.monitor.current
@@ -82,7 +84,7 @@ module attributes {
           newline = true radix = <decimal> flags = [0, 2048] :
           !simulation.bytes, !simulation.logic<1>,
           !simulation.net<!simulation.logic<1>>
-      simulation.suspend.change %net to ^check {resume_region = 16 : i32} :
+      simulation.suspend.change %net to ^check <{resume_region = 16 : i32}> :
           !simulation.net<!simulation.logic<1>>
     ^done:
       simulation.return

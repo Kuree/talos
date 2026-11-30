@@ -21,37 +21,38 @@ module {
         %real_state: !simulation.ref<f64>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 8 : i32,
+          code_unit_id = 9930001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.real_state", argument = 1,
                 kind = direct, copyOut = false>
           ],
-          code_unit_id = 9930001 : i64,
           simulation.void_function
         } {
-      talos.sv.statement.procedural_assign attributes {
-          is_force = false, node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.procedural_assign <{
+          is_force = false, node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
             assignment_kind = 0 : i32, node_id = 2 : i64,
-            semantic_type = !talos.real} {
-          talos.sv.expression.named_value attributes {
+            semantic_type = !talos.real}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.real_state",
               referenced_symbol = @real_state,
-              semantic_type = !talos.real} {
+              semantic_type = !talos.real}> {
           }
-          talos.sv.expression.real_literal attributes {
+          talos.sv.expression.real_literal <{
               constant_value = "1.25", node_id = 4 : i64,
-              semantic_type = !talos.real} {
+              semantic_type = !talos.real}> {
           }
         }
       }
-      talos.sv.statement.procedural_deassign attributes {
-          is_release = false, node_id = 5 : i64} {
-        talos.sv.expression.named_value attributes {
+      talos.sv.statement.procedural_deassign <{
+          is_release = false, node_id = 5 : i64}> {
+        talos.sv.expression.named_value <{
             node_id = 6 : i64, referenced_path = "top.real_state",
             referenced_symbol = @real_state,
-            semantic_type = !talos.real} {
+            semantic_type = !talos.real}> {
         }
       }
       simulation.return

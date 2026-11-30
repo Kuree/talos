@@ -30,7 +30,7 @@ module {
     simulation.storage.decl 2 in 0 : !byte design
     simulation.storage.decl 3 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_ff hierarchy "top.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %a = simulation.context.storage %ctx[1] : !ref
       %b = simulation.context.storage %ctx[2] : !ref
@@ -40,7 +40,7 @@ module {
       %p = simulation.spawn @writer(%ctx, %clock, %select, %a, %b, %one, %two) : !simulation.context, !simulation.ref<i1>, !simulation.ref<i1>, !ref, !ref, !byte, !byte -> !simulation.process
       simulation.return
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %select: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %one: !byte {simulation.capture_kind = 2 : i32}, %two: !byte {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 5 : i32, code_unit_id = 1 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %select: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %b: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %one: !byte {simulation.capture_kind = 2 : i32}, %two: !byte {simulation.capture_kind = 2 : i32}) <{entry_kind = 5 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<i1>

@@ -29,12 +29,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
     simulation.storage.decl 2 in 0 : !v design
     simulation.storage.decl 3 in 0 : !v design
     simulation.func @__talos_root(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @initial(%ctx) : !c -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %b = simulation.context.storage %ctx[1] : !r
       %oa = simulation.context.storage %ctx[2] : !r
@@ -61,8 +61,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
       simulation.return
     }
     simulation.func private @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        -> (!v, !v) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64,
-          schedule.eval.fusion_group = 0 : i32, schedule.eval.inductive_two_state} {
+        -> (!v, !v) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.fusion_group = 0 : i32, schedule.eval.inductive_two_state} {
       %a = simulation.context.storage %ctx[0] : !r
       %b = simulation.context.storage %ctx[1] : !r
       %oa = simulation.context.storage %ctx[2] : !r

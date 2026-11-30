@@ -18,7 +18,7 @@ module {
     // CHECK-DAG: %[[BV:.*]] = simulation.ref.load %[[RIGHT]]
     // CHECK-DAG: simulation.ref.store %[[BV]] to %[[RIGHT]] {test.keep}
     // CHECK: simulation.return
-    simulation.func @edges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @edges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       cf.cond_br %choose, ^join(%a : !simulation.ref<i8>), ^join(%b : !simulation.ref<i8>)
     ^join(%selected: !simulation.ref<i8>):
       %value = simulation.ref.load %selected : !simulation.ref<i8> -> i8
@@ -44,7 +44,7 @@ module {
     // CHECK-NEXT: cf.br ^[[DONE]]
     // CHECK: ^[[DONE]]:
     // CHECK-NEXT: simulation.return
-    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}, %out: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}, %out: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       cf.cond_br %choose, ^probe(%a : !simulation.ref<i1>), ^probe(%b : !simulation.ref<i1>)
     ^probe(%selected: !simulation.ref<i1>):
       %value = simulation.ref.load %selected : !simulation.ref<i1> -> i1
@@ -61,7 +61,7 @@ module {
     // CHECK-LABEL: simulation.func @common(
     // CHECK: cf.cond_br %{{.*}}, ^[[JOIN:bb[0-9]+]](%{{.*}}, %{{.*}} : !simulation.ref<i8>, i8), ^[[JOIN]](
     // CHECK: ^[[JOIN]](%{{.*}}: !simulation.ref<i8>, %{{.*}}: i8):
-    simulation.func @common(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @common(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i8
       %one = arith.constant 1 : i8
       cf.cond_br %choose, ^join(%a, %zero : !simulation.ref<i8>, i8), ^join(%a, %one : !simulation.ref<i8>, i8)
@@ -84,7 +84,7 @@ module {
     // CHECK: ^[[CONT]](%[[MERGED:.*]]: i8):
     // CHECK-NEXT: cf.br
     // CHECK: simulation.ref.store %[[MERGED]] to %arg1
-    simulation.func @escaping(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @escaping(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       cf.cond_br %choose, ^join(%a : !simulation.ref<i8>), ^join(%b : !simulation.ref<i8>)
     ^join(%selected: !simulation.ref<i8>):
       %value = simulation.ref.load %selected : !simulation.ref<i8> -> i8
@@ -101,7 +101,7 @@ module {
     // CHECK: ^[[ADDR]](%[[REF:.*]]: !simulation.ref<i8>):
     // CHECK-NEXT: cf.br
     // CHECK: simulation.ref.load %[[REF]]
-    simulation.func @escaping_address(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @escaping_address(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %b: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       cf.cond_br %choose, ^join(%a : !simulation.ref<i8>), ^join(%b : !simulation.ref<i8>)
     ^join(%selected: !simulation.ref<i8>):
       cf.br ^done

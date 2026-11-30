@@ -28,7 +28,7 @@ endmodule
 // SLANG: slang.symbol.coverage_bin
 // SLANG-SAME: is_default = false
 // SLANG-SAME: value_count = 2
-// SLANG: slang.expression.call attributes {{.*}}callee_name = "get_inst_coverage"
+// SLANG: slang.expression.call <{{.*}}callee_name = "get_inst_coverage"
 // SLANG-SAME: defaulted_arguments = array<i64: 1, 1>
 
 // TALOS: talos.sv.type.covergroup_type
@@ -41,5 +41,5 @@ endmodule
 // TALOS-SAME: value_count = 2
 // TALOS: talos.sv.expression.new_covergroup
 // TALOS-SAME: argument_count = 0
-// TALOS: talos.sv.expression.call attributes {{.*}}callee_name = "get_inst_coverage"
+// TALOS: talos.sv.expression.call <{{.*}}callee_name = "get_inst_coverage"
 // TALOS-SAME: defaulted_arguments = array<i64: 1, 1>

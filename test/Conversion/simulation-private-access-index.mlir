@@ -18,7 +18,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 2 in 0 : i32 static
     simulation.storage.decl 3 in 0 : i32 static
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %p0 = simulation.spawn @private_first(%ctx, %r0) : !simulation.context, !simulation.ref<i32> -> !simulation.process
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i32>
@@ -36,7 +36,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // CHECK: simulation.return
     simulation.func private @private_first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %value = arith.constant 1 : i32
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
       %loaded = simulation.ref.load %ref : !simulation.ref<i32> -> i32
@@ -47,7 +47,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // CHECK: simulation.return
     simulation.func private @private_second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %value = arith.constant 2 : i32
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
       %loaded = simulation.ref.load %ref : !simulation.ref<i32> -> i32
@@ -59,7 +59,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // CHECK: simulation.return
     simulation.func private @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %value = arith.constant 3 : i32
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
       %loaded = simulation.ref.load %ref : !simulation.ref<i32> -> i32
@@ -71,7 +71,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // CHECK: simulation.return
     simulation.func private @escaped(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %value = arith.constant 4 : i32
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
       %loaded = simulation.ref.load %ref : !simulation.ref<i32> -> i32
@@ -80,14 +80,14 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // CHECK-LABEL: simulation.func private @other_reader(
     // CHECK: simulation.ref.load
     simulation.func private @other_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %ref = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %loaded = simulation.ref.load %ref : !simulation.ref<i32> -> i32
       simulation.return
     }
     simulation.func private @other_target(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       simulation.return
     }
   }

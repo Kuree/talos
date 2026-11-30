@@ -14,7 +14,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.scope"
     simulation.func @scope(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %handle = simulation.virtual_interface.bind 1
           : !simulation.virtual_interface<"@bus", "">
       %scope = simulation.virtual_interface.scope %handle

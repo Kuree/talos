@@ -31,27 +31,27 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %one = llvm.mlir.constant(1 : i32) : i32
     %nba = llvm.mlir.constant(2 : i32) : i32
     %zero = llvm.mlir.constant(0 : i64) : i64
-    schedule.nba.acc.store %value, %acc[value] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %unknown, %acc[unknown] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %bits, %acc[write_mask] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %one, %acc[valid] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %nba, %acc[exec_region] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %zero, %acc[transient] {alignment = 8 : i64} : i64
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] {root = 0 : i32}
+    schedule.nba.acc.store %value, %acc[value] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %unknown, %acc[unknown] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %bits, %acc[write_mask] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %one, %acc[valid] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %nba, %acc[exec_region] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %zero, %acc[transient] <{alignment = 8 : i64}> : i64
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] <{root = 0 : i32}>
     %bit = llvm.mlir.constant(1 : i64) : i64
     %marked = llvm.or %old, %bit : i64
-    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] {capture = array<i64: 0, 1, 32, 4294967295, 2, 1>, root = 0 : i32}
-    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] {root = 0 : i32}
+    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[0] <{capture = array<i64: 0, 1, 32, 4294967295, 2, 1>, root = 0 : i32}>
+    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] <{root = 0 : i32}>
     %pagebit = llvm.mlir.constant(1 : i64) : i64
     %markedpage = llvm.or %prior, %pagebit : i64
-    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[0] {root = 0 : i32}
+    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[0] <{root = 0 : i32}>
     llvm.return
   }
   llvm.func @consume0() -> i64 {
     %acc = schedule.nba.acc.address @acc0 : !llvm.ptr
-    %ready = schedule.nba.acc.load %acc[valid] {alignment = 4 : i64, pending_root = 0 : i32} : i32
-    %value = schedule.nba.acc.load %acc[value] {alignment = 8 : i64} : i64
-    %unknown = schedule.nba.acc.load %acc[unknown] {alignment = 8 : i64} : i64
+    %ready = schedule.nba.acc.load %acc[valid] <{alignment = 4 : i64, pending_root = 0 : i32}> : i32
+    %value = schedule.nba.acc.load %acc[value] <{alignment = 8 : i64}> : i64
+    %unknown = schedule.nba.acc.load %acc[unknown] <{alignment = 8 : i64}> : i64
     %scale = llvm.mlir.constant(128 : i64) : i64
     %zero = llvm.mlir.constant(0 : i32) : i32
     %zero64 = llvm.mlir.constant(0 : i64) : i64
@@ -59,7 +59,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %sum = llvm.add %value, %weighted : i64
     %present = llvm.icmp "ne" %ready, %zero : i32
     %result = llvm.select %present, %sum, %zero64 : i1, i64
-    schedule.nba.acc.store %zero, %acc[valid] {alignment = 4 : i64} : i32
+    schedule.nba.acc.store %zero, %acc[valid] <{alignment = 4 : i64}> : i32
     llvm.return %result : i64
   }
   llvm.func @capture64() {
@@ -70,27 +70,27 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %one = llvm.mlir.constant(1 : i32) : i32
     %nba = llvm.mlir.constant(2 : i32) : i32
     %zero = llvm.mlir.constant(0 : i64) : i64
-    schedule.nba.acc.store %value, %acc[value] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %unknown, %acc[unknown] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %bits, %acc[write_mask] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %one, %acc[valid] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %nba, %acc[exec_region] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %zero, %acc[transient] {alignment = 8 : i64} : i64
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[1] {root = 64 : i32}
+    schedule.nba.acc.store %value, %acc[value] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %unknown, %acc[unknown] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %bits, %acc[write_mask] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %one, %acc[valid] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %nba, %acc[exec_region] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %zero, %acc[transient] <{alignment = 8 : i64}> : i64
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[1] <{root = 64 : i32}>
     %bit = llvm.mlir.constant(1 : i64) : i64
     %marked = llvm.or %old, %bit : i64
-    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[1] {capture = array<i64: 64, 65, 32, 4294967295, 2, 2>, root = 64 : i32}
-    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] {root = 64 : i32}
+    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[1] <{capture = array<i64: 64, 65, 32, 4294967295, 2, 2>, root = 64 : i32}>
+    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] <{root = 64 : i32}>
     %pagebit = llvm.mlir.constant(2 : i64) : i64
     %markedpage = llvm.or %prior, %pagebit : i64
-    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[0] {root = 64 : i32}
+    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[0] <{root = 64 : i32}>
     llvm.return
   }
   llvm.func @consume64() -> i64 {
     %acc = schedule.nba.acc.address @acc64 : !llvm.ptr
-    %ready = schedule.nba.acc.load %acc[valid] {alignment = 4 : i64, pending_root = 64 : i32} : i32
-    %value = schedule.nba.acc.load %acc[value] {alignment = 8 : i64} : i64
-    %unknown = schedule.nba.acc.load %acc[unknown] {alignment = 8 : i64} : i64
+    %ready = schedule.nba.acc.load %acc[valid] <{alignment = 4 : i64, pending_root = 64 : i32}> : i32
+    %value = schedule.nba.acc.load %acc[value] <{alignment = 8 : i64}> : i64
+    %unknown = schedule.nba.acc.load %acc[unknown] <{alignment = 8 : i64}> : i64
     %scale = llvm.mlir.constant(128 : i64) : i64
     %zero = llvm.mlir.constant(0 : i32) : i32
     %zero64 = llvm.mlir.constant(0 : i64) : i64
@@ -98,7 +98,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %sum = llvm.add %value, %weighted : i64
     %present = llvm.icmp "ne" %ready, %zero : i32
     %result = llvm.select %present, %sum, %zero64 : i1, i64
-    schedule.nba.acc.store %zero, %acc[valid] {alignment = 4 : i64} : i32
+    schedule.nba.acc.store %zero, %acc[valid] <{alignment = 4 : i64}> : i32
     llvm.return %result : i64
   }
   llvm.func @capture4096() {
@@ -109,27 +109,27 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %one = llvm.mlir.constant(1 : i32) : i32
     %nba = llvm.mlir.constant(2 : i32) : i32
     %zero = llvm.mlir.constant(0 : i64) : i64
-    schedule.nba.acc.store %value, %acc[value] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %unknown, %acc[unknown] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %bits, %acc[write_mask] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %one, %acc[valid] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %nba, %acc[exec_region] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %zero, %acc[transient] {alignment = 8 : i64} : i64
-    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[64] {root = 4096 : i32}
+    schedule.nba.acc.store %value, %acc[value] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %unknown, %acc[unknown] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %bits, %acc[write_mask] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %one, %acc[valid] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %nba, %acc[exec_region] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %zero, %acc[transient] <{alignment = 8 : i64}> : i64
+    %old = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[64] <{root = 4096 : i32}>
     %bit = llvm.mlir.constant(1 : i64) : i64
     %marked = llvm.or %old, %bit : i64
-    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[64] {capture = array<i64: 4096, 4097, 32, 4294967295, 2, 3>, root = 4096 : i32}
-    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[1] {root = 4096 : i32}
+    schedule.nba.index.store %marked, @__talos_aot_nba_dirty_roots_v1[64] <{capture = array<i64: 4096, 4097, 32, 4294967295, 2, 3>, root = 4096 : i32}>
+    %prior = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[1] <{root = 4096 : i32}>
     %pagebit = llvm.mlir.constant(1 : i64) : i64
     %markedpage = llvm.or %prior, %pagebit : i64
-    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[1] {root = 4096 : i32}
+    schedule.nba.index.store %markedpage, @__talos_aot_nba_dirty_summary_v1[1] <{root = 4096 : i32}>
     llvm.return
   }
   llvm.func @consume4096() -> i64 {
     %acc = schedule.nba.acc.address @acc4096 : !llvm.ptr
-    %ready = schedule.nba.acc.load %acc[valid] {alignment = 4 : i64, pending_root = 4096 : i32} : i32
-    %value = schedule.nba.acc.load %acc[value] {alignment = 8 : i64} : i64
-    %unknown = schedule.nba.acc.load %acc[unknown] {alignment = 8 : i64} : i64
+    %ready = schedule.nba.acc.load %acc[valid] <{alignment = 4 : i64, pending_root = 4096 : i32}> : i32
+    %value = schedule.nba.acc.load %acc[value] <{alignment = 8 : i64}> : i64
+    %unknown = schedule.nba.acc.load %acc[unknown] <{alignment = 8 : i64}> : i64
     %scale = llvm.mlir.constant(128 : i64) : i64
     %zero = llvm.mlir.constant(0 : i32) : i32
     %zero64 = llvm.mlir.constant(0 : i64) : i64
@@ -137,11 +137,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     %sum = llvm.add %value, %weighted : i64
     %present = llvm.icmp "ne" %ready, %zero : i32
     %result = llvm.select %present, %sum, %zero64 : i1, i64
-    schedule.nba.acc.store %zero, %acc[valid] {alignment = 4 : i64} : i32
+    schedule.nba.acc.store %zero, %acc[valid] <{alignment = 4 : i64}> : i32
     llvm.return %result : i64
   }
   llvm.func @canonical_only() -> i64 {
-    %bits = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[1] {canonical_capture, root = 5000 : i32}
+    %bits = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[1] <{canonical_capture, root = 5000 : i32}>
     llvm.return %bits : i64
   }
   llvm.func @query() -> i64 {
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     llvm.return %sum4 : i64
   }
   llvm.func @pending4096() -> i64 {
-    %bits = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[64] {root = 4096 : i32}
+    %bits = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[64] <{root = 4096 : i32}>
     %one = llvm.mlir.constant(1 : i64) : i64
     %result = llvm.and %bits, %one : i64
     llvm.return %result : i64

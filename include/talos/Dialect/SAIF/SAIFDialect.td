@@ -50,7 +50,6 @@ def SAIFDialect : Dialect {
     flattened names are diagnosed rather than silently dropping observations.
   }];
   let useDefaultAttributePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
   let hasOperationAttrVerify = 1;
   let discardableAttrs = (ins
     "::mlir::StringAttr":$output,

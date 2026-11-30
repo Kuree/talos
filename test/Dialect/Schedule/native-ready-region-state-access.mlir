@@ -25,12 +25,12 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = false}
-      schedule.state.store %v, @__talos_state_value[1] {alignment = 1 : i64} : i8
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = false}>
+      schedule.state.store %v, @__talos_state_value[1] <{alignment = 1 : i64}> : i8
       %plane = schedule.state.address @__talos_state_value : !llvm.ptr
       %p = llvm.getelementptr %plane[%d] : (!llvm.ptr, i64) -> !llvm.ptr, i8
       llvm.store %v, %p {alignment = 1 : i64} : i8, !llvm.ptr
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return

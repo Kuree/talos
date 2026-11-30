@@ -77,23 +77,23 @@ module attributes {
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     simulation.vpi_typespec.decl @tagged id 0 in 0 owner @std
-        hierarchy "std::tagged$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #tagged_mailbox, message_type = !tagged}
-    simulation.storage.decl 0 in 1 : !simulation.mailbox<!tagged> design hierarchy "top.tagged" {
-      vpi_type = #tagged_mailbox}
+        hierarchy "std::tagged$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #tagged_mailbox, message_type = !tagged}>
+    simulation.storage.decl 0 in 1 : !simulation.mailbox<!tagged> design hierarchy "top.tagged" <{
+      vpi_type = #tagged_mailbox}>
     simulation.vpi_typespec.decl @plain id 1 in 0 owner @std
-        hierarchy "std::plain$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}
-    simulation.storage.decl 1 in 1 : !simulation.mailbox<!union> design hierarchy "top.plain" {
-      vpi_type = #union_mailbox}
+        hierarchy "std::plain$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}>
+    simulation.storage.decl 1 in 1 : !simulation.mailbox<!union> design hierarchy "top.plain" <{
+      vpi_type = #union_mailbox}>
     simulation.vpi_typespec.decl @packed id 2 in 0 owner @std
-        hierarchy "std::packed$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #packed_mailbox, message_type = !packed}
-    simulation.storage.decl 2 in 1 : !simulation.mailbox<!packed> design hierarchy "top.packed" {
-      vpi_type = #packed_mailbox}
+        hierarchy "std::packed$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #packed_mailbox, message_type = !packed}>
+    simulation.storage.decl 2 in 1 : !simulation.mailbox<!packed> design hierarchy "top.packed" <{
+      vpi_type = #packed_mailbox}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

@@ -13,7 +13,7 @@ module {
     // CHECK: simulation.ref.store %[[VALUE:.*]] to
     // CHECK-NOT: simulation.ref.load
     // CHECK: simulation.return %[[VALUE]] : i32
-    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}, %value: i32 {simulation.capture_kind = 2 : i32}, %choice: i1 {simulation.capture_kind = 2 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}, %value: i32 {simulation.capture_kind = 2 : i32}, %choice: i1 {simulation.capture_kind = 2 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %mask = arith.constant 3 : i32
       %i = arith.andi %index, %mask : i32
@@ -34,7 +34,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.load
     // CHECK: simulation.return
-    simulation.func @rebind(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @rebind(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -58,7 +58,7 @@ module {
       simulation.return %sum : i32
     }
     // This reader makes the canonical root shared, ruling out private SSA.
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %value = simulation.ref.load %root : !simulation.ref<!array> -> !array
       simulation.return %value : !array

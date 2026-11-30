@@ -8,21 +8,21 @@ module attributes {
     %bytes = runtime.bytes.constant "abc"
     %size = runtime.bytes.size %bytes : !runtime.bytes
     %low = runtime.bytes.to_packed %bytes, %count
-        {high_alignment = false} : (!runtime.bytes, i64) -> i13
+        <{high_alignment = false}> : (!runtime.bytes, i64) -> i13
     %scratch = runtime.bytes.scratch 2
     %high = runtime.bytes.to_packed %scratch, %count
-        {high_alignment = true} : (!runtime.mut_bytes, i64) -> i13
+        <{high_alignment = true}> : (!runtime.mut_bytes, i64) -> i13
     %packed_arg = runtime.argument.packed %value, %unknown
-        {is_signed = true} : (i13, i13) -> !runtime.arg
+        <{is_signed = true}> : (i13, i13) -> !runtime.arg
     %empty_arg = runtime.argument.empty
     %bytes_arg = runtime.argument.bytes %bytes
-        {is_format_string = true} : (!runtime.bytes) -> !runtime.arg
+        <{is_format_string = true}> : (!runtime.bytes) -> !runtime.arg
     %args = runtime.argument.array(%packed_arg, %empty_arg, %bytes_arg)
 
-    %env = runtime.format.environment {
+    %env = runtime.format.environment <{
       scope = "top", library_cell = "work.top", time_width = 4 : i32,
       time_suffix = "ns", time_multiplier = 1000 : i64
-    }
+    }>
     %fd = runtime.file_descriptor.from_bits %bits
     %roundtrip = runtime.file_descriptor.to_bits %fd
     %status_bits = runtime.status.to_bits %status
@@ -36,7 +36,7 @@ module attributes {
   ^loop:
     %scratch = runtime.bytes.scratch 2
     %packed = runtime.bytes.to_packed %scratch, %count
-        {high_alignment = false} : (!runtime.mut_bytes, i64) -> i13
+        <{high_alignment = false}> : (!runtime.mut_bytes, i64) -> i13
     cf.cond_br %again, ^loop, ^exit(%packed : i13)
   ^exit(%result: i13):
     return %result : i13
@@ -47,12 +47,12 @@ module attributes {
     // must not widen the loaded byte.
     %byte_scratch = runtime.bytes.scratch 1
     %byte = runtime.bytes.to_packed %byte_scratch, %count
-        {high_alignment = false} : (!runtime.mut_bytes, i64) -> i8
+        <{high_alignment = false}> : (!runtime.mut_bytes, i64) -> i8
     %empty_bytes = runtime.bytes.constant ""
     %empty_bytes_arg = runtime.argument.bytes %empty_bytes
-        {is_format_string = false} : (!runtime.bytes) -> !runtime.arg
+        <{is_format_string = false}> : (!runtime.bytes) -> !runtime.arg
     %wide_arg = runtime.argument.packed %wide
-        {is_signed = false} : (i80) -> !runtime.arg
+        <{is_signed = false}> : (i80) -> !runtime.arg
     %empty_args = runtime.argument.array()
     %args = runtime.argument.array(%empty_bytes_arg, %wide_arg)
     return %byte : i8
@@ -64,7 +64,7 @@ module attributes {
       -> i24 {
     %count = arith.constant 3 : i64
     %packed = runtime.bytes.to_packed %scratch, %count
-        {high_alignment = false, least_significant_byte_first = true} :
+        <{high_alignment = false, least_significant_byte_first = true}> :
         (!runtime.mut_bytes, i64) -> i24
     return %packed : i24
   }

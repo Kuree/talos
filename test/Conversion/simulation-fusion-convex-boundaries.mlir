@@ -18,13 +18,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "c"
-    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @a(%ctx) : !ctx -> !simulation.process
       %b = simulation.spawn @b(%ctx) : !ctx -> !simulation.process
       %c = simulation.spawn @c(%ctx) : !ctx -> !simulation.process
       simulation.return
     }
-    simulation.func @a(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !r
       %out = simulation.context.storage %ctx[1] : !r
       cf.br ^body
@@ -33,7 +33,7 @@ module {
       simulation.ref.store %v to %out : i8, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func @b(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %in = simulation.context.storage %ctx[1] : !r
       %out = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -45,7 +45,7 @@ module {
       simulation.display %ctx to %channel(%fmt, %v) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i8
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func @c(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @c(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %in = simulation.context.storage %ctx[2] : !r
       %out = simulation.context.storage %ctx[3] : !r
       cf.br ^body

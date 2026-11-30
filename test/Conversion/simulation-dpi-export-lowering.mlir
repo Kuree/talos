@@ -53,7 +53,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %initial = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -61,13 +61,13 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %status = simulation.dpi.call "host" id 200 scope 0
-          context %ctx : !simulation.context() {
+          context %ctx : !simulation.context() <{
             abi_signature = [], is_context = true, is_pure = false,
             is_task = false, source_column = 1 : i32,
             source_file = "dpi-export-runtime.mlir", source_line = 1 : i32
-          } : () -> !runtime.status
+          }> : () -> !runtime.status
       simulation.return
     }
 
@@ -77,8 +77,9 @@ module attributes {
         %bit: i1 {simulation.capture_kind = 2 : i32},
         %logic: !simulation.logic<1>
             {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {
-          code_unit_id = 10 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 10 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_narrow",
           dpi.export_id = -2001470629 : i32,
@@ -104,8 +105,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<37>
             {simulation.capture_kind = 2 : i32}) -> !simulation.logic<37>
-        attributes {
-          code_unit_id = 11 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 11 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_vector",
           dpi.export_id = 101 : i32,
@@ -126,8 +128,9 @@ module attributes {
     simulation.func @output(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i16 {simulation.capture_kind = 2 : i32}) -> i16
-        attributes {
-          code_unit_id = 12 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 12 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_output",
           dpi.export_id = 102 : i32,
@@ -148,8 +151,9 @@ module attributes {
 
     simulation.func @ping(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          code_unit_id = 13 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 13 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_ping",
           dpi.export_id = 103 : i32,
@@ -164,8 +168,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<1>
             {simulation.capture_kind = 2 : i32}) -> !simulation.logic<1>
-        attributes {
-          code_unit_id = 14 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 14 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_logic",
           dpi.export_id = 104 : i32,
@@ -187,8 +192,9 @@ module attributes {
         %bias: !simulation.ref<i8>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64}) -> i8
-        attributes {
-          code_unit_id = 15 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 15 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_branch_capture",
           dpi.export_id = 105 : i32,
@@ -215,8 +221,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.string
             {simulation.capture_kind = 2 : i32}) -> !simulation.string
-        attributes {
-          code_unit_id = 16 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 16 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_echo_string",
           dpi.export_id = 106 : i32,
@@ -235,8 +242,9 @@ module attributes {
     simulation.func @reenter_string(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.string
-        attributes {
-          code_unit_id = 17 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 17 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_reenter_string",
           dpi.export_id = 107 : i32,
@@ -248,7 +256,7 @@ module attributes {
           ]
         } {
       %nested:2 = simulation.dpi.call "nested_echo" id 201 scope 0
-          context %ctx : !simulation.context() {
+          context %ctx : !simulation.context() <{
             abi_signature = [
               #dpi.abi<kind = string, direction = result,
                                     width = 64, fourState = false,
@@ -257,7 +265,7 @@ module attributes {
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "dpi-export-runtime.mlir",
             source_line = 2 : i32
-          } : () -> (!simulation.string, !runtime.status)
+          }> : () -> (!simulation.string, !runtime.status)
       simulation.return %nested#0 : !simulation.string
     }
 
@@ -266,8 +274,9 @@ module attributes {
         %state: !simulation.ref<i8>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64}) -> i8
-        attributes {
-          code_unit_id = 18 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 18 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_scoped",
           dpi.export_id = 108 : i32,
@@ -289,8 +298,9 @@ module attributes {
         %state: !simulation.ref<i8>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64}) -> i8
-        attributes {
-          code_unit_id = 19 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 19 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "export_scoped",
           dpi.export_id = 108 : i32,

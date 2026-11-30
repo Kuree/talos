@@ -837,17 +837,12 @@ void NativeWordRegionOp::getSuccessorRegions(
   if (point.isParent())
     regions.emplace_back(&getBody());
   else
-    regions.emplace_back(getOperation(), getOperation()->getResults());
+    regions.emplace_back(getOperation());
 }
 
 void NativeWordRegionOp::getRegionInvocationBounds(
     ArrayRef<Attribute>, SmallVectorImpl<InvocationBounds> &bounds) {
   bounds.emplace_back(1, 1);
-}
-
-MutableOperandRange
-NativeWordYieldOp::getMutableSuccessorOperands(RegionSuccessor) {
-  return MutableOperandRange(getOperation(), 0, 0);
 }
 
 LogicalResult NativeWordRegionOp::verify() {

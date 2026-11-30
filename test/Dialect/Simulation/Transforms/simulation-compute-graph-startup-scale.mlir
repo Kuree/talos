@@ -49,7 +49,7 @@ module {
     simulation.code_unit.decl 32 in 0 always hierarchy "always14"
     simulation.code_unit.decl 33 in 0 always hierarchy "always15"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p_initial0 = simulation.spawn @initial0(%ctx) :
           !simulation.context -> !simulation.process
       %p_always0 = simulation.spawn @always0(%ctx) :
@@ -117,131 +117,131 @@ module {
       simulation.return
     }
     simulation.func @initial0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
     simulation.func @initial1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
     simulation.func @initial2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
     simulation.func @initial3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       simulation.return
     }
     simulation.func @initial4(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       simulation.return
     }
     simulation.func @initial5(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       simulation.return
     }
     simulation.func @initial6(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       simulation.return
     }
     simulation.func @initial7(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9 : i64}> {
       simulation.return
     }
     simulation.func @initial8(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
       simulation.return
     }
     simulation.func @initial9(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
       simulation.return
     }
     simulation.func @initial10(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 12 : i64}> {
       simulation.return
     }
     simulation.func @initial11(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 13 : i64}> {
       simulation.return
     }
     simulation.func @initial12(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 14 : i64}> {
       simulation.return
     }
     simulation.func @initial13(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 15 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 15 : i64}> {
       simulation.return
     }
     simulation.func @initial14(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 16 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 16 : i64}> {
       simulation.return
     }
     simulation.func @initial15(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 17 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 17 : i64}> {
       simulation.return
     }
     simulation.func @always0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 18 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 18 : i64}> {
       simulation.return
     }
     simulation.func @always1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 19 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 19 : i64}> {
       simulation.return
     }
     simulation.func @always2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 20 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 20 : i64}> {
       simulation.return
     }
     simulation.func @always3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 21 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 21 : i64}> {
       simulation.return
     }
     simulation.func @always4(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 22 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 22 : i64}> {
       simulation.return
     }
     simulation.func @always5(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 23 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 23 : i64}> {
       simulation.return
     }
     simulation.func @always6(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 24 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 24 : i64}> {
       simulation.return
     }
     simulation.func @always7(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 25 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 25 : i64}> {
       simulation.return
     }
     simulation.func @always8(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 26 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 26 : i64}> {
       simulation.return
     }
     simulation.func @always9(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 27 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 27 : i64}> {
       simulation.return
     }
     simulation.func @always10(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 28 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 28 : i64}> {
       simulation.return
     }
     simulation.func @always11(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 29 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 29 : i64}> {
       simulation.return
     }
     simulation.func @always12(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 30 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 30 : i64}> {
       simulation.return
     }
     simulation.func @always13(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 31 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 31 : i64}> {
       simulation.return
     }
     simulation.func @always14(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 32 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 32 : i64}> {
       simulation.return
     }
     simulation.func @always15(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 33 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 33 : i64}> {
       simulation.return
     }
   }

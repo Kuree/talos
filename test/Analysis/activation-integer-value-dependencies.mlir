@@ -27,7 +27,7 @@ module {
     // CHECK-NEXT: output s3[0,4) s1[0,4)
     // CHECK-NEXT: output s3[4,8) s2[0,4)
     simulation.code_unit.decl 1 in 0 function hierarchy "bits_insert_full"
-    simulation.func @bits_insert_full(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @bits_insert_full(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %low = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<i4>
@@ -48,7 +48,7 @@ module {
     // CHECK-NEXT: output s8[0,4) s6[0,4)
     // CHECK-NEXT: output s8[4,8) s7[0,4)
     simulation.code_unit.decl 2 in 0 function hierarchy "logic_insert_full"
-    simulation.func @logic_insert_full(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @logic_insert_full(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[8] : !simulation.ref<!simulation.logic<8>>
       %low = simulation.context.storage %ctx[6] : !simulation.ref<!simulation.logic<4>>
       %high = simulation.context.storage %ctx[7] : !simulation.ref<!simulation.logic<4>>
@@ -66,7 +66,7 @@ module {
     // CHECK: value-input s0[4,8){{$}}
     // CHECK-NEXT: output s4[0,4) s0[4,8)
     simulation.code_unit.decl 3 in 0 function hierarchy "bits_extract_high"
-    simulation.func @bits_extract_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @bits_extract_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8
@@ -81,7 +81,7 @@ module {
     // CHECK: value-input s5[4,8){{$}}
     // CHECK-NEXT: output s9[0,4) s5[4,8)
     simulation.code_unit.decl 4 in 0 function hierarchy "logic_extract_high"
-    simulation.func @logic_extract_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @logic_extract_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<8>>
       %out = simulation.context.storage %ctx[9] : !simulation.ref<!simulation.logic<4>>
       %old = simulation.ref.load %input : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -96,7 +96,7 @@ module {
     // CHECK: value-input s1[0,4){{$}}
     // CHECK-NEXT: output s4[0,4) s1[0,4)
     simulation.code_unit.decl 5 in 0 function hierarchy "bits_concat_low"
-    simulation.func @bits_concat_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @bits_concat_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %low = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
@@ -117,7 +117,7 @@ module {
     // CHECK: value-input{{$}}
     // CHECK-NEXT: output s4[0,4){{$}}
     simulation.code_unit.decl 6 in 0 function hierarchy "zero_extension_high"
-    simulation.func @zero_extension_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @zero_extension_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
       %lo = simulation.ref.load %input : !simulation.ref<i4> -> i4
@@ -134,7 +134,7 @@ module {
     // CHECK: value-input s0[0,4) s11[0,4){{$}}
     // CHECK-NEXT: output s4[0,4) s0[0,4) s11[0,4)
     simulation.code_unit.decl 7 in 0 function hierarchy "bitwise_and_low"
-    simulation.func @bitwise_and_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @bitwise_and_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %left = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %right = simulation.context.storage %ctx[11] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
@@ -150,7 +150,7 @@ module {
     // CHECK: value-input s0[0,4) s11[0,4){{$}}
     // CHECK-NEXT: output s4[0,4) s0[0,4) s11[0,4)
     simulation.code_unit.decl 8 in 0 function hierarchy "bitwise_or_low"
-    simulation.func @bitwise_or_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @bitwise_or_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %left = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %right = simulation.context.storage %ctx[11] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
@@ -166,7 +166,7 @@ module {
     // CHECK: value-input s0[0,4) s11[0,4){{$}}
     // CHECK-NEXT: output s4[0,4) s0[0,4) s11[0,4)
     simulation.code_unit.decl 9 in 0 function hierarchy "bitwise_xor_low"
-    simulation.func @bitwise_xor_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @bitwise_xor_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %left = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %right = simulation.context.storage %ctx[11] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
@@ -182,7 +182,7 @@ module {
     // CHECK-LABEL: activation @insert_dynamic valid=1 complete=1
     // CHECK: value-input s0[0,8) s1[0,4) s10[0,64){{$}}
     simulation.code_unit.decl 10 in 0 function hierarchy "insert_dynamic"
-    simulation.func @insert_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @insert_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %selector = simulation.context.storage %ctx[10] : !simulation.ref<i64>
@@ -199,7 +199,7 @@ module {
     // CHECK-LABEL: activation @insert_negative valid=1 complete=1
     // CHECK: value-input s0[0,8) s1[0,4){{$}}
     simulation.code_unit.decl 11 in 0 function hierarchy "insert_negative"
-    simulation.func @insert_negative(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @insert_negative(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
@@ -215,7 +215,7 @@ module {
     // CHECK-LABEL: activation @insert_outside valid=1 complete=1
     // CHECK: value-input s0[0,8)
     simulation.code_unit.decl 12 in 0 function hierarchy "insert_outside"
-    simulation.func @insert_outside(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @insert_outside(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
@@ -231,7 +231,7 @@ module {
     // CHECK-LABEL: activation @shli_variable valid=1 complete=1
     // CHECK: value-input s0[0,8) s11[0,8){{$}}
     simulation.code_unit.decl 13 in 0 function hierarchy "shli_variable"
-    simulation.func @shli_variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+    simulation.func @shli_variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %amount = simulation.context.storage %ctx[11] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
@@ -245,7 +245,7 @@ module {
     // CHECK-LABEL: activation @shrui_variable valid=1 complete=1
     // CHECK: value-input s0[0,8) s11[0,8){{$}}
     simulation.code_unit.decl 14 in 0 function hierarchy "shrui_variable"
-    simulation.func @shrui_variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func @shrui_variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %amount = simulation.context.storage %ctx[11] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
@@ -260,7 +260,7 @@ module {
     // CHECK-LABEL: activation @shli_oversized valid=1 complete=1
     // CHECK: value-input s0[0,8){{$}}
     simulation.code_unit.decl 15 in 0 function hierarchy "shli_oversized"
-    simulation.func @shli_oversized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+    simulation.func @shli_oversized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8
@@ -273,7 +273,7 @@ module {
     // CHECK-LABEL: activation @shrui_oversized valid=1 complete=1
     // CHECK: value-input s0[0,8){{$}}
     simulation.code_unit.decl 16 in 0 function hierarchy "shrui_oversized"
-    simulation.func @shrui_oversized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 16 : i64} {
+    simulation.func @shrui_oversized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8
@@ -288,7 +288,7 @@ module {
     // CHECK-LABEL: activation @shli_no_wrap valid=1 complete=1
     // CHECK: value-input s0[0,8){{$}}
     simulation.code_unit.decl 17 in 0 function hierarchy "shli_no_wrap"
-    simulation.func @shli_no_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64} {
+    simulation.func @shli_no_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8
@@ -303,7 +303,7 @@ module {
     // CHECK-LABEL: activation @shrui_exact valid=1 complete=1
     // CHECK: value-input s0[0,8){{$}}
     simulation.code_unit.decl 18 in 0 function hierarchy "shrui_exact"
-    simulation.func @shrui_exact(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 18 : i64} {
+    simulation.func @shrui_exact(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 18 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8
@@ -319,7 +319,7 @@ module {
     // CHECK-LABEL: activation @trunci_no_wrap valid=1 complete=1
     // CHECK: value-input s0[0,8){{$}}
     simulation.code_unit.decl 19 in 0 function hierarchy "trunci_no_wrap"
-    simulation.func @trunci_no_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 19 : i64} {
+    simulation.func @trunci_no_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 19 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i4>
       %old = simulation.ref.load %input : !simulation.ref<i8> -> i8

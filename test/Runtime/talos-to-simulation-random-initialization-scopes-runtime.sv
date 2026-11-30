@@ -15,39 +15,39 @@
 // RUNTIME-NEXT: seeded initializers 1 1 1 1 1
 
 // INIT-LABEL: simulation.func @__talos_root
-// INIT: %[[P:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 4 : i64}
+// INIT: %[[P:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 4 : i64}>
 // INIT-NEXT: simulation.call
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[P]]
-// INIT: %[[PO:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 4 : i64}
+// INIT: %[[PO:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 4 : i64}>
 // INIT-NEXT: simulation.call
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[PO]]
-// INIT: %[[Q:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 5 : i64}
+// INIT: %[[Q:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 5 : i64}>
 // INIT-NEXT: simulation.call
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[Q]]
-// INIT: %[[QO:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 5 : i64}
+// INIT: %[[QO:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 5 : i64}>
 // INIT-NEXT: simulation.call
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[QO]]
-// INIT: simulation.random.initialization_enter {{.*}} {scope = 7 : i64}
+// INIT: simulation.random.initialization_enter {{.*}} <{scope = 7 : i64}>
 // INIT-NEXT: simulation.call
-// INIT: simulation.random.initialization_enter {{.*}} {scope = 8 : i64}
+// INIT: simulation.random.initialization_enter {{.*}} <{scope = 8 : i64}>
 // INIT-NEXT: simulation.call
-// INIT: simulation.random.initialization_enter {{.*}} {scope = 9 : i64}
+// INIT: simulation.random.initialization_enter {{.*}} <{scope = 9 : i64}>
 // INIT-NEXT: simulation.call
-// INIT: simulation.random.initialization_enter {{.*}} {scope = 10 : i64}
+// INIT: simulation.random.initialization_enter {{.*}} <{scope = 10 : i64}>
 // INIT-NEXT: simulation.call
-// INIT: %[[A:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 7 : i64}
+// INIT: %[[A:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 7 : i64}>
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[A]]
-// INIT: %[[AX:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 7 : i64}
+// INIT: %[[AX:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 7 : i64}>
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[AX]]
-// INIT: %[[B:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 8 : i64}
+// INIT: %[[B:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 8 : i64}>
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[B]]
-// INIT: %[[I:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 9 : i64}
+// INIT: %[[I:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 9 : i64}>
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[I]]
-// INIT: %[[G:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} {scope = 10 : i64}
+// INIT: %[[G:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 10 : i64}>
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[G]]
 

@@ -31,6 +31,6 @@ module concurrent_sva_expanded_invocation_negative;
 `endif
 endmodule
 
-// LOCAL: simulation.func private @{{.*}} attributes {{.*}}home_region = 8 : i32
+// LOCAL: simulation.func private @{{.*}} <{{.*}}home_region = 8 : i32
 // LOCAL: simulation.suspend.edge posedge
 // LOCAL-NOT: talos.sv.

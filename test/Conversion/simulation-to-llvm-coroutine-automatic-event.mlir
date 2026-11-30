@@ -13,14 +13,14 @@ module attributes {
     simulation.code_unit.decl 9200001 in 0 initial hierarchy "top.spawner"
         debug "spawner"
     simulation.code_unit.decl 9200002 in 0 fork hierarchy "top.waiter"
-        debug "waiter" {internal}
+        debug "waiter" <{internal}>
 
     simulation.func @waiter(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %cell: !simulation.ref<!simulation.event>
             {simulation.automatic_reference_capture,
              simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9200002 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 9200002 : i64}> {
       %event = simulation.ref.load %cell :
           !simulation.ref<!simulation.event> -> !simulation.event
       simulation.suspend.event %event to ^resumed
@@ -30,7 +30,7 @@ module attributes {
 
     simulation.func @spawner(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9200001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9200001 : i64}> {
       %event = simulation.event.create
       %cell = simulation.ref.alloc %event :
           !simulation.event -> !simulation.ref<!simulation.event>

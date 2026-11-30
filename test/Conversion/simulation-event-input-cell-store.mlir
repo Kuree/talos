@@ -12,14 +12,14 @@ module attributes {
   simulation.design @event_input_store {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 port_input hierarchy "top.wake"
-        {internal}
+        <{internal}>
     simulation.storage.decl 0 in 0 : !simulation.event design
         hierarchy "top.wake"
 
     simulation.func @port(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.event {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 9 : i32, internal} {
+        <{code_unit_id = 1 : i64, entry_kind = 9 : i32, internal}> {
       %storage = simulation.context.storage %ctx[0]
           : !simulation.ref<!simulation.event>
       simulation.ref.store %value to %storage

@@ -17,7 +17,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9910000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9910000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -25,7 +25,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9910001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9910001 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %two = arith.constant 2 : i64
@@ -36,13 +36,13 @@ module attributes {
           !simulation.logic<8>
       %c = simulation.logic.constant 14 : i8, 0 : i8 :
           !simulation.logic<8>
-      %source = simulation.container.create %three {
+      %source = simulation.container.create %three <{
         type_id = 9910002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
+      }> : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
       simulation.container.write %source, %zero, %a :
           (!simulation.dynamic_array<!simulation.logic<8>>, i64,
            !simulation.logic<8>) -> ()
@@ -71,13 +71,13 @@ module attributes {
       %two_state_expected = arith.constant 15731982 : i24
       %xz_ok = arith.cmpi eq, %two_state, %two_state_expected : i24
 
-      %bits = simulation.container.create %three {
+      %bits = simulation.container.create %three <{
         type_id = 9910003 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i8>
+      }> : (i64) -> !simulation.dynamic_array<i8>
       %v0 = arith.constant 18 : i8
       %v1 = arith.constant 52 : i8
       %v2 = arith.constant 86 : i8
@@ -96,13 +96,13 @@ module attributes {
           (!simulation.logic<24>, !simulation.logic<24>) -> i1
 
       // Shift a queue head far enough that the final append wraps physically.
-      %queue = simulation.container.create %zero {
+      %queue = simulation.container.create %zero <{
         type_id = 9910002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<queue>, bound = -1 : i64
-      } : (i64) -> !simulation.queue<!simulation.logic<8>, 0>
+      }> : (i64) -> !simulation.queue<!simulation.logic<8>, 0>
       simulation.container.write %queue, %zero, %a :
           (!simulation.queue<!simulation.logic<8>, 0>, i64,
            !simulation.logic<8>) -> ()
@@ -134,13 +134,13 @@ module attributes {
           (!simulation.logic<24>, !simulation.logic<24>) -> i1
 
       // Associative values use index order, independently of insertion order.
-      %assoc = simulation.assoc.create {
+      %assoc = simulation.assoc.create <{
         type_id = 9910004 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<signed>, key_width = 32 : i64
-      } : () -> !simulation.assoc_array<i32, !simulation.logic<8>, true, false>
+      }> : () -> !simulation.assoc_array<i32, !simulation.logic<8>, true, false>
       %negative = arith.constant -1 : i32
       %key_two = arith.constant 2 : i32
       %key_zero = arith.constant 0 : i32
@@ -179,13 +179,13 @@ module attributes {
       %assoc_xz_ok = arith.cmpi eq, %assoc_bits, %assoc_bits_expected : i24
 
       // String indices are ordered lexicographically, not by insertion order.
-      %string_assoc = simulation.assoc.create {
+      %string_assoc = simulation.assoc.create <{
         type_id = 9910005 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<string>, key_width = 0 : i64
-      } : () -> !simulation.assoc_array<!simulation.string, i8, false, false>
+      }> : () -> !simulation.assoc_array<!simulation.string, i8, false, false>
       %z_key = simulation.string.literal "z"
       %aa_key = simulation.string.literal "aa"
       %z_value = arith.constant 34 : i8
@@ -205,27 +205,27 @@ module attributes {
       // Wildcard indices use canonical unsigned numeric ordering rather than
       // allocation, insertion, or little-endian byte order. In particular, 1
       // sorts before the wider-than-a-byte value 256.
-      %wildcard = simulation.assoc.create {
+      %wildcard = simulation.assoc.create <{
         type_id = 9910007 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<wildcard>, key_width = 0 : i64
-      } : () -> !simulation.assoc_array<!simulation.box, i8, false, true>
-      %key_storage_two = simulation.container.create %one {
+      }> : () -> !simulation.assoc_array<!simulation.box, i8, false, true>
+      %key_storage_two = simulation.container.create %one <{
         type_id = 9910008 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 2 : i64,
         alignment = 1 : i64, bit_width = 16 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i16>
-      %key_storage_one = simulation.container.create %one {
+      }> : (i64) -> !simulation.dynamic_array<i16>
+      %key_storage_one = simulation.container.create %one <{
         type_id = 9910008 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 2 : i64,
         alignment = 1 : i64, bit_width = 16 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i16>
+      }> : (i64) -> !simulation.dynamic_array<i16>
       %key_wide = arith.constant 256 : i16
       %key_one_wide = arith.constant 1 : i16
       %wide_value = arith.constant 2 : i8
@@ -243,13 +243,13 @@ module attributes {
       simulation.assoc.write %wildcard, %wildcard_key_one, %aa_value :
           (!simulation.assoc_array<!simulation.box, i8, false, true>,
            !simulation.box, i8) -> ()
-      %unknown_storage = simulation.container.create %one {
+      %unknown_storage = simulation.container.create %one <{
         type_id = 9910009 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 4 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!simulation.logic<4>>
+      }> : (i64) -> !simulation.dynamic_array<!simulation.logic<4>>
       %unknown_value = simulation.logic.constant 3 : i4, 1 : i4 :
           !simulation.logic<4>
       simulation.container.write %unknown_storage, %zero, %unknown_value :
@@ -274,27 +274,27 @@ module attributes {
       // IEEE 1800-2017 7.8.1 removes leading zeroes from wildcard indices.
       // The same numeric value must therefore match across original widths
       // and element descriptors.
-      %canonical_wildcard = simulation.assoc.create {
+      %canonical_wildcard = simulation.assoc.create <{
         type_id = 9910010 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<wildcard>, key_width = 0 : i64
-      } : () -> !simulation.assoc_array<!simulation.box, i8, false, true>
-      %minimal_key_storage = simulation.container.create %one {
+      }> : () -> !simulation.assoc_array<!simulation.box, i8, false, true>
+      %minimal_key_storage = simulation.container.create %one <{
         type_id = 9910011 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 3 : i64,
         alignment = 1 : i64, bit_width = 23 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i23>
-      %leading_zero_key_storage = simulation.container.create %one {
+      }> : (i64) -> !simulation.dynamic_array<i23>
+      %leading_zero_key_storage = simulation.container.create %one <{
         type_id = 9910012 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 3 : i64,
         alignment = 1 : i64, bit_width = 24 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i24>
+      }> : (i64) -> !simulation.dynamic_array<i24>
       %minimal_key_value = arith.constant 4408131 : i23
       %leading_zero_key_value = arith.constant 4408131 : i24
       simulation.container.write %minimal_key_storage, %zero,
@@ -318,13 +318,13 @@ module attributes {
 
       // At the 3/4 load threshold, overwriting a value preserves the sorted
       // key cache and must not be mistaken for an insertion that needs growth.
-      %threshold = simulation.assoc.create {
+      %threshold = simulation.assoc.create <{
         type_id = 9910006 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<unsigned>, key_width = 32 : i64
-      } : () -> !simulation.assoc_array<i32, i8, false, false>
+      }> : () -> !simulation.assoc_array<i32, i8, false, false>
       %key_one = arith.constant 1 : i32
       %key_three = arith.constant 3 : i32
       %key_four = arith.constant 4 : i32

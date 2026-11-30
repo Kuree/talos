@@ -37,7 +37,7 @@ simulation.design @select_lanes {
   simulation.net.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 1 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 2 in 0 : i1 design
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %mem = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>
     %n = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.packed_array<1 : 0 x i1>>
     %m = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<1 : 0 x i1>>
@@ -47,7 +47,7 @@ simulation.design @select_lanes {
     %p1 = simulation.spawn @bit1(%ctx, %mem, %n, %m, %d, %a) : !simulation.context, !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>, !simulation.ref<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<i1> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     %true = arith.constant true
     cf.br ^h
   ^h:
@@ -72,7 +72,7 @@ simulation.design @select_lanes {
     %dw = simulation.net.extract %d from 0 : !simulation.net<!simulation.packed_array<1 : 0 x i1>> -> !simulation.net<i1>
     simulation.suspend.any %mv, %dw, %a, %mem edges [0, 0, 0, 0] to ^h : !simulation.net<i1>, !simulation.net<i1>, !simulation.net<i1>, !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<1 : 0 x i1>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     %true = arith.constant true
     cf.br ^h
   ^h:
@@ -115,7 +115,7 @@ simulation.design @trapping_arm {
   simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 1 in 0 : i4 design
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %n = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.packed_array<1 : 0 x i1>>
     %m = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<1 : 0 x i1>>
     %q = simulation.context.net %ctx[1] : !simulation.net<i4>
@@ -123,7 +123,7 @@ simulation.design @trapping_arm {
     %p1 = simulation.spawn @bit1(%ctx, %n, %m, %q) : !simulation.context, !simulation.ref<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<i4> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     %c7 = arith.constant 7 : i4
     cf.br ^h
   ^h:
@@ -143,7 +143,7 @@ simulation.design @trapping_arm {
     simulation.ref.store %v to %t {simulation.continuous_store} : i1, !simulation.ref<i1>
     simulation.suspend.any %mv, %q edges [0, 0] to ^h : !simulation.net<i1>, !simulation.net<i4>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     %c7 = arith.constant 7 : i4
     cf.br ^h
   ^h:
@@ -195,7 +195,7 @@ simulation.design @logic_select {
   simulation.net.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
   simulation.net.decl 1 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
   simulation.net.decl 2 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %n = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
     %m = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
     %d = simulation.context.net %ctx[1] : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
@@ -204,7 +204,7 @@ simulation.design @logic_select {
     %p1 = simulation.spawn @bit1(%ctx, %n, %m, %d, %e) : !simulation.context, !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %e: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %e: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     %true = arith.constant true
     %false = arith.constant false
     %x = simulation.logic.constant false, true : !simulation.logic<1>
@@ -239,7 +239,7 @@ simulation.design @logic_select {
     %ew = simulation.net.extract %e from 0 : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<1>>
     simulation.suspend.any %mv, %dw, %ew edges [0, 0, 0] to ^h : !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %e: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %e: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     %true = arith.constant true
     %false = arith.constant false
     %x = simulation.logic.constant false, true : !simulation.logic<1>
@@ -299,7 +299,7 @@ simulation.design @shared_condition {
   simulation.storage.decl 0 in 0 : !pa design
   simulation.net.decl 0 in 0 : !l1 design
   simulation.net.decl 1 in 0 : !pa design
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %n = simulation.context.storage %ctx[0] : !simulation.ref<!pa>
     %m = simulation.context.net %ctx[0] : !simulation.net<!l1>
     %d = simulation.context.net %ctx[1] : !simulation.net<!pa>
@@ -307,7 +307,7 @@ simulation.design @shared_condition {
     %p1 = simulation.spawn @bit1(%ctx, %n, %m, %d) : !simulation.context, !simulation.ref<!pa>, !simulation.net<!l1>, !simulation.net<!pa> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!l1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!l1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^h
   ^h:
     %c = simulation.net.read %m : !simulation.net<!l1> -> !l1
@@ -319,7 +319,7 @@ simulation.design @shared_condition {
     simulation.ref.store %v to %tn {simulation.continuous_store} : !l1, !simulation.ref<!l1>
     simulation.suspend.any %m, %dv edges [0, 0] to ^h : !simulation.net<!l1>, !simulation.net<!l1>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!l1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!l1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^h
   ^h:
     %c = simulation.net.read %m : !simulation.net<!l1> -> !l1
@@ -354,7 +354,7 @@ simulation.design @and_or_lanes {
   simulation.storage.decl 0 in 0 : !pa design
   simulation.net.decl 0 in 0 : !pa design
   simulation.net.decl 1 in 0 : !pa design
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %n = simulation.context.storage %ctx[0] : !simulation.ref<!pa>
     %m = simulation.context.net %ctx[0] : !simulation.net<!pa>
     %d = simulation.context.net %ctx[1] : !simulation.net<!pa>
@@ -362,7 +362,7 @@ simulation.design @and_or_lanes {
     %p1 = simulation.spawn @bit1(%ctx, %n, %m, %d) : !simulation.context, !simulation.ref<!pa>, !simulation.net<!pa>, !simulation.net<!pa> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^h
   ^h:
     %mv = simulation.net.extract %m from 0 : !simulation.net<!pa> -> !simulation.net<!l1>
@@ -378,7 +378,7 @@ simulation.design @and_or_lanes {
     simulation.ref.store %v to %tn {simulation.continuous_store} : !l1, !simulation.ref<!l1>
     simulation.suspend.any %mv, %dv edges [0, 0] to ^h : !simulation.net<!l1>, !simulation.net<!l1>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !simulation.ref<!pa> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %m: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %d: !simulation.net<!pa> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^h
   ^h:
     %mv = simulation.net.extract %m from 1 : !simulation.net<!pa> -> !simulation.net<!l1>

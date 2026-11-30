@@ -15,14 +15,14 @@
 
 module {
  upf.supply @p names ["/top/P"] writable = true
- upf.supply @g names ["/top/G"] writable = false {always_on = true, initial_value = 1 : i64}
- upf.domain @PD elements ["top.dut"] power @p on [] {ground = @g}
+ upf.supply @g names ["/top/G"] writable = false <{always_on = true, initial_value = 1 : i64}>
+ upf.domain @PD elements ["top.dut"] power @p on [] <{ground = @g}>
  simulation.design @large {
   simulation.scope.decl 0 hierarchy "top"
   simulation.scope.decl 1 parent 0 hierarchy "top.dut" source_definition "leaf"
   simulation.storage.decl 0 in 1 : i8388600 design hierarchy "top.dut.q"
   simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
    %q = simulation.context.storage %ctx[0] : !simulation.ref<i8388600>
    simulation.return
   }

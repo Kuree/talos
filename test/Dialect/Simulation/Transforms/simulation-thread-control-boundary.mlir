@@ -8,7 +8,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "control_capture.process"
     simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       %body_only = arith.muli %input, %input : i32
       %control = simulation.control.enter 7

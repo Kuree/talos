@@ -15,7 +15,7 @@ module attributes {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<i4>
       %value = arith.constant 10 : i4
@@ -35,7 +35,7 @@ module attributes {
     // not named by the ordinary override must retain its runtime access path.
     simulation.func @unrelated_dynamic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i4
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %storage = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %value = simulation.ref.load %storage : !simulation.ref<i4> -> i4
       simulation.return %value : i4

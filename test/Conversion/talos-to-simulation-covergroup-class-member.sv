@@ -7,7 +7,7 @@
 // CHECK: simulation.covergroup.decl
 // CHECK: simulation.class.decl @[[BASE:[^ ]+]] id 1
 // CHECK: simulation.class.field {{.*}}debug_name = "value", is_static = false, is_weak = false}
-// CHECK: simulation.class.field {{.*}}debug_name = "cg", is_static = false, is_weak = false, simulation.embedded_covergroup}
+// CHECK: simulation.class.field {{.*}}debug_name = "cg", is_static = false, is_weak = false}> {simulation.embedded_covergroup}
 // CHECK: simulation.class.decl @[[DERIVED:[^ ]+]] id 2 extends @[[BASE]]
 // CHECK: simulation.class.field {{.*}}of @[[DERIVED]]{{.*}}debug_name = "bias"
 // CHECK: simulation.func private @{{unit_[0-9]+}}({{.*}}%arg1: !simulation.class_handle

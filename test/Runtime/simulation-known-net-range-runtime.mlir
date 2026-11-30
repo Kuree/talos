@@ -39,8 +39,8 @@ module attributes {
   simulation.design @known_net_ranges {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !array design
-    simulation.driver.decl 0 in 0 drives 0 : !array design {driven_low = 0 : i64, driven_width = 8 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : !array design {driven_low = 24 : i64, driven_width = 8 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !array design <{driven_low = 0 : i64, driven_width = 8 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : !array design <{driven_low = 24 : i64, driven_width = 8 : i64}>
     // A conflicting drive through one collapsed member must invalidate the
     // later read of its alias, even though that writer's own net is unread.
     simulation.net.decl 1 in 0 : !l8 design
@@ -55,12 +55,12 @@ module attributes {
     simulation.code_unit.decl 5 in 0 function hierarchy "refresh"
     simulation.code_unit.decl 6 in 0 function hierarchy "defer"
     simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @initial(%ctx) : !c -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.context.driver %ctx[1] : !driver
       %hi = simulation.driver.extract %d from 24 : !driver -> !d8
       %three = simulation.logic.constant 3 : i8, 0 : i8 : !l8
@@ -153,7 +153,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @compute(%ctx: !c {simulation.capture_kind = 0 : i32}, %corrupt: i1 {simulation.capture_kind = 2 : i32}) -> (!l8, !l8, !l8)
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.inductive_two_state} {
       %n = simulation.context.net %ctx[0] : !net
       %snapshot = simulation.net.read %n : !net -> !array
       cf.cond_br %corrupt, ^change, ^work
@@ -195,7 +195,7 @@ module attributes {
       simulation.return %p15, %fresh, %resolved : !l8, !l8, !l8
     }
     simulation.func private @defer(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %lo = simulation.driver.extract %d from 0 : !driver -> !d8
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !l8
@@ -203,7 +203,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @refresh(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.inductive_two_state} {
       %n = simulation.context.net %ctx[0] : !net
       %all = simulation.net.read %n : !net -> !array
       %value = simulation.aggregate.extract %all[0] : (!array) -> !l8
@@ -231,7 +231,7 @@ module attributes {
       simulation.return %fresh : !l8
     }
     simulation.func private @observe(%ctx: !c {simulation.capture_kind = 0 : i32}) -> (!array, !l8)
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.inductive_two_state} {
       %n = simulation.context.net %ctx[0] : !net
       %all = simulation.net.read %n : !net -> !array
       %value = simulation.aggregate.extract %all[0] : (!array) -> !l8

@@ -1469,7 +1469,7 @@ lowerNativeStartupLifecycle(ModuleOp module,
     builder.setInsertionPoint(finish);
     Value status = finish.getStatus();
     Value ended = LLVM::CallOp::create(builder, location, endSimulation,
-                                       finish.getContext())
+                                       finish.getExecutionContext())
                       .getResult();
     Value failed =
         LLVM::ICmpOp::create(builder, location, LLVM::ICmpPredicate::ne, status,
@@ -1480,7 +1480,7 @@ lowerNativeStartupLifecycle(ModuleOp module,
     finish.erase();
     schedule::NativeLifecycleShutdownOp release = shutdowns.front();
     builder.setInsertionPoint(release);
-    LLVM::CallOp::create(builder, location, shutdown, release.getContext());
+    LLVM::CallOp::create(builder, location, shutdown, release.getExecutionContext());
     release.erase();
   }
   start.erase();

@@ -13,8 +13,8 @@ module {
   simulation.design @net_ranges {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !array design
-    simulation.driver.decl 0 in 0 drives 0 : !array design {driven_low = 0 : i64, driven_width = 8 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : !array design {driven_low = 24 : i64, driven_width = 8 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !array design <{driven_low = 0 : i64, driven_width = 8 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : !array design <{driven_low = 24 : i64, driven_width = 8 : i64}>
     simulation.net.decl 1 in 0 : !simulation.packed_struct<[#simulation.field<name = "a", type = !l8, ordinal = 0, packedOffset = 8>, #simulation.field<name = "b", type = !l8, ordinal = 1, packedOffset = 0>]> design
     simulation.net.decl 2 in 0 : !simulation.packed_array<0 : 3 x !l8> design
     simulation.code_unit.decl 6 in 0 function hierarchy "record"
@@ -28,7 +28,7 @@ module {
     // CHECK-NEXT: net-gate 0[24+:8]
     // CHECK-NEXT: read holes: gated
     simulation.func @holes(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %n = simulation.context.net %ctx[0] : !net
       %v = simulation.net.read %n {test.read = "holes"} : !net -> !array
       %r = simulation.aggregate.extract %v[0] : (!array) -> !l8
@@ -41,7 +41,7 @@ module {
     // CHECK-NEXT: read written: gated
     // CHECK-NEXT: store written: known
     simulation.func @written(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.context.driver %ctx[1] : !driver
       %hi = simulation.driver.extract %d from 24 : !driver -> !simulation.driver<!l8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !l8
@@ -56,7 +56,7 @@ module {
     // CHECK-NEXT: net-gate 0[24+:8]
     // CHECK-NEXT: read conditional: gated
     simulation.func @conditional(%ctx: !c {simulation.capture_kind = 0 : i32}, %take: i1 {simulation.capture_kind = 2 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       cf.cond_br %take, ^write, ^join
     ^write:
       %d = simulation.context.driver %ctx[1] : !driver
@@ -76,7 +76,7 @@ module {
     // CHECK-NEXT: net-gate 0[24+:8]
     // CHECK-NEXT: read mixed: written
     simulation.func @mixed(%ctx: !c {simulation.capture_kind = 0 : i32}) -> (!l8, !l8)
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %lo = simulation.driver.extract %d from 0 : !driver -> !simulation.driver<!l8>
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !l8
@@ -94,7 +94,7 @@ module {
     // CHECK-NEXT: read before: gated
     // CHECK-NEXT: read after: written
     simulation.func @snapshot(%ctx: !c {simulation.capture_kind = 0 : i32}) -> (!l8, !l8)
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %n = simulation.context.net %ctx[0] : !net
       %before = simulation.net.read %n {test.read = "before"} : !net -> !array
       %d = simulation.context.driver %ctx[1] : !driver
@@ -111,7 +111,7 @@ module {
     // CHECK-NEXT: net-gate 1[0+:8]
     // CHECK-NEXT: read record: gated
     simulation.func @record(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %n = simulation.context.net %ctx[1] : !simulation.net<!simulation.packed_struct<[#simulation.field<name = "a", type = !l8, ordinal = 0, packedOffset = 8>, #simulation.field<name = "b", type = !l8, ordinal = 1, packedOffset = 0>]>>
       %v = simulation.net.read %n {test.read = "record"} : !simulation.net<!simulation.packed_struct<[#simulation.field<name = "a", type = !l8, ordinal = 0, packedOffset = 8>, #simulation.field<name = "b", type = !l8, ordinal = 1, packedOffset = 0>]>> -> !simulation.packed_struct<[#simulation.field<name = "a", type = !l8, ordinal = 0, packedOffset = 8>, #simulation.field<name = "b", type = !l8, ordinal = 1, packedOffset = 0>]>
       %flat = simulation.packed.flatten %v : (!simulation.packed_struct<[#simulation.field<name = "a", type = !l8, ordinal = 0, packedOffset = 8>, #simulation.field<name = "b", type = !l8, ordinal = 1, packedOffset = 0>]>) -> !simulation.logic<16>
@@ -124,7 +124,7 @@ module {
     // CHECK-NEXT: net-gate 2[0+:8]
     // CHECK-NEXT: read ascending: gated
     simulation.func @ascending(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %n = simulation.context.net %ctx[2] : !simulation.net<!simulation.packed_array<0 : 3 x !l8>>
       %v = simulation.net.read %n {test.read = "ascending"} : !simulation.net<!simulation.packed_array<0 : 3 x !l8>> -> !simulation.packed_array<0 : 3 x !l8>
       %r = simulation.aggregate.extract %v[3] : (!simulation.packed_array<0 : 3 x !l8>) -> !l8

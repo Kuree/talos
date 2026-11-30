@@ -47,13 +47,13 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "x#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "y#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.code_unit.decl 5 in 0 always hierarchy "observer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       simulation.spawn @"x#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
       simulation.spawn @"y#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
       simulation.spawn @observer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @"x#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+    simulation.func @"x#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
       %out = simulation.context.storage %ctx[0] {test.replicate_stride = {id = 2 : i64}} : !r
       %saved = simulation.context.storage %ctx[4] {test.replicate_stride = {id = 2 : i64}} : !r
       %r1 = simulation.context.storage %ctx[1] : !r
@@ -70,7 +70,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %v3 to %saved : !b, !r
       simulation.suspend.any %r1, %r3 edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @"y#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+    simulation.func @"y#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
       %out = simulation.context.storage %ctx[1] {test.replicate_stride = {id = 2 : i64}} : !r
       %saved = simulation.context.storage %ctx[5] {test.replicate_stride = {id = 2 : i64}} : !r
       %in = simulation.context.storage %ctx[0] {test.replicate_stride = {id = 2 : i64}} : !r
@@ -85,7 +85,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %old to %saved : !b, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !r
       %r1 = simulation.context.storage %ctx[1] : !r
       %r2 = simulation.context.storage %ctx[2] : !r

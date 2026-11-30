@@ -14,7 +14,7 @@ module {
   simulation.design @net_stores {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !l32 design
-    simulation.driver.decl 0 in 0 drives 0 : !l32 design {driven_low = 24 : i64, driven_width = 8 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !l32 design <{driven_low = 24 : i64, driven_width = 8 : i64}>
     simulation.code_unit.decl 1 in 0 function hierarchy "write_only_known"
     simulation.code_unit.decl 2 in 0 function hierarchy "clear"
     simulation.code_unit.decl 3 in 0 function hierarchy "conditional_x"
@@ -24,7 +24,7 @@ module {
     // CHECK-NEXT: net-gate 0[24+:8]
     // CHECK-NEXT: store entry: known
     simulation.func @write_only_known(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %hi = simulation.driver.extract %d from 24 : !driver -> !d8
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !l8
@@ -36,7 +36,7 @@ module {
     // CHECK-NEXT: store clear: four-state
     // CHECK-NEXT: store after_clear: known
     simulation.func @clear(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %hi = simulation.driver.extract %d from 24 : !driver -> !d8
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !l8
@@ -53,7 +53,7 @@ module {
     // CHECK-NEXT: store join_clear: four-state
     // CHECK-NEXT: store after_join: known
     simulation.func @conditional_x(%ctx: !c {simulation.capture_kind = 0 : i32}, %take: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %hi = simulation.driver.extract %d from 24 : !driver -> !d8
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !l8
@@ -72,7 +72,7 @@ module {
     // CHECK-NEXT: store deferred_known_defer: four-state
     // CHECK-NEXT: store deferred_known_publish: four-state
     simulation.func @deferred_known(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %wide = simulation.logic.constant 0 : i32, 0 : i32 : !l32
       simulation.driver.drive %d = %wide {schedule.defer_net_resolution, test.store = "deferred_known_defer"} : !driver, !l32
@@ -89,7 +89,7 @@ module {
     // CHECK-NEXT: store deferred_x_defer: four-state
     // CHECK-NEXT: store deferred_x_publish: four-state
     simulation.func @deferred_x(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %d = simulation.context.driver %ctx[0] : !driver
       %wide = simulation.logic.constant 0 : i32, -1 : i32 : !l32
       simulation.driver.drive %d = %wide {schedule.defer_net_resolution, test.store = "deferred_x_defer"} : !driver, !l32

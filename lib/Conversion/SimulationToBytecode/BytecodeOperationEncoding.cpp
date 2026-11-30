@@ -127,7 +127,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return success();
   }
   if (auto op = dyn_cast<sim::SimContextRuntimeOp>(operation)) {
-    emit({Move, 0, reg(plan, op.getResult()), reg(plan, op.getContext())});
+    emit({Move, 0, reg(plan, op.getResult()), reg(plan, op.getExecutionContext())});
     return success();
   }
   if (auto op = dyn_cast<sim::SimStatusCheckOp>(operation)) {

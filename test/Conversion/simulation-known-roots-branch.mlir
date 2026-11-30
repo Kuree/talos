@@ -38,20 +38,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -100,20 +100,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -167,20 +167,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -227,20 +227,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
       %c = simulation.ref.load %a : !r8 -> !l8
@@ -283,20 +283,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -338,20 +338,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8
@@ -395,20 +395,20 @@ module attributes {
     simulation.storage.decl 2 in 0 : !l8 design hierarchy "top.out"
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.call @step(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8

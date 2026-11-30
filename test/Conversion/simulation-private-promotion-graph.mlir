@@ -25,7 +25,7 @@
 // READ-NOT: simulation.ref.load
 // READ: simulation.return %arg1
 
-// UNCHANGED: simulation.design @write_only attributes {compute_graph =
+// UNCHANGED: simulation.design @write_only <{compute_graph =
 // UNCHANGED: simulation.func private @write(
 // UNCHANGED-SAME: effect_summary =
 // UNCHANGED-SAME: fragment_abi =

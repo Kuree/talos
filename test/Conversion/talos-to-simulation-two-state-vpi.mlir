@@ -13,17 +13,17 @@
   [{name = "data", ordinal = 0 : i32, packed_offset = 1 : i64, type = !logic},
    {name = "valid", ordinal = 1 : i32, packed_offset = 0 : i64, type = !bit}]>
 module attributes {native.two_state} {
-  talos.sv.symbol.definition @def attributes {definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64} {}
-  talos.sv.symbol.root @root attributes {hierarchical_name = "$root", name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.instance @top attributes {hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @def} {
-      talos.sv.symbol.instance_body @body attributes {hierarchical_name = "top", name = "top", node_id = 3 : i64} {
-        talos.sv.symbol.enum_value @IDLE attributes {constant_value = "2'b00", hierarchical_name = "top.state_t.IDLE", name = "IDLE", node_id = 10 : i64, semantic_type = !enum, vpi_source_type_identity = 1 : i64} {}
-        talos.sv.symbol.variable @a attributes {hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !logic} {}
-        talos.sv.symbol.variable @b attributes {hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 5 : i64, semantic_type = !reg} {}
-        talos.sv.symbol.variable @c attributes {hierarchical_name = "top.c", lifetime = 1 : i32, name = "c", node_id = 6 : i64, semantic_type = !integer} {}
-        talos.sv.symbol.variable @d attributes {hierarchical_name = "top.d", lifetime = 1 : i32, name = "d", node_id = 7 : i64, semantic_type = !time} {}
-        talos.sv.symbol.variable @e attributes {hierarchical_name = "top.e", lifetime = 1 : i32, name = "e", node_id = 8 : i64, semantic_type = !enum, vpi_source_type_identity = 1 : i64} {}
-        talos.sv.symbol.variable @f attributes {hierarchical_name = "top.f", lifetime = 1 : i32, name = "f", node_id = 9 : i64, semantic_type = !record} {}
+  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}
+  talos.sv.symbol.root @root <{hierarchical_name = "$root", name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @def}> {
+      talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> {
+        talos.sv.symbol.enum_value @IDLE <{constant_value = "2'b00", hierarchical_name = "top.state_t.IDLE", name = "IDLE", node_id = 10 : i64, semantic_type = !enum}> attributes {vpi_source_type_identity = 1 : i64} {}
+        talos.sv.symbol.variable @a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !logic}> {}
+        talos.sv.symbol.variable @b <{hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 5 : i64, semantic_type = !reg}> {}
+        talos.sv.symbol.variable @c <{hierarchical_name = "top.c", lifetime = 1 : i32, name = "c", node_id = 6 : i64, semantic_type = !integer}> {}
+        talos.sv.symbol.variable @d <{hierarchical_name = "top.d", lifetime = 1 : i32, name = "d", node_id = 7 : i64, semantic_type = !time}> {}
+        talos.sv.symbol.variable @e <{hierarchical_name = "top.e", lifetime = 1 : i32, name = "e", node_id = 8 : i64, semantic_type = !enum}> attributes {vpi_source_type_identity = 1 : i64} {}
+        talos.sv.symbol.variable @f <{hierarchical_name = "top.f", lifetime = 1 : i32, name = "f", node_id = 9 : i64, semantic_type = !record}> {}
       }
     }
   }

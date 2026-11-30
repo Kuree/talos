@@ -32,8 +32,6 @@ def TalosDialect : Dialect {
   // dialect has no standalone `#talos.*` attributes to parse.
   let useDefaultAttributePrinterParser = 0;
   let useDefaultTypePrinterParser = 1;
-  // Preserve standard SymbolTable interoperability across textual round trips.
-  let usePropertiesForAttributes = 0;
 }
 
 #endif // TALOS_DIALECT_TALOS_TALOSDIALECT_TD

@@ -19,7 +19,7 @@ module {
     // READ-LABEL: simulation.func @reduction
     // READ: simulation.ref.store
     // READ: simulation.ref.store
-    simulation.func @reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i32 {simulation.capture_kind = 2 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i32 {simulation.capture_kind = 2 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -46,7 +46,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @persistent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i32 {simulation.capture_kind = 2 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @persistent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i32 {simulation.capture_kind = 2 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %old = simulation.ref.load %root : !simulation.ref<i32> -> i32
       %a = arith.xori %old, %input : i32

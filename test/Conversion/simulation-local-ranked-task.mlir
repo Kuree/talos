@@ -56,7 +56,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "driver"
     simulation.code_unit.decl 5 in 0 task hierarchy "stimulus"
     simulation.code_unit.decl 6 in 0 task hierarchy "initialize"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -65,7 +65,7 @@ module attributes {
       %d = simulation.spawn @driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %raw = simulation.ref.load %input : !ref -> !word
@@ -85,7 +85,7 @@ module attributes {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -94,7 +94,7 @@ module attributes {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.any %input, %middle edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %now = simulation.time.now %ctx
       %base = arith.constant 41 : i64
       %seed = arith.addi %now, %base : i64
@@ -110,12 +110,12 @@ module attributes {
       simulation.finish %ctx, %zero
       simulation.return
     }
-    simulation.func @initialize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 6 : i64} {
+    simulation.func @initialize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 6 : i64}> {
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !word
       simulation.ref.store %unknown to %buffer : !word, !ref
       simulation.return
     }
-    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 5 : i64} {
+    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 5 : i64}> {
       simulation.task.call @initialize(%ctx, %buffer) arguments 2 to ^start : !simulation.context, !ref
     ^start:
       %startupDelay = simulation.time.constant 1

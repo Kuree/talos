@@ -35,7 +35,7 @@ module attributes {coverage.line_point_count = 6 : i64, schedule.native_schedule
     simulation.func @root(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %a = simulation.spawn @a(%ctx, %clock) :
@@ -52,7 +52,7 @@ module attributes {coverage.line_point_count = 6 : i64, schedule.native_schedule
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       %entryHit = arith.constant true
       simulation.coverage.point_hit %ctx if %entryHit[0] : !simulation.context
       cf.br ^wait
@@ -82,7 +82,7 @@ module attributes {coverage.line_point_count = 6 : i64, schedule.native_schedule
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %entryHit = arith.constant true
       simulation.coverage.point_hit %ctx if %entryHit[3] : !simulation.context
       cf.br ^wait

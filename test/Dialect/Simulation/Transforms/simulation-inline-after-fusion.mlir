@@ -13,7 +13,7 @@ module {
     // after its body has been cloned into the generated fused process.
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %value = arith.constant 0 : i32
       %c = arith.constant 1 : i32
       %v0 = arith.addi %value, %c : i32
@@ -47,7 +47,7 @@ module {
 
     simulation.func @root(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %a = simulation.spawn @a(%ctx, %clock) :
@@ -64,7 +64,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :
@@ -80,7 +80,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :

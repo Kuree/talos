@@ -82,14 +82,14 @@ module attributes {
     simulation.code_unit.decl 66 in 0 function hierarchy "parallel.packed_64"
     simulation.func @literal(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %value = simulation.string.literal "hello"
       simulation.return
     }
 
     simulation.func private @packed_0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -99,7 +99,7 @@ module attributes {
 
     simulation.func private @packed_1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -109,7 +109,7 @@ module attributes {
 
     simulation.func private @packed_2(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -119,7 +119,7 @@ module attributes {
 
     simulation.func private @packed_3(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -129,7 +129,7 @@ module attributes {
 
     simulation.func private @packed_4(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -139,7 +139,7 @@ module attributes {
 
     simulation.func private @packed_5(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -149,7 +149,7 @@ module attributes {
 
     simulation.func private @packed_6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 8 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -159,7 +159,7 @@ module attributes {
 
     simulation.func private @packed_7(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -169,7 +169,7 @@ module attributes {
 
     simulation.func private @packed_8(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 10 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -179,7 +179,7 @@ module attributes {
 
     simulation.func private @packed_9(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 11 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -189,7 +189,7 @@ module attributes {
 
     simulation.func private @packed_10(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 12 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 12 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -199,7 +199,7 @@ module attributes {
 
     simulation.func private @packed_11(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 13 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 13 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -209,7 +209,7 @@ module attributes {
 
     simulation.func private @packed_12(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 14 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 14 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -219,7 +219,7 @@ module attributes {
 
     simulation.func private @packed_13(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 15 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 15 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -229,7 +229,7 @@ module attributes {
 
     simulation.func private @packed_14(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 16 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 16 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -239,7 +239,7 @@ module attributes {
 
     simulation.func private @packed_15(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 17 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 17 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -249,7 +249,7 @@ module attributes {
 
     simulation.func private @packed_16(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 18 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 18 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -259,7 +259,7 @@ module attributes {
 
     simulation.func private @packed_17(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 19 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 19 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -269,7 +269,7 @@ module attributes {
 
     simulation.func private @packed_18(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 20 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 20 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -279,7 +279,7 @@ module attributes {
 
     simulation.func private @packed_19(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 21 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 21 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -289,7 +289,7 @@ module attributes {
 
     simulation.func private @packed_20(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 22 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 22 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -299,7 +299,7 @@ module attributes {
 
     simulation.func private @packed_21(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 23 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 23 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -309,7 +309,7 @@ module attributes {
 
     simulation.func private @packed_22(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 24 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 24 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -319,7 +319,7 @@ module attributes {
 
     simulation.func private @packed_23(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 25 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 25 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -329,7 +329,7 @@ module attributes {
 
     simulation.func private @packed_24(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 26 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 26 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -339,7 +339,7 @@ module attributes {
 
     simulation.func private @packed_25(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 27 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 27 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -349,7 +349,7 @@ module attributes {
 
     simulation.func private @packed_26(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 28 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 28 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -359,7 +359,7 @@ module attributes {
 
     simulation.func private @packed_27(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 29 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 29 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -369,7 +369,7 @@ module attributes {
 
     simulation.func private @packed_28(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 30 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 30 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -379,7 +379,7 @@ module attributes {
 
     simulation.func private @packed_29(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 31 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 31 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -389,7 +389,7 @@ module attributes {
 
     simulation.func private @packed_30(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 32 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 32 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -399,7 +399,7 @@ module attributes {
 
     simulation.func private @packed_31(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 33 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 33 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -409,7 +409,7 @@ module attributes {
 
     simulation.func private @packed_32(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 34 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 34 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -419,7 +419,7 @@ module attributes {
 
     simulation.func private @packed_33(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 35 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 35 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -429,7 +429,7 @@ module attributes {
 
     simulation.func private @packed_34(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 36 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 36 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -439,7 +439,7 @@ module attributes {
 
     simulation.func private @packed_35(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 37 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 37 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -449,7 +449,7 @@ module attributes {
 
     simulation.func private @packed_36(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 38 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 38 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -459,7 +459,7 @@ module attributes {
 
     simulation.func private @packed_37(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 39 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 39 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -469,7 +469,7 @@ module attributes {
 
     simulation.func private @packed_38(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 40 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 40 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -479,7 +479,7 @@ module attributes {
 
     simulation.func private @packed_39(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 41 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 41 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -489,7 +489,7 @@ module attributes {
 
     simulation.func private @packed_40(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 42 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 42 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -499,7 +499,7 @@ module attributes {
 
     simulation.func private @packed_41(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 43 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 43 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -509,7 +509,7 @@ module attributes {
 
     simulation.func private @packed_42(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 44 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 44 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -519,7 +519,7 @@ module attributes {
 
     simulation.func private @packed_43(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 45 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 45 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -529,7 +529,7 @@ module attributes {
 
     simulation.func private @packed_44(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 46 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 46 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -539,7 +539,7 @@ module attributes {
 
     simulation.func private @packed_45(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 47 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 47 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -549,7 +549,7 @@ module attributes {
 
     simulation.func private @packed_46(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 48 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 48 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -559,7 +559,7 @@ module attributes {
 
     simulation.func private @packed_47(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 49 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 49 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -569,7 +569,7 @@ module attributes {
 
     simulation.func private @packed_48(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 50 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 50 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -579,7 +579,7 @@ module attributes {
 
     simulation.func private @packed_49(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 51 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 51 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -589,7 +589,7 @@ module attributes {
 
     simulation.func private @packed_50(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 52 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 52 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -599,7 +599,7 @@ module attributes {
 
     simulation.func private @packed_51(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 53 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 53 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -609,7 +609,7 @@ module attributes {
 
     simulation.func private @packed_52(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 54 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 54 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -619,7 +619,7 @@ module attributes {
 
     simulation.func private @packed_53(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 55 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 55 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -629,7 +629,7 @@ module attributes {
 
     simulation.func private @packed_54(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 56 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 56 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -639,7 +639,7 @@ module attributes {
 
     simulation.func private @packed_55(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 57 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 57 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -649,7 +649,7 @@ module attributes {
 
     simulation.func private @packed_56(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 58 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 58 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -659,7 +659,7 @@ module attributes {
 
     simulation.func private @packed_57(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 59 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 59 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -669,7 +669,7 @@ module attributes {
 
     simulation.func private @packed_58(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 60 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 60 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -679,7 +679,7 @@ module attributes {
 
     simulation.func private @packed_59(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 61 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 61 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -689,7 +689,7 @@ module attributes {
 
     simulation.func private @packed_60(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 62 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 62 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -699,7 +699,7 @@ module attributes {
 
     simulation.func private @packed_61(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 63 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 63 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -709,7 +709,7 @@ module attributes {
 
     simulation.func private @packed_62(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 64 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 64 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -719,7 +719,7 @@ module attributes {
 
     simulation.func private @packed_63(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 65 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 65 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 
@@ -729,7 +729,7 @@ module attributes {
 
     simulation.func private @packed_64(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 66 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 66 : i64, entry_kind = 8 : i32}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
 

@@ -114,16 +114,16 @@ mlir::LogicalResult UPFPortAttributesOp::verify() {
       (full == 0 ? low != 0 || width != 0
                  : width == 0 || low > full || width > full - low))
     return emitOpError("port window is outside the declared logical width");
-  if (getProperties().empty())
+  if (getUpfProperties().empty())
     return emitOpError("requires at least one port property");
-  for (auto property : getProperties())
+  for (auto property : getUpfProperties())
     if (!isValidPortAttributeValue(property.getName(), property.getValue()))
       return emitOpError("invalid or unsupported port attribute property: ")
              << property.getName();
   for (auto [name, reference] :
        {std::pair{"UPF_driver_supply", getDriverSupplyAttr()},
         std::pair{"UPF_receiver_supply", getReceiverSupplyAttr()}}) {
-    auto value = getProperties().getAs<mlir::StringAttr>(name);
+    auto value = getUpfProperties().getAs<mlir::StringAttr>(name);
     if (bool(value) != bool(reference) ||
         (value && value.getValue() != reference.getValue()))
       return emitOpError(
@@ -203,12 +203,12 @@ mlir::LogicalResult UPFRetentionElementsOp::verify() {
 }
 mlir::LogicalResult UPFDesignAttributesOp::verify() {
   if (!getRetentionAttr() && !getHardMacro() && !getSoftMacro() &&
-      (!getPropertiesAttr() || getPropertiesAttr().empty()))
+      (!getUpfPropertiesAttr() || getUpfPropertiesAttr().empty()))
     return emitOpError("requires at least one design attribute");
   if ((getHardMacro() || getSoftMacro()) &&
       getElement().getKind() != RetentionElementKind::Instance)
     return emitOpError("a macro attribute requires an instance");
-  if (auto properties = getPropertiesAttr()) {
+  if (auto properties = getUpfPropertiesAttr()) {
     for (auto entry : properties)
       if (!isValidDesignAttributeValue(entry.getName(), entry.getValue()))
         return emitOpError("invalid design attribute property: ")
@@ -235,9 +235,9 @@ mlir::LogicalResult UPFDesignAttributesOp::verify() {
 mlir::LogicalResult UPFModelAttributesOp::verify() {
   if (getModel().empty() || getScope().empty() || getTop().empty())
     return emitOpError("requires a model and declaration context");
-  if (getProperties().empty())
+  if (getUpfProperties().empty())
     return emitOpError("requires at least one attribute");
-  for (auto entry : getProperties())
+  for (auto entry : getUpfProperties())
     if (!isValidDesignAttributeValue(entry.getName(), entry.getValue()))
       return emitOpError("invalid model attribute property: ")
              << entry.getName();

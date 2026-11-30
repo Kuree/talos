@@ -39,7 +39,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 always hierarchy "count"
     simulation.code_unit.decl 5 in 0 final hierarchy "last"
     simulation.code_unit.decl 6 in 0 initial hierarchy "stop"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !bitref
       %cnt = simulation.context.storage %ctx[1] : !byteref
       %seen = simulation.context.storage %ctx[2] : !byteref
@@ -53,7 +53,7 @@ module attributes {
       %p4 = simulation.spawn @stop(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -67,16 +67,16 @@ module attributes {
       simulation.ref.store %zero to %clk : !bit, !bitref
       cf.br ^low
     }
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %cnt: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %seen: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %cnt: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %seen: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 3 : i32} : !bitref
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 3 : i32}> : !bitref
     ^body:
       %v = simulation.ref.load %cnt : !byteref -> !byte
       simulation.ref.store %v to %seen : !byte, !byteref
       cf.br ^wait
     }
-    simulation.func @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %cnt: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %cnt: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -87,7 +87,7 @@ module attributes {
       simulation.ref.store %n to %cnt : !byte, !byteref
       cf.br ^wait
     }
-    simulation.func @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %delay = simulation.time.constant 100
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -95,7 +95,7 @@ module attributes {
       simulation.finish %ctx, %zero
       simulation.return
     }
-    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 2 : i32, code_unit_id = 5 : i64} {
+    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 2 : i32, code_unit_id = 5 : i64}> {
       %cnt = simulation.context.storage %ctx[1] : !byteref
       %seen = simulation.context.storage %ctx[2] : !byteref
       %c = simulation.ref.load %cnt : !byteref -> !byte

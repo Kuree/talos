@@ -18,7 +18,7 @@
 // the epoch only for a transition the canceller has not serviced.
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_cancel.18(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store
@@ -35,7 +35,7 @@
 // Each asynchronous abort completion reloads the current disable epoch and
 // passes that value to the queued report.  There is one site for each live age.
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_abort.18(
-// CHECK-SAME: %arg5: !simulation.ref<i64> {simulation.automatic_reference_capture, simulation.capture_kind = 1 : i32}) attributes
+// CHECK-SAME: %arg5: !simulation.ref<i64> {simulation.automatic_reference_capture, simulation.capture_kind = 1 : i32}) <{
 // CHECK: %[[U0_ABORT_EPOCH0:[0-9]+]] = simulation.ref.load %arg5
 // CHECK-NEXT: {{.*}}simulation.spawn @unit_0.fork.18.0.0(%arg0, %arg4, %arg5, %[[U0_ABORT_EPOCH0]])
 // CHECK: %[[U0_ABORT_EPOCH1:[0-9]+]] = simulation.ref.load %arg5
@@ -62,7 +62,7 @@
 // CHECK-NOT: @unit_1.$concurrent_abort
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_cancel.38(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store
@@ -94,7 +94,7 @@
 // every dynamically counted fail report.
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_cancel.58(
 // CHECK-SAME: %arg5: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK: simulation.ref.store {{.*}} to %arg5
@@ -136,7 +136,7 @@
 // CHECK-NOT: @unit_3.$concurrent_abort
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.78(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store
@@ -180,7 +180,7 @@
 // abort actor captures only context, sampled condition/event, and monitor state.
 // The disable epoch exists in the parent but is deliberately absent here.
 // CHECK-NOT: @unit_5.fork
-// CHECK-LABEL: simulation.func private @unit_5.$concurrent_abort.114(%arg0: !simulation.context {{.*}}, %arg1: !simulation.ref<!simulation.logic<1>> {{.*}}, %arg2: !simulation.event {{.*}}, %arg3: !simulation.ref<i64> {{.*}}) attributes
+// CHECK-LABEL: simulation.func private @unit_5.$concurrent_abort.114(%arg0: !simulation.context {{.*}}, %arg1: !simulation.ref<!simulation.logic<1>> {{.*}}, %arg2: !simulation.event {{.*}}, %arg3: !simulation.ref<i64> {{.*}}) <{
 // CHECK: ^bb2:
 // CHECK-NEXT: {{.*}}arith.constant {{.*}} 0 : i64
 // CHECK-NEXT: simulation.ref.store {{.*}} to %arg3

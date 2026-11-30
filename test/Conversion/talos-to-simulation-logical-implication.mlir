@@ -6,127 +6,149 @@
 // while 11.4.7 evaluates each operand of `<->` exactly once.
 
 module {
-  talos.sv.symbol.definition @s0.t attributes {
+  talos.sv.symbol.definition @s0.t <{
     definition_kind = 0 : i32, hierarchical_name = "t", name = "t",
     node_id = 0 : i64
-  } {
+  }> {
   }
-  talos.sv.symbol.root @s1.$root attributes {
+  talos.sv.symbol.root @s1.$root <{
     hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64
-  } {
-    talos.sv.symbol.compilation_unit @s2 attributes {
+  }> {
+    talos.sv.symbol.compilation_unit @s2 <{
       hierarchical_name = "$unit", node_id = 2 : i64
-    } {
+    }> {
     }
-    talos.sv.symbol.instance @s3.t attributes {
+    talos.sv.symbol.instance @s3.t <{
       hierarchical_name = "t", is_uninstantiated = false, name = "t",
       node_id = 3 : i64, referenced_path = "t", referenced_symbol = @s0.t
-    } {
-      talos.sv.symbol.instance_body @s4.t attributes {
-        hierarchical_name = "t", name = "t", node_id = 4 : i64,
+    }> {
+      talos.sv.symbol.instance_body @s4.t <{
+        hierarchical_name = "t", name = "t", node_id = 4 : i64
+      }> attributes {
         time_precision_fs = 1000000 : i64,
         time_unit_fs = 1000000 : i64
       } {
-        talos.sv.symbol.variable @s5.a attributes {
+        talos.sv.symbol.variable @s5.a <{
           hierarchical_name = "t.a", lifetime = 1 : i32, name = "a",
           node_id = 5 : i64,
           semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {
+        }> {
         }
-        talos.sv.symbol.variable @s6.b attributes {
+        talos.sv.symbol.variable @s6.b <{
           hierarchical_name = "t.b", lifetime = 1 : i32, name = "b",
           node_id = 6 : i64,
           semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {
+        }> {
         }
-        talos.sv.symbol.variable @s7.imp attributes {
+        talos.sv.symbol.variable @s7.imp <{
           hierarchical_name = "t.imp", lifetime = 1 : i32, name = "imp",
           node_id = 7 : i64,
           semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {
+        }> {
         }
-        talos.sv.symbol.variable @s8.eqv attributes {
+        talos.sv.symbol.variable @s8.eqv <{
           hierarchical_name = "t.eqv", lifetime = 1 : i32, name = "eqv",
           node_id = 8 : i64,
           semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {
+        }> {
         }
-        talos.sv.symbol.procedural_block @s9 attributes {
-          hierarchical_name = "t", node_id = 9 : i64, procedure_kind = 0 : i32,
+        talos.sv.symbol.procedural_block @s9 <{
+          hierarchical_name = "t", node_id = 9 : i64, procedure_kind = 0 : i32
+        }> attributes {
           time_precision_fs = 1000000 : i64,
           time_unit_fs = 1000000 : i64
         } {
-          talos.sv.statement.block attributes {node_id = 10 : i64} {
-            talos.sv.statement.list attributes {node_id = 11 : i64} {
-              talos.sv.statement.expression_statement attributes {
+          talos.sv.statement.block <{node_id = 10 : i64}> {
+            talos.sv.statement.list <{node_id = 11 : i64}> {
+              talos.sv.statement.expression_statement <{
                 node_id = 12 : i64
-              } {
-                talos.sv.expression.assignment attributes {
-                  assignment_kind = 0 : i32, is_signed = false,
+              }> {
+                talos.sv.expression.assignment <{
+                  assignment_kind = 0 : i32,
                   node_id = 13 : i64,
                   semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                }> attributes {
+                  is_signed = false
                 } {
-                  talos.sv.expression.named_value attributes {
-                    is_signed = false, node_id = 14 : i64,
+                  talos.sv.expression.named_value <{
+                    node_id = 14 : i64,
                     referenced_path = "t.imp",
                     referenced_symbol = @s1.$root::@s3.t::@s4.t::@s7.imp,
                     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                  }> attributes {
+                    is_signed = false
                   } {
                   }
-                  talos.sv.expression.binary_op attributes {
-                    is_signed = false, node_id = 15 : i64,
+                  talos.sv.expression.binary_op <{
+                    node_id = 15 : i64,
                     operator_kind = 21 : i32,
                     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                  }> attributes {
+                    is_signed = false
                   } {
-                    talos.sv.expression.named_value attributes {
-                      is_signed = false, node_id = 16 : i64,
+                    talos.sv.expression.named_value <{
+                      node_id = 16 : i64,
                       referenced_path = "t.a",
                       referenced_symbol = @s1.$root::@s3.t::@s4.t::@s5.a,
                       semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                    }> attributes {
+                      is_signed = false
                     } {
                     }
-                    talos.sv.expression.named_value attributes {
-                      is_signed = false, node_id = 17 : i64,
+                    talos.sv.expression.named_value <{
+                      node_id = 17 : i64,
                       referenced_path = "t.b",
                       referenced_symbol = @s1.$root::@s3.t::@s4.t::@s6.b,
                       semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                    }> attributes {
+                      is_signed = false
                     } {
                     }
                   }
                 }
               }
-              talos.sv.statement.expression_statement attributes {
+              talos.sv.statement.expression_statement <{
                 node_id = 18 : i64
-              } {
-                talos.sv.expression.assignment attributes {
-                  assignment_kind = 0 : i32, is_signed = false,
+              }> {
+                talos.sv.expression.assignment <{
+                  assignment_kind = 0 : i32,
                   node_id = 19 : i64,
                   semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                }> attributes {
+                  is_signed = false
                 } {
-                  talos.sv.expression.named_value attributes {
-                    is_signed = false, node_id = 20 : i64,
+                  talos.sv.expression.named_value <{
+                    node_id = 20 : i64,
                     referenced_path = "t.eqv",
                     referenced_symbol = @s1.$root::@s3.t::@s4.t::@s8.eqv,
                     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                  }> attributes {
+                    is_signed = false
                   } {
                   }
-                  talos.sv.expression.binary_op attributes {
-                    is_signed = false, node_id = 21 : i64,
+                  talos.sv.expression.binary_op <{
+                    node_id = 21 : i64,
                     operator_kind = 22 : i32,
                     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                  }> attributes {
+                    is_signed = false
                   } {
-                    talos.sv.expression.named_value attributes {
-                      is_signed = false, node_id = 22 : i64,
+                    talos.sv.expression.named_value <{
+                      node_id = 22 : i64,
                       referenced_path = "t.a",
                       referenced_symbol = @s1.$root::@s3.t::@s4.t::@s5.a,
                       semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                    }> attributes {
+                      is_signed = false
                     } {
                     }
-                    talos.sv.expression.named_value attributes {
-                      is_signed = false, node_id = 23 : i64,
+                    talos.sv.expression.named_value <{
+                      node_id = 23 : i64,
                       referenced_path = "t.b",
                       referenced_symbol = @s1.$root::@s3.t::@s4.t::@s6.b,
                       semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+                    }> attributes {
+                      is_signed = false
                     } {
                     }
                   }

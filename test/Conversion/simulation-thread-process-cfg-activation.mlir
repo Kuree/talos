@@ -26,7 +26,7 @@ module attributes {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %before = arith.addi %input, %input : i32
       cf.br ^wait
     ^wait:
@@ -50,13 +50,13 @@ module attributes {
     simulation.func @captured_view(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^body
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^body:
       %value = simulation.ref.load %clock :
@@ -69,12 +69,12 @@ module attributes {
     simulation.func @restored_view_later_resume(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       simulation.suspend.change %clock to
           ^first(%clock : !simulation.ref<!simulation.logic<1>>)
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^first(%lane: !simulation.ref<!simulation.logic<1>>):
       %delay = simulation.time.constant 1
@@ -82,19 +82,19 @@ module attributes {
     ^second:
       simulation.suspend.change %clock to
           ^first(%clock : !simulation.ref<!simulation.logic<1>>)
-          {site = #schedule.continuation<id = 2>} :
+          <{site = #schedule.continuation<id = 2>}> :
           !simulation.ref<!simulation.logic<1>>
     }
 
     simulation.func @restored_view_same_activation(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       simulation.suspend.change %clock to
           ^first(%clock : !simulation.ref<!simulation.logic<1>>)
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^first(%lane: !simulation.ref<!simulation.logic<1>>):
       %condition = arith.constant true
@@ -106,7 +106,7 @@ module attributes {
     ^join:
       simulation.suspend.change %clock to
           ^first(%clock : !simulation.ref<!simulation.logic<1>>)
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     }
   }

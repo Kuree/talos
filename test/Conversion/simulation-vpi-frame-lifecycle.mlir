@@ -12,7 +12,7 @@ module attributes {
     simulation.code_unit.decl 45 in 1 task hierarchy "top.middle"
     simulation.code_unit.decl 46 in 1 task hierarchy "top.inner"
     simulation.statement.decl 11 in 44 scope 1 type 60
-    simulation.statement.decl 12 in 45 scope 1 type 33 name "block" {is_scope}
+    simulation.statement.decl 12 in 45 scope 1 type 33 name "block" <{is_scope}>
     simulation.statement.decl 13 in 45 scope 1 type 60 parent 12
     simulation.statement.decl 14 in 46 scope 1 type 38
     simulation.statement_site.decl 1100 on 11 phase 0
@@ -23,117 +23,117 @@ module attributes {
     simulation.vpi_call.decl @inner_call id 21 in 45 scope 1 type 60
         name "inner" statement 13 within 13 callee 46
     simulation.func @startup(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %actor = simulation.spawn @outer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @outer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 44 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 44 : i64}> {
       %phase0 = arith.constant 0 : i32
       %status0 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase0) {
+          context %ctx : !simulation.context(%phase0) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 1 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       simulation.task.call @middle(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
       %phase8 = arith.constant 8 : i32
       %status8 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase8) {
+          context %ctx : !simulation.context(%phase8) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 9 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       simulation.return
     }
     simulation.func private @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 45 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 45 : i64}> {
       %phase1 = arith.constant 1 : i32
       %status1 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase1) {
+          context %ctx : !simulation.context(%phase1) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 2 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       %block = simulation.control.enter 777
       simulation.control.boundary %block resume ^exit body ^body
     ^body:
       %phase2 = arith.constant 2 : i32
       %status2 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase2) {
+          context %ctx : !simulation.context(%phase2) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 3 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       simulation.task.call @inner(%ctx, %block) arguments 1 to ^done : !simulation.context, !simulation.control
     ^done(%resumedBlock: !simulation.control):
       %phase6 = arith.constant 6 : i32
       %status6 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase6) {
+          context %ctx : !simulation.context(%phase6) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 7 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       simulation.control.leave %resumedBlock
       cf.br ^exit
     ^exit:
       %phase7 = arith.constant 7 : i32
       %status7 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase7) {
+          context %ctx : !simulation.context(%phase7) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 8 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       simulation.return
     }
     simulation.func private @inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 46 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 46 : i64}> {
       %phase3 = arith.constant 3 : i32
       %status3 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase3) {
+          context %ctx : !simulation.context(%phase3) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 4 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       %event = simulation.context.event %ctx[7] : !simulation.event
       simulation.suspend.event %event to ^resume
     ^resume:
       %phase4 = arith.constant 4 : i32
       %status4 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase4) {
+          context %ctx : !simulation.context(%phase4) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 5 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       %escape = simulation.control.escape_pending
       cf.cond_br %escape, ^exit, ^normal
     ^normal:
       %phase5 = arith.constant 5 : i32
       %status5 = simulation.dpi.call "inspect_frame_lifecycle" id 123 scope 1
-          context %ctx : !simulation.context(%phase5) {
+          context %ctx : !simulation.context(%phase5) <{
             abi_signature = [#dpi.abi<kind = int, direction = input, width = 32,
                                     fourState = false, isSigned = true>],
             is_context = true, is_pure = false, is_task = false,
             source_column = 1 : i32, source_file = "frame-lifecycle.mlir",
             source_line = 6 : i32
-          } : (i32) -> !runtime.status
+          }> : (i32) -> !runtime.status
       cf.br ^exit
     ^exit:
       simulation.return

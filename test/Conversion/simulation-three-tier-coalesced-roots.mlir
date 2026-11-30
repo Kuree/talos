@@ -27,7 +27,7 @@
 // TIER: error: scheduled-root owner or tier disagrees with writers
 // OVERLAP: error: scheduled-root ranges overlap
 module {
-  simulation.design @adjacent attributes {
+  simulation.design @adjacent <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [
         #schedule.fragment<id = 0, function = @low, block = 0,
@@ -55,7 +55,7 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 }

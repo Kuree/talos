@@ -12,7 +12,7 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -20,7 +20,7 @@ module {
     // CHECK-NOT: simulation.ref.load
     // CHECK: %[[ZERO:.*]] = arith.constant 0 : i32
     // CHECK: arith.andi %[[ZERO]]
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
@@ -51,13 +51,13 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: simulation.func @proc
     // CHECK: simulation.ref.load
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c1 = arith.constant 1 : i32
       cf.br ^wait
@@ -83,13 +83,13 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: simulation.func @proc
     // CHECK: simulation.ref.load
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
@@ -121,7 +121,7 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %five = arith.constant 5 : i32
       simulation.ref.store %five to %ref : i32, !simulation.ref<i32>
@@ -131,7 +131,7 @@ module {
     // CHECK-LABEL: simulation.func @proc
     // CHECK-NOT: simulation.ref.load
     // CHECK: arith.constant 5 : i32
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c5 = arith.constant 5 : i32
       %c9 = arith.constant 9 : i32
@@ -163,7 +163,7 @@ module {
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -171,7 +171,7 @@ module {
     // CHECK: arith.constant 0 : i8
     // CHECK: simulation.ref.load %{{.*}} : !simulation.ref<!simulation.logic<8>>
     // CHECK-NOT: simulation.ref.load
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %two = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %four = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %a = simulation.ref.load %two : !simulation.ref<i8> -> i8
@@ -197,12 +197,12 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
     simulation.code_unit.decl 3 in 0 initial hierarchy "drive"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       %d = simulation.spawn @drive(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %delay = simulation.time.constant 3
       %true = arith.constant true
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
@@ -214,7 +214,7 @@ module {
     // CHECK-LABEL: simulation.func @proc
     // CHECK: simulation.ref.load %{{.*}} : !simulation.ref<i1>
     // CHECK: simulation.ref.load %{{.*}} : !simulation.ref<i32>
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c1 = arith.constant 1 : i32
       cf.br ^wait
@@ -244,13 +244,13 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "proc"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @proc(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: simulation.func @proc
     // CHECK: simulation.ref.load
-    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @proc(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32

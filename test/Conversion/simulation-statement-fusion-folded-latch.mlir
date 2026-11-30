@@ -28,12 +28,12 @@ module {
     simulation.storage.decl 3 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "merge"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "use"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @merge(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @use(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %res = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -70,7 +70,7 @@ module {
       simulation.ref.store %r to %copy : i8, !simulation.ref<i8>
       simulation.suspend.any %src, %res edges [0, 0] to ^start : !simulation.ref<!array>, !simulation.ref<i8>
     }
-    simulation.func @use(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @use(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %res = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8

@@ -13,7 +13,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %dst = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<4>>
       %event = simulation.context.storage %ctx[1] :
@@ -32,14 +32,14 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %event: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       %sampled = simulation.ref.load %dst :
           !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       simulation.suspend.change %event to ^activation(
           %sampled : !simulation.logic<4>)
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^activation(%value: !simulation.logic<4>):
       simulation.ref.store %value to %dst :

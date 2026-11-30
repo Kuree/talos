@@ -4,38 +4,38 @@
 // reflection cannot describe integer storage on its own.
 module {
   // expected-error @+1 {{does not normalize to executable type 'i1'}}
-  simulation.storage.decl 0 in 0 : i1 design {
+  simulation.storage.decl 0 in 0 : i1 design <{
     vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
       isFourState = true, range = [0, 0], children = [], childNames = []>
-  }
+  }>
 }
 
 // -----
 
 module {
-  simulation.storage.decl 0 in 0 : i1 design {
+  simulation.storage.decl 0 in 0 : i1 design <{
     vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
       isFourState = true, range = [0, 0], children = [], childNames = [],
       projected = true>
-  }
+  }>
   // Width checking still applies to projected storage.
   // expected-error @+1 {{does not normalize to executable type 'i8'}}
-  simulation.storage.decl 1 in 0 : i8 design {
+  simulation.storage.decl 1 in 0 : i8 design <{
     vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
       isFourState = true, range = [0, 0], children = [], childNames = [],
       projected = true>
-  }
+  }>
 }
 
 // -----
 
 module {
   // expected-error @+2 {{only a four-state VPI semantic type can be projected}}
-  simulation.storage.decl 0 in 0 : i1 design {
+  simulation.storage.decl 0 in 0 : i1 design <{
     vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
       isFourState = false, range = [0, 0], children = [], childNames = [],
       projected = true>
-  }
+  }>
 }
 
 // -----
@@ -76,11 +76,11 @@ module attributes {
 
 module {
   // expected-error @+1 {{does not normalize to executable type '!simulation.class_handle<@class_a>'}}
-  simulation.storage.decl 0 in 0 : !simulation.class_handle<@class_a> design {
+  simulation.storage.decl 0 in 0 : !simulation.class_handle<@class_a> design <{
     vpi_type = #simulation.vpi_type<kind = class, isSigned = false,
       isFourState = false, symbol = @class_b, range = [], children = [],
       childNames = []>
-  }
+  }>
 }
 
 // -----
@@ -201,21 +201,21 @@ module attributes {
 
 module {
   // expected-error @+1 {{does not normalize to executable type 'i8'}}
-  simulation.storage.decl 0 in 0 : i8 design {vpi_type = #simulation.vpi_type<
+  simulation.storage.decl 0 in 0 : i8 design <{vpi_type = #simulation.vpi_type<
     kind = bit, isSigned = false, isFourState = false, range = [0, 0],
-    children = [], childNames = []>}
+    children = [], childNames = []>}>
 }
 
 // -----
 
 module {
   // expected-error @+1 {{does not normalize to executable type '!simulation.queue<i1, 3>'}}
-  simulation.storage.decl 0 in 0 : !simulation.queue<i1, 3> design {
+  simulation.storage.decl 0 in 0 : !simulation.queue<i1, 3> design <{
     vpi_type = #simulation.vpi_type<kind = queue, isSigned = false,
       isFourState = false, range = [],
       children = [#simulation.vpi_type<kind = bit, isSigned = false,
         isFourState = false, range = [0, 0], children = [], childNames = []>],
-      childNames = [], queueBound = 4 : i64>}
+      childNames = [], queueBound = 4 : i64>}>
 }
 
 // -----

@@ -27,12 +27,12 @@ simulation.design @multiple_publications {
   simulation.storage.decl 5 in 0 : !b design
   simulation.code_unit.decl 1 in 0 always_comb hierarchy "multiple_publications.selector"
   simulation.code_unit.decl 2 in 0 always_comb hierarchy "multiple_publications.store"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @selector(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @store_control(%ctx) : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
     %mode = simulation.context.storage %ctx[0] : !r
     %in = simulation.context.storage %ctx[1] : !r
     %valid = simulation.context.storage %ctx[2] : !r
@@ -66,7 +66,7 @@ simulation.design @multiple_publications {
   ^wait:
     simulation.suspend.any %mode, %in, %grant edges [0, 0, 0] to ^body : !r, !r, !r
   }
-  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
     %valid = simulation.context.storage %ctx[2] : !r
     %grant = simulation.context.storage %ctx[3] : !r
     %zero = simulation.logic.constant false, false : !b
@@ -109,13 +109,13 @@ simulation.design @outside_edge_observer {
   simulation.code_unit.decl 1 in 0 always_comb hierarchy "outside_edge_observer.selector"
   simulation.code_unit.decl 2 in 0 always_comb hierarchy "outside_edge_observer.store"
   simulation.code_unit.decl 4 in 0 always hierarchy "outside_edge_observer.watch"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @selector(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @store_control(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @edge_sample(%ctx) : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
     %mode = simulation.context.storage %ctx[0] : !r
     %in = simulation.context.storage %ctx[1] : !r
     %valid = simulation.context.storage %ctx[2] : !r
@@ -138,7 +138,7 @@ simulation.design @outside_edge_observer {
   ^wait:
     simulation.suspend.any %mode, %in, %grant edges [0, 0, 0] to ^body : !r, !r, !r
   }
-  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
     %valid = simulation.context.storage %ctx[2] : !r
     %grant = simulation.context.storage %ctx[3] : !r
     %zero = simulation.logic.constant false, false : !b
@@ -155,7 +155,7 @@ simulation.design @outside_edge_observer {
   ^wait:
     simulation.suspend.change %valid to ^body : !r
   }
-  simulation.func @edge_sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+  simulation.func @edge_sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
     %valid = simulation.context.storage %ctx[2] : !r
     %copy = simulation.context.storage %ctx[5] : !r
     cf.br ^wait

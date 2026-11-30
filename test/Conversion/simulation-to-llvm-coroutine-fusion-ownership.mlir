@@ -18,7 +18,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 5 in 0 always hierarchy "owners.clock_outside"
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.storage.decl 1 in 0 : !simulation.logic<1> design
-    simulation.func @root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, domain = 0 : i32, entry_kind = 0 : i32, home_region = 2 : i32} {
+    simulation.func @root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, domain = 0 : i32, entry_kind = 0 : i32, home_region = 2 : i32}> {
       %0 = simulation.context.storage %arg0[0] : !simulation.ref<!simulation.logic<1>>
       %1 = simulation.context.storage %arg0[1] : !simulation.ref<!simulation.logic<1>>
       %2 = simulation.spawn @fused(%arg0, %0, %1) : !simulation.context, !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<1>> -> !simulation.process
@@ -27,44 +27,44 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %5 = simulation.spawn @clock_outside(%arg0, %1) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
       simulation.return
     }
-    simulation.func @fused(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32, schedule.eval.body = @fused.__talos_eval_body_0, schedule.eval.fusion_group = 0 : i32, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 2 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>], schedule.native.region_body} {
+    simulation.func @fused(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32}> attributes {schedule.eval.body = @fused.__talos_eval_body_0, schedule.eval.fusion_group = 0 : i32, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 2 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>], schedule.native.region_body} {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
-      simulation.suspend.change %arg1 to ^bb2 {schedule.procedural_event_wait, site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %arg1 to ^bb2 <{site = #schedule.continuation<id = 1>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^bb2:  // pred: ^bb1
       cf.br ^bb1
     }
-    simulation.func @boundary(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32, schedule.eval.body = @boundary.__talos_eval_body_0, schedule.native.region_body} {
+    simulation.func @boundary(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32}> attributes {schedule.eval.body = @boundary.__talos_eval_body_0, schedule.native.region_body} {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
-      simulation.suspend.change %arg1 to ^bb2 {schedule.procedural_event_wait, site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %arg1 to ^bb2 <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^bb2:  // pred: ^bb1
       cf.br ^bb1
     }
-    simulation.func @clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 4 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32} {
+    simulation.func @clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 4 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32}> {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
       %0 = simulation.time.constant 1
-      simulation.suspend.delay %0 to ^bb2 {site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %0 to ^bb2 <{site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %1 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %2 = simulation.logic.unary bit_not %1 : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %2 to %arg1 : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       cf.br ^bb1
     }
-    simulation.func @clock_outside(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {code_unit_id = 5 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32} {
+    simulation.func @clock_outside(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{code_unit_id = 5 : i64, domain = 0 : i32, entry_kind = 3 : i32, home_region = 2 : i32}> {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
       %0 = simulation.time.constant 2
-      simulation.suspend.delay %0 to ^bb2 {site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %0 to ^bb2 <{site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %1 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %2 = simulation.logic.unary bit_not %1 : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %2 to %arg1 : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       cf.br ^bb1
     }
-    simulation.code_unit.decl 6 in 0 function hierarchy "fused.__talos_eval_body_0" debug "generated native eval body" {internal}
-    simulation.func private @fused.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {code_unit_id = 6 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32, schedule.eval.borrowed_captures, schedule.eval.continuation = 1 : i32, schedule.eval.fusion_group = 0 : i32, schedule.eval.instance_coordinator, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 2 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
+    simulation.code_unit.decl 6 in 0 function hierarchy "fused.__talos_eval_body_0" debug "generated native eval body" <{internal}>
+    simulation.func private @fused.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{code_unit_id = 6 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32}> attributes {schedule.eval.borrowed_captures, schedule.eval.continuation = 1 : i32, schedule.eval.fusion_group = 0 : i32, schedule.eval.instance_coordinator, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 2 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
       cf.br ^bb1
     ^bb1:  // pred: ^bb0
       %0 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -81,8 +81,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %7 to %arg1 {schedule.eval.source_owner = #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>} : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
     }
-    simulation.code_unit.decl 7 in 0 function hierarchy "boundary.__talos_eval_body_0" debug "generated native eval body" {internal}
-    simulation.func private @boundary.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {code_unit_id = 7 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32, schedule.eval.borrowed_captures, schedule.eval.continuation = 2 : i32, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
+    simulation.code_unit.decl 7 in 0 function hierarchy "boundary.__talos_eval_body_0" debug "generated native eval body" <{internal}>
+    simulation.func private @boundary.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{code_unit_id = 7 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32}> attributes {schedule.eval.borrowed_captures, schedule.eval.continuation = 2 : i32, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
       cf.br ^bb1
     ^bb1:  // pred: ^bb0
       %0 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

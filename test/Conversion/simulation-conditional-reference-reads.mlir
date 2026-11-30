@@ -28,7 +28,7 @@ module {
     // CHECK-NEXT: simulation.ref.store %[[RESULT]] to
     // PRIVATE: local allocation
     // PRIVATE-NOT: runtime
-    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %global = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       // The late pass must not perform general dead-code cleanup on an
@@ -57,7 +57,7 @@ module {
     // CHECK: simulation.ref.array_element
     // CHECK-NEXT: %{{.*}} = simulation.ref.load
     // CHECK-NEXT: cf.br
-    simulation.func @projected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}, %index: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @projected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}, %index: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %global = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 1 x i8>>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %initial = simulation.aggregate.default : !simulation.unpacked_array<0 : 1 x i8>
@@ -82,7 +82,7 @@ module {
     // CHECK-NEXT: cf.br ^[[JOIN]]
     // CHECK-NEXT: ^[[JOIN]]:
     // CHECK-NEXT: simulation.return
-    simulation.func @write_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @write_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %global = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
       %slot = simulation.ref.alloc %zero : i8 -> !simulation.ref<i8>
@@ -99,7 +99,7 @@ module {
     // CHECK-NOT: arith.select
     // CHECK: scf.if
     // CHECK-NEXT: %{{.*}} = simulation.ref.load
-    simulation.func @structured(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %outer: i1 {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @structured(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %outer: i1 {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %global = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -121,7 +121,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: %{{.*}} = simulation.ref.load
     // CHECK: simulation.return
-    simulation.func @nested_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i1 {simulation.capture_kind = 2 : i32}, %b: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @nested_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i1 {simulation.capture_kind = 2 : i32}, %b: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %global = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8

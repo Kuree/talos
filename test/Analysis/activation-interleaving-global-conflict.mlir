@@ -44,13 +44,13 @@ simulation.design @phase_conflict {
   simulation.code_unit.decl 1 in 0 always_comb hierarchy "a#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
   simulation.code_unit.decl 3 in 0 always_comb hierarchy "b#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
   simulation.code_unit.decl 5 in 0 always_comb hierarchy "p#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @"a#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
     simulation.spawn @"b#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
     simulation.spawn @"p#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @"a#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+  simulation.func @"a#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
     %out = simulation.context.storage %ctx[0] {test.replicate_stride = {id = 2 : i64}} : !r
     %saved = simulation.context.storage %ctx[4] {test.replicate_stride = {id = 2 : i64}} : !r
     %zero = simulation.logic.constant false, false : !b
@@ -67,7 +67,7 @@ simulation.design @phase_conflict {
     simulation.ref.store %one to %out : !b, !r
     simulation.suspend.any %r1, %r8 edges [0, 0] to ^body : !r, !r
   }
-  simulation.func @"b#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+  simulation.func @"b#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
     %out = simulation.context.storage %ctx[1] {test.replicate_stride = {id = 2 : i64}} : !r
     %saved = simulation.context.storage %ctx[5] {test.replicate_stride = {id = 2 : i64}} : !r
     %r0 = simulation.context.storage %ctx[0] {test.replicate_stride = {id = 2 : i64}} : !r
@@ -81,7 +81,7 @@ simulation.design @phase_conflict {
     simulation.ref.store %one to %out : !b, !r
     simulation.suspend.change %r0 to ^body : !r
   }
-  simulation.func @"p#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+  simulation.func @"p#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
     %out = simulation.context.storage %ctx[8] {test.replicate_stride = {id = 1 : i64}} : !r
     %in = simulation.context.storage %ctx[3] {test.replicate_stride = {id = -2 : i64}} : !r
     cf.br ^body

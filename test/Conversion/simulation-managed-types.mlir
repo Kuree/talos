@@ -32,12 +32,12 @@ module attributes {
         hierarchy "top.lookup"
     simulation.storage.decl 4 in 0 : !simulation.dynamic_array<!candidate> design
         hierarchy "top.candidates"
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %empty = simulation.managed.null :
         !simulation.dynamic_array<!simulation.logic<4>>
       %fallback = simulation.managed.null :
@@ -69,23 +69,23 @@ module attributes {
       %candidate = simulation.union.construct %node as 0 :
           (!simulation.class_handle<@Node>) -> !candidate
       %one = arith.constant 1 : i64
-      %candidates = simulation.container.create %one {
+      %candidates = simulation.container.create %one <{
         type_id = 99 : i64, element_kind = #simulation.element_kind<aggregate>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 8 : i64, bit_width = 64 : i64,
         trace_offsets = array<i64: 0>,
         trace_kinds = array<i32: -2147483647>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!candidate>
+      }> : (i64) -> !simulation.dynamic_array<!candidate>
       simulation.container.write %candidates, %index, %candidate :
         (!simulation.dynamic_array<!candidate>, i64, !candidate) -> ()
-      %paths = simulation.container.create %one {
+      %paths = simulation.container.create %one <{
         type_id = 100 : i64, element_kind = #simulation.element_kind<aggregate>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 8 : i64, bit_width = 64 : i64,
         trace_offsets = array<i64: 0>, trace_kinds = array<i32: 4>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!path_holder>
+      }> : (i64) -> !simulation.dynamic_array<!path_holder>
       simulation.return
     }
   }

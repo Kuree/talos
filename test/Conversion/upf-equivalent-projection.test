@@ -48,7 +48,7 @@ module {
 module {
  upf.supply @pa names ["/A"] writable = true
  // expected-error @+1 {{functional equivalence contradicts known initial supply values}}
- upf.supply @pc names ["/C"] writable = true {initial_value = 4000001 : i64}
+ upf.supply @pc names ["/C"] writable = true <{initial_value = 4000001 : i64}>
  upf.supply @g names ["/G"] writable = true
  upf.supply_set @A functions {power = @pa, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required [] {materialized_functions = ["power"]}
  upf.supply_set @B functions {power = @g, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required [] {materialized_functions = []}

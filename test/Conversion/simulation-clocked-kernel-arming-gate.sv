@@ -28,10 +28,10 @@
 // CHECK-NEXT: %[[VALUE:.+]] = simulation.ref.alloc
 // CHECK-NEXT: simulation.logic.constant
 // CHECK-NEXT: %[[INDEX:.+]] = simulation.ref.alloc
-// CHECK: simulation.nba.enqueue %{{.+}} to %[[C:arg[0-9]+]] {site =
+// CHECK: simulation.nba.enqueue %{{.+}} to %[[C:arg[0-9]+]] <{site =
 // CHECK: cf.cond_br %[[OPEN]], ^[[MDIRECT:bb[0-9]+]], ^[[MKEPT:bb[0-9]+]]
 // CHECK-NEXT: ^[[MKEPT]]:
-// CHECK-NEXT: simulation.nba.enqueue %[[MV:.+]] to %{{.+}} {schedule.pre_arming_nba, site =
+// CHECK-NEXT: simulation.nba.enqueue %[[MV:.+]] to %{{.+}} <{site = {{.*}}> {schedule.pre_arming_nba
 // CHECK-NEXT: cf.br ^[[MREST:bb[0-9]+]]
 // CHECK-NEXT: ^[[MDIRECT]]:
 // CHECK-NEXT: simulation.ref.store %[[MV]] to %[[VALUE]]
@@ -43,14 +43,14 @@
 // CHECK: simulation.ref.store %{{.+}} to %[[IDX:arg[0-9]+]] {schedule.eval.nba_equivalent_store}
 // CHECK: cf.cond_br %[[OPEN]], ^[[BDIRECT:bb[0-9]+]], ^[[BKEPT:bb[0-9]+]]
 // CHECK-NEXT: ^[[BKEPT]]:
-// CHECK-NEXT: simulation.nba.enqueue %[[BV:.+]] to %[[B:arg[0-9]+]] {schedule.pre_arming_nba, site =
+// CHECK-NEXT: simulation.nba.enqueue %[[BV:.+]] to %[[B:arg[0-9]+]] <{site = {{.*}}> {schedule.pre_arming_nba
 // CHECK-NEXT: cf.br ^[[BREST:bb[0-9]+]]
 // CHECK-NEXT: ^[[BDIRECT]]:
 // CHECK-NEXT: simulation.ref.store %[[BV]] to %[[B]] {schedule.eval.nba_equivalent_store}
 // CHECK-NEXT: cf.br ^[[BREST]]
 // CHECK: cf.cond_br %[[OPEN]], ^[[ADIRECT:bb[0-9]+]], ^[[AKEPT:bb[0-9]+]]
 // CHECK-NEXT: ^[[AKEPT]]:
-// CHECK-NEXT: simulation.nba.enqueue %[[AV:.+]] to %[[A:arg[0-9]+]] {schedule.pre_arming_nba, site =
+// CHECK-NEXT: simulation.nba.enqueue %[[AV:.+]] to %[[A:arg[0-9]+]] <{site = {{.*}}> {schedule.pre_arming_nba
 // CHECK-NEXT: cf.br ^[[AREST:bb[0-9]+]]
 // CHECK-NEXT: ^[[ADIRECT]]:
 // CHECK-NEXT: simulation.ref.store %[[AV]] to %[[A]] {schedule.eval.nba_equivalent_store}

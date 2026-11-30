@@ -5,30 +5,33 @@
 // beginning of simulation, even though its symbol is nested in the subroutine.
 
 module {
-  talos.sv.symbol.root @s1.$root attributes {
+  talos.sv.symbol.root @s1.$root <{
       hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64
-  } {
-    talos.sv.symbol.compilation_unit @s2 attributes {
-        hierarchical_name = "$unit", node_id = 2 : i64} {
-      talos.sv.symbol.subroutine @s3.T attributes {
+  }> {
+    talos.sv.symbol.compilation_unit @s2 <{
+        hierarchical_name = "$unit", node_id = 2 : i64}> {
+      talos.sv.symbol.subroutine @s3.T <{
           default_lifetime = 1 : i32, hierarchical_name = "T", name = "T",
           node_id = 3 : i64,
           semantic_type = !talos.subroutine<() -> !talos.void, false>,
-          subroutine_kind = 1 : i32} {
-        talos.sv.statement.list attributes {node_id = 4 : i64} {
-          talos.sv.statement.variable_declaration attributes {
+          subroutine_kind = 1 : i32}> {
+        talos.sv.statement.list <{node_id = 4 : i64}> {
+          talos.sv.statement.variable_declaration <{
               node_id = 5 : i64, referenced_path = "T.value",
-              referenced_symbol = @s1.$root::@s2::@s3.T::@s4.value} {
+              referenced_symbol = @s1.$root::@s2::@s3.T::@s4.value}> {
           }
         }
-        talos.sv.symbol.variable @s4.value attributes {
+        talos.sv.symbol.variable @s4.value <{
             hierarchical_name = "T.value", lifetime = 1 : i32, name = "value",
             node_id = 6 : i64,
             semantic_type = !talos.integral<32, true, false, 31 : 0, int>
-        } {
-          talos.sv.expression.integer_literal attributes {
-              constant_value = "9", is_signed = true, node_id = 7 : i64,
-              semantic_type = !talos.integral<32, true, false, 31 : 0, int>} {
+        }> {
+          talos.sv.expression.integer_literal <{
+            constant_value = "9", node_id = 7 : i64,
+            semantic_type = !talos.integral<32, true, false, 31 : 0, int>
+          }> attributes {
+            is_signed = true
+          } {
           }
         }
       }
@@ -52,7 +55,7 @@ module {
 // CHECK: simulation.return
 
 // CHECK-LABEL: simulation.func private @unit_1
-// CHECK: talos.sv.expression.integer_literal attributes
+// CHECK: talos.sv.expression.integer_literal <{
 // CHECK-SAME: constant_value = "9"
 // CHECK-SAME: simulation.initialize_static = "T.value"
 // CHECK: simulation.return

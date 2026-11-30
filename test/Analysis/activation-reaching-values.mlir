@@ -17,7 +17,7 @@ module {
     // CHECK: output s1[0,16) s0[0,16){{$}}
     // CHECK: output s2[0,16) s0[0,16){{$}}
     simulation.code_unit.decl 1 in 0 function hierarchy "store_load"
-    simulation.func @store_load(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @store_load(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -38,7 +38,7 @@ module {
     // CHECK: output s1[0,16){{$}}
     // CHECK: output s2[0,16){{$}}
     simulation.code_unit.decl 2 in 0 function hierarchy "overwrite"
-    simulation.func @overwrite(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @overwrite(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -60,7 +60,7 @@ module {
     // CHECK: output s2[0,8) s0[0,8){{$}}
     // CHECK: output s2[8,16) s1[8,16){{$}}
     simulation.code_unit.decl 3 in 0 function hierarchy "partial"
-    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -82,7 +82,7 @@ module {
     // CHECK: output s1[0,16) s0[0,16) s4[0,1){{$}}
     // CHECK: output s2[0,16) s0[0,16) s1[0,16) s4[0,1){{$}}
     simulation.code_unit.decl 4 in 0 function hierarchy "conditional_memory"
-    simulation.func @conditional_memory(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @conditional_memory(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -107,7 +107,7 @@ module {
     // CHECK: output s5[0,16) s0[0,16) s4[0,1){{$}}
     // CHECK: output s2[0,16){{$}}
     simulation.code_unit.decl 5 in 0 function hierarchy "control_scope"
-    simulation.func @control_scope(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @control_scope(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -131,7 +131,7 @@ module {
     // CHECK-LABEL: activation @phi_control valid=1
     // CHECK: output s2[0,16) s0[0,16) s4[0,1){{$}}
     simulation.code_unit.decl 6 in 0 function hierarchy "phi_control"
-    simulation.func @phi_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @phi_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -155,7 +155,7 @@ module {
     // CHECK: output s1[0,16) s3[0,32) s4[0,1){{$}}
     // CHECK: output s2[0,16) s1[0,16) s3[0,32) s4[0,1){{$}}
     simulation.code_unit.decl 7 in 0 function hierarchy "nested_control"
-    simulation.func @nested_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @nested_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -185,7 +185,7 @@ module {
     // CHECK: value-input s0[0,16){{$}}
     // CHECK: output s2[0,16) s0[0,16){{$}}
     simulation.code_unit.decl 8 in 0 function hierarchy "accumulator"
-    simulation.func @accumulator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @accumulator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -224,7 +224,7 @@ module {
     // CHECK: output s1[0,16){{$}}
     // CHECK: output s2[0,16) s1[0,16){{$}}
     simulation.code_unit.decl 9 in 0 function hierarchy "old_snapshot"
-    simulation.func @old_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @old_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -244,7 +244,7 @@ module {
     // CHECK: output s6[0,16) s0[0,8) s3[0,32){{$}}
     // CHECK: output s6[0,16) s0[0,8) s3[0,32) s6[0,16){{$}}
     simulation.code_unit.decl 10 in 0 function hierarchy "weak_update"
-    simulation.func @weak_update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @weak_update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -266,7 +266,7 @@ module {
     // CHECK-LABEL: activation @alias_phi valid=1
     // CHECK: output s2[0,16) s1[0,16) s4[0,1){{$}}
     simulation.code_unit.decl 11 in 0 function hierarchy "alias_phi"
-    simulation.func @alias_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @alias_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i16>

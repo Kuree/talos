@@ -9,21 +9,21 @@
 module {
   simulation.design @exits {
     simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i8 design {observability = 0 : i32}
-    simulation.storage.decl 1 in 0 : i8 design {observability = 0 : i32}
+    simulation.storage.decl 0 in 0 : i8 design <{observability = 0 : i32}>
+    simulation.storage.decl 1 in 0 : i8 design <{observability = 0 : i32}>
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "actor"
     simulation.code_unit.decl 2 in 0 function hierarchy "eval"
     simulation.code_unit.decl 3 in 0 function hierarchy "observer"
     simulation.code_unit.decl 4 in 0 function hierarchy "identity"
-    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %r = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %v = simulation.ref.load %r : !simulation.ref<i8> -> i8
       simulation.return %v : i8
     }
-    simulation.func private @identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return %v : i8
     }
-    simulation.func @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.body = @eval} {
+    simulation.func @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.body = @eval} {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -70,7 +70,7 @@ module {
     // SSA: ^[[UNCHANGED]]:
     // SSA-NEXT: simulation.ref.store %[[INCOMING]] to %[[OUT]]
     // SSA-NEXT: simulation.return
-    simulation.func @eval(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @eval(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.borrowed_captures} {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
       %v = simulation.ref.load %in : !simulation.ref<i8> -> i8

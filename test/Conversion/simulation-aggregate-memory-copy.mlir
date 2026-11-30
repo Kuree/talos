@@ -40,7 +40,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %other: !simulation.ref<!array> {simulation.capture_kind = 1 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32},
         %value: !simulation.logic<7> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.ref.load %source : !simulation.ref<!array> -> !array
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %element = simulation.ref.array_element %local[%index] : (!simulation.ref<!array>, i64) -> !simulation.ref<!record>

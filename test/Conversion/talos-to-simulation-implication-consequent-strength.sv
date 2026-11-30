@@ -123,7 +123,7 @@
 // and emits cover hits for surviving tokens.
 // CHECK-LABEL: simulation.func private @unit_5.$concurrent_cancel.
 // CHECK-SAME: %arg7: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-COUNT-4: simulation.ref.store {{.*}} to %arg{{[4-7]}}
 // CHECK-NOT: simulation.ref.store

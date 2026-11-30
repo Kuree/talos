@@ -6,10 +6,10 @@
 // final proof that the complete schedule is eligible.
 
 module {
-  // CHECK: simulation.design @convergence attributes {
+  // CHECK: simulation.design @convergence <{
   // CHECK-SAME: schedule.static_superstep = #schedule.static_superstep<version = 1
   // CHECK-SAME: actors = [@root, @settle]
-  simulation.design @convergence attributes {
+  simulation.design @convergence <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -32,14 +32,14 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "settle"
     simulation.scope.decl 0
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @settle(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -47,7 +47,7 @@ module {
 
     simulation.func @settle(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
   }

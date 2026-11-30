@@ -16,7 +16,7 @@
 // CHECK-DAG: (\1foo (T0 12000000) (T1 0) (TX 0) (TZ 0) (TC 0))
 // CHECK-DAG: (q\[0\] (T0 12000000) (T1 0) (TX 0) (TZ 0) (TC 0))
 // IR: saif.file
-// IR: saif.header duration {value = #saif.number<"12000000">}
+// IR: saif.header duration <{value = #saif.number<"12000000">}>
 
 //--- design.sv
 module top;

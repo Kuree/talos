@@ -14,7 +14,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %destination: !simulation.ref<!simulation.logic<65>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.ref.load %source :
           !simulation.ref<!simulation.logic<65>> ->
           !simulation.logic<65>

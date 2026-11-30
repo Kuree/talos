@@ -6,17 +6,17 @@ module attributes {
   simulation.design @observable_bytecode {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.storage.decl 0 in 1 : !simulation.logic<8> design hierarchy "top.value" {vpi_type = #logic8}
-    simulation.storage.decl 1 in 1 : !simulation.logic<8> design hierarchy "top.later" {vpi_type = #logic8}
+    simulation.storage.decl 0 in 1 : !simulation.logic<8> design hierarchy "top.value" <{vpi_type = #logic8}>
+    simulation.storage.decl 1 in 1 : !simulation.logic<8> design hierarchy "top.later" <{vpi_type = #logic8}>
     simulation.code_unit.decl 1 in 1 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 11 in 1 initial hierarchy "top.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %later = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %p = simulation.spawn @writer(%ctx, %value, %later) : !simulation.context, !simulation.ref<!simulation.logic<8>>, !simulation.ref<!simulation.logic<8>> -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %later: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 11 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %later: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %two = simulation.logic.constant 2 : i8, 0 : i8 : !simulation.logic<8>

@@ -10,7 +10,7 @@ module {
     simulation.func @exercise(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %null = simulation.covergroup.null
         : !simulation.covergroup_handle<@cg>
       %derived_null = simulation.covergroup.null

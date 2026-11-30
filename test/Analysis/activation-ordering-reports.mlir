@@ -16,7 +16,7 @@ module {
     simulation.storage.decl 0 in 0 : i8 design
     simulation.storage.decl 1 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 function hierarchy "report"
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %data = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %low = simulation.ref.extract %data from 0 : !simulation.ref<i8> -> !simulation.ref<i4>

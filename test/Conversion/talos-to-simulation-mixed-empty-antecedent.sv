@@ -95,7 +95,7 @@
 // the canceller has not serviced, suppressing queued live/EOS reports.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.
 // CHECK-SAME: %arg6: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-COUNT-3: simulation.ref.store {{%.*}} to %arg{{[4-6]}}

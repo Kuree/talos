@@ -34,8 +34,9 @@ module {
         %epoch: !simulation.ref<i64>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64}) -> !simulation.logic<1>
-        attributes {
-          entry_kind = 14 : i32, code_unit_id = 9960001 : i64,
+        <{
+          entry_kind = 14 : i32, code_unit_id = 9960001 : i64
+        }> attributes {
           simulation.observer_result = 1 : i32,
           simulation.timing_path_monitor_rules = [
             #simulation.timing_path_monitor<inputs = ["top.clock"], snapshots = ["top.snapshot"],
@@ -51,17 +52,18 @@ module {
             #simulation.argument_binding<path = "top.enable", argument = 2, kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.snapshot", argument = 3, kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.pending", argument = 4, kind = direct, copyOut = false>,
-            #simulation.argument_binding<path = "top.epoch", argument = 5, kind = direct, copyOut = false>]}
+            #simulation.argument_binding<path = "top.epoch", argument = 5, kind = direct, copyOut = false>]
+        }
         {
-      talos.sv.expression.binary_op attributes {
+      talos.sv.expression.binary_op <{
           node_id = 1 : i64, operator_kind = 5 : i32,
-          semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{
             node_id = 2 : i64, referenced_path = "top.clock",
-            referenced_symbol = @clock, semantic_type = !logic1} {}
-        talos.sv.expression.named_value attributes {
+            referenced_symbol = @clock, semantic_type = !logic1}> {}
+        talos.sv.expression.named_value <{
             node_id = 3 : i64, referenced_path = "top.enable",
-            referenced_symbol = @enable, semantic_type = !logic1} {}
+            referenced_symbol = @enable, semantic_type = !logic1}> {}
       }
       %dummy = simulation.logic.constant false, false :
           !simulation.logic<1>

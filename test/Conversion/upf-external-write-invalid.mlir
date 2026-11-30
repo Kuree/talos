@@ -11,11 +11,11 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 1 always hierarchy "top.dut.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       cf.br ^wait
@@ -45,11 +45,11 @@ module {
     simulation.storage.decl 2 in 0 : i1 design hierarchy "top.clk"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 1 always hierarchy "top.dut.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %clk = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %from = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %to = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -78,11 +78,11 @@ module {
     simulation.storage.decl 1 in 1 : i1 design hierarchy "top.dut.q"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 always hierarchy "top.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %q = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       cf.br ^wait

@@ -20,7 +20,7 @@ module {
     // CHECK-NEXT: node simulation.ref.store write:s3[0,8)
     // CHECK-NEXT: node cf.br read:s2[0,24) read:s3[0,8) write:s3[0,8)
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "address_then_reduction"
-    simulation.func @address_then_reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @address_then_reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %addresses = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %forwarded = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %data = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
@@ -64,7 +64,7 @@ module {
     // Activation-local retained state cannot be replaced by the initial value.
     // CHECK: regions @changing_resume valid=0 reason=initial/resume equivalence
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "changing_resume"
-    simulation.func @changing_resume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @changing_resume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %flag = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -79,7 +79,7 @@ module {
     // No termination proof for an input-dependent procedural loop.
     // CHECK: regions @unbounded valid=0 reason=termination
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "unbounded"
-    simulation.func @unbounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unbounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %flag = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       cf.br ^loop
     ^loop:
@@ -95,7 +95,7 @@ module {
     // CHECK-NEXT: node simulation.ref.load read:s4[0,1)
     // CHECK-NEXT: node cf.cond_br write:s3[0,8)
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "alternative_writes"
-    simulation.func @alternative_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @alternative_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %flag = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -117,7 +117,7 @@ module {
     // An entry-only load is a captured snapshot, not a per-activation input.
     // CHECK: regions @frozen_capture valid=0 reason=initial/resume equivalence
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "frozen_capture"
-    simulation.func @frozen_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @frozen_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %in = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %snapshot = simulation.ref.load %in : !simulation.ref<i1> -> i1
@@ -131,7 +131,7 @@ module {
     // process, even when all paths write a final value before leaving.
     // CHECK: regions @terminating_path valid=0
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "terminating_path"
-    simulation.func @terminating_path(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @terminating_path(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %in = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -151,7 +151,7 @@ module {
     // CHECK: regions @infeasible_bounds_arm valid=1
     // CHECK-NEXT: node cf.br read:s0[0,24) write:s1[0,24)
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "infeasible_bounds_arm"
-    simulation.func @infeasible_bounds_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @infeasible_bounds_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %unused = simulation.context.storage %ctx[3] : !simulation.ref<i8>

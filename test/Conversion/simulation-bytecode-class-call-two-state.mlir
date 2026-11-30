@@ -12,16 +12,16 @@ module attributes {
     simulation.code_unit.decl 2 in 0 function hierarchy "Base.virtual"
     simulation.code_unit.decl 3 in 0 function hierarchy "top.call"
 
-    simulation.class.decl @Base id 1 {
+    simulation.class.decl @Base id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @Base_virtual of @Base slot 0 signature_id 17
         implemented_by @virtual_impl :
       (!simulation.context, !simulation.class_handle<@Base>,
-       !simulation.logic<64>) -> !simulation.logic<64> {
+       !simulation.logic<64>) -> !simulation.logic<64> <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
 
     simulation.func private @direct(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
@@ -29,7 +29,7 @@ module attributes {
           {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<64>
           {simulation.capture_kind = 1 : i32}) -> !simulation.logic<64>
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.return %value : !simulation.logic<64>
     }
 
@@ -39,7 +39,7 @@ module attributes {
           {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<64>
           {simulation.capture_kind = 1 : i32}) -> !simulation.logic<64>
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       simulation.return %value : !simulation.logic<64>
     }
 
@@ -47,7 +47,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %receiver: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %compact = simulation.logic.constant 2 : i64, 0 : i64
           : !simulation.logic<64>
       %zero = simulation.logic.constant 0 : i64, 0 : i64

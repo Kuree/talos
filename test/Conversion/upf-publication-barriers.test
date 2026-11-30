@@ -50,7 +50,7 @@ module attributes {simulation.snapshot_publications} {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.helper"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.local"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %a = arith.constant 17 : i8
       %b = arith.constant 34 : i8
@@ -65,13 +65,13 @@ module attributes {simulation.snapshot_publications} {
     simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32},
         %a: i8 {simulation.capture_kind = 1 : i32}, %b: i8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.ref.store %a to %ref : i8, !simulation.ref<i8>
       simulation.ref.store %b to %ref : i8, !simulation.ref<i8>
       simulation.return
     }
     simulation.func private @local_observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %false = arith.constant false
       %true = arith.constant true
       %local = simulation.ref.alloc %false : i1 -> !simulation.ref<i1>
@@ -88,7 +88,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %a = arith.constant 17 : i8
       simulation.ref.store %a to %ref : i8, !simulation.ref<i8>
@@ -107,7 +107,7 @@ module attributes {simulation.snapshot_publications} {
     simulation.code_unit.decl 2 in 0 function hierarchy "top.mixed_join"
     simulation.code_unit.decl 3 in 0 function hierarchy "top.rootless"
     simulation.func @local_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %cond: i1 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
       %b = simulation.ref.alloc %zero : i8 -> !simulation.ref<i8>
@@ -119,7 +119,7 @@ module attributes {simulation.snapshot_publications} {
       simulation.return
     }
     simulation.func @mixed_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %cond: i1 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
       %b = simulation.ref.alloc %zero : i8 -> !simulation.ref<i8>
@@ -130,7 +130,7 @@ module attributes {simulation.snapshot_publications} {
       simulation.return
     }
     simulation.func @rootless(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     ^cycle(%ref: !simulation.ref<i8>):
       %value = arith.constant 3 : i8
@@ -147,7 +147,7 @@ module attributes {simulation.snapshot_publications} {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.aliases"
     simulation.func @aliases(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %formal: !simulation.argument_ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 17 : i8
       %local = simulation.ref.alloc %value : i8 -> !simulation.ref<i8>
       %erased = simulation.argument_ref.from_ref %local : !simulation.ref<i8> -> !simulation.argument_ref<i8>

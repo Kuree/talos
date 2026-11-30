@@ -71,7 +71,7 @@ func.func @virtual_interface_argument(%scope: i64) {
 
 func.func @cross_block_pure_arguments(%bytes: !runtime.bytes) {
   %empty = runtime.argument.empty
-  %string = runtime.argument.bytes %bytes {is_format_string = true} :
+  %string = runtime.argument.bytes %bytes <{is_format_string = true}> :
       (!runtime.bytes) -> !runtime.arg
   cf.br ^consumer
 ^consumer:
@@ -127,12 +127,12 @@ func.func @runtime_calls(
 
   // CHECK: runtime.string_output_format
   %string_status, %string = runtime.string_output_format %ctx, %args, %env
-      {default_radix = #runtime.radix<octal>} :
+      <{default_radix = #runtime.radix<octal>}> :
       (!runtime.context, !runtime.args, !runtime.format_env) ->
       (!runtime.status, i64)
 
   %display_status = runtime.display %ctx, %fd, %newline, %args, %env
-      {default_radix = #runtime.radix<hex>} :
+      <{default_radix = #runtime.radix<hex>}> :
       (!runtime.context, !runtime.fd, i1, !runtime.args,
        !runtime.format_env) -> !runtime.status
 

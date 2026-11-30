@@ -23,7 +23,7 @@ module attributes {
     simulation.code_unit.decl 2 in 0 root_initializer hierarchy "exports.root"
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
     simulation.code_unit.decl 1 in 0 function hierarchy "exports.vector"
@@ -31,8 +31,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i65 {simulation.capture_kind = 2 : i32},
         %unused_output: i65 {simulation.capture_kind = 2 : i32}) -> i65
-        attributes {
-          code_unit_id = 1 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 1 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export, dpi.c_identifier = "export_vector",
           dpi.export_id = 101 : i32, dpi.scope_id = 0 : i64,
           dpi.logical_inputs = 2 : i32,

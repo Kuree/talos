@@ -10,9 +10,9 @@
 
 // The unqualified class-method references resolve to the exact executable
 // subroutine and begin/end retain one common v1 target identity.
-// CHECK-DAG: talos.sv.symbol.subroutine @{{[^ ]+}} attributes {{.*}}coverage.block_event_target_id = [[METHOD:[4-9][0-9]{18}]] : i64{{.*}}hierarchical_name = "C::observed"
-// CHECK-DAG: talos.sv.expression.arbitrary_symbol attributes {{.*}}coverage.block_event_target_id = [[METHOD]] : i64{{.*}}referenced_path = "C::observed"
-// CHECK-DAG: talos.sv.expression.arbitrary_symbol attributes {{.*}}coverage.block_event_target_id = [[METHOD]] : i64{{.*}}referenced_path = "C::observed"
+// CHECK-DAG: talos.sv.symbol.subroutine @{{[^ ]+}} <{{.*}}hierarchical_name = "C::observed"{{.*}}coverage.block_event_target_id = [[METHOD:[4-9][0-9]{18}]] : i64
+// CHECK-DAG: talos.sv.expression.arbitrary_symbol <{{.*}}referenced_path = "C::observed"{{.*}}coverage.block_event_target_id = [[METHOD]] : i64
+// CHECK-DAG: talos.sv.expression.arbitrary_symbol <{{.*}}referenced_path = "C::observed"{{.*}}coverage.block_event_target_id = [[METHOD]] : i64
 // CHECK-DAG: simulation.func private @{{[^ ]+}}{{.*}}coverage.block_event_target_id = [[METHOD]] : i64{{.*}}simulation.hierarchical_name = "C::observed"
 
 //--- input.sv

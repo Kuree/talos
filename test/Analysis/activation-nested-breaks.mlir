@@ -20,7 +20,7 @@ module {
     simulation.storage.decl 2 in 0 : !array design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "break_join"
     // CHECK-LABEL: regions @break_join valid=1
-    simulation.func @break_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @break_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %flag = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -59,7 +59,7 @@ module {
     // CHECK-LABEL: regions @break_fill valid=1
     // CHECK: must-write s2[0,32)
     // CHECK-NEXT: may-write s2[0,32)
-    simulation.func @break_fill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @break_fill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %flag = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!array>
       %zero = arith.constant 0 : i8
@@ -93,7 +93,7 @@ module {
     }
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "unbounded_exit"
     // CHECK-LABEL: regions @unbounded_exit valid=0 reason=termination
-    simulation.func @unbounded_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unbounded_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %flag = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
@@ -132,7 +132,7 @@ module {
     // natural loop. Its initializer still has the outer true-edge range.
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "exit_initializer"
     // CHECK-LABEL: regions @exit_initializer valid=1
-    simulation.func @exit_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @exit_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %flag = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8

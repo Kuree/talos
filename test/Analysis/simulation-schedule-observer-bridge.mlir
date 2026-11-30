@@ -11,7 +11,7 @@
 // CHECK-NOT: bb1
 
 module {
-  simulation.design @observer_bridge attributes {
+  simulation.design @observer_bridge <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -33,13 +33,13 @@ module {
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>
       ]>
-  } {
+  }> {
     simulation.code_unit.decl 1 in 0 observer hierarchy "observer"
     simulation.scope.decl 0
     simulation.func @observer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> {
       cf.br ^bridge
     ^bridge:
       cf.br ^body {schedule.observer_capture_bridge}

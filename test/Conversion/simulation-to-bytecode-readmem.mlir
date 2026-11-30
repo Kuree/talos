@@ -12,11 +12,11 @@ module attributes {
     simulation.func @read(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (!simulation.logic<13>, i32, i64)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %fd = arith.constant 2147483648 : i32
       simulation.publication.batch_begin %ctx
       %data, %kind, %address =
-          simulation.file.readmem_token %ctx, %fd {radix = #simulation.radix<hex>} :
+          simulation.file.readmem_token %ctx, %fd <{radix = #simulation.radix<hex>}> :
           (!simulation.context, i32) -> (!simulation.logic<13>, i32, i64)
       simulation.publication.batch_end %ctx
       simulation.return %data, %kind, %address :

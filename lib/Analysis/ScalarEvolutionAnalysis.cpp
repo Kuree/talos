@@ -580,9 +580,9 @@ struct ScalarEvolutionAnalysis::Impl {
     // Analysis must only observe valid SSA. Unsupported region/branch
     // semantics fail closed instead of reaching SCEV with a malformed CFG.
     if (llvm::verifyFunction(*function)) {
-      for (auto &entry : llvm::make_early_inc_range(values))
-        if (entry.first.getParentRegion() == &region)
-          values.erase(entry.first);
+      values.remove_if([&](auto &entry) {
+        return entry.first.getParentRegion() == &region;
+      });
       function->eraseFromParent();
       return;
     }

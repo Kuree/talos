@@ -98,8 +98,8 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_definition.decl @d type 21 name "and" primitive_type 1
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
-    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" {primitive_input_count = 0 : i64}
+    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
+    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" <{primitive_input_count = 0 : i64}>
     // expected-error @+1 {{primitive source and shared definition kinds must agree}}
     simulation.vpi_definition.bind @top to @d
   }
@@ -112,8 +112,8 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_definition.decl @d type 55 name "tran" primitive_type 22
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
-    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" {primitive_input_count = 0 : i64}
+    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
+    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" <{primitive_input_count = 0 : i64}>
     // expected-error @+1 {{primitive source and shared definition kinds must agree}}
     simulation.vpi_definition.bind @g to @d
   }
@@ -126,8 +126,8 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_definition.decl @d type 21 name "and" primitive_type 1
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
-    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" {primitive_input_count = 0 : i64}
+    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
+    simulation.vpi_object.anchor @g id 1 type 21 in 1 parent @top ordinal 0 hierarchy "top.g" debug "g" <{primitive_input_count = 0 : i64}>
     simulation.vpi_definition.bind @g to @d
     // expected-error @+1 {{duplicate primitive definition binding}}
     simulation.vpi_definition.bind @g to @d

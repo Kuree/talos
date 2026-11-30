@@ -49,7 +49,7 @@ module {
     simulation.storage.decl 32 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "chain"
     simulation.func @chain(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, test.activation_max_value_nodes = 512 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {test.activation_max_value_nodes = 512 : i64} {
       %root0 = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %root1 = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %root2 = simulation.context.storage %ctx[2] : !simulation.ref<i1>

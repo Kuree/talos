@@ -52,7 +52,7 @@ module attributes {
     simulation.code_unit.decl 6 in 0 always_ff hierarchy "checker"
     simulation.code_unit.decl 7 in 0 always_ff hierarchy "peer_reader"
     simulation.code_unit.decl 8 in 0 always_ff hierarchy "clock_writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %clk_i = simulation.context.storage %ctx[1] : !clk
       %clk_j = simulation.context.storage %ctx[2] : !clk
@@ -68,7 +68,7 @@ module attributes {
       %p6 = simulation.spawn @clock_writer(%ctx, %clk_i, %clk) : !simulation.context, !clk, !clk -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -80,21 +80,21 @@ module attributes {
       simulation.ref.store %t to %clk : i1, !clk
       cf.br ^wait
     }
-    simulation.func private @copy_i(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @copy_i(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^copy
     ^copy:
       %v = simulation.ref.load %src : !clk -> i1
       simulation.ref.store %v to %dst : i1, !clk
       simulation.suspend.change %src to ^copy : !clk
     }
-    simulation.func private @copy_j(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @copy_j(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       cf.br ^copy
     ^copy:
       %v = simulation.ref.load %src : !clk -> i1
       simulation.ref.store %v to %dst : i1, !clk
       simulation.suspend.change %src to ^copy : !clk
     }
-    simulation.func private @flop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @flop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -106,7 +106,7 @@ module attributes {
       cf.br ^wait
     }
     // Prints its own clock: a read of the copy it waits on.
-    simulation.func private @checker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %data: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @checker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %data: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !clk
@@ -115,11 +115,11 @@ module attributes {
       %c = simulation.ref.load %clk : !clk -> i1
       %fmt = simulation.bytes.constant "data %0d clk %b"
       %channel = arith.constant 1 : i32
-      simulation.display %ctx to %channel(%fmt, %d, %c) newline = true radix = <decimal> flags = [0, 0, 0] {scope = "checker"} : !simulation.bytes, !byte, i1
+      simulation.display %ctx to %channel(%fmt, %d, %c) newline = true radix = <decimal> flags = [0, 0, 0] <{scope = "checker"}> : !simulation.bytes, !byte, i1
       cf.br ^wait
     }
     // Reads another copy of the same clock: it may be stale, so it stays out.
-    simulation.func private @peer_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %peer: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @peer_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %peer: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !clk
@@ -133,7 +133,7 @@ module attributes {
       cf.br ^wait
     }
     // Writes the clock source: never a kernel member.
-    simulation.func private @clock_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %peer: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @clock_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %peer: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 5 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !clk

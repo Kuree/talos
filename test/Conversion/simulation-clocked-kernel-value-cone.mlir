@@ -33,7 +33,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "route"
     simulation.code_unit.decl 6 in 0 initial hierarchy "sampler"
     simulation.code_unit.decl 7 in 0 initial hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %q = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p5 = simulation.spawn @report(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -76,7 +76,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     // CHECK-NEXT: simulation.ref.store {{.*}}schedule.eval.nba_equivalent_store
     // CHECK-NOT: simulation.nba.enqueue
     // CHECK: cf.br
-    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -86,7 +86,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %next to %q : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -95,7 +95,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %value to %r : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %q : !ref -> !bit
@@ -104,7 +104,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %b to %routed_r : !bit, !ref
       simulation.suspend.any %q, %r edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %zero_delay = simulation.time.constant 0
       cf.br ^wait
     ^wait:
@@ -118,7 +118,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %after_zero to %inactive_seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 86
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "route"
     simulation.code_unit.decl 6 in 0 initial hierarchy "sampler"
     simulation.code_unit.decl 7 in 0 initial hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %q = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -179,7 +179,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p5 = simulation.spawn @report(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -195,7 +195,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     }
     // CONTROL-LABEL: simulation.func private @toggle(
     // CONTROL: simulation.nba.enqueue
-    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -205,7 +205,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %next to %q : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -214,7 +214,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %value to %r : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %q : !ref -> !bit
@@ -232,7 +232,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %a to %routed_q : !bit, !ref
       simulation.suspend.any %q, %r edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %zero_delay = simulation.time.constant 0
       cf.br ^wait
     ^wait:
@@ -246,7 +246,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %after_zero to %inactive_seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 86
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -287,7 +287,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "route"
     simulation.code_unit.decl 6 in 0 initial hierarchy "sampler"
     simulation.code_unit.decl 7 in 0 initial hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %q = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -307,7 +307,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p5 = simulation.spawn @report(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -323,7 +323,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     }
     // INTERMEDIATE-LABEL: simulation.func private @toggle(
     // INTERMEDIATE: simulation.nba.enqueue
-    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -333,7 +333,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %next to %q : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @follow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -342,7 +342,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %value to %r : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %routed_q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %q : !ref -> !bit
@@ -352,7 +352,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %b to %routed_r : !bit, !ref
       simulation.suspend.any %q, %r edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @sampler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %routed_r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %inactive_seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %zero_delay = simulation.time.constant 0
       cf.br ^wait
     ^wait:
@@ -366,7 +366,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %after_zero to %inactive_seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 86
       simulation.suspend.delay %delay to ^done
     ^done:

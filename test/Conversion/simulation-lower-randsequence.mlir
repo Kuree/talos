@@ -18,71 +18,104 @@ module {
     // CHECK-LABEL: simulation.func @weighted
     simulation.func @weighted(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 1 : i32,
-          simulation.bindings = [],
           code_unit_id = 1 : i64
+        }> attributes {
+          simulation.bindings = []
         } {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @main, first_production_path = "main",
-          has_first_production = true, node_id = 1 : i64,
-          production_count = 2 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
-            referenced_path = "main", referenced_symbol = @main,
-            rule_count = 2 : i64,
-            rule_has_rand_join_expressions = array<i64: 0, 0>,
-            rule_has_weight_code_blocks = array<i64: 0, 0>,
-            rule_has_weights = array<i64: 1, 1>,
-            rule_is_rand_join = array<i64: 0, 0>,
-            rule_item_counts = array<i64: 1, 1>,
-            rule_variables = [[], []], semantic_type = !talos.void} {
-          talos.sv.expression.integer_literal attributes {
-              constant_value = "2", is_signed = true, node_id = 3 : i64,
-              semantic_type = !int} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @main, first_production_path = "main",
+        has_first_production = true,
+        production_count = 2 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
+          referenced_path = "main", referenced_symbol = @main,
+          rule_count = 2 : i64,
+          rule_has_rand_join_expressions = array<i64: 0, 0>,
+          rule_has_weight_code_blocks = array<i64: 0, 0>,
+          rule_has_weights = array<i64: 1, 1>,
+          rule_is_rand_join = array<i64: 0, 0>,
+          rule_item_counts = array<i64: 1, 1>,
+          rule_variables = [[], []]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.expression.integer_literal <{
+            constant_value = "2", node_id = 3 : i64,
+            semantic_type = !int
+          }> attributes {
+            is_signed = true
+          } {
           }
-          talos.sv.rand_seq.item attributes {
-              argument_count = 1 : i64, has_target = true, node_id = 4 : i64,
-              target = @leaf, target_path = "leaf"} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "7", is_signed = true, node_id = 5 : i64,
-                semantic_type = !int} {
+          talos.sv.rand_seq.item <{
+            node_id = 4 : i64
+          }> attributes {
+            argument_count = 1 : i64, has_target = true,
+            target = @leaf, target_path = "leaf"
+          } {
+            talos.sv.expression.integer_literal <{
+              constant_value = "7", node_id = 5 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
           }
-          talos.sv.expression.integer_literal attributes {
-              constant_value = "3", is_signed = true, node_id = 6 : i64,
-              semantic_type = !int} {
+          talos.sv.expression.integer_literal <{
+            constant_value = "3", node_id = 6 : i64,
+            semantic_type = !int
+          }> attributes {
+            is_signed = true
+          } {
           }
-          talos.sv.rand_seq.item attributes {
-              argument_count = 1 : i64, has_target = true, node_id = 7 : i64,
-              target = @leaf, target_path = "leaf"} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "11", is_signed = true, node_id = 8 : i64,
-                semantic_type = !int} {
+          talos.sv.rand_seq.item <{
+            node_id = 7 : i64
+          }> attributes {
+            argument_count = 1 : i64, has_target = true,
+            target = @leaf, target_path = "leaf"
+          } {
+            talos.sv.expression.integer_literal <{
+              constant_value = "11", node_id = 8 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 1 : i64,
-            formal_arguments = [{default_operand_count = 0 : i64,
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 1 : i64,
+          formal_arguments = [{default_operand_count = 0 : i64,
               direction = 0 : i32, referenced_path = "leaf.value",
               semantic_type = !int}],
-            node_id = 9 : i64, referenced_path = "leaf",
-            referenced_symbol = @leaf, rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.code_block attributes {
-              block_path = "leaf", node_id = 10 : i64} {
-            talos.sv.statement.expression_statement attributes {
-                node_id = 11 : i64} {
-              talos.sv.expression.named_value attributes {
-                  is_signed = true, node_id = 12 : i64,
-                  referenced_path = "leaf.value",
-                  referenced_symbol = @value, semantic_type = !int} {
+          node_id = 9 : i64, referenced_path = "leaf",
+          referenced_symbol = @leaf, rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.code_block <{
+            node_id = 10 : i64
+          }> attributes {
+            block_path = "leaf"
+          } {
+            talos.sv.statement.expression_statement <{
+                node_id = 11 : i64}> {
+              talos.sv.expression.named_value <{
+                node_id = 12 : i64,
+                referenced_path = "leaf.value",
+                referenced_symbol = @value, semantic_type = !int
+              }> attributes {
+                is_signed = true
+              } {
               }
             }
           }
@@ -93,86 +126,127 @@ module {
 
     simulation.func @controls(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 1 : i32,
-          simulation.bindings = [],
           code_unit_id = 2 : i64
+        }> attributes {
+          simulation.bindings = []
         } {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @control_main, node_id = 20 : i64,
-          production_count = 2 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 21 : i64,
-            referenced_path = "control_main",
-            referenced_symbol = @control_main, rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 4>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.if_else attributes {
-              has_else = true, node_id = 22 : i64} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1", is_signed = true, node_id = 23 : i64,
-                semantic_type = !int} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 20 : i64
+      }> attributes {
+        first_production = @control_main,
+        production_count = 2 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 21 : i64,
+          referenced_path = "control_main",
+          referenced_symbol = @control_main, rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 4>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.if_else <{
+            node_id = 22 : i64
+          }> attributes {
+            has_else = true
+          } {
+            talos.sv.expression.integer_literal <{
+              constant_value = "1", node_id = 23 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
-            talos.sv.rand_seq.item attributes {
-                argument_count = 0 : i64, node_id = 24 : i64,
-                target = @control_leaf} {
+            talos.sv.rand_seq.item <{
+              node_id = 24 : i64
+            }> attributes {
+              argument_count = 0 : i64,
+              target = @control_leaf
+            } {
             }
-            talos.sv.rand_seq.item attributes {
-                argument_count = 0 : i64, node_id = 25 : i64,
-                target = @control_leaf} {
-            }
-          }
-          talos.sv.rand_seq.case attributes {
-              has_default = true, item_count = 1 : i64,
-              item_expression_counts = array<i64: 1>, node_id = 26 : i64} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1", is_signed = true, node_id = 27 : i64,
-                semantic_type = !int} {
-            }
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1", is_signed = true, node_id = 28 : i64,
-                semantic_type = !int} {
-            }
-            talos.sv.rand_seq.item attributes {
-                argument_count = 0 : i64, node_id = 29 : i64,
-                target = @control_leaf} {
-            }
-            talos.sv.rand_seq.item attributes {
-                argument_count = 0 : i64, node_id = 30 : i64,
-                target = @control_leaf} {
+            talos.sv.rand_seq.item <{
+              node_id = 25 : i64
+            }> attributes {
+              argument_count = 0 : i64,
+              target = @control_leaf
+            } {
             }
           }
-          talos.sv.rand_seq.repeat attributes {node_id = 31 : i64} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "2", is_signed = true, node_id = 32 : i64,
-                semantic_type = !int} {
+          talos.sv.rand_seq.case <{
+            node_id = 26 : i64
+          }> attributes {
+            has_default = true, item_count = 1 : i64,
+            item_expression_counts = array<i64: 1>
+          } {
+            talos.sv.expression.integer_literal <{
+              constant_value = "1", node_id = 27 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
-            talos.sv.rand_seq.item attributes {
-                argument_count = 0 : i64, node_id = 33 : i64,
-                target = @control_leaf} {
+            talos.sv.expression.integer_literal <{
+              constant_value = "1", node_id = 28 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
+            }
+            talos.sv.rand_seq.item <{
+              node_id = 29 : i64
+            }> attributes {
+              argument_count = 0 : i64,
+              target = @control_leaf
+            } {
+            }
+            talos.sv.rand_seq.item <{
+              node_id = 30 : i64
+            }> attributes {
+              argument_count = 0 : i64,
+              target = @control_leaf
+            } {
             }
           }
-          talos.sv.rand_seq.code_block attributes {node_id = 34 : i64} {
-            talos.sv.statement.break attributes {node_id = 35 : i64} {
+          talos.sv.rand_seq.repeat <{node_id = 31 : i64}> {
+            talos.sv.expression.integer_literal <{
+              constant_value = "2", node_id = 32 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
+            }
+            talos.sv.rand_seq.item <{
+              node_id = 33 : i64
+            }> attributes {
+              argument_count = 0 : i64,
+              target = @control_leaf
+            } {
+            }
+          }
+          talos.sv.rand_seq.code_block <{node_id = 34 : i64}> {
+            talos.sv.statement.break <{node_id = 35 : i64}> {
             }
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 36 : i64,
-            referenced_path = "control_leaf",
-            referenced_symbol = @control_leaf, rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.code_block attributes {node_id = 37 : i64} {
-            talos.sv.statement.return attributes {node_id = 38 : i64} {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 36 : i64,
+          referenced_path = "control_leaf",
+          referenced_symbol = @control_leaf, rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.code_block <{node_id = 37 : i64}> {
+            talos.sv.statement.return <{node_id = 38 : i64}> {
             }
           }
         }
@@ -182,42 +256,56 @@ module {
 
     simulation.func @single_weight(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 1 : i32,
-          simulation.bindings = [],
           code_unit_id = 3 : i64
+        }> attributes {
+          simulation.bindings = []
         } {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @single, node_id = 40 : i64,
-          production_count = 2 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 41 : i64,
-            referenced_path = "single", referenced_symbol = @single,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 1>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 0>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.expression.integer_literal attributes {
-              constant_value = "1", is_signed = true, node_id = 42 : i64,
-              semantic_type = !int} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 40 : i64
+      }> attributes {
+        first_production = @single,
+        production_count = 2 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 41 : i64,
+          referenced_path = "single", referenced_symbol = @single,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 1>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 0>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.expression.integer_literal <{
+            constant_value = "1", node_id = 42 : i64,
+            semantic_type = !int
+          }> attributes {
+            is_signed = true
+          } {
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 43 : i64,
-            referenced_path = "dead", referenced_symbol = @dead,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 44 : i64,
-              target = @dead} {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 43 : i64,
+          referenced_path = "dead", referenced_symbol = @dead,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.item <{
+            node_id = 44 : i64
+          }> attributes {
+            argument_count = 0 : i64,
+            target = @dead
+          } {
           }
         }
       }
@@ -226,73 +314,95 @@ module {
 
     simulation.func @rand_join(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 1 : i32,
-          simulation.bindings = [],
           code_unit_id = 4 : i64
+        }> attributes {
+          simulation.bindings = []
         } {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @join_main, node_id = 50 : i64,
-          production_count = 3 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 51 : i64,
-            referenced_path = "join_main", referenced_symbol = @join_main,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 1>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 1>,
-            rule_item_counts = array<i64: 2>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.expression.real_literal attributes {
+      talos.sv.statement.rand_sequence <{
+        node_id = 50 : i64
+      }> attributes {
+        first_production = @join_main,
+        production_count = 3 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 51 : i64,
+          referenced_path = "join_main", referenced_symbol = @join_main,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 1>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 1>,
+          rule_item_counts = array<i64: 2>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.expression.real_literal <{
               constant_value = "0.5", node_id = 52 : i64,
-              semantic_type = !talos.real} {
+              semantic_type = !talos.real}> {
           }
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 53 : i64,
-              target = @left} {
+          talos.sv.rand_seq.item <{
+            node_id = 53 : i64
+          }> attributes {
+            argument_count = 0 : i64,
+            target = @left
+          } {
           }
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 54 : i64,
-              target = @right} {
+          talos.sv.rand_seq.item <{
+            node_id = 54 : i64
+          }> attributes {
+            argument_count = 0 : i64,
+            target = @right
+          } {
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 55 : i64,
-            referenced_path = "left", referenced_symbol = @left,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.code_block attributes {node_id = 56 : i64} {
-            talos.sv.statement.expression_statement attributes {
-                node_id = 57 : i64} {
-              talos.sv.expression.integer_literal attributes {
-                  constant_value = "1", is_signed = true, node_id = 58 : i64,
-                  semantic_type = !int} {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 55 : i64,
+          referenced_path = "left", referenced_symbol = @left,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.code_block <{node_id = 56 : i64}> {
+            talos.sv.statement.expression_statement <{
+                node_id = 57 : i64}> {
+              talos.sv.expression.integer_literal <{
+                constant_value = "1", node_id = 58 : i64,
+                semantic_type = !int
+              }> attributes {
+                is_signed = true
+              } {
               }
             }
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 59 : i64,
-            referenced_path = "right", referenced_symbol = @right,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.code_block attributes {node_id = 60 : i64} {
-            talos.sv.statement.expression_statement attributes {
-                node_id = 61 : i64} {
-              talos.sv.expression.integer_literal attributes {
-                  constant_value = "2", is_signed = true, node_id = 62 : i64,
-                  semantic_type = !int} {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 59 : i64,
+          referenced_path = "right", referenced_symbol = @right,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.code_block <{node_id = 60 : i64}> {
+            talos.sv.statement.expression_statement <{
+                node_id = 61 : i64}> {
+              talos.sv.expression.integer_literal <{
+                constant_value = "2", node_id = 62 : i64,
+                semantic_type = !int
+              }> attributes {
+                is_signed = true
+              } {
               }
             }
           }

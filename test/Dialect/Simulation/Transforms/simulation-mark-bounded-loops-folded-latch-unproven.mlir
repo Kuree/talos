@@ -17,7 +17,7 @@ module {
     simulation.code_unit.decl 4 in 0 initial hierarchy "inverted_sense"
     simulation.code_unit.decl 5 in 0 initial hierarchy "four_state_triangular"
     // A case arm is the backedge, carrying two operands; the bound is reloaded.
-    simulation.func @switch_unproven(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %selref: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @switch_unproven(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %selref: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %two = arith.constant 2 : i32
@@ -40,7 +40,7 @@ module {
       simulation.return
     }
     // Both successors are backedges: two latches, which the recognizer refuses.
-    simulation.func @both_same_header(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @both_same_header(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %two = arith.constant 2 : i32
@@ -60,7 +60,7 @@ module {
     }
     // An unreachable predecessor counts as a backedge (every block dominates
     // it) next to a loop with a reloaded bound.
-    simulation.func @unreachable_pred(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unreachable_pred(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %c = simulation.ref.load %cref : !simulation.ref<i1> -> i1
@@ -78,7 +78,7 @@ module {
       simulation.return
     }
     // The test continues on its false edge, which the recognizer refuses.
-    simulation.func @inverted_sense(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @inverted_sense(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 8 : i32
@@ -91,7 +91,7 @@ module {
     ^exit:
       simulation.return
     }
-    simulation.func @four_state_triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @four_state_triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %limit = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>

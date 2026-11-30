@@ -219,18 +219,16 @@ static bool layoutClockedGuards(Function &function, const ResetPlanes &planes) {
   PostDominatorTree postDominance(function);
   LoopInfo loops(dominance);
   MDBuilder metadata(function.getContext());
-  auto *entry = dyn_cast<BranchInst>(function.getEntryBlock().getTerminator());
-  Value *sample =
-      entry && entry->isConditional() ? entry->getCondition() : nullptr;
-  SmallVector<BranchInst *> diamonds;
+  auto *entry = dyn_cast<CondBrInst>(function.getEntryBlock().getTerminator());
+  Value *sample = entry ? entry->getCondition() : nullptr;
+  SmallVector<CondBrInst *> diamonds;
   unsigned trueBypasses = 0, falseBypasses = 0;
   bool changed = false;
   auto normal = normalClockBits(function, planes);
-  SmallVector<std::pair<BranchInst *, LayoutBits>> phaseBranches;
+  SmallVector<std::pair<CondBrInst *, LayoutBits>> phaseBranches;
   for (BasicBlock &block : function) {
-    auto *branch = dyn_cast<BranchInst>(block.getTerminator());
-    if (!branch || !branch->isConditional() ||
-        branch->getMetadata(LLVMContext::MD_prof))
+    auto *branch = dyn_cast<CondBrInst>(block.getTerminator());
+    if (!branch || branch->getMetadata(LLVMContext::MD_prof))
       continue;
     BasicBlock *first = branch->getSuccessor(0);
     BasicBlock *second = branch->getSuccessor(1);
@@ -281,7 +279,7 @@ static bool layoutClockedGuards(Function &function, const ResetPlanes &planes) {
     bool likelyTrue = trueBypasses > falseBypasses;
     MDNode *weights =
         metadata.createBranchWeights(likelyTrue ? 16 : 1, likelyTrue ? 1 : 16);
-    for (BranchInst *branch : diamonds)
+    for (CondBrInst *branch : diamonds)
       branch->setMetadata(LLVMContext::MD_prof, weights);
     changed = true;
   }

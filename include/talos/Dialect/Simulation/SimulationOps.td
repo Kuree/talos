@@ -32,7 +32,7 @@ def SimAllocatesManagedStorage : NativeOpTrait<"AllocatesManagedStorage">;
 class SimOp<string mnemonic, list<Trait> traits = []>
     : Op<TalosSimulationDialect, mnemonic, traits> {
   let assemblyFormat =
-      "operands attr-dict `:` functional-type(operands, results)";
+      "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 class SimRefElementMatches<string ref, string value>
@@ -66,7 +66,7 @@ def SimDesignOp : SimOp<"design", [
                        OptionalAttr<I64Attr>:$time_precision_fs,
                        OptionalAttr<SimComputeGraphAttr>:$compute_graph);
   let regions = (region AnyRegion : $body);
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
   // A region verifier runs after the nested descriptor and code-unit
   // verifiers, so cross-referencing them here can rely on their invariants
   // and reports the most specific diagnostic first.
@@ -131,7 +131,7 @@ def SimVPIDefinitionMemberDeclOp : SimOp<"vpi_definition_member.decl", [
                        OptionalAttr<UnitAttr>:$has_original_rhs);
   let assemblyFormat = [{
     $sym_name `of` $definition `type` $vpi_kind `ordinal` $ordinal
-    `name` $member_name (`direction` $direction^)? attr-dict
+    `name` $member_name (`direction` $direction^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -181,7 +181,7 @@ def SimVPIDefinitionMemberSpecializationOp
                        SimVPITypeSemanticsAttr:$effective_type,
                        OptionalAttr<SimFrozenConstantAttr>:$immutable_value);
   let assemblyFormat = [{
-    $specialization `member` $member `type` $effective_type attr-dict
+    $specialization `member` $member `type` $effective_type prop-dict attr-dict
   }];
 }
 
@@ -270,7 +270,7 @@ def SimCodeUnitDeclOp : SimOp<"code_unit.decl", [
                        // elaborated outer body symbol before optimization.
                        OptionalAttr<StrAttr>:$source_process);
   let assemblyFormat = [{$id `in` $scope_id $code_unit_kind
-    `hierarchy` $hierarchical_name (`debug` $debug_name^)? attr-dict}];
+    `hierarchy` $hierarchical_name (`debug` $debug_name^)? prop-dict attr-dict}];
   let builders = [
     OpBuilder<(ins "uint64_t":$id, "uint64_t":$scopeId,
         "::talos::sim::EntryKind":$kind, "::llvm::StringRef":$hierarchy,
@@ -327,7 +327,7 @@ def SimStatementDeclOp : SimOp<"statement.decl", [
                        OptionalAttr<UnitAttr>:$is_scope,
                        OptionalAttr<UnitAttr>:$is_protected);
   let assemblyFormat = [{$id (`in` $code_unit_id^)? `scope` $scope_id
-    `type` $vpi_kind (`parent` $parent_id^)? (`name` $name^)? attr-dict}];
+    `type` $vpi_kind (`parent` $parent_id^)? (`name` $name^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -354,7 +354,7 @@ def SimVPILocalDeclOp : SimOp<"vpi_local.decl", [
                        OptionalAttr<I32Attr>:$source_ordinal);
   let assemblyFormat = [{$sym_name `id` $id `in` $code_unit_id `scope`
     $scope_id (`within` $statement_scope_id^)? `ordinal` $ordinal
-    `hierarchy` $hierarchical_name `debug` $debug_name `:` $value_type attr-dict}];
+    `hierarchy` $hierarchical_name `debug` $debug_name `:` $value_type prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -410,9 +410,9 @@ def SimVPIFrameBindOp : SimOp<"vpi.frame.bind", [
     the corresponding frame exit. Ref/inout aliases require their own explicit
     alias representation and must not be passed as owned local allocations.
   }];
-  let arguments = (ins SimContextType:$context, SimRefType:$reference,
+  let arguments = (ins SimContextType:$execution_context, SimRefType:$reference,
                        FlatSymbolRefAttr:$declaration);
-  let assemblyFormat = "$context `,` $reference `to` $declaration attr-dict "
+  let assemblyFormat = "$execution_context `,` $reference `to` $declaration attr-dict "
                        "`:` qualified(type($reference))";
 }
 
@@ -452,7 +452,7 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
   let assemblyFormat = [{$sym_name `id` $id `in` $code_unit_id `scope`
     $scope_id `type` $vpi_kind `name` $name
     (`statement` $statement_id^)? (`within` $enclosing_statement_id^)?
-    (`callee` $callee_code_unit_id^)? attr-dict}];
+    (`callee` $callee_code_unit_id^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -470,7 +470,7 @@ def SimVPICallableDeclOp : SimOp<"vpi_callable.decl", [
                        OptionalAttr<DenseI64ArrayAttr>:$interface_exports,
                        UnitAttr:$is_fork_join);
   let assemblyFormat = [{$code_unit_id `signature` $signature
-    `directions` $directions (`member` $interface_member^)? attr-dict}];
+    `directions` $directions (`member` $interface_member^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -485,7 +485,7 @@ def SimVPIInterfaceMemberDeclOp : SimOp<"vpi_interface_member.decl", [
                        TypeAttrOf<FunctionType>:$signature,
                        DenseI32ArrayAttr:$directions, UnitAttr:$is_extern);
   let assemblyFormat = [{$sym_name `of` $interface_type `name` $name
-    $member_kind `signature` $signature `directions` $directions attr-dict}];
+    $member_kind `signature` $signature `directions` $directions prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -641,7 +641,7 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
       UnitAttr:$source_only, OptionalAttr<FlatSymbolRefAttr>:$definition);
   let assemblyFormat = [{
     $sym_name `id` $id `type` $vpi_kind (`in` $scope_id^)? `owned_by` $owner
-    `selector` $selector $mode `ordinal` $ordinal (`:` $type^)? attr-dict
+    `selector` $selector $mode `ordinal` $ordinal (`:` $type^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -666,7 +666,7 @@ def SimVPINetIdentityDeclOp : SimOp<"vpi_net_identity.decl", [
                        OptionalAttr<FlatSymbolRefAttr>:$nettype);
   let assemblyFormat = [{
     $id `backed_by` $backing_net_id `in` $scope_id `:` $type
-    `hierarchy` $hierarchical_name `debug` $debug_name attr-dict
+    `hierarchy` $hierarchical_name `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -731,7 +731,7 @@ def SimVPIObjectAnchorOp : SimOp<"vpi_object.anchor", [
     $sym_name `id` $inventory_id `type` $vpi_kind
     `in` $enclosing_scope_id (`parent` $parent^)?
     `ordinal` $owner_ordinal `hierarchy` $hierarchical_name
-    `debug` $debug_name attr-dict
+    `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -794,7 +794,7 @@ def SimVPIClassMemberDeclOp : SimOp<"vpi_class_member.decl", [
                        OptionalAttr<I64Attr>:$static_event);
   let assemblyFormat = [{
     $sym_name `id` $id `in` $scope_id `owner` $owner (`field` $field^)?
-    `hierarchy` $hierarchical_name `debug` $debug_name attr-dict
+    `hierarchy` $hierarchical_name `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -820,7 +820,7 @@ def SimVPINettypeDeclOp : SimOp<"vpi_nettype.decl", [
                        OptionalAttr<FlatSymbolRefAttr>:$resolution_function);
   let assemblyFormat = [{
     $sym_name `id` $id `in` $scope_id `owner` $owner
-    `hierarchy` $hierarchical_name `debug` $debug_name attr-dict
+    `hierarchy` $hierarchical_name `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -840,7 +840,7 @@ def SimVPIBoxTypeDeclOp : SimOp<"vpi_box_type.decl", [
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        TypeAttr:$value_type,
                        SimVPITypeSemanticsAttr:$vpi_type);
-  let assemblyFormat = "$sym_name `id` $id `:` $value_type attr-dict";
+  let assemblyFormat = "$sym_name `id` $id `:` $value_type prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -882,7 +882,7 @@ def SimVPITypespecDeclOp : SimOp<"vpi_typespec.decl", [
     $sym_name `id` $id `in` $scope_id (`owner` $owner^)?
     (`within` $statement_scope_id^)?
     `hierarchy` $hierarchical_name
-    `debug` $debug_name attr-dict
+    `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -906,7 +906,7 @@ def SimVPILexicalClassTypespecDeclOp
       StrAttr:$debug_name, OptionalAttr<StrAttr>:$unavailable_parameters);
   let assemblyFormat = [{
     $sym_name `id` $id `in` $scope_id `owner` $owner `definition` $definition
-    `debug` $debug_name attr-dict
+    `debug` $debug_name prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -921,7 +921,7 @@ def SimVPIClassExtendsDeclOp
       OptionalAttr<StrAttr>:$unavailable_base,
       OptionalAttr<StrAttr>:$unavailable_arguments);
   let assemblyFormat = [{
-    $sym_name `id` $id `in` $scope_id `owner` $owner attr-dict
+    $sym_name `id` $id `in` $scope_id `owner` $owner prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -946,7 +946,7 @@ def SimVPIClassParameterAssignDeclOp
       OptionalAttr<StrAttr>:$unavailable_rhs, OptionalAttr<UnitAttr>:$is_named);
   let assemblyFormat = [{
     $sym_name `id` $id `in` $scope_id `owner` $owner `parameter` $parameter
-    `ordinal` $ordinal attr-dict
+    `ordinal` $ordinal prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -995,7 +995,7 @@ def SimVPIEnumConstDeclOp : SimOp<"vpi_enum_const.decl", [
                        OptionalAttr<SimFrozenConstantAttr>:$immutable_value);
   let assemblyFormat = [{
     $id `enum` $enum_typespec `ordinal` $ordinal
-    `name` $name `value` $value attr-dict
+    `name` $name `value` $value prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -1009,7 +1009,7 @@ def SimStorageDeclOp : SimOp<"storage.decl", [MemoryEffects<[MemWrite<SimInvento
                        OptionalAttr<SimComputeObservabilityKind>:$observability,
                        OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type);
   let assemblyFormat = [{$id `in` $scope_id `:` $type $lifetime
-    (`hierarchy` $hierarchical_name^)? (`debug` $debug_name^)? attr-dict}];
+    (`hierarchy` $hierarchical_name^)? (`debug` $debug_name^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -1040,7 +1040,7 @@ def SimNetDeclOp : SimOp<"net.decl", [
                        OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type,
                        OptionalAttr<FlatSymbolRefAttr>:$nettype);
   let assemblyFormat = [{$id `in` $scope_id `:` $type $lifetime
-    (`hierarchy` $hierarchical_name^)? (`debug` $debug_name^)? attr-dict}];
+    (`hierarchy` $hierarchical_name^)? (`debug` $debug_name^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -1152,7 +1152,7 @@ def SimDriverDeclOp : SimOp<"driver.decl", [MemoryEffects<[MemWrite<SimInventory
                          "::talos::sim::Strength::Strong">:$strength1);
   let assemblyFormat = [{$id `in` $scope_id `drives` $net_id `:` $type
     $lifetime (`hierarchy` $hierarchical_name^)?
-    (`debug` $debug_name^)? attr-dict}];
+    (`debug` $debug_name^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -1174,7 +1174,7 @@ def SimPortDeclOp : SimOp<"port.decl", [MemoryEffects<[MemWrite<SimInventoryReso
   let assemblyFormat = [{$id `in` $scope_id `source` $source_id
     `net` `=` $source_is_net `at` $source_low `:` $type $direction
     `ordinal` $ordinal `hierarchy` $hierarchical_name
-    (`debug` $debug_name^)? attr-dict}];
+    (`debug` $debug_name^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -1315,13 +1315,13 @@ def SimCovergroupPrepareOp : SimOp<"covergroup.prepare", [
     `covergroup.release_preparation`. Selector predicates are evaluated later
     against candidate queues; they are absent from this payload batch.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        FlatSymbolRefAttr:$declaration,
                        Variadic<AnyType>:$payloads,
                        DenseI64ArrayAttr:$expression_ids);
   let results = (outs I64:$token);
   let assemblyFormat = [{
-    $context `from` $declaration `payloads` `[` $payloads `]`
+    $execution_context `from` $declaration `payloads` `[` $payloads `]`
     `expression_ids` $expression_ids attr-dict
     `:` functional-type($payloads, results)
   }];
@@ -1335,10 +1335,10 @@ def SimCovergroupCandidatesOp : SimOp<"covergroup.candidates", [
                    MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "fill an empty CrossQueueType with distinct selected values";
-  let arguments = (ins SimContextType:$context, I64:$token,
+  let arguments = (ins SimContextType:$execution_context, I64:$token,
                        AnyType:$queue, I64Attr:$selector, I32Attr:$maximum);
   let assemblyFormat = [{
-    $context `,` $token `into` $queue `selector` $selector `maximum` $maximum
+    $execution_context `,` $token `into` $queue `selector` $selector `maximum` $maximum
     attr-dict `:` type($queue)
   }];
   let hasVerifier = 1;
@@ -1349,10 +1349,10 @@ def SimCovergroupBindWithOp : SimOp<"covergroup.bind_with", [
                    MemRead<SimCoverageResource>, MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "bind satisfying value tuples before selecting a parent";
-  let arguments = (ins SimContextType:$context, I64:$token,
+  let arguments = (ins SimContextType:$execution_context, I64:$token,
                        AnyType:$queue, I64Attr:$selector);
   let assemblyFormat = [{
-    $context `,` $token `from` $queue `selector` $selector
+    $execution_context `,` $token `from` $queue `selector` $selector
     attr-dict `:` type($queue)
   }];
   let hasVerifier = 1;
@@ -1363,8 +1363,8 @@ def SimCovergroupReleasePreparationOp
         MemoryEffects<[MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "release a private constructor preparation";
-  let arguments = (ins SimContextType:$context, I64:$token);
-  let assemblyFormat = "$context `,` $token attr-dict";
+  let arguments = (ins SimContextType:$execution_context, I64:$token);
+  let assemblyFormat = "$execution_context `,` $token attr-dict";
 }
 
 def SimCovergroupCreateOp : SimOp<"covergroup.create", [
@@ -1374,7 +1374,7 @@ def SimCovergroupCreateOp : SimOp<"covergroup.create", [
                    MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "create an enabled per-instance coverage accumulator";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        FlatSymbolRefAttr:$declaration,
                        Variadic<AnyType>:$payloads,
                        I32Attr:$argument_count,
@@ -1382,7 +1382,7 @@ def SimCovergroupCreateOp : SimOp<"covergroup.create", [
                        DenseI64ArrayAttr:$expression_ids);
   let results = (outs SimCovergroupHandleType:$result);
   let assemblyFormat = [{
-    $context `from` $declaration
+    $execution_context `from` $declaration
     `payloads` `[` $payloads `]` `argument_count` $argument_count
     `formal_ids` $formal_ids `expression_ids` $expression_ids
     attr-dict `:` functional-type($payloads, results)
@@ -1409,7 +1409,7 @@ def SimCovergroupClockingSpawnOp
     the capture index of an embedded covergroup's owning object, or -1 for a
     non-class covergroup.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        Variadic<AnyType>:$captures,
                        I32Attr:$class_owner_capture,
@@ -1446,7 +1446,7 @@ def SimCovergroupClockEventRegisterOp
     This operation is part of the single mutable v1 runtime ABI. It does not
     describe or preserve an older execution layout.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        Variadic<AnyType>:$values,
                        I32Attr:$condition_count,
@@ -1454,9 +1454,9 @@ def SimCovergroupClockEventRegisterOp
                        DenseI32ArrayAttr:$edges,
                        DenseI32ArrayAttr:$condition_indices);
   let assemblyFormat = [{
-    $context `,` $handle `events` `[` $values `]`
+    $execution_context `,` $handle `events` `[` $values `]`
     `conditions` $condition_count `edges` $edges
-    `indices` $condition_indices attr-dict `:` qualified(type($handle)) `,` type($values)
+    `indices` $condition_indices prop-dict attr-dict `:` qualified(type($handle)) `,` type($values)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getPrimaries();
@@ -1481,7 +1481,7 @@ def SimCovergroupBlockEventPlanOp
     registration. Unlike a clocking event, this never creates or parks a
     process, and type_option.strobe has no effect.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        Variadic<AnyType>:$captures,
                        BoolAttr:$has_receiver,
@@ -1501,7 +1501,7 @@ def SimCovergroupBlockEventRegisterOp
                        MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
       ]> {
   let summary = "register synchronous block-event covergroup sampling";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        Optional<SimClassHandleType>:$receiver,
                        SimObserverType:$sampler,
@@ -1525,7 +1525,7 @@ def SimCovergroupBlockEventFireOp
         ]>
       ]> {
   let summary = "fire one exact covergroup block boundary";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        Optional<SimClassHandleType>:$receiver,
                        I64Attr:$target_id,
                        SimBlockEventKindAttr:$event_kind);
@@ -1544,7 +1544,7 @@ def SimCoveragePointHitOp : SimOp<"coverage.point_hit", [
     schema. The explicit index keeps lowering cheap while the resource effect
     prevents motion across observed execution boundaries.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        I1:$enabled,
                        ConfinedAttr<I64Attr, [IntNonNegative]>:$point,
                        OptionalAttr<SimCoveragePointKindAttr>:$kind);
@@ -1555,7 +1555,7 @@ def SimCoveragePointHitOp : SimOp<"coverage.point_hit", [
             CoveragePointKindAttr{});
     }]>
   ];
-  let assemblyFormat = "$context `if` $enabled `[` $point `]` attr-dict `:` type($context)";
+  let assemblyFormat = "$execution_context `if` $enabled `[` $point `]` prop-dict attr-dict `:` type($execution_context)";
   let hasVerifier = 1;
 }
 
@@ -1582,12 +1582,12 @@ def SimCoverageControlDefinitionOp
                        MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "control code coverage selected by module definition";
-  let arguments = (ins SimContextType:$context, I32:$control, I32:$metric,
+  let arguments = (ins SimContextType:$execution_context, I32:$control, I32:$metric,
                        I32:$scope, SimStringType:$definition);
   let results = (outs I32:$status);
   let assemblyFormat = [{
-    $context `control` $control `metric` $metric `scope` $scope
-    `definition` $definition attr-dict `:` type($context)
+    $execution_context `control` $control `metric` $metric `scope` $scope
+    `definition` $definition attr-dict `:` type($execution_context)
   }];
 }
 
@@ -1597,12 +1597,12 @@ def SimCoverageControlInstanceOp
                        MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "control code coverage selected by elaborated instance";
-  let arguments = (ins SimContextType:$context, I32:$control, I32:$metric,
+  let arguments = (ins SimContextType:$execution_context, I32:$control, I32:$metric,
                        I32:$scope, I64Attr:$coverage_scope_id);
   let results = (outs I32:$status);
   let assemblyFormat = [{
-    $context `control` $control `metric` $metric `scope` $scope
-    `instance` $coverage_scope_id attr-dict `:` type($context)
+    $execution_context `control` $control `metric` $metric `scope` $scope
+    `instance` $coverage_scope_id attr-dict `:` type($execution_context)
   }];
   let hasVerifier = 1;
 }
@@ -1613,12 +1613,12 @@ def SimCoverageQueryDefinitionOp
                        MemRead<SimCoverageResource>]>
       ]> {
   let summary = "query code coverage selected by module definition";
-  let arguments = (ins SimContextType:$context, I32:$metric, I32:$scope,
+  let arguments = (ins SimContextType:$execution_context, I32:$metric, I32:$scope,
                        SimStringType:$definition, BoolAttr:$maximum);
   let results = (outs I32:$value);
   let assemblyFormat = [{
-    $context `metric` $metric `scope` $scope `definition` $definition
-    `maximum` $maximum attr-dict `:` type($context)
+    $execution_context `metric` $metric `scope` $scope `definition` $definition
+    `maximum` $maximum attr-dict `:` type($execution_context)
   }];
 }
 
@@ -1627,23 +1627,23 @@ def SimCoverageQueryInstanceOp
         MemoryEffects<[MemRead<SimCoverageResource>]>
       ]> {
   let summary = "query code coverage selected by elaborated instance";
-  let arguments = (ins SimContextType:$context, I32:$metric, I32:$scope,
+  let arguments = (ins SimContextType:$execution_context, I32:$metric, I32:$scope,
                        I64Attr:$coverage_scope_id, BoolAttr:$maximum);
   let results = (outs I32:$value);
   let assemblyFormat = [{
-    $context `metric` $metric `scope` $scope `instance` $coverage_scope_id
-    `maximum` $maximum attr-dict `:` type($context)
+    $execution_context `metric` $metric `scope` $scope `instance` $coverage_scope_id
+    `maximum` $maximum attr-dict `:` type($execution_context)
   }];
   let hasVerifier = 1;
 }
 
 class SimCoverageDatabaseOp<string mnemonic, list<Trait> effects>
     : SimOp<mnemonic, effects> {
-  let arguments = (ins SimContextType:$context, I32:$metric,
+  let arguments = (ins SimContextType:$execution_context, I32:$metric,
                        SimStringType:$name);
   let results = (outs I32:$status);
   let assemblyFormat = [{
-    $context `metric` $metric `name` $name attr-dict `:` type($context)
+    $execution_context `metric` $metric `name` $name attr-dict `:` type($execution_context)
   }];
 }
 
@@ -1670,7 +1670,7 @@ def SimCovergroupSampleEnabledOp : SimOp<"covergroup.sample_enabled", [
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "test whether a covergroup instance currently samples";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle);
   let results = (outs I1:$result);
   let hasVerifier = 1;
@@ -1694,13 +1694,13 @@ def SimCovergroupFormalReadOp : SimOp<"covergroup.formal_read", [
     typed storage. A reference path may detach its selected element or obtain
     a managed string snapshot, so reading can allocate and update the heap.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$formal_id);
   let results = (outs AnyType:$result);
   let assemblyFormat = [{
-    $context `,` $handle `[` $formal_id `]` attr-dict `:`
-    type($context) `,` qualified(type($handle)) `->` qualified(type($result))
+    $execution_context `,` $handle `[` $formal_id `]` attr-dict `:`
+    type($execution_context) `,` qualified(type($handle)) `->` qualified(type($result))
   }];
   let hasVerifier = 1;
 }
@@ -1729,7 +1729,7 @@ def SimCovergroupSampleOp : SimOp<"covergroup.sample", [
     once per sampling event even when several bins, transition steps, or
     crosses consume it.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        Variadic<AnyTypeOf<[AnySignlessInteger,
                                            SimLogicType, SimStringType,
@@ -1747,7 +1747,7 @@ def SimCovergroupSampleOp : SimOp<"covergroup.sample", [
                                            F32, F64]>>:$values,
                        DenseI64ArrayAttr:$expression_ids);
   let assemblyFormat = [{
-    $context `,` $handle
+    $execution_context `,` $handle
     `values` `[` $values `]` `ids` $expression_ids
     attr-dict `:` functional-type(operands, results)
   }];
@@ -1759,12 +1759,12 @@ class SimCovergroupControlOp<string mnemonic>
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
       ]> {
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item attr-dict `:`
-    type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `item` $item attr-dict `:`
+    type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1785,12 +1785,12 @@ def SimCovergroupSetNameOp : SimOp<"covergroup.set_name", [
                    MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "set the persistent name of a covergroup instance";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        SimStringType:$name);
   let assemblyFormat = [{
-    $context `,` $handle `name` $name attr-dict `:`
-    type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `name` $name attr-dict `:`
+    type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1807,14 +1807,14 @@ def SimCovergroupSetIntegerOptionOp
     assignment to this instance only. Group-level `at_least` remains a default
     and therefore does not replace an item-level override.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option,
                        I64:$value);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item `option` $option `value` $value
-    attr-dict `:` type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `item` $item `option` $option `value` $value
+    attr-dict `:` type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1830,14 +1830,14 @@ def SimCovergroupGetIntegerOptionOp
     effective per-instance value after group defaults and item overrides.
     Construction-only fields are readable but cannot be assigned procedurally.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option);
   let results = (outs I64:$value);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item `option` $option
-    attr-dict `:` type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `item` $item `option` $option
+    attr-dict `:` type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1854,14 +1854,14 @@ def SimCovergroupGetStringOptionOp
     Names are group-only. The result is a managed string snapshot of the
     current option value, including constructor values and later edits.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option);
   let results = (outs SimStringType:$value);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item `option` $option
-    attr-dict `:` type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `item` $item `option` $option
+    attr-dict `:` type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1873,14 +1873,14 @@ def SimCovergroupSetStringOptionOp
                        MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "set a mutable string option on a covergroup instance owner";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option,
                        SimStringType:$value);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item `option` $option `value` $value
-    attr-dict `:` type($context) `,` qualified(type($handle))
+    $execution_context `,` $handle `item` $item `option` $option `value` $value
+    attr-dict `:` type($execution_context) `,` qualified(type($handle))
   }];
   let hasVerifier = 1;
 }
@@ -1898,14 +1898,14 @@ def SimCovergroupSetTypeIntegerOptionOp
     The group-only `distribute_first` option affects future bin construction;
     existing configurations and counters remain intact.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        I64Attr:$typeId,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option,
                        I64:$value);
   let assemblyFormat = [{
-    $context `type` $typeId `item` $item `option` $option `value` $value
-    attr-dict `:` type($context)
+    $execution_context `type` $typeId `item` $item `option` $option `value` $value
+    attr-dict `:` type($execution_context)
   }];
   let hasVerifier = 1;
 }
@@ -1917,14 +1917,14 @@ def SimCovergroupSetTypeStringOptionOp
                        MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "set a mutable string option on a covergroup type owner";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        I64Attr:$typeId,
                        I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option,
                        SimStringType:$value);
   let assemblyFormat = [{
-    $context `type` $typeId `item` $item `option` $option `value` $value
-    attr-dict `:` type($context)
+    $execution_context `type` $typeId `item` $item `option` $option `value` $value
+    attr-dict `:` type($execution_context)
   }];
   let hasVerifier = 1;
 }
@@ -1933,13 +1933,13 @@ def SimCovergroupInstanceQueryOp : SimOp<"covergroup.instance_query", [
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "query per-instance covergroup or functional-item coverage";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
                        I64Attr:$item);
   let results = (outs F64:$percentage, I32:$covered, I32:$total);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item attr-dict `:`
-    type($context) `,` qualified(type($handle)) `->` `(` type($percentage) `,`
+    $execution_context `,` $handle `item` $item attr-dict `:`
+    type($execution_context) `,` qualified(type($handle)) `->` `(` type($percentage) `,`
     type($covered) `,` type($total) `)`
   }];
   let hasVerifier = 1;
@@ -1950,13 +1950,13 @@ def SimCovergroupTypeQueryOp : SimOp<"covergroup.type_query", [
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "query cumulative covergroup or functional-item coverage";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        FlatSymbolRefAttr:$declaration,
                        I64Attr:$item);
   let results = (outs F64:$percentage, I32:$covered, I32:$total);
   let assemblyFormat = [{
-    $context `from` $declaration `item` $item attr-dict `:`
-    type($context) `->` `(` type($percentage) `,`
+    $execution_context `from` $declaration `item` $item attr-dict `:`
+    type($execution_context) `->` `(` type($percentage) `,`
     type($covered) `,` type($total) `)`
   }];
 }
@@ -1965,9 +1965,9 @@ def SimFunctionalCoverageGetOp : SimOp<"coverage.functional_get", [
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "query global functional coverage";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs F64:$percentage);
-  let assemblyFormat = "$context attr-dict `:` type($context) `->` type($percentage)";
+  let assemblyFormat = "$execution_context attr-dict `:` type($execution_context) `->` type($percentage)";
 }
 
 class SimFunctionalCoverageDatabaseOp<string mnemonic>
@@ -1975,8 +1975,8 @@ class SimFunctionalCoverageDatabaseOp<string mnemonic>
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
       ]> {
-  let arguments = (ins SimContextType:$context, SimStringType:$name);
-  let assemblyFormat = "$context `,` $name attr-dict `:` type($context) `,` qualified(type($name))";
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$name);
+  let assemblyFormat = "$execution_context `,` $name attr-dict `:` type($execution_context) `,` qualified(type($name))";
 }
 
 def SimFunctionalCoverageSetDbNameOp
@@ -2016,7 +2016,7 @@ def SimClassDeclOp : SimOp<"class.decl", [
   );
   let assemblyFormat = [{
     $sym_name `id` $id (`extends` $base^)?
-    (`implements` $interfaces^)? attr-dict
+    (`implements` $interfaces^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -2038,7 +2038,7 @@ def SimClassFieldDeclOp : SimOp<"class.field", [
   );
   let assemblyFormat = [{
     $sym_name `of` $owner `at` $ordinal (`offset` $offset^)?
-    `:` $type attr-dict
+    `:` $type prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -2067,7 +2067,7 @@ def SimClassMethodDeclOp : SimOp<"class.method", [
     $sym_name `of` $owner (`slot` $slot^)?
     (`signature_id` $signature_id^)?
     (`interface_ordinal` $interface_ordinal^)?
-    (`implemented_by` $implementation^)? `:` $function_type attr-dict
+    (`implemented_by` $implementation^)? `:` $function_type prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -2091,7 +2091,7 @@ def SimRandomConstraintTemplateOp
     SimRandomConstraintBlockReferenceArrayAttr:$constraint_blocks
   );
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "$sym_name `of` $owner attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name `of` $owner prop-dict attr-dict-with-keyword $body";
 }
 
 def SimRandomConstraintValueOp : SimOp<"random.constraint_value", [Pure]> {
@@ -2189,7 +2189,7 @@ def SimBoxIsTypeOp : SimOp<"box.is_type", [
 def SimEventNullOp : SimOp<"event.null", [Pure, ConstantLike]> {
   let summary = "null event handle";
   let results = (outs SimEventType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasFolder = 1;
 }
 
@@ -2198,7 +2198,7 @@ def SimEventCreateOp : SimOp<"event.create", [
   ]> {
   let summary = "create a fresh named-event synchronization object";
   let results = (outs SimEventType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 //===----------------------------------------------------------------------===//
@@ -2484,7 +2484,7 @@ def SimRandomInitializationEnterOp : SimOp<"random.initialization_enter", [
     stream and returns an activation token; leave restores the prior binding.
     Initialization bindings contain synchronous, zero-time work only.
   }];
-  let arguments = (ins SimContextType:$context, I64Attr:$scope);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$scope);
   let results = (outs I64:$activation);
 }
 
@@ -2499,7 +2499,7 @@ def SimRandomInitializationLeaveOp : SimOp<"random.initialization_leave", [
     of the initialization RNG (IEEE 1800 18.14.1) and the enter/leave
     pair folds away.
   }];
-  let arguments = (ins SimContextType:$context, I64:$activation);
+  let arguments = (ins SimContextType:$execution_context, I64:$activation);
   let hasCanonicalizeMethod = 1;
 }
 
@@ -2507,7 +2507,7 @@ def SimRandomNextOp : SimOp<"random.next", [
     MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
   ]> {
   let summary = "draw the next 64 bits from the active process stream";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I64:$result);
 }
 
@@ -2519,7 +2519,7 @@ def SimLegacyRandomOp : SimOp<"random.legacy", [
     Draws from the context-global 32-bit legacy `$random` stream. This stream
     is independent of the process-local `$urandom` state.
   }];
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I32:$result);
 }
 
@@ -2531,7 +2531,7 @@ def SimRandomStateOp : SimOp<"random.state", [
     Returns the two opaque words comprising the active process stream, or the
     initialization stream when no logical process is active.
   }];
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I64:$state, I64:$increment);
 }
 
@@ -2539,14 +2539,14 @@ def SimRandomSetStateOp : SimOp<"random.set_state", [
     MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
   ]> {
   let summary = "restore the active random stream state";
-  let arguments = (ins SimContextType:$context, I64:$state, I64:$increment);
+  let arguments = (ins SimContextType:$execution_context, I64:$state, I64:$increment);
 }
 
 def SimRandomBoundedOp : SimOp<"random.bounded", [
     MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
   ]> {
   let summary = "draw an unbiased active-process integer below a bound";
-  let arguments = (ins SimContextType:$context, I64:$bound);
+  let arguments = (ins SimContextType:$execution_context, I64:$bound);
   let results = (outs I64:$result);
 }
 
@@ -2561,7 +2561,7 @@ def SimRandomDistributionOp : SimOp<"random.distribution", [
     `first` and `second` carry the distribution's parameters in source order;
     distributions taking a single parameter ignore `second`.
   }];
-  let arguments = (ins SimContextType:$context, SimRandomDistributionAttr:$distribution,
+  let arguments = (ins SimContextType:$execution_context, SimRandomDistributionAttr:$distribution,
                        I32:$seed, I32:$first, I32:$second);
   let results = (outs I32:$result, I32:$next_seed);
 }
@@ -2580,7 +2580,7 @@ def SimStochasticQueueOp : SimOp<"stochastic_queue", [
     per calling-scope time unit and governs time-statistic rounding. `status`
     is the queue-operation status from Table 20-11, not a runtime ABI status.
   }];
-  let arguments = (ins SimContextType:$context, SimStochasticQueueActionAttr:$action,
+  let arguments = (ins SimContextType:$execution_context, SimStochasticQueueActionAttr:$action,
                        SimLogicType:$id, SimLogicType:$first,
                        SimLogicType:$second, I64Attr:$unit_scale);
   let results = (outs SimLogicType:$primary, SimLogicType:$secondary,
@@ -2605,7 +2605,7 @@ def SimRandomSolveOp : SimOp<"random.solve", [
     MemoryEffects<[MemRead<SimRNGResource>]>
   ]> {
   let summary = "execute a compiler-produced residual random constraint plan";
-  let arguments = (ins SimContextType:$context, I64:$start,
+  let arguments = (ins SimContextType:$execution_context, I64:$start,
                        I64:$mutable_mask, I64:$constraint_mask,
                        I64:$max_attempts, I64:$rng_state,
                        I64:$rng_increment,
@@ -2613,10 +2613,10 @@ def SimRandomSolveOp : SimOp<"random.solve", [
                        StrAttr:$program);
   let results = (outs I64:$assignment, I1:$success, I64:$next_rng_state);
   let assemblyFormat = [{
-    $context `from` $start `mutable` $mutable_mask `constraints`
+    $execution_context `from` $start `mutable` $mutable_mask `constraints`
     $constraint_mask `limit` $max_attempts `state` $rng_state `increment`
     $rng_increment `captures` `(` $captures `)`
-    $program attr-dict `:` type($context)
+    $program attr-dict `:` type($execution_context)
   }];
 }
 
@@ -2632,7 +2632,7 @@ def SimRandomSolveWideOp : SimOp<"random.solve_wide", [
     64-bit words.  The flat-word ABI contains no host-only integer or pointer
     representation and is suitable for WebAssembly linear memory.
   }];
-  let arguments = (ins SimContextType:$context, AnySignlessInteger:$start,
+  let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
                        I64:$constraint_mask, I64:$max_attempts,
                        I64:$rng_state, I64:$rng_increment,
@@ -2657,7 +2657,7 @@ def SimRandomFunctionStageOp : SimOp<"random.function_stage", [
     final function-result check. Values use the same flat-word runtime ABI as
     random.solve_wide, including arbitrary-width selected argument paths.
   }];
-  let arguments = (ins SimContextType:$context, AnySignlessInteger:$start,
+  let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
                        I64:$constraint_mask, I64:$max_attempts,
                        I64:$rng_state, I64:$rng_increment,
@@ -2685,7 +2685,7 @@ def SimRandomCycleSampleOp : SimOp<"random.cycle_sample", [
     publishes them after the entire randomization succeeds. Soft preferences
     and explicit ordering of ordinary fields belong to the subsequent solve.
   }];
-  let arguments = (ins SimContextType:$context, AnySignlessInteger:$start,
+  let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
                        I64:$constraint_mask, I64:$rng_state, I64:$rng_increment,
                        I64:$key, I64:$position, SimStringType:$domain,
@@ -2730,7 +2730,7 @@ def SimRandomSeedOp : SimOp<"random.seed", [
     MemoryEffects<[MemWrite<SimRNGResource>]>
   ]> {
   let summary = "seed the active process stream";
-  let arguments = (ins SimContextType:$context, I64:$seed);
+  let arguments = (ins SimContextType:$execution_context, I64:$seed);
 }
 
 def SimContainerReadOp : SimOp<"container.read", [
@@ -3076,7 +3076,7 @@ def SimStringOutputFormatOp : SimOp<"string.output_format", [
     semantics as `display`. Bit 5 marks a literal or managed string as the
     designated format expression used by `$sformat` and `$sformatf`.
   }];
-  let arguments = (ins SimContextType:$context, Variadic<AnyType>:$items,
+  let arguments = (ins SimContextType:$execution_context, Variadic<AnyType>:$items,
                        SimRadixAttr:$default_radix,
                        DenseI32ArrayAttr:$item_flags,
                        OptionalAttr<StrAttr>:$scope,
@@ -3084,8 +3084,8 @@ def SimStringOutputFormatOp : SimOp<"string.output_format", [
                        OptionalAttr<I64Attr>:$time_multiplier,
                        OptionalAttr<I32Attr>:$time_precision);
   let results = (outs SimStringType:$result);
-  let assemblyFormat = [{$context `(` $items `)`
-    `radix` `=` $default_radix `flags` `=` $item_flags attr-dict
+  let assemblyFormat = [{$execution_context `(` $items `)`
+    `radix` `=` $default_radix `flags` `=` $item_flags prop-dict attr-dict
     `:` type($items)}];
   let hasVerifier = 1;
 }
@@ -3096,10 +3096,10 @@ def SimClassAllocOp : SimOp<"class.alloc", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "allocate zero-initialized storage for a concrete class";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs SimClassHandleType:$result);
   let assemblyFormat =
-      "$context attr-dict `:` type($context) `->` qualified(type($result))";
+      "$execution_context attr-dict `:` type($execution_context) `->` qualified(type($result))";
 }
 
 def SimClassCopyOp : SimOp<"class.copy", [
@@ -3107,11 +3107,11 @@ def SimClassCopyOp : SimOp<"class.copy", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "allocate a dynamic-type SystemVerilog shallow class copy";
-  let arguments = (ins SimContextType:$context, SimClassHandleType:$source);
+  let arguments = (ins SimContextType:$execution_context, SimClassHandleType:$source);
   let results = (outs SimClassHandleType:$result);
   let assemblyFormat = [{
-    $context `,` $source attr-dict `:`
-    type($context) `,` qualified(type($source)) `->` qualified(type($result))
+    $execution_context `,` $source attr-dict `:`
+    type($execution_context) `,` qualified(type($source)) `->` qualified(type($result))
   }];
   let hasVerifier = 1;
 }
@@ -3252,7 +3252,7 @@ def SimManagedWatchNullOp
     : SimOp<"managed.watch.null", [Pure, ConstantLike]> {
   let summary = "null managed mutation dependency";
   let results = (outs SimManagedWatchType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasFolder = 1;
 }
 
@@ -3269,7 +3269,7 @@ def SimManagedNBAEnqueueOp : SimOp<"managed.nba.enqueue", [
   }];
   let arguments = (ins AnyType:$value, SimManagedRefType:$destination,
                        Optional<SimTimeType>:$delay);
-  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? attr-dict
+  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? prop-dict attr-dict
     `:` functional-type(operands, results)}];
   let hasVerifier = 1;
 }
@@ -3313,7 +3313,7 @@ def SimReferencePathNBAEnqueueOp : SimOp<"reference_path.nba.enqueue", [
   }];
   let arguments = (ins AnyType:$value, SimReferencePathType:$destination,
                        Optional<SimTimeType>:$delay);
-  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? attr-dict
+  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? prop-dict attr-dict
     `:` functional-type(operands, results)}];
   let hasVerifier = 1;
 }
@@ -3331,15 +3331,15 @@ def SimCovergroupOptionReferenceOp
     bits; whole strings and character paths carry string and i8 respectively.
     The current field is read only when a masked/character update commits.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle, I64Attr:$item,
                        SimCovergroupInstanceOptionKind:$option,
                        I64:$mask, I64:$index, BoolAttr:$character);
   let results = (outs SimReferencePathType:$result);
   let assemblyFormat = [{
-    $context `,` $handle `item` $item `option` $option `mask` $mask
+    $execution_context `,` $handle `item` $item `option` $option `mask` $mask
     `index` $index `character` $character attr-dict `:`
-    type($context) `,` qualified(type($handle)) `->` qualified(type($result))
+    type($execution_context) `,` qualified(type($handle)) `->` qualified(type($result))
   }];
   let hasVerifier = 1;
 }
@@ -3357,15 +3357,15 @@ def SimCovergroupTypeOptionReferenceOp
     item identities. Commit publishes the converted option and updates its
     ordinary storage, preserving numeric masks and string-character writes.
   }];
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimArgumentRefType:$reference, I64Attr:$typeId,
                        I64Attr:$item, SimCovergroupInstanceOptionKind:$option,
                        I64:$mask, I64:$index, BoolAttr:$character);
   let results = (outs SimReferencePathType:$result);
   let assemblyFormat = [{
-    $context `,` $reference `type` $typeId `item` $item `option` $option
+    $execution_context `,` $reference `type` $typeId `item` $item `option` $option
     `mask` $mask `index` $index `character` $character attr-dict `:`
-    type($context) `,` qualified(type($reference)) `->` qualified(type($result))
+    type($execution_context) `,` qualified(type($reference)) `->` qualified(type($result))
   }];
   let hasVerifier = 1;
 }
@@ -3410,11 +3410,11 @@ def SimReferencePathIndexOp : SimOp<"reference_path.index", [
                    MemWrite<SimHeapResource>]>
   ]> {
   let summary = "capture an escaping dynamic-array or queue element lvalue";
-  let arguments = (ins SimContextType:$context, AnyType:$container, I64:$index,
+  let arguments = (ins SimContextType:$execution_context, AnyType:$container, I64:$index,
                        Optional<SimArgumentRefType>:$owner_reference);
   let results = (outs SimReferencePathType:$result);
   let assemblyFormat =
-      "$context `,` $container `[` $index `]` (`watching` $owner_reference^)? attr-dict `:` functional-type(operands, results)";
+      "$execution_context `,` $container `[` $index `]` (`watching` $owner_reference^)? attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -3423,11 +3423,11 @@ def SimReferencePathAssocOp : SimOp<"reference_path.assoc", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "capture an escaping associative-array element lvalue";
-  let arguments = (ins SimContextType:$context, SimAssocArrayType:$array,
+  let arguments = (ins SimContextType:$execution_context, SimAssocArrayType:$array,
                        AnyType:$key, SimArgumentRefType:$owner_reference);
   let results = (outs SimReferencePathType:$result);
   let assemblyFormat =
-      "$context `,` $array `[` $key `]` `watching` $owner_reference attr-dict `:` functional-type(operands, results)";
+      "$execution_context `,` $array `[` $key `]` `watching` $owner_reference attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -3438,11 +3438,11 @@ def SimReferencePathStringCharacterOp
                        MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
       ]> {
   let summary = "capture a string-character lvalue for deferred update";
-  let arguments = (ins SimContextType:$context, SimStringType:$string,
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$string,
                        I64:$index, SimArgumentRefType:$owner_reference);
   let results = (outs SimReferencePathType:$result);
   let assemblyFormat =
-      "$context `,` $string `[` $index `]` `watching` $owner_reference attr-dict `:` functional-type(operands, results)";
+      "$execution_context `,` $string `[` $index `]` `watching` $owner_reference attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -3454,7 +3454,7 @@ def SimReferencePathAggregateElementOp
       ]> {
   let summary = "capture a fixed-aggregate element lvalue for deferred update";
   let arguments = (ins
-    SimContextType:$context,
+    SimContextType:$execution_context,
     SimArgumentRefType:$owner_reference,
     I64:$index,
     I64Attr:$left,
@@ -3481,7 +3481,7 @@ def SimReferencePathAggregateSliceOp
       ]> {
   let summary = "retain a typed bit window within a fixed aggregate reference";
   let arguments = (ins
-    SimContextType:$context,
+    SimContextType:$execution_context,
     SimArgumentRefType:$owner_reference,
     I64Attr:$bit_offset,
     I64Attr:$owner_bit_width,
@@ -3603,12 +3603,12 @@ def SimWeakCreateOp : SimOp<"weak.create", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "create a managed weak_reference wrapper";
-  let arguments = (ins SimContextType:$context,
+  let arguments = (ins SimContextType:$execution_context,
                        SimClassHandleType:$referent);
   let results = (outs SimClassHandleType:$result);
   let assemblyFormat = [{
-    $context `,` $referent attr-dict `:`
-    type($context) `,` qualified(type($referent))
+    $execution_context `,` $referent attr-dict `:`
+    type($execution_context) `,` qualified(type($referent))
     `->` qualified(type($result))
   }];
 }
@@ -3642,8 +3642,8 @@ def SimGCSafepointOp : SimOp<"gc.safepoint", [
     ]>
   ]> {
   let summary = "precise generated collector safepoint";
-  let arguments = (ins SimContextType:$context);
-  let assemblyFormat = "$context attr-dict `:` type($context)";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict `:` type($execution_context)";
 }
 
 // Internal native-lowering marker. The slot is an LLVM stack address whose
@@ -3733,7 +3733,7 @@ def SimCallOp : SimOp<"call", [
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs);
   let results = (outs Variadic<AnyType> : $results);
-  let assemblyFormat = [{$callee `(` $operands `)` attr-dict
+  let assemblyFormat = [{$callee `(` $operands `)` prop-dict attr-dict
     `:` functional-type($operands, $results)}];
   let extraClassDeclaration = [{
     ::mlir::CallInterfaceCallable getCallableForCallee() { return getCalleeAttr(); }
@@ -3775,7 +3775,7 @@ def SimTaskCallOp : SimOp<"task.call", [
                        OptionalAttr<SimContinuationSiteAttr>:$site);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$callee `(` $values `)` `arguments`
-    $argument_count `to` $continuation attr-dict `:` type($values)}];
+    $argument_count `to` $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getArguments();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -3818,7 +3818,7 @@ def SimClassVirtualTaskCallOp : SimOp<"class.virtual_task_call", [
     $receiver `[` $method `]` `slot` $slot
     `signature_id` $signature_id
     `(` $values `)` `arguments` $argument_count `to` $continuation
-    attr-dict `:` functional-type(operands, results)
+    prop-dict attr-dict `:` functional-type(operands, results)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getArguments();
@@ -3869,7 +3869,7 @@ def SimDPICallOp : SimOp<"dpi.call", [
   let assemblyFormat = [{
     $c_identifier `id` $import_id `scope` $scope_id
     `context` $runtime_context `:` type($runtime_context)
-    `(` $arguments `)` attr-dict `:`
+    `(` $arguments `)` prop-dict attr-dict `:`
     functional-type($arguments, $results)
   }];
   let hasVerifier = 1;
@@ -3891,9 +3891,9 @@ def SimContextRuntimeOp : SimOp<"context.runtime", [Pure]> {
   let summary = "project a simulation context to its runtime context";
   // The native converter may already have changed the physical context type
   // when this projection is introduced in the same conversion transaction.
-  let arguments = (ins AnyType:$context);
+  let arguments = (ins AnyType:$execution_context);
   let results = (outs RTContextType:$result);
-  let assemblyFormat = "$context attr-dict `:` type($context)";
+  let assemblyFormat = "$execution_context attr-dict `:` type($execution_context)";
 }
 
 def SimStatusCheckOp : SimOp<"status.check", [
@@ -3926,8 +3926,8 @@ def SimFinishOp : SimOp<"finish", [
     current activation must return after this operation; the scheduler skips
     remaining ordinary work and enters the final-process phase.
   }];
-  let arguments = (ins SimContextType:$context, I32:$verbosity);
-  let assemblyFormat = "$context `,` $verbosity attr-dict";
+  let arguments = (ins SimContextType:$execution_context, I32:$verbosity);
+  let assemblyFormat = "$execution_context `,` $verbosity attr-dict";
 }
 
 def SimProgramExitOp : SimOp<"program.exit", [
@@ -3940,8 +3940,8 @@ def SimProgramExitOp : SimOp<"program.exit", [
     process in that instance, and finishes the simulation only after every
     program instance has completed.
   }];
-  let arguments = (ins SimContextType:$context);
-  let assemblyFormat = "$context attr-dict";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimStopOp : SimOp<"stop", [
@@ -3954,16 +3954,16 @@ def SimStopOp : SimOp<"stop", [
     operation is preserved through the runtime ABI and bytecode intrinsic so
     interactive hosts can give it different policy in the future.
   }];
-  let arguments = (ins SimContextType:$context, I32:$verbosity);
-  let assemblyFormat = "$context `,` $verbosity attr-dict";
+  let arguments = (ins SimContextType:$execution_context, I32:$verbosity);
+  let assemblyFormat = "$execution_context `,` $verbosity attr-dict";
 }
 
 def SimFatalOp : SimOp<"fatal", [
   MemoryEffects<[MemWrite<SimSchedulerResource>]>
 ]> {
   let summary = "request orderly unsuccessful simulation termination";
-  let arguments = (ins SimContextType:$context, I32:$verbosity);
-  let assemblyFormat = "$context `,` $verbosity attr-dict";
+  let arguments = (ins SimContextType:$execution_context, I32:$verbosity);
+  let assemblyFormat = "$execution_context `,` $verbosity attr-dict";
 }
 
 def SimSupplyControlOp : SimOp<"supply.control", [
@@ -3981,10 +3981,10 @@ def SimSupplyControlOp : SimOp<"supply.control", [
     with effectful simulation storage accesses and validated name dispatch
     before target lowering; constant state/name checks can then fold away.
   }];
-  let arguments = (ins SimContextType:$context, SimStringType:$name,
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$name,
                        F64:$voltage, I32:$state);
   let results = (outs I1:$success);
-  let assemblyFormat = "$context $name `voltage` $voltage `state` $state attr-dict";
+  let assemblyFormat = "$execution_context $name `voltage` $voltage `state` $state attr-dict";
 }
 
 def SimSupplyReadOp : SimOp<"supply.read", [
@@ -4002,9 +4002,9 @@ def SimSupplyReadOp : SimOp<"supply.read", [
     effects keep discarded invalid queries observable and reads ordered with
     supply control writes.
   }];
-  let arguments = (ins SimContextType:$context, SimStringType:$name);
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$name);
   let results = (outs I64:$value);
-  let assemblyFormat = "$context $name attr-dict";
+  let assemblyFormat = "$execution_context $name attr-dict";
 }
 
 def SimErrorOp : SimOp<"error", [
@@ -4016,8 +4016,8 @@ def SimErrorOp : SimOp<"error", [
     termination. Ordinary scheduling continues until the design otherwise
     completes or explicitly terminates.
   }];
-  let arguments = (ins SimContextType:$context);
-  let assemblyFormat = "$context attr-dict";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 // Plain storage stays free to move across a batch: a store moved out publishes
@@ -4029,8 +4029,8 @@ class SimPublicationBatchOp<string mnemonic>
           MemRead<SimProcessResource>, MemWrite<SimProcessResource>,
           MemRead<SimExternalResource>, MemWrite<SimExternalResource>,
           MemRead<SimIOResource>, MemWrite<SimIOResource>]>]> {
-  let arguments = (ins SimContextType:$context);
-  let assemblyFormat = "$context attr-dict";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimPublicationBatchBeginOp
@@ -4062,18 +4062,18 @@ def SimProgramOwnedOp : SimOp<"program.owned", [
     descends from, originates in an initial procedure of a program block.
     `$exit` terminates that program; any other thread ignores it.
   }];
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I1:$result);
-  let assemblyFormat = "$context attr-dict";
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimTerminationRequestedOp : SimOp<"termination.requested", [
   MemoryEffects<[MemRead<SimSchedulerResource>]>
 ]> {
   let summary = "test whether design-wide termination has been requested";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I1:$result);
-  let assemblyFormat = "$context attr-dict";
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimDisplayOp : SimOp<"display", [
@@ -4108,7 +4108,7 @@ def SimDisplayOp : SimOp<"display", [
     `%t` argument from the invoking scope's time unit to the design precision
     used by the runtime clock.
   }];
-  let arguments = (ins SimContextType:$context, I32:$descriptor,
+  let arguments = (ins SimContextType:$execution_context, I32:$descriptor,
                        Variadic<AnyType>:$items, BoolAttr:$append_newline,
                        SimRadixAttr:$default_radix,
                        DenseI32ArrayAttr:$item_flags,
@@ -4116,9 +4116,9 @@ def SimDisplayOp : SimOp<"display", [
                        OptionalAttr<StrAttr>:$library_cell,
                        OptionalAttr<I64Attr>:$time_multiplier,
                        OptionalAttr<I32Attr>:$time_precision);
-  let assemblyFormat = [{$context `to` $descriptor `(` $items `)`
+  let assemblyFormat = [{$execution_context `to` $descriptor `(` $items `)`
     `newline` `=` $append_newline `radix` `=` $default_radix
-    `flags` `=` $item_flags attr-dict
+    `flags` `=` $item_flags prop-dict attr-dict
     `:` type($items)}];
   let hasVerifier = 1;
 }
@@ -4131,7 +4131,7 @@ def SimTimeFormatOp : SimOp<"time.format", [
     `units` is the decimal exponent in seconds of the unit `%t` reports in.
     `width` is a minimum field width covering the rendered suffix.
   }];
-  let arguments = (ins SimContextType:$context, I32:$units,
+  let arguments = (ins SimContextType:$execution_context, I32:$units,
                        I32:$fraction_digits, SimBytesType:$suffix,
                        I32:$width);
 }
@@ -4147,12 +4147,12 @@ def SimTimeScanScaleOp : SimOp<"time.scan_scale", [
     decimal rounding; without an override, design-precision units and zero
     fractional digits apply.
   }];
-  let arguments = (ins SimContextType:$context, F64:$input,
+  let arguments = (ins SimContextType:$execution_context, F64:$input,
                        I64Attr:$time_multiplier,
                        I32Attr:$time_precision);
   let results = (outs F64:$result);
   let assemblyFormat = [{
-    $context `,` $input `time_multiplier` `=` $time_multiplier
+    $execution_context `,` $input `time_multiplier` `=` $time_multiplier
     `time_precision` `=` $time_precision attr-dict
   }];
 }
@@ -4172,7 +4172,7 @@ class SimDumpOp<string mnemonic, dag dumpArgs>
 }
 
 def SimDumpOpenOp : SimDumpOp<"dump.open",
-    (ins SimContextType:$context, SimBytesType:$path)> {
+    (ins SimContextType:$execution_context, SimBytesType:$path)> {
   let summary = "select the waveform file named by $dumpfile";
 }
 
@@ -4181,16 +4181,16 @@ def SimDumpOpenStringOp : SimOp<"dump.open_string", [
                    MemRead<SimHeapResource>]>
 ]> {
   let summary = "select the waveform file named by a dynamic string";
-  let arguments = (ins SimContextType:$context, SimStringType:$path);
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$path);
 }
 
 def SimDumpTimescaleOp : SimDumpOp<"dump.timescale",
-    (ins SimContextType:$context, I32:$exponent)> {
+    (ins SimContextType:$execution_context, I32:$exponent)> {
   let summary = "declare the $timescale written into the waveform header";
 }
 
 def SimDumpVarsOp : SimDumpOp<"dump.vars",
-    (ins SimContextType:$context, I64:$levels, SimBytesType:$scope)> {
+    (ins SimContextType:$execution_context, I64:$levels, SimBytesType:$scope)> {
   let summary = "add one $dumpvars selection to the traced set";
   let description = [{
     `levels` is the IEEE depth, where zero selects every level below `scope`.
@@ -4200,22 +4200,22 @@ def SimDumpVarsOp : SimDumpOp<"dump.vars",
 }
 
 def SimDumpAllOp : SimDumpOp<"dump.all",
-    (ins SimContextType:$context)> {
+    (ins SimContextType:$execution_context)> {
   let summary = "emit every selected variable at the current time";
 }
 
 def SimDumpControlOp : SimDumpOp<"dump.control",
-    (ins SimContextType:$context, BoolAttr:$enabled)> {
+    (ins SimContextType:$execution_context, BoolAttr:$enabled)> {
   let summary = "$dumpon / $dumpoff";
 }
 
 def SimDumpLimitOp : SimDumpOp<"dump.limit",
-    (ins SimContextType:$context, I64:$bytes)> {
+    (ins SimContextType:$execution_context, I64:$bytes)> {
   let summary = "bound the waveform file size in bytes";
 }
 
 def SimDumpFlushOp : SimDumpOp<"dump.flush",
-    (ins SimContextType:$context)> {
+    (ins SimContextType:$execution_context)> {
   let summary = "flush buffered waveform output to the file";
 }
 
@@ -4230,7 +4230,7 @@ def SimDumpPortsOp : SimOp<"dump.ports", [
     starts every session at the end of the time slot containing its first
     selection, independently of the ordinary VCD session.
   }];
-  let arguments = (ins SimContextType:$context, SimStringType:$path,
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$path,
                        SimStringType:$scope, I32:$timescale_exponent);
 }
 
@@ -4243,7 +4243,7 @@ def SimDumpPortsControlOp : SimOp<"dump.ports_control", [
     An empty `path` targets every active EVCD session; a nonmatching path is
     ignored. `value` carries the byte limit for `limit` and is otherwise zero.
   }];
-  let arguments = (ins SimContextType:$context, SimStringType:$path,
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$path,
                        SimDumpPortsAction:$action, I64:$value);
 }
 
@@ -4257,19 +4257,19 @@ class SimFileOp<string mnemonic, dag fileArgs, dag fileResults,
 }
 
 def SimFileOpenMCDOp : SimFileOp<"file.open_mcd",
-    (ins SimContextType:$context, SimBytesType:$path),
+    (ins SimContextType:$execution_context, SimBytesType:$path),
     (outs I32:$descriptor)> {
   let summary = "open a literal file path as a multichannel descriptor";
 }
 
 def SimFileOpenOp : SimFileOp<"file.open",
-    (ins SimContextType:$context, SimBytesType:$path, SimBytesType:$mode),
+    (ins SimContextType:$execution_context, SimBytesType:$path, SimBytesType:$mode),
     (outs I32:$descriptor)> {
   let summary = "open a literal file path with an explicit mode";
 }
 
 def SimFileOpenStringMCDOp : SimFileOp<"file.open_string_mcd",
-    (ins SimContextType:$context, SimStringType:$path),
+    (ins SimContextType:$execution_context, SimStringType:$path),
     (outs I32:$descriptor),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>,
      MemRead<SimHeapResource>]> {
@@ -4277,7 +4277,7 @@ def SimFileOpenStringMCDOp : SimFileOp<"file.open_string_mcd",
 }
 
 def SimFileOpenStringOp : SimFileOp<"file.open_string",
-    (ins SimContextType:$context, SimStringType:$path, SimStringType:$mode),
+    (ins SimContextType:$execution_context, SimStringType:$path, SimStringType:$mode),
     (outs I32:$descriptor),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>,
      MemRead<SimHeapResource>]> {
@@ -4285,35 +4285,35 @@ def SimFileOpenStringOp : SimFileOp<"file.open_string",
 }
 
 def SimFileCloseOp : SimFileOp<"file.close",
-    (ins SimContextType:$context, I32:$descriptor), (outs)> {
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs)> {
   let summary = "close the streams selected by a file descriptor";
 }
 
 def SimFileFlushOp : SimFileOp<"file.flush",
-    (ins SimContextType:$context, I32:$descriptor), (outs)> {
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs)> {
   let summary = "flush the streams selected by a file descriptor";
 }
 
 def SimFileGetcOp : SimFileOp<"file.getc",
-    (ins SimContextType:$context, I32:$descriptor), (outs I32:$result)> {
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs I32:$result)> {
   let summary = "read one character or the end-of-file result";
 }
 
 def SimFileUngetcOp : SimFileOp<"file.ungetc",
-    (ins SimContextType:$context, I32:$byte, I32:$descriptor),
+    (ins SimContextType:$execution_context, I32:$byte, I32:$descriptor),
     (outs I32:$result)> {
   let summary = "push one character back onto a file stream";
 }
 
 def SimFileGetlineOp : SimFileOp<"file.getline",
-    (ins SimContextType:$context, I32:$descriptor),
+    (ins SimContextType:$execution_context, I32:$descriptor),
     (outs AnyInteger:$data, I32:$count)> {
   let summary = "read one bounded line for assignment to a packed value";
   let hasVerifier = 1;
 }
 
 def SimFileGetlineStringOp : SimFileOp<"file.getline_string",
-    (ins SimContextType:$context, I32:$descriptor),
+    (ins SimContextType:$execution_context, I32:$descriptor),
     (outs SimStringType:$data, I32:$count),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>,
      MemRead<SimHeapResource>, MemWrite<SimHeapResource>],
@@ -4322,7 +4322,7 @@ def SimFileGetlineStringOp : SimFileOp<"file.getline_string",
 }
 
 def SimFileScanFieldOp : SimFileOp<"file.scan_field",
-    (ins SimContextType:$context, I32:$descriptor, I32:$enabled,
+    (ins SimContextType:$execution_context, I32:$descriptor, I32:$enabled,
          StrAttr:$prefix, I32Attr:$specifier, I64Attr:$width),
     (outs SimStringType:$field, I32:$ok, I32:$eof),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>,
@@ -4337,7 +4337,7 @@ def SimFileScanFieldOp : SimFileOp<"file.scan_field",
 }
 
 def SimFileScanDynamicOp : SimFileOp<"file.scan_dynamic",
-    (ins SimContextType:$context, I32:$descriptor, SimStringType:$format,
+    (ins SimContextType:$execution_context, I32:$descriptor, SimStringType:$format,
          I32:$plan_cursor, I32:$enabled, BoolAttr:$finalize,
          I64Attr:$allowed_specifiers, I64Attr:$raw_two_state_bytes,
          I64Attr:$raw_four_state_bytes),
@@ -4350,7 +4350,7 @@ def SimFileScanDynamicOp : SimFileOp<"file.scan_dynamic",
 }
 
 def SimFileScanRawOp : SimFileOp<"file.scan_raw",
-    (ins SimContextType:$context, I32:$descriptor, I32:$enabled,
+    (ins SimContextType:$execution_context, I32:$descriptor, I32:$enabled,
          StrAttr:$prefix, BoolAttr:$four_state, I64Attr:$max_width),
     (outs SimLogicType:$data, I32:$ok, I32:$eof),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>]> {
@@ -4358,7 +4358,7 @@ def SimFileScanRawOp : SimFileOp<"file.scan_raw",
 }
 
 def SimFileSkipRawOp : SimFileOp<"file.skip_raw",
-    (ins SimContextType:$context, I32:$descriptor, I32:$enabled,
+    (ins SimContextType:$execution_context, I32:$descriptor, I32:$enabled,
          StrAttr:$prefix, I64Attr:$byte_count),
     (outs I32:$ok, I32:$eof),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>]> {
@@ -4366,14 +4366,14 @@ def SimFileSkipRawOp : SimFileOp<"file.skip_raw",
 }
 
 def SimPlusargTestOp : SimFileOp<"plusarg.test",
-    (ins SimContextType:$context, SimStringType:$name),
+    (ins SimContextType:$execution_context, SimStringType:$name),
     (outs I32:$found),
     [MemRead<SimIOResource>, MemRead<SimHeapResource>]> {
   let summary = "report whether a command-line plusarg starts with a prefix";
 }
 
 def SimPlusargValueOp : SimFileOp<"plusarg.value",
-    (ins SimContextType:$context, SimStringType:$prefix),
+    (ins SimContextType:$execution_context, SimStringType:$prefix),
     (outs SimStringType:$tail, I32:$found),
     [MemRead<SimIOResource>, MemRead<SimHeapResource>,
      MemWrite<SimHeapResource>],
@@ -4382,7 +4382,7 @@ def SimPlusargValueOp : SimFileOp<"plusarg.value",
 }
 
 def SimPlusargScanOp : SimFileOp<"plusarg.scan",
-    (ins SimContextType:$context, SimStringType:$format),
+    (ins SimContextType:$execution_context, SimStringType:$format),
     (outs SimStringType:$tail, I32:$conversion, I32:$found),
     [MemRead<SimIOResource>, MemRead<SimHeapResource>,
      MemWrite<SimHeapResource>],
@@ -4408,7 +4408,7 @@ def SimPlusargParseRealOp : SimOp<"plusarg.parse_real", [Pure]> {
 }
 
 def SimSystemOp : SimFileOp<"system",
-    (ins SimContextType:$context, SimStringType:$command),
+    (ins SimContextType:$execution_context, SimStringType:$command),
     (outs I32:$result),
     [MemRead<SimIOResource>, MemWrite<SimIOResource>,
      MemRead<SimHeapResource>]> {
@@ -4416,7 +4416,7 @@ def SimSystemOp : SimFileOp<"system",
 }
 
 def SimFileErrorStringOp : SimFileOp<"file.error_string",
-    (ins SimContextType:$context, I32:$descriptor),
+    (ins SimContextType:$execution_context, I32:$descriptor),
     (outs SimStringType:$message, I32:$code),
     [MemRead<SimIOResource>, MemRead<SimHeapResource>,
      MemWrite<SimHeapResource>],
@@ -4425,14 +4425,14 @@ def SimFileErrorStringOp : SimFileOp<"file.error_string",
 }
 
 def SimFileReadPackedOp : SimFileOp<"file.read_packed",
-    (ins SimContextType:$context, I32:$descriptor),
+    (ins SimContextType:$execution_context, I32:$descriptor),
     (outs AnyInteger:$data, I32:$count)> {
   let summary = "read bytes into an integral variable in big-endian order";
   let hasVerifier = 1;
 }
 
 def SimFileReadMemTokenOp : SimFileOp<"file.readmem_token",
-    (ins SimContextType:$context, I32:$descriptor, SimRadixAttr:$radix),
+    (ins SimContextType:$execution_context, I32:$descriptor, SimRadixAttr:$radix),
     (outs SimLogicType:$data, I32:$kind, I64:$address)> {
   let summary = "read one IEEE $readmem data or address token";
   let description = [{
@@ -4444,25 +4444,25 @@ def SimFileReadMemTokenOp : SimFileOp<"file.readmem_token",
 }
 
 def SimFileEofOp : SimFileOp<"file.eof",
-    (ins SimContextType:$context, I32:$descriptor), (outs I32:$result),
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs I32:$result),
     [MemRead<SimIOResource>]> {
   let summary = "query the end-of-file indicator";
 }
 
 def SimFileSeekOp : SimFileOp<"file.seek",
-    (ins SimContextType:$context, I32:$descriptor, I64:$offset, I32:$origin),
+    (ins SimContextType:$execution_context, I32:$descriptor, I64:$offset, I32:$origin),
     (outs I32:$result)> {
   let summary = "seek relative to a specified file origin";
 }
 
 def SimFileTellOp : SimFileOp<"file.tell",
-    (ins SimContextType:$context, I32:$descriptor), (outs I64:$result),
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs I64:$result),
     [MemRead<SimIOResource>]> {
   let summary = "read the current file position";
 }
 
 def SimFileRewindOp : SimFileOp<"file.rewind",
-    (ins SimContextType:$context, I32:$descriptor), (outs I32:$result)> {
+    (ins SimContextType:$execution_context, I32:$descriptor), (outs I32:$result)> {
   let summary = "rewind a file and clear its error indicators";
 }
 
@@ -4480,7 +4480,7 @@ def SimSpawnOp : SimOp<"spawn", [
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs);
   let results = (outs SimProcessType:$process);
-  let assemblyFormat = [{$callee `(` $operands `)` attr-dict
+  let assemblyFormat = [{$callee `(` $operands `)` prop-dict attr-dict
     `:` type($operands) `->` qualified(type($process))}];
   let extraClassDeclaration = [{
     ::mlir::CallInterfaceCallable getCallableForCallee() { return getCalleeAttr(); }
@@ -4499,7 +4499,7 @@ def SimSpawnOp : SimOp<"spawn", [
 def SimProcessNullOp : SimOp<"process.null", [Pure, ConstantLike]> {
   let summary = "create the null IEEE process object handle";
   let results = (outs SimProcessType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasFolder = 1;
 }
 
@@ -4513,7 +4513,7 @@ def SimProcessCurrentOp : SimOp<"process.current", [
     but the value remains an opaque `!simulation.process` in Simulation IR.
   }];
   let results = (outs SimProcessType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -4614,7 +4614,7 @@ def SimProcessControlOp : SimOp<"process.control", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $process `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -4670,7 +4670,7 @@ def SimVPIFrameEnterPreparedOp
   let arguments = (ins SimContextType:$runtime_context, I64Attr:$code_unit_id,
       DefaultValuedAttr<BoolAttr, "false">:$is_task);
   let results = (outs I64:$activation);
-  let assemblyFormat = "$runtime_context `unit` $code_unit_id attr-dict";
+  let assemblyFormat = "$runtime_context `unit` $code_unit_id prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -4716,7 +4716,7 @@ def SimVPICallObservationOp : SimOp<"vpi.call.observation", [
   let arguments = (ins Arg<Variadic<SimRefType>,
       "active frame observation", [MemRead<SimStorageResource>]>:$observed,
       ArrayAttr:$ending_targets);
-  let assemblyFormat = [{`(` $observed `:` type($observed) `)` attr-dict}];
+  let assemblyFormat = [{`(` $observed `:` type($observed) `)` prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -4791,7 +4791,7 @@ def SimControlBoundaryOp : SimOp<"control.boundary", [
                                AnySuccessor:$body);
   let assemblyFormat = [{$activation `resume` $resume
     (`(` $resume_operands^ `:` type($resume_operands) `)`)?
-    `body` $body attr-dict}];
+    `body` $body prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -4822,7 +4822,7 @@ def SimControlDisableOp : SimOp<"control.disable", [
                        DefaultValuedAttr<BoolAttr, "false">:$hierarchical,
                        UnitAttr:$outermost_scope);
   let assemblyFormat = [{$target_id (`activation` $activation^)?
-    attr-dict}];
+    prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 
@@ -4841,7 +4841,7 @@ def SimControlDisableSelectedOp : SimOp<"control.disable_selected", [
       DefaultValuedAttr<BoolAttr, "false">:$hierarchical,
       UnitAttr:$outermost_scope);
   let results = (outs I64:$selected);
-  let assemblyFormat = "$target_id (`activation` $activation^)? attr-dict";
+  let assemblyFormat = "$target_id (`activation` $activation^)? prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -4879,7 +4879,7 @@ def SimControlEscapePendingOp : SimOp<"control.escape_pending", [
     owning activation at the registered control boundary.
   }];
   let results = (outs I1:$pending);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def SimControlNonlocalExitOp : SimOp<"control.nonlocal_exit"> {
@@ -4929,9 +4929,9 @@ def SimSampledReadOp : SimOp<"assert.sampled_read", [
     selector. An invalid array selection returns the element's invalid-read
     value; an unresolved descriptor cannot establish a snapshot footprint.
   }];
-  let arguments = (ins SimContextType:$context, AnyType:$source);
+  let arguments = (ins SimContextType:$execution_context, AnyType:$source);
   let results = (outs AnyType:$result);
-  let assemblyFormat = "$context `from` $source attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "$execution_context `from` $source attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -4942,10 +4942,10 @@ def SimSampledHistoryOp : SimOp<"assert.sampled_history", [
                    MemWrite<SimProcessResource>]>
   ]> {
   let summary = "read and advance one compiler-assigned sampled-value ring";
-  let arguments = (ins SimContextType:$context, AnyType:$current, I1:$gate,
+  let arguments = (ins SimContextType:$execution_context, AnyType:$current, I1:$gate,
                        I64Attr:$id, I64Attr:$depth);
   let results = (outs AnyType:$result);
-  let assemblyFormat = "$context `from` $current `gate` $gate `id` $id `depth` $depth attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "$execution_context `from` $current `gate` $gate `id` $id `depth` $depth attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -4954,9 +4954,9 @@ def SimClockedSampleUpdateOp : SimOp<"assert.clocked_sample_update", [
                    MemWrite<SimSchedulerResource>]>
   ]> {
   let summary = "advance one compiler-planned alternate-clock sample ring";
-  let arguments = (ins SimContextType:$context, AnyType:$current, I1:$gate,
+  let arguments = (ins SimContextType:$execution_context, AnyType:$current, I1:$gate,
                        I64Attr:$id, I64Attr:$depth);
-  let assemblyFormat = "$context `from` $current `gate` $gate `id` $id `depth` $depth attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "$execution_context `from` $current `gate` $gate `id` $id `depth` $depth attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -4964,10 +4964,10 @@ def SimClockedSampleReadOp : SimOp<"assert.clocked_sample_read", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "read one age from a compiler-planned alternate-clock ring";
-  let arguments = (ins SimContextType:$context, I64Attr:$id, I64Attr:$depth,
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$id, I64Attr:$depth,
                        I64Attr:$age);
   let results = (outs AnyType:$result);
-  let assemblyFormat = "$context `id` $id `depth` $depth `age` $age attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "$execution_context `id` $id `depth` $depth `age` $age attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
@@ -5017,9 +5017,9 @@ def SimAssertionControlOp : SimOp<"assert.control", [
     generated concurrent monitors use that generation to invalidate live work.
     Action controls affect only attempts that start after the control operation.
   }];
-  let arguments = (ins SimContextType:$context, SimAssertionControlActionAttr:$action,
+  let arguments = (ins SimContextType:$execution_context, SimAssertionControlActionAttr:$action,
                        I64Attr:$assertion_id);
-  let assemblyFormat = "$context `action` $action `assertion` $assertion_id attr-dict";
+  let assemblyFormat = "$execution_context `action` $action `assertion` $assertion_id attr-dict";
   let hasVerifier = 1;
 }
 
@@ -5033,9 +5033,9 @@ def SimAssertionControlDynamicOp : SimOp<"assert.control.dynamic", [
     compiler-resolved assertion identity. The action has already been checked
     to be in the range 1 through 11.
   }];
-  let arguments = (ins SimContextType:$context, I32:$action,
+  let arguments = (ins SimContextType:$execution_context, I32:$action,
                        I64Attr:$assertion_id);
-  let assemblyFormat = "$context `action` $action `assertion` $assertion_id attr-dict";
+  let assemblyFormat = "$execution_context `action` $action `assertion` $assertion_id attr-dict";
   let hasVerifier = 1;
 }
 
@@ -5043,9 +5043,9 @@ def SimAssertionEnabledOp : SimOp<"assert.enabled", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "test whether one assertion may start a new attempt";
-  let arguments = (ins SimContextType:$context, I64Attr:$assertion_id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$assertion_id);
   let results = (outs I1:$enabled);
-  let assemblyFormat = "$context `assertion` $assertion_id attr-dict";
+  let assemblyFormat = "$execution_context `assertion` $assertion_id attr-dict";
   let hasVerifier = 1;
 }
 
@@ -5059,9 +5059,9 @@ def SimAssertionActionStateOp : SimOp<"assert.action_state", [
     bit 2 enables fail actions. Deferred assertions capture this value so a
     later assertion-control call cannot change an already executing attempt.
   }];
-  let arguments = (ins SimContextType:$context, I64Attr:$assertion_id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$assertion_id);
   let results = (outs I32:$state);
-  let assemblyFormat = "$context `assertion` $assertion_id attr-dict";
+  let assemblyFormat = "$execution_context `assertion` $assertion_id attr-dict";
   let hasVerifier = 1;
 }
 
@@ -5075,9 +5075,9 @@ def SimAssertionKillEpochOp : SimOp<"assert.kill_epoch", [
     an epoch mismatch cancels work that predates Kill without exposing
     compiler-owned monitor storage to the runtime.
   }];
-  let arguments = (ins SimContextType:$context, I64Attr:$assertion_id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$assertion_id);
   let results = (outs I64:$epoch);
-  let assemblyFormat = "$context `assertion` $assertion_id attr-dict";
+  let assemblyFormat = "$execution_context `assertion` $assertion_id attr-dict";
   let hasVerifier = 1;
 }
 
@@ -5103,7 +5103,7 @@ def SimMonitorCurrentOp : SimOp<"monitor.current", [
   ]> {
   let summary = "test whether the executing process is the current monitor";
   let results = (outs I1:$current);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def SimDisableChildrenOp : SimOp<"children.disable", [
@@ -5111,7 +5111,7 @@ def SimDisableChildrenOp : SimOp<"children.disable", [
                    MemWrite<SimProcessResource>]>
   ]> {
   let summary = "recursively cancel all current direct-child subtrees";
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 //===----------------------------------------------------------------------===//
@@ -5120,33 +5120,33 @@ def SimDisableChildrenOp : SimOp<"children.disable", [
 
 def SimContextStorageOp : SimOp<"context.storage", [Pure]> {
   let summary = "resolve a storage descriptor to a variable reference";
-  let arguments = (ins SimContextType:$context, I64Attr:$id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$id);
   let results = (outs SimRefType:$result);
-  let assemblyFormat = "$context `[` $id `]` attr-dict `:` qualified(type($result))";
+  let assemblyFormat = "$execution_context `[` $id `]` attr-dict `:` qualified(type($result))";
   let hasVerifier = 1;
 }
 
 def SimContextNetOp : SimOp<"context.net", [Pure]> {
   let summary = "resolve a net descriptor to a resolved-net handle";
-  let arguments = (ins SimContextType:$context, I64Attr:$id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$id);
   let results = (outs SimNetType:$result);
-  let assemblyFormat = "$context `[` $id `]` attr-dict `:` qualified(type($result))";
+  let assemblyFormat = "$execution_context `[` $id `]` attr-dict `:` qualified(type($result))";
   let hasVerifier = 1;
 }
 
 def SimContextDriverOp : SimOp<"context.driver", [Pure]> {
   let summary = "resolve a driver descriptor to a contribution handle";
-  let arguments = (ins SimContextType:$context, I64Attr:$id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$id);
   let results = (outs SimDriverType:$result);
-  let assemblyFormat = "$context `[` $id `]` attr-dict `:` qualified(type($result))";
+  let assemblyFormat = "$execution_context `[` $id `]` attr-dict `:` qualified(type($result))";
   let hasVerifier = 1;
 }
 
 def SimContextEventOp : SimOp<"context.event", [Pure]> {
   let summary = "resolve an event descriptor to a named-event handle";
-  let arguments = (ins SimContextType:$context, I64Attr:$id);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$id);
   let results = (outs SimEventType:$result);
-  let assemblyFormat = "$context `[` $id `]` attr-dict `:` qualified(type($result))";
+  let assemblyFormat = "$execution_context `[` $id `]` attr-dict `:` qualified(type($result))";
   let hasVerifier = 1;
 }
 
@@ -5557,7 +5557,7 @@ def SimDriverDriveOp : SimOp<"driver.drive", [
   ]> {
   let summary = "update one driver contribution and resolve its net";
   let arguments = (ins SimDriverType:$driver, AnyType:$value);
-  let assemblyFormat = "$driver `=` $value attr-dict `:` qualified(type($driver)) `,` type($value)";
+  let assemblyFormat = "$driver `=` $value prop-dict attr-dict `:` qualified(type($driver)) `,` type($value)";
 }
 
 def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
@@ -5573,7 +5573,7 @@ def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
   let assemblyFormat = [{
     $driver `=` $value `after` `[` $rise_delay `,` $fall_delay `,`
     $turnoff_delay `]` `site` $code_unit_id `:` $component
-    `vector` `=` $vector_delay attr-dict `:` qualified(type($driver)) `,`
+    `vector` `=` $vector_delay prop-dict attr-dict `:` qualified(type($driver)) `,`
     type($value)
   }];
 }
@@ -5613,7 +5613,7 @@ def SimDriverDriveInertialPathOp : SimOp<"driver.drive_inertial_path", [
     $fall_delay `,` $turnoff_delay `]` `site` $code_unit_id `:` $component
     `group` $group `of` $group_count
     (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    attr-dict `:` qualified(type($driver)) `,`
+    prop-dict attr-dict `:` qualified(type($driver)) `,`
     type($value) `,` type($active_mask)
   }];
   let hasVerifier = 1;
@@ -5656,7 +5656,7 @@ def SimRefStoreInertialPathOp : SimOp<"ref.store_inertial_path", [
     `site` $site_id `:` $component `group` $group `of` $group_count
     `nonblocking` `=` $nonblocking
     (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    attr-dict `:` qualified(type($reference))
+    prop-dict attr-dict `:` qualified(type($reference))
     `,` type($value) `,` type($write_mask)
   }];
   let hasVerifier = 1;
@@ -5728,7 +5728,7 @@ def SimDriverDriveInertialPathStrengthPairOp : SimOp<
     $rise_delay `,` $fall_delay `,` $turnoff_delay `]` `site`
     $code_unit_id `:` $component `group` $group `of` $group_count
     (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    attr-dict
+    prop-dict attr-dict
     `:` qualified(type($low_driver)) `,` type($low_value) `,`
     qualified(type($high_driver)) `,` type($high_value) `,`
     type($transition_value) `,` type($active_mask)
@@ -5749,7 +5749,7 @@ def SimDriverDriveDelayedNetOp : SimOp<"driver.drive_delayed_net", [
   }];
   let arguments = (ins SimDriverType:$driver, AnyType:$value,
                        DefaultValuedAttr<BoolAttr, "false">:$defer_resolution);
-  let assemblyFormat = "$driver `=` $value attr-dict `:` qualified(type($driver)) `,` type($value)";
+  let assemblyFormat = "$driver `=` $value prop-dict attr-dict `:` qualified(type($driver)) `,` type($value)";
 }
 
 def SimDriverDriveChangedOp : SimOp<"driver.drive_changed", [
@@ -5765,7 +5765,7 @@ def SimDriverDriveChangedOp : SimOp<"driver.drive_changed", [
   }];
   let arguments = (ins SimDriverType:$driver, AnyType:$value);
   let results = (outs I1:$changed);
-  let assemblyFormat = "$driver `=` $value attr-dict `:` qualified(type($driver)) `,` type($value)";
+  let assemblyFormat = "$driver `=` $value prop-dict attr-dict `:` qualified(type($driver)) `,` type($value)";
 }
 
 def SimDriverExtractOp : SimOp<"driver.extract", [Pure, ViewLikeOpInterface]> {
@@ -5825,9 +5825,9 @@ def SimPowerCancelNBAOp : SimOp<"power.cancel_nba", [
     MemoryEffects<[MemWrite<SimSchedulerResource>]>
   ]> {
   let summary = "invalidate queued writes to state corrupted by power loss";
-  let arguments = (ins SimContextType:$context, SimRefType:$target,
+  let arguments = (ins SimContextType:$execution_context, SimRefType:$target,
                        I64Attr:$width);
-  let assemblyFormat = "$context `,` $target `width` $width attr-dict `:` qualified(type($target))";
+  let assemblyFormat = "$execution_context `,` $target `width` $width attr-dict `:` qualified(type($target))";
   let hasVerifier = 1;
 }
 
@@ -5847,12 +5847,12 @@ def SimPowerNBAOp : SimOp<"power.nba.enqueue", [
     preserving NBA source order even when a dynamic delay evaluates to zero
     (IEEE 1800 4.6(b), 10.4.2).
   }];
-  let arguments = (ins SimContextType:$context, AnyType:$value,
+  let arguments = (ins SimContextType:$execution_context, AnyType:$value,
       SimRefType:$backing, SimRefType:$visible, SimObserverType:$guard,
       SimRefType:$domain_epoch_ref, I64:$domain_epoch,
       SimRefType:$strategy_epoch_ref, I64:$strategy_epoch,
       Optional<SimTimeType>:$delay);
-  let assemblyFormat = [{$context `,` $value `to` $backing `,` $visible
+  let assemblyFormat = [{$execution_context `,` $value `to` $backing `,` $visible
       `guard` $guard `epochs` `(` $domain_epoch_ref `,` $domain_epoch `,`
       $strategy_epoch_ref `,` $strategy_epoch `)` (`after` $delay^)? attr-dict `:`
       functional-type(operands, results)}];
@@ -5878,12 +5878,12 @@ def SimPowerNBAViewOp : SimOp<"power.nba.enqueue_view", [
     due-time NBA commit, preserving source order (1800 4.6(b)/10.4.2).
     Epochs and root must be whole design/static storage references.
   }];
-  let arguments = (ins SimContextType:$context, AnyType:$value,
+  let arguments = (ins SimContextType:$execution_context, AnyType:$value,
       SimRefType:$root, I64:$start, I64:$lower, I64:$upper, I1:$valid,
       SimObserverType:$guard, SimRefType:$domain_epoch_ref, I64:$domain_epoch,
       SimRefType:$strategy_epoch_ref, I64:$strategy_epoch,
       Optional<SimTimeType>:$delay);
-  let assemblyFormat = [{$context `,` $value `in` $root
+  let assemblyFormat = [{$execution_context `,` $value `in` $root
       `window` `(` $lower `,` $upper `)` `at` $start `when` $valid
       `guard` $guard `epochs` `(` $domain_epoch_ref `,` $domain_epoch `,`
       $strategy_epoch_ref `,` $strategy_epoch `)` (`after` $delay^)? attr-dict `:`
@@ -5907,7 +5907,7 @@ def SimNBAEnqueueOp : SimOp<"nba.enqueue", [
                        Optional<SimTimeType>:$delay,
                        OptionalAttr<SimNBASiteAttr>:$site,
                        OptionalAttr<I64Attr>:$clocking_output);
-  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? attr-dict
+  let assemblyFormat = [{$value `to` $destination (`after` $delay^)? prop-dict attr-dict
     `:` functional-type(operands, results)}];
   let hasVerifier = 1;
 }
@@ -6338,9 +6338,9 @@ def SimTimeNowOp : SimOp<"time.now", [
   MemoryEffects<[MemRead<SimSchedulerResource>]>
 ]> {
   let summary = "read the scheduler clock in design-precision ticks";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I64:$result);
-  let assemblyFormat = "$context attr-dict";
+  let assemblyFormat = "$execution_context attr-dict";
 }
 def SimSchedulerCohortOp : SimOp<"scheduler.cohort", [
   MemoryEffects<[MemRead<SimSchedulerResource>]>
@@ -6357,9 +6357,9 @@ def SimSchedulerCohortOp : SimOp<"scheduler.cohort", [
     event priority over concurrent register operations without suppressing
     an explicitly later zero-delay clock at the same numeric timestamp.
   }];
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I64:$result);
-  let assemblyFormat = "$context attr-dict";
+  let assemblyFormat = "$execution_context attr-dict";
 }
 
 def SimTimeToRealOp : SimOp<"time.to_real", [Pure]> {
@@ -6445,7 +6445,7 @@ def SimEventTriggerOp
                        OptionalAttr<SimEventSiteAttr>:$site,
                        OptionalAttr<UnitAttr>:$replaceable);
   let assemblyFormat = "$event (`after` $delay^)? `nonblocking` `=` "
-                       "$nonblocking attr-dict";
+                       "$nonblocking prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -6522,7 +6522,7 @@ def SimWaitOrderFailedOp
     resumed continuation.
   }];
   let results = (outs I1:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def SimClockOccurrenceConsumeOp : SimOp<"assert.clock_occurrence.consume", [
@@ -6539,9 +6539,9 @@ def SimClockOccurrenceConsumeOp : SimOp<"assert.clock_occurrence.consume", [
     after their producer scheduler wave has ended, so signal publication order
     cannot expose a partial mask.
   }];
-  let arguments = (ins SimContextType:$context, I64Attr:$occurrence_site);
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$occurrence_site);
   let results = (outs I64:$mask);
-  let assemblyFormat = "$context `site` $occurrence_site attr-dict";
+  let assemblyFormat = "$execution_context `site` $occurrence_site attr-dict";
   let hasVerifier = 1;
 }
 
@@ -6557,10 +6557,10 @@ def SimNoChangeUpdateOp : SimOp<"assert.nochange.update", [
     check. A zero cohort finalizes the numeric simulation slot and returns the
     number of violations accumulated by the specialized pending-window state.
   }];
-  let arguments = (ins SimContextType:$context, I64:$mask, I64:$start_offset,
+  let arguments = (ins SimContextType:$execution_context, I64:$mask, I64:$start_offset,
                        I64:$end_offset, I64Attr:$occurrence_site);
   let results = (outs I64:$reports);
-  let assemblyFormat = "$context `,` $mask `offsets` `(` $start_offset `,` $end_offset `)` `site` $occurrence_site attr-dict";
+  let assemblyFormat = "$execution_context `,` $mask `offsets` `(` $start_offset `,` $end_offset `)` `site` $occurrence_site attr-dict";
   let hasVerifier = 1;
 }
 
@@ -6625,15 +6625,15 @@ def SimEventSnapshotRegisterOp : SimOp<"event.snapshot.register", [
     complete qualified clause mask. An explicit snapshot.flush after each
     complete source publication commits the captured state transaction.
   }];
-  let arguments = (ins SimContextType:$context, Variadic<AnyType>:$arguments,
+  let arguments = (ins SimContextType:$execution_context, Variadic<AnyType>:$arguments,
       I32Attr:$target_count,
       I32Attr:$condition_count, DenseI32ArrayAttr:$edges,
       DenseI32ArrayAttr:$condition_indices,
       OptionalAttr<DenseI32ArrayAttr>:$cancel_indices);
   let assemblyFormat = [{
-    $context `values` `[` $arguments `]` `targets` $target_count
+    $execution_context `values` `[` $arguments `]` `targets` $target_count
     `conditions` $condition_count `edges` $edges `indices` $condition_indices
-    attr-dict `:` type($arguments)
+    prop-dict attr-dict `:` type($arguments)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getValues();
@@ -6650,9 +6650,9 @@ def SimEventSnapshotMaskOp : SimOp<"event.snapshot.mask", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "read the current snapshot sampler's qualified clause mask";
-  let arguments = (ins SimContextType:$context);
+  let arguments = (ins SimContextType:$execution_context);
   let results = (outs I64:$mask);
-  let assemblyFormat = "$context attr-dict";
+  let assemblyFormat = "$execution_context attr-dict";
   let hasVerifier = 1;
 }
 
@@ -6670,8 +6670,8 @@ def SimEventSnapshotFlushOp : SimOp<"event.snapshot.flush", [
     through optimization and lower to the explicit runtime flush service.
     It is not callable from an observer or notification callback.
   }];
-  let arguments = (ins SimContextType:$context);
-  let assemblyFormat = "$context attr-dict";
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
   let hasVerifier = 1;
 }
 
@@ -6703,13 +6703,13 @@ def SimSuspendDelayOp : SimSuspendOp<"suspend.delay", (ins SimTimeType:$delay,
     OptionalAttr<SimTimingSiteAttr>:$timing)> {
   let summary = "suspend for a delay in design-precision ticks";
   let assemblyFormat = [{$delay `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def SimSuspendChangeOp : SimSuspendOp<"suspend.change", (ins AnyType:$watched)> {
   let summary = "suspend until a watched value changes";
   let assemblyFormat = [{$watched `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict `:` type($watched)}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict `:` type($watched)}];
 }
 
 def SimSuspendEdgeOp : SimSuspendOp<"suspend.edge", (ins
@@ -6717,7 +6717,7 @@ def SimSuspendEdgeOp : SimSuspendOp<"suspend.edge", (ins
   let summary = "suspend until a watched value observes the requested edge";
   let assemblyFormat = [{$edge $watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched)}];
+    prop-dict attr-dict `:` type($watched)}];
 }
 
 def SimSuspendEdgeIffOp : SimSuspendOp<"suspend.edge_iff", (ins
@@ -6734,7 +6734,7 @@ def SimSuspendEdgeIffOp : SimSuspendOp<"suspend.edge_iff", (ins
   }];
   let assemblyFormat = [{$edge $watched `iff` $condition `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched) `,` type($condition)}];
+    prop-dict attr-dict `:` type($watched) `,` type($condition)}];
 }
 
 def SimSuspendLevelOp : SimSuspendOp<"suspend.level", (ins AnyType:$watched)> {
@@ -6747,7 +6747,7 @@ def SimSuspendLevelOp : SimSuspendOp<"suspend.level", (ins AnyType:$watched)> {
   }];
   let assemblyFormat = [{$watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($watched)}];
+    prop-dict attr-dict `:` type($watched)}];
 }
 
 def SimSuspendAnyOp : SimOp<"suspend.any", [
@@ -6766,7 +6766,7 @@ def SimSuspendAnyOp : SimOp<"suspend.any", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `edges` $edges `to` $continuation
-   attr-dict `:` type($values)}];
+   prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getWatched();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -6806,7 +6806,7 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
   let assemblyFormat = [{
     $values `conditions` $condition_count `edges` $edges
     `indices` $condition_indices `site` $occurrence_site
-    `to` $continuation attr-dict `:` type($values)
+    `to` $continuation prop-dict attr-dict `:` type($values)
   }];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getPrimaries();
@@ -6820,7 +6820,7 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
 def SimSuspendEventOp : SimSuspendOp<"suspend.event", (ins SimEventType:$event)> {
   let summary = "suspend until a named event is triggered";
   let assemblyFormat = [{$event `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
@@ -6842,7 +6842,7 @@ def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `events` $event_count `to` $continuation
-    attr-dict `:` type($values)}];
+    prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getEvents();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -6861,7 +6861,7 @@ def SimSuspendMailboxOp : SimSuspendOp<"suspend.mailbox", (
   }];
   let assemblyFormat = [{$mailbox $kind `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` qualified(type($mailbox))}];
+    prop-dict attr-dict `:` qualified(type($mailbox))}];
   let hasVerifier = 1;
 }
 
@@ -6876,7 +6876,7 @@ def SimSuspendSemaphoreOp : SimSuspendOp<"suspend.semaphore", (
   }];
   let assemblyFormat = [{$keys `from` $semaphore `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict `:` type($semaphore)}];
+    prop-dict attr-dict `:` type($semaphore)}];
   let hasVerifier = 1;
 }
 
@@ -6902,7 +6902,7 @@ def SimSuspendObserveOp : SimOp<"suspend.observe", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{
     $values `conditions` $condition_count `edges` $edges
-    `indices` $condition_indices `to` $continuation attr-dict
+    `indices` $condition_indices `to` $continuation prop-dict attr-dict
     `:` type($values)
   }];
   let extraClassDeclaration = [{
@@ -6919,7 +6919,7 @@ def SimSuspendForeverOp : SimSuspendOp<"suspend.forever"> {
   let summary = "permanently suspend the current logical process";
   let assemblyFormat = [{`to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
 }
 
 def SimSuspendAwaitOp : SimSuspendOp<"suspend.await", (ins SimProcessType:$process)> {
@@ -6930,7 +6930,7 @@ def SimSuspendAwaitOp : SimSuspendOp<"suspend.await", (ins SimProcessType:$proce
     fork/join synchronization uses `suspend.join`.
   }];
   let assemblyFormat = [{$process `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? attr-dict}];
+    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def SimSuspendJoinOp : SimOp<"suspend.join", [
@@ -6949,7 +6949,7 @@ def SimSuspendJoinOp : SimOp<"suspend.join", [
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $values `processes` $process_count `to`
-    $continuation attr-dict `:` type($values)}];
+    $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
     ::mlir::Operation::operand_range getProcesses();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -6970,7 +6970,7 @@ def SimSuspendChildrenOp : SimOp<"suspend.children", [
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{`to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    attr-dict}];
+    prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 

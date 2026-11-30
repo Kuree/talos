@@ -40,16 +40,16 @@
 // BOUNDARY-LABEL: simulation.func @chain(
 // BOUNDARY: simulation.call @base_step.__talos_synchronous
 // BOUNDARY: simulation.task.call @base_step
-// BOUNDARY-SAME: native.synchronous_task_call
 // BOUNDARY-SAME: id = 71
+// BOUNDARY-SAME: native.synchronous_task_call
 // BOUNDARY: schedule.class.synchronous_call {{.*}}[@Base_step]
 // BOUNDARY: simulation.class.virtual_task_call {{.*}}[@Base_step]
-// BOUNDARY-SAME: native.synchronous_task_call
 // BOUNDARY-SAME: id = 72
+// BOUNDARY-SAME: native.synchronous_task_call
 // BOUNDARY: schedule.class.synchronous_call {{.*}}[@Runner_step]
 // BOUNDARY: simulation.class.virtual_task_call {{.*}}[@Runner_step]
-// BOUNDARY-SAME: native.synchronous_task_call
 // BOUNDARY-SAME: id = 73
+// BOUNDARY-SAME: native.synchronous_task_call
 
 // An exact base call can be synchronous even when a derived override delays.
 // A call through that virtual family must retain activation dispatch.
@@ -63,29 +63,29 @@ module attributes {
     simulation.code_unit.decl 2 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 3 in 0 task hierarchy "Base.run"
     simulation.code_unit.decl 4 in 0 task hierarchy "Derived.run"
-    simulation.class.decl @Base id 1 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Derived id 2 extends @Base {is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @Base id 1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Derived id 2 extends @Base <{is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.method @Base_run of @Base slot 0 signature_id 17 implemented_by @base_run :
-        (!simulation.context, !simulation.class_handle<@Base>) -> () {
+        (!simulation.context, !simulation.class_handle<@Base>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Derived_run of @Derived slot 0 signature_id 17 implemented_by @derived_run :
-        (!simulation.context, !simulation.class_handle<@Derived>) -> () {
+        (!simulation.context, !simulation.class_handle<@Derived>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.func @base_run(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func @derived_run(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Derived> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       %one = simulation.time.constant 1
       simulation.suspend.delay %one to ^done
     ^done:
       simulation.return
     }
     simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %actual = simulation.class.alloc %ctx : !simulation.context -> !simulation.class_handle<@Derived>
       %object = simulation.class.cast %actual : !simulation.class_handle<@Derived> to !simulation.class_handle<@Base>
       simulation.task.call @base_run(%ctx, %object, %object) arguments 2 to ^virtual : !simulation.context, !simulation.class_handle<@Base>, !simulation.class_handle<@Base>
@@ -95,7 +95,7 @@ module attributes {
       simulation.return
     }
     simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %process = simulation.spawn @caller(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }

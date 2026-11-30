@@ -34,7 +34,7 @@ module {
         %initial: i32 {simulation.capture_kind = 1 : i32})
         -> (i8 {test.result = "first"}, i32 {test.result = "middle"},
             i64 {test.result = "last"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %first = arith.constant 1 : i8
       %middle = arith.constant 2 : i32
       %last = arith.constant 3 : i64
@@ -45,12 +45,12 @@ module {
     // results have no demand.
     // CHECK-LABEL: simulation.func private @pure_math(
     // CHECK-SAME: %arg1: i32
-    // CHECK-SAME: ) attributes
+    // CHECK-SAME: ) <{
     // CHECK: simulation.return
     simulation.func private @pure_math(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant 1 : i32
       %sum = arith.addi %value, %one : i32
       simulation.return %sum : i32
@@ -59,13 +59,13 @@ module {
     // CHECK-LABEL: simulation.func private @pure_reads(
     // CHECK-SAME: %arg1: !simulation.ref<i32>
     // CHECK-SAME: %arg2: !simulation.net<i32>
-    // CHECK-SAME: ) attributes
+    // CHECK-SAME: ) <{
     // CHECK: simulation.return
     simulation.func private @pure_reads(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %storage: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %net: !simulation.net<i32> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %stored = simulation.ref.load %storage : !simulation.ref<i32> -> i32
       %driven = simulation.net.read %net : !simulation.net<i32> -> i32
       %sum = arith.addi %stored, %driven : i32
@@ -76,7 +76,7 @@ module {
     // still removed at the function, return, and call boundaries.
     // CHECK-LABEL: simulation.func private @writer(
     // CHECK-SAME: %arg2: i32
-    // CHECK-SAME: ) attributes
+    // CHECK-SAME: ) <{
     // CHECK: simulation.ref.store
     // CHECK: simulation.return
     simulation.func private @writer(
@@ -84,7 +84,7 @@ module {
         %storage: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %value: i32 {simulation.capture_kind = 1 : i32})
         -> (i32 {test.copy_out = true})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.ref.store %value to %storage : i32, !simulation.ref<i32>
       simulation.return %value : i32
     }
@@ -99,7 +99,7 @@ module {
     simulation.func private @cycle_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %result = simulation.call @cycle_b(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -113,7 +113,7 @@ module {
     simulation.func private @cycle_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %result = simulation.call @cycle_a(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -125,7 +125,7 @@ module {
     // CHECK: simulation.return
     simulation.func private @spawning(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %child = simulation.spawn @child(%ctx)
           : !simulation.context -> !simulation.process
       %value = arith.constant 9 : i32
@@ -134,7 +134,7 @@ module {
 
     simulation.func private @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       simulation.return
     }
 
@@ -146,7 +146,7 @@ module {
     // CHECK: simulation.return %[[FORWARDED]] : i32
     simulation.func private @partial_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %zero = arith.constant 0 : i32
       %a, %middle, %c = simulation.call @partial(%ctx, %zero)
           : (!simulation.context, i32) -> (i8, i32, i64) loc("boundary.sv":40:7)
@@ -167,7 +167,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %condition: i1 {simulation.capture_kind = 1 : i32},
         %dead: i64 {simulation.capture_kind = 1 : i32}) -> (i8, i32)
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       cf.cond_br %condition, ^bb1, ^bb2
     ^bb1:
       %a = arith.constant 10 : i8
@@ -197,15 +197,17 @@ module {
     // CHECK: simulation.call @spawning(%arg0) : (!simulation.context) -> ()
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %zero = arith.constant 0 : i32
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %net = simulation.context.net %ctx[0] : !simulation.net<i32>
       %a, %middle, %c = simulation.call @partial(%ctx, %zero)
-          {arg_attrs = [{test.call_arg = "context"}, {test.call_arg = "dead"}],
-           res_attrs = [{test.call_result = "first"},
+          <{
+            arg_attrs = [{test.call_arg = "context"}, {test.call_arg = "dead"}],
+            res_attrs = [{test.call_result = "first"},
                         {test.call_result = "middle"},
-                        {test.call_result = "last"}], test.keep = true}
+                        {test.call_result = "last"}]
+          }> {test.keep = true}
           : (!simulation.context, i32) -> (i8, i32, i64)
           loc("boundary.sv":60:9)
       simulation.ref.store %middle to %storage : i32, !simulation.ref<i32>

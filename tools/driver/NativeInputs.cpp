@@ -542,7 +542,7 @@ bool mayHaveVPIReader(const ClassifiedInputs &inputs,
       target->createMCAsmInfo(*regs, triple, options));
   if (!assembly)
     return true;
-  MCContext context(triple, assembly.get(), regs.get(), cpu.get());
+  MCContext context(triple, *assembly, *regs, *cpu);
   std::unique_ptr<MCDisassembler> decoder(
       target->createMCDisassembler(*cpu, context));
   if (!decoder)

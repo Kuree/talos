@@ -23,19 +23,19 @@
 // RUNTIME: real compiler plans valid 1
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "aarch64-unknown-linux-gnu"} {
-  simulation.design @real_plans attributes {
+  simulation.design @real_plans <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "narrow"
     simulation.code_unit.decl 3 in 0 function hierarchy "wide"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %first = arith.constant -1 : i64
       %one = arith.constant 1 : i64
       %low_neighbor = arith.constant 126 : i64
@@ -76,7 +76,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %channel(%fmt, %good) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i1
       simulation.return
     }
-    simulation.func @narrow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %wanted: i64 {simulation.capture_kind = 1 : i32}, %mask: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @narrow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %wanted: i64 {simulation.capture_kind = 1 : i32}, %mask: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = arith.constant 42 : i64
       %seed = arith.constant 13 : i64
       %increment = arith.constant 55 : i64
@@ -220,7 +220,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ok = arith.andi %ok0, %rng_ok : i1
       simulation.return %ok : i1
     }
-    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %wanted: i64 {simulation.capture_kind = 1 : i32}, %mask: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %wanted: i64 {simulation.capture_kind = 1 : i32}, %mask: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %start = arith.constant 42 : i8
       %seed = arith.constant 13 : i64
       %increment = arith.constant 55 : i64

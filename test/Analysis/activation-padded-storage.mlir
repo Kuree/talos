@@ -24,7 +24,7 @@ module {
     // CHECK: values valid=1
     // CHECK-NEXT: value-input s0[0,7) s0[8,15) s1[8,15)
     // CHECK-NEXT: final-input s0[0,7) s0[8,15)
-    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %scratch = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!array>
@@ -55,7 +55,7 @@ module {
     // ALL-LABEL: regions @complete_fields valid=1
     // ALL: must-write s4[0,7) s4[8,15){{$}}
     // ALL-NEXT: may-write s4[0,7) s4[8,15)
-    simulation.func @complete_fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @complete_fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %output = simulation.context.storage %ctx[4] : !simulation.ref<!array>
       %condition = simulation.context.storage %ctx[3] : !simulation.ref<i1>
@@ -83,7 +83,7 @@ module {
     // ALL-LABEL: regions @missing_field valid=1
     // ALL: must-write s5[0,7){{$}}
     // ALL-NEXT: may-write s5[0,7) s5[8,15)
-    simulation.func @missing_field(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @missing_field(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %output = simulation.context.storage %ctx[5] : !simulation.ref<!array>
       %condition = simulation.context.storage %ctx[3] : !simulation.ref<i1>
@@ -115,7 +115,7 @@ module {
     // CHECK-NEXT: final-input s6[0,8){{$}}
     // ALL: must-write s7[0,7) s7[8,15)
     // ALL-NEXT: may-write s7[0,7) s7[8,15)
-    simulation.func @dynamic_update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @dynamic_update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %index = simulation.context.storage %ctx[6] : !simulation.ref<i8>
       %output = simulation.context.storage %ctx[7] : !simulation.ref<!array>
       %first = simulation.ref.subelement %output[[0]] : !simulation.ref<!array> -> !simulation.ref<i7>
@@ -139,7 +139,7 @@ module {
     // ALL-LABEL: regions @nested_copy valid=1
     // CHECK: value-input s8[0,3) s8[8,15) s8[16,23) s8[24,27) s8[32,39) s8[40,47){{$}}
     // ALL: must-write s9[0,3) s9[8,15) s9[16,23) s9[24,27) s9[32,39) s9[40,47)
-    simulation.func @nested_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @nested_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %input = simulation.context.storage %ctx[8] : !simulation.ref<!nested>
       %output = simulation.context.storage %ctx[9] : !simulation.ref<!nested>
       cf.br ^body

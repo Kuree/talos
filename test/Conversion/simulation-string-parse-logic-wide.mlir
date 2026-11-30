@@ -16,7 +16,7 @@ module attributes {
     simulation.func private @parse(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.logic<4096>
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %text = simulation.string.literal "1234"
       %logic = simulation.string.parse_logic %text radix = <hex> :
           !simulation.logic<4096>

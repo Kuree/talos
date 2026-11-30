@@ -13,7 +13,7 @@ module attributes {
     simulation.code_unit.decl 46 in 1 function hierarchy "top.inner"
     simulation.code_unit.decl 47 in 1 fork hierarchy "top.$fork"
     simulation.statement.decl 11 in 44 scope 1 type 60
-    simulation.statement.decl 12 in 45 scope 1 type 33 name "block" {is_scope}
+    simulation.statement.decl 12 in 45 scope 1 type 33 name "block" <{is_scope}>
     simulation.statement.decl 13 in 45 scope 1 type 3 parent 12
     simulation.statement_site.decl 111 on 11 phase 0
     simulation.statement_site.decl 112 on 12 phase 0
@@ -27,21 +27,21 @@ module attributes {
     simulation.vpi_call.decl @task_call id 20 in 44 scope 1 type 60 name "worker.with.dot" statement 11 within 11 callee 45
     simulation.vpi_call.decl @nested_call id 21 in 45 scope 1 type 19 name "inner" within 13 callee 46
     simulation.vpi_call.decl @system_call id 22 in 45 scope 1 type 56 name "$system.with.dot" within 13
-    simulation.vpi_call.decl @indirect_call id 23 in 45 scope 1 type 648 name "inner" within 13 callee 46 {is_indirect}
+    simulation.vpi_call.decl @indirect_call id 23 in 45 scope 1 type 648 name "inner" within 13 callee 46 <{is_indirect}>
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 44 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 44 : i64}> {
       simulation.task.call @worker(%ctx) arguments 1 to ^done
           {simulation.vpi_call_site = @task_call} : !simulation.context
     ^done:
       simulation.return
     }
     simulation.func private @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 45 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 45 : i64}> {
       simulation.call @inner(%ctx) {simulation.vpi_call_site = @nested_call} : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 46 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 46 : i64}> {
       simulation.return
     }
   }

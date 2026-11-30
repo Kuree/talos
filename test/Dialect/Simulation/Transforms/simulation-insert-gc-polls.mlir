@@ -30,33 +30,33 @@ module {
     simulation.code_unit.decl 14 in 0 function hierarchy "early"
     simulation.code_unit.decl 15 in 0 function hierarchy "late"
 
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Heavy id 2 extends @Node {
+    }>
+    simulation.class.decl @Heavy id 2 extends @Node <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @Light id 3 extends @Node {
+    }>
+    simulation.class.decl @Light id 3 extends @Node <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @Node_weight of @Node slot 0 signature_id 11
         implemented_by @node_weight :
-      (!simulation.context, !simulation.class_handle<@Node>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Node>) -> i32 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Heavy_weight of @Heavy slot 0 signature_id 11
         implemented_by @heavy_weight :
-      (!simulation.context, !simulation.class_handle<@Heavy>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Heavy>) -> i32 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Light_weight of @Light slot 0 signature_id 11
         implemented_by @light_weight :
-      (!simulation.context, !simulation.class_handle<@Light>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Light>) -> i32 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
 
     // CHECK-LABEL: simulation.func private @node_weight(
     // CHECK-NOT: simulation.gc.safepoint
@@ -65,7 +65,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Node>
           {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       simulation.return %one : i32
     }
@@ -73,7 +73,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Light>
           {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 9 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 8 : i32}> {
       %two = arith.constant 2 : i32
       simulation.return %two : i32
     }
@@ -91,7 +91,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Heavy>
           {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %eight = arith.constant 8 : i32
@@ -117,7 +117,7 @@ module {
     simulation.func private @make(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.class_handle<@Node>
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %node = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Node>
       simulation.return %node : !simulation.class_handle<@Node>
@@ -130,7 +130,7 @@ module {
     simulation.func private @count(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %n: i32 {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       cf.br ^loop(%zero : i32)
@@ -154,7 +154,7 @@ module {
     simulation.func private @build(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %n: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = simulation.call @count(%ctx, %n) :
@@ -183,7 +183,7 @@ module {
     simulation.func private @chain(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %depth: i32 {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {code_unit_id = 7 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %node = simulation.class.alloc %ctx :
@@ -205,8 +205,9 @@ module {
     // CHECK-NEXT: simulation.class.alloc
     simulation.func @exported(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          code_unit_id = 8 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 8 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export
         } {
       %node = simulation.class.alloc %ctx :
@@ -223,14 +224,14 @@ module {
     // CHECK-NEXT: simulation.task.call @fill
     simulation.func private @fill(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 10 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 12 : i32}> {
       %node = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Node>
       simulation.return
     }
     simulation.func @tasks(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 11 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 1 : i32}> {
       cf.br ^loop
     ^loop:
       simulation.task.call @fill(%ctx) arguments 1 to ^loop :
@@ -251,15 +252,15 @@ module {
     // CHECK-NEXT: simulation.mailbox.create
     simulation.func private @opaque(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 13 : i64, entry_kind = 8 : i32}
+        <{code_unit_id = 13 : i64, entry_kind = 8 : i32}>
     simulation.func @boxes(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %bound: i64 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 12 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 12 : i64, entry_kind = 1 : i32}> {
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       cf.br ^loop
     ^loop:
-      %mailbox = simulation.mailbox.create %bound {
+      %mailbox = simulation.mailbox.create %bound <{
         alignment = 8 : i64,
         bit_width = 0 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -268,7 +269,7 @@ module {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 8 : i64
-      } :
+      }> :
         (i64) -> !simulation.mailbox<!simulation.string>
       cf.br ^loop
     }
@@ -281,7 +282,7 @@ module {
     // CHECK-NEXT: simulation.call @late({{.*}}) {simulation.gc_poll_free}
     simulation.func private @early(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 14 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 14 : i64, entry_kind = 8 : i32}> {
       cf.br ^loop
     ^loop:
       simulation.call @late(%ctx) : (!simulation.context) -> ()
@@ -289,7 +290,7 @@ module {
     }
     simulation.func private @late(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 15 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 15 : i64, entry_kind = 8 : i32}> {
       %node = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Node>
       simulation.return
@@ -298,7 +299,7 @@ module {
     // CHECK-LABEL: simulation.func @driver(
     simulation.func @driver(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %ten = arith.constant 10 : i32
       %node = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Node>
@@ -333,18 +334,18 @@ module {
       // cannot (IEEE 1800-2023 35.5.3).
       // CHECK: simulation.dpi.call "host"{{.*}}is_task = false, source_column
       %host = simulation.dpi.call "host" id 200 scope 0
-          context %ctx : !simulation.context() {
+          context %ctx : !simulation.context() <{
             abi_signature = [], is_context = true, is_pure = false,
             is_task = false, source_column = 1 : i32,
             source_file = "polls.sv", source_line = 1 : i32
-          } : () -> !runtime.status
-      // CHECK: simulation.dpi.call "leaf"{{.*}}is_task = false, simulation.gc_poll_free, source_column
+          }> : () -> !runtime.status
+      // CHECK: simulation.dpi.call "leaf"{{.*}}is_task = false, source_column{{.*}}> {simulation.gc_poll_free
       %leaf = simulation.dpi.call "leaf" id 201 scope 0
-          context %ctx : !simulation.context() {
+          context %ctx : !simulation.context() <{
             abi_signature = [], is_context = false, is_pure = false,
             is_task = false, source_column = 1 : i32,
             source_file = "polls.sv", source_line = 2 : i32
-          } : () -> !runtime.status
+          }> : () -> !runtime.status
       cf.br ^tick
     // A cycle through a delay returns to the scheduler every iteration, which
     // reclaims between activations: no poll.

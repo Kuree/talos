@@ -28,9 +28,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.storage.decl 2 in 0 : i64 design
     simulation.storage.decl 3 in 0 : i4 design
     simulation.net.decl 0 in 0 : i130 design
-    simulation.driver.decl 0 in 0 drives 0 : i130 design {driven_low = 0 : i64, driven_width = 66 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : i130 design {driven_low = 66 : i64, driven_width = 64 : i64}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.driver.decl 0 in 0 drives 0 : i130 design <{driven_low = 0 : i64, driven_width = 66 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : i130 design <{driven_low = 66 : i64, driven_width = 64 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i66>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<i64>
       %d = simulation.context.storage %ctx[1] : !simulation.ref<i130>
@@ -45,7 +45,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p4 = simulation.spawn @check(%ctx, %d, %c) : !simulation.context, !simulation.ref<i130>, !simulation.ref<i4> -> !simulation.process
       simulation.return
     }
-    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i66> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i130> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i66> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i130> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i66> -> i66
@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.driver.drive %part = %v : !simulation.driver<i66>, i66
       simulation.suspend.change %src to ^body : !simulation.ref<i66>
     }
-    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i130> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i130> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i64> -> i64
@@ -61,7 +61,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.driver.drive %part = %v : !simulation.driver<i64>, i64
       simulation.suspend.change %src to ^body : !simulation.ref<i64>
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i130> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i130> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %clip: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i130> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i130> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %clip: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %window = simulation.net.extract %in from 64 : !simulation.net<i130> -> !simulation.net<i4>
       cf.br ^body
     ^body:
@@ -71,7 +71,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %c to %clip : i4, !simulation.ref<i4>
       simulation.suspend.change %in to ^body {schedule.procedural_event_wait} : !simulation.net<i130>
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i66> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i66> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %two = simulation.time.constant 2
       %a0 = arith.constant 55340232221128654849 : i66
       %b0 = arith.constant 13835058055282163715 : i64
@@ -91,7 +91,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %b2 to %b : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func private @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %whole: !simulation.ref<i130> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %clip: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %whole: !simulation.ref<i130> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %clip: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %one = simulation.time.constant 1
       %two = simulation.time.constant 2
       %expect0 = arith.constant 1020847100762815390666824983400947908609 : i130

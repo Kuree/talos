@@ -4,20 +4,20 @@
 // RUN: diff %t %t.again
 
 // Symbols use MLIR's @name spelling, including quoted names when necessary.
-// CHECK: slang.symbol.root @slang_root attributes {node_id = 0 : i64}
-// CHECK: slang.type.string_type @"string with spaces" attributes {node_id = 1 : i64, semantic_type = !slang.string}
-// CHECK: talos.sv.symbol.root @talos_root attributes {node_id = 0 : i64}
-// CHECK: talos.sv.type.string_type @"string with spaces" attributes {node_id = 1 : i64, semantic_type = !talos.string}
+// CHECK: slang.symbol.root @slang_root <{node_id = 0 : i64}>
+// CHECK: slang.type.string_type @"string with spaces" <{node_id = 1 : i64, semantic_type = !slang.string}>
+// CHECK: talos.sv.symbol.root @talos_root <{node_id = 0 : i64}>
+// CHECK: talos.sv.type.string_type @"string with spaces" <{node_id = 1 : i64, semantic_type = !talos.string}>
 module {
-  slang.symbol.root @slang_root attributes {node_id = 0 : i64} {
-    slang.type.string_type @"string with spaces" attributes {
+  slang.symbol.root @slang_root <{node_id = 0 : i64}> {
+    slang.type.string_type @"string with spaces" <{
       node_id = 1 : i64, semantic_type = !slang.string
-    } {}
+    }> {}
   }
-  talos.sv.symbol.root @talos_root attributes {node_id = 0 : i64} {
-    talos.sv.type.string_type @"string with spaces" attributes {
+  talos.sv.symbol.root @talos_root <{node_id = 0 : i64}> {
+    talos.sv.type.string_type @"string with spaces" <{
       node_id = 1 : i64, semantic_type = !talos.string
-    } {}
+    }> {}
   }
 
   // Materializers infer their fixed ABI types and accept empty argument lists.

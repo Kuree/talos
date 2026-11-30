@@ -22,7 +22,7 @@ module {
     simulation.net.decl 0 in 0 : !bit design
     simulation.net.decl 1 in 0 : !bit design
     simulation.net.decl 2 in 0 : !bit design
-    simulation.net.decl 3 in 0 : !bit design {resolution_kind = 5 : i32}
+    simulation.net.decl 3 in 0 : !bit design <{resolution_kind = 5 : i32}>
     simulation.net.decl 4 in 0 : !bit design
     simulation.driver.decl 0 in 0 drives 0 : !bit design
     simulation.driver.decl 1 in 0 drives 1 : !bit design
@@ -37,7 +37,7 @@ module {
     simulation.code_unit.decl 5 in 0 continuous hierarchy "pulled"
     simulation.code_unit.decl 6 in 0 continuous hierarchy "first"
     simulation.code_unit.decl 7 in 0 continuous hierarchy "second"
-    simulation.func @source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 3 : i32, test.clock_storage = 0 : i64, test.clock_half_period = 5 : i64} {
+    simulation.func @source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 3 : i32}> attributes {test.clock_storage = 0 : i64, test.clock_half_period = 5 : i64} {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       cf.br ^tick
     ^tick:
@@ -49,7 +49,7 @@ module {
       simulation.suspend.delay %delay to ^tick
     }
     // A 2-state variable connected to a 4-state input net.
-    simulation.func @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 2 : i64, entry_kind = 9 : i32} {
+    simulation.func @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 9 : i32}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -60,7 +60,7 @@ module {
       simulation.suspend.change %clock to ^copy : !simulation.ref<i1>
     }
     // wire inverted = ~net0;
-    simulation.func @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 3 : i64, entry_kind = 7 : i32} {
+    simulation.func @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -70,7 +70,7 @@ module {
       simulation.driver.drive %driver = %n : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func @invert_again(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 4 : i64, entry_kind = 7 : i32} {
+    simulation.func @invert_again(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 4 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[1] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[2] : !simulation.driver<!bit>
       cf.br ^copy
@@ -80,7 +80,7 @@ module {
       simulation.driver.drive %driver = %n : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func @pulled(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 5 : i64, entry_kind = 7 : i32} {
+    simulation.func @pulled(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 5 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[3] : !simulation.driver<!bit>
       cf.br ^copy
@@ -89,7 +89,7 @@ module {
       simulation.driver.drive %driver = %v : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 6 : i64, entry_kind = 7 : i32} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 6 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[4] : !simulation.driver<!bit>
       cf.br ^copy
@@ -98,7 +98,7 @@ module {
       simulation.driver.drive %driver = %v : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 7 : i64, entry_kind = 7 : i32} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 7 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[5] : !simulation.driver<!bit>
       cf.br ^copy

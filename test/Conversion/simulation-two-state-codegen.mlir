@@ -28,9 +28,9 @@ module attributes {
     simulation.func private @add_known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<64> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<64> attributes {
+        -> !simulation.logic<64> <{
           code_unit_id = 80 : i64, entry_kind = 8 : i32
-        } {
+        }> {
       cf.br ^compute(%value : !simulation.logic<64>)
     ^compute(%current: !simulation.logic<64>):
       %one = simulation.logic.constant 1 : i64, 0 : i64 :
@@ -45,7 +45,7 @@ module attributes {
     simulation.func @public_truth(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<64> {simulation.capture_kind = 1 : i32})
-        -> i1 attributes {code_unit_id = 82 : i64, entry_kind = 8 : i32} {
+        -> i1 <{code_unit_id = 82 : i64, entry_kind = 8 : i32}> {
       %truth = simulation.logic.is_true %value :
           !simulation.logic<64>
       simulation.return %truth : i1
@@ -58,9 +58,9 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %false_value: !simulation.logic<64>
             {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<64> attributes {
+        -> !simulation.logic<64> <{
           code_unit_id = 83 : i64, entry_kind = 8 : i32
-        } {
+        }> {
       %selected = arith.select %condition, %true_value, %false_value :
           !simulation.logic<64>
       simulation.return %selected : !simulation.logic<64>
@@ -68,7 +68,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 81 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 81 : i64, entry_kind = 1 : i32}> {
       %input = simulation.logic.constant 41 : i64, 0 : i64 :
           !simulation.logic<64>
       %result = simulation.call @add_known(%ctx, %input) :

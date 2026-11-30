@@ -21,7 +21,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %process = simulation.spawn @project_clock(%ctx, %input, %output) :
@@ -38,7 +38,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %output: !simulation.ref<i1>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !simulation.ref<i1> -> i1
@@ -48,13 +48,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
           (!simulation.context, i1) -> i1
       simulation.ref.store %covered to %output : i1, !simulation.ref<i1>
       simulation.suspend.change %input to ^body
-          {site = #schedule.continuation<id = 42>} : !simulation.ref<i1>
+          <{site = #schedule.continuation<id = 42>}> : !simulation.ref<i1>
     }
 
     simulation.func private @forward_static(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %temporary = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       simulation.ref.store %value to %temporary : i1, !simulation.ref<i1>
       %forwarded = simulation.ref.load %temporary : !simulation.ref<i1> -> i1
@@ -64,7 +64,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.func private @forward_coverage(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %temporary = simulation.context.storage %ctx[3] : !simulation.ref<i1>
       simulation.ref.store %value to %temporary : i1, !simulation.ref<i1>
       %forwarded = simulation.ref.load %temporary : !simulation.ref<i1> -> i1
@@ -84,7 +84,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %temporary = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %process = simulation.spawn @context_actor(%ctx, %clock, %temporary) :
@@ -101,7 +101,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %temporary: !simulation.ref<i1>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %value = arith.constant true

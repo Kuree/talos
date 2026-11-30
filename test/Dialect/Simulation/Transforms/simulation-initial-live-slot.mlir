@@ -9,7 +9,7 @@
 // a waveform dump sees. SystemVerilog shapes and their eval owners are
 // checked in test/Conversion/simulation-initial-*.sv.
 
-// STATE: simulation.storage.decl [[LIVE:[0-9]+]] in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl [[LIVE:[0-9]+]] in 0 : i1 design <{observability = 0 : i32}> {simulation.internal_state}
 // STATE-LABEL: simulation.func @once(
 // STATE-SAME: schedule.initial_live_slot = [[LIVE]] : i64
 // STATE: %[[TRUE:.+]] = arith.constant true
@@ -36,7 +36,7 @@
 // STATE-NOT: schedule.initial_live_slot
 // STATE-NOT: simulation.context.storage %arg0[[[LIVE]]]
 // STATE: simulation.return
-// STATE: simulation.storage.decl [[EARLY:[0-9]+]] in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl [[EARLY:[0-9]+]] in 0 : i1 design <{observability = 0 : i32}> {simulation.internal_state}
 
 // A procedure that can finish without reaching its wait clears the bit on that
 // path too. The guard passes the continuation's operands on, and the other
@@ -109,7 +109,7 @@ module attributes {
     simulation.storage.decl 0 in 0 : !v design
     simulation.storage.decl 1 in 0 : !b design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!v>
       %x = simulation.context.storage %ctx[1] : !simulation.ref<!b>
       %a = simulation.spawn @once(%ctx, %q, %x) : !simulation.context, !simulation.ref<!v>, !simulation.ref<!b> -> !simulation.process
@@ -126,10 +126,10 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^set {site = #schedule.continuation<id = 1>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!v>
     ^set:
       %one = simulation.logic.constant true, false : !b
       simulation.ref.store %one to %x : !b, !simulation.ref<!b>
@@ -139,10 +139,10 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^set {site = #schedule.continuation<id = 5>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set <{site = #schedule.continuation<id = 5>}> : !simulation.ref<!v>
     ^set:
       %one = simulation.logic.constant true, false : !b
       simulation.ref.store %one to %x : !b, !simulation.ref<!b>
@@ -152,12 +152,12 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %wait = arith.constant false
       %one = simulation.logic.constant true, false : !b
       cf.cond_br %wait, ^wait, ^set(%one : !b)
     ^wait:
-      simulation.suspend.change %q to ^set(%one : !b) {site = #schedule.continuation<id = 6>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set(%one : !b) <{site = #schedule.continuation<id = 6>}> : !simulation.ref<!v>
     ^set(%value: !b):
       simulation.ref.store %value to %x : !b, !simulation.ref<!b>
       simulation.return
@@ -166,10 +166,10 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64, schedule.arming_copy} {
+        <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> attributes {schedule.arming_copy} {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^set {site = #schedule.continuation<id = 7>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set <{site = #schedule.continuation<id = 7>}> : !simulation.ref<!v>
     ^set:
       %one = simulation.logic.constant true, false : !b
       simulation.ref.store %one to %x : !b, !simulation.ref<!b>
@@ -179,10 +179,10 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^set {site = #schedule.continuation<id = 2>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set <{site = #schedule.continuation<id = 2>}> : !simulation.ref<!v>
     ^set:
       %one = simulation.logic.constant true, false : !b
       simulation.ref.store %one to %x : !b, !simulation.ref<!b>
@@ -192,12 +192,12 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!v> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !simulation.ref<!b> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       cf.br ^first
     ^first:
-      simulation.suspend.change %q to ^second {site = #schedule.continuation<id = 3>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^second <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!v>
     ^second:
-      simulation.suspend.change %q to ^set {site = #schedule.continuation<id = 4>} : !simulation.ref<!v>
+      simulation.suspend.change %q to ^set <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!v>
     ^set:
       %one = simulation.logic.constant true, false : !b
       simulation.ref.store %one to %x : !b, !simulation.ref<!b>

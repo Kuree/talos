@@ -11,7 +11,7 @@ module attributes {
     simulation.func @unit(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %control = arith.constant 3 : i32
       %metric = arith.constant 23 : i32
       %scope = arith.constant 11 : i32

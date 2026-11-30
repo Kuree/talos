@@ -8,7 +8,7 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 function hierarchy "top.render"
     simulation.func @render(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.logic.constant 21 : i8, 136 : i8 : !simulation.logic<8>
       %text = simulation.bytes.constant "%% %4H %-6s"
       %label = simulation.bytes.constant "name"

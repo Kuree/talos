@@ -7,7 +7,7 @@ set(TALOS_SOLVER_SOURCES
   SolverHeuristic.cpp
   SolverZ3.cpp
 )
-set(TALOS_SOLVER_LIBS MLIRSupport LLVMCore)
+set(TALOS_SOLVER_LIBS MLIRSupport)
 
 if(TALOS_ENABLE_Z3)
   # add_mlir_library compiles through an internal object target. Define the
@@ -26,6 +26,7 @@ endif()
 add_mlir_library(TalosSolver
   ${TALOS_SOLVER_SOURCES}
 
+  LINK_COMPONENTS Core
   LINK_LIBS PUBLIC
   ${TALOS_SOLVER_LIBS}
 )

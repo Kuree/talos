@@ -92,8 +92,8 @@ module {
   llvm.func @process() -> !llvm.ptr {
     %align = llvm.mlir.constant(8 : i32) : i32
     %null = llvm.mlir.zero : !llvm.ptr
-    %id = llvm.intr.coro.id %align, %null, %null, %null : (i32, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.token
-    %handle = llvm.intr.coro.begin %id, %null : (!llvm.token, !llvm.ptr) -> !llvm.ptr
+    %id = llvm.intr.coro.id %align, %null, %null, %null : (i32, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> token
+    %handle = llvm.intr.coro.begin %id, %null : (token, !llvm.ptr) -> !llvm.ptr
     %v = llvm.mlir.addressof @__talos_state_value : !llvm.ptr
     %p = llvm.getelementptr inbounds %v[8] : (!llvm.ptr) -> !llvm.ptr, i8
     %one = llvm.mlir.constant(1 : i8) : i8

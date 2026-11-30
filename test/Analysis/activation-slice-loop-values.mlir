@@ -21,7 +21,7 @@ module {
     // CHECK: arith.xori
     // CHECK: cf.br
     // CHECK: simulation.ref.store
-    simulation.func @carried_result(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @carried_result(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %zero = arith.constant 0 : i8
@@ -51,7 +51,7 @@ module {
     // CHECK: simulation.ref.load
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @different_exit_values(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @different_exit_values(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %scratch = simulation.context.storage %ctx[2] : !simulation.ref<i1>

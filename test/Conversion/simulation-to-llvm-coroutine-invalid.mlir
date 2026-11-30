@@ -41,16 +41,16 @@ module attributes {
     simulation.code_unit.decl 77 in 0 function hierarchy "trace"
     simulation.func @trace(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 77 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 77 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i64
       // expected-error @+1 {{native byte global @__talos_element_trace_77 conflicts with a pre-existing symbol}}
-      %values = simulation.container.create %one {
+      %values = simulation.container.create %one <{
         type_id = 77 : i64, element_kind = #simulation.element_kind<aggregate>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 8 : i64, bit_width = 64 : i64,
         trace_offsets = array<i64: 0>, trace_kinds = array<i32: 4>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!conflicting_path_holder>
+      }> : (i64) -> !simulation.dynamic_array<!conflicting_path_holder>
       simulation.return
     }
   }
@@ -66,14 +66,14 @@ module attributes {
     simulation.scope.decl 0
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^second
-          {site = #schedule.continuation<id = 7>}
+          <{site = #schedule.continuation<id = 7>}>
     ^second:
       // expected-error @+1 {{continuation ID names multiple successor blocks}}
       simulation.suspend.delay %delay to ^done
-          {site = #schedule.continuation<id = 7>}
+          <{site = #schedule.continuation<id = 7>}>
     ^done:
       simulation.return
     }
@@ -111,28 +111,28 @@ module attributes {
 } {
   simulation.design @missing_interface_override {
     simulation.scope.decl 0 hierarchy "top"
-    simulation.class.decl @Runner id 1 {
+    simulation.class.decl @Runner id 1 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @AbstractBase id 2 implements [@Runner] {
+    }>
+    simulation.class.decl @AbstractBase id 2 implements [@Runner] <{
       is_abstract = true, is_final = false, is_interface = false
-    }
+    }>
     // expected-error @+1 {{concrete class does not implement interface Runner}}
-    simulation.class.decl @Concrete id 3 extends @AbstractBase {
+    simulation.class.decl @Concrete id 3 extends @AbstractBase <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @Runner_run of @Runner slot 4294967295
         signature_id 17 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@Runner>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Runner>) -> i32 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @AbstractBase_run of @AbstractBase slot 0
         signature_id 17 :
-      (!simulation.context, !simulation.class_handle<@AbstractBase>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@AbstractBase>) -> i32 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
   }
 }
 
@@ -149,7 +149,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32},
         %value: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{automatic reference block argument merges distinct ownership origins}}
       %first = simulation.ref.alloc %value : i64 -> !simulation.ref<i64>
       cf.cond_br %choose, ^join(%first : !simulation.ref<i64>), ^other
@@ -177,7 +177,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %pointer: !simulation.context
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }

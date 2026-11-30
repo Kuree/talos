@@ -25,7 +25,7 @@ module {
     // CHECK: output s0[0,1) s3[0,1){{$}}
     // CHECK: output s0[299,300) s302[0,1){{$}}
     // CHECK: output s1[0,300) s1[0,300) s2[0,16) s3[0,1) s4[0,1) s5[0,1) {{(s[0-9]+\[0,1\) ){150}(s[0-9]+\[0,1\) ){144}s300}}[0,1) s301[0,1) s302[0,1){{$}}
-    simulation.func @mix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @mix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %tmp = simulation.context.storage %ctx[0] : !simulation.ref<!w>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!w>
       %count = simulation.context.storage %ctx[2] : !simulation.ref<i16>
@@ -84,7 +84,7 @@ module {
     // CHECK-LABEL: activation @narrow valid=1
     // CHECK: values valid=1
     // CHECK: output s2[0,2) s3[0,16) s5[0,1) s6[0,1) s7[0,1) {{(s[0-9]+\[0,1\) ){150}(s[0-9]+\[0,1\) ){144}s302}}[0,1) s303[0,1) s304[0,1){{$}}
-    simulation.func @narrow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @narrow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %tmpX = simulation.context.storage %ctx[0] : !simulation.ref<!w>
       %tmpW = simulation.context.storage %ctx[1] : !simulation.ref<!w>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!q>
@@ -147,7 +147,7 @@ module {
     // CHECK-LABEL: activation @narrow_high valid=1
     // CHECK: values valid=1
     // CHECK: output s2[0,2) s3[0,16) s5[0,1) s6[0,1) s7[0,1) {{(s[0-9]+\[0,1\) ){150}(s[0-9]+\[0,1\) ){144}s302}}[0,1) s303[0,1) s304[0,1){{$}}
-    simulation.func @narrow_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @narrow_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %tmpX = simulation.context.storage %ctx[0] : !simulation.ref<!w>
       %tmpW = simulation.context.storage %ctx[1] : !simulation.ref<!w>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!q>

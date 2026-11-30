@@ -27,10 +27,10 @@ module attributes {
         %descriptor: i32 {simulation.capture_kind = 2 : i32},
         %enabled: i32 {simulation.capture_kind = 2 : i32})
         -> (!simulation.string, i32, i32)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %field, %ok, %eof = simulation.file.scan_field
           %ctx, %descriptor, %enabled
-          {prefix = " ", specifier = 100 : i32, width = 0 : i64} :
+          <{prefix = " ", specifier = 100 : i32, width = 0 : i64}> :
           (!simulation.context, i32, i32) -> (!simulation.string, i32, i32)
       simulation.return %field, %ok, %eof : !simulation.string, i32, i32
     }

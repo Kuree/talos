@@ -15,7 +15,7 @@ module {
     // CHECK-LABEL: regions @selected valid=1
     // CHECK: node simulation.net.read read:s4611686018427387904[0,8) read:s4611686018427387905[0,8)
     // CHECK: publication read:s0[0,1) read:s4611686018427387904[0,8) read:s4611686018427387905[0,8) write:s1[0,8)
-    simulation.func @selected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @selected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.net %ctx[0] : !simulation.net<i8>
       %b = simulation.context.net %ctx[1] : !simulation.net<i8>
       %choose = simulation.context.storage %ctx[0] : !simulation.ref<i1>
@@ -42,7 +42,7 @@ module {
     // CHECK-LABEL: regions @selected_slice valid=1
     // CHECK: node simulation.net.read read:s4611686018427387904[2,5) read:s4611686018427387905[2,5)
     // CHECK: publication read:s0[0,1) read:s4611686018427387904[2,5) read:s4611686018427387905[2,5) write:s1[0,3)
-    simulation.func @selected_slice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @selected_slice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.net %ctx[0] : !simulation.net<i8>
       %b = simulation.context.net %ctx[1] : !simulation.net<i8>
       %choose = simulation.context.storage %ctx[0] : !simulation.ref<i1>
@@ -66,7 +66,7 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "unresolved_net"
     // CHECK-LABEL: regions @unresolved_net valid=0 reason=memory effects
-    simulation.func @unresolved_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unknown: !simulation.net<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @unresolved_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unknown: !simulation.net<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %known = simulation.context.net %ctx[0] : !simulation.net<i8>
       %choose = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -94,7 +94,7 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "selected_driver"
     // CHECK-LABEL: regions @selected_driver valid=0 reason=memory effects
-    simulation.func @selected_driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @selected_driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.driver %ctx[0] : !simulation.driver<i8>
       %b = simulation.context.driver %ctx[1] : !simulation.driver<i8>
       %choose = simulation.context.storage %ctx[0] : !simulation.ref<i1>

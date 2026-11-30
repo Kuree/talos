@@ -11,7 +11,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !array design
     simulation.code_unit.decl 1 in 0 function hierarchy "live_values"
-    simulation.func @live_values(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @live_values(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %mask = arith.constant 3 : i8
       %four = arith.constant 4 : i8
@@ -31,7 +31,7 @@ module {
     // CHECK: dominating umin=4 umax=7
 
     simulation.code_unit.decl 2 in 0 function hierarchy "loop_scopes"
-    simulation.func @loop_scopes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @loop_scopes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = arith.constant 0 : i8
       %one = arith.constant 1 : i8
@@ -56,7 +56,7 @@ module {
     // CHECK: exit umin=4 umax=4
 
     simulation.code_unit.decl 3 in 0 function hierarchy "parallel_unknown"
-    simulation.func @parallel_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @parallel_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %known = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
       %unknown = simulation.logic.constant 0 : i8, 1 : i8 : !simulation.logic<8>

@@ -37,7 +37,7 @@ module {
   llvm.mlir.global external @__talos_aot_model_ingress_v1() : !llvm.array<4161 x i64>
   llvm.func @observe()
   llvm.func @consume(%mask: i64) {
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask {capacity = 262144 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask <{capacity = 262144 : i64, consume = true}>
     llvm.call @observe() : () -> ()
     llvm.return
   }
@@ -45,15 +45,15 @@ module {
     %zero = arith.constant 0 : i64
     %active = arith.cmpi ne, %guard, %zero : i64
     scf.if %active {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask {capacity = 262144 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask <{capacity = 262144 : i64, consume = true}>
     }
     llvm.call @observe() : () -> ()
     llvm.return
   }
   llvm.func @consume_global(%mask: i64) {
-    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %mask {capacity = 262144 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %mask <{capacity = 262144 : i64, consume = true}>
     llvm.call @observe() : () -> ()
-    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %mask {capacity = 262144 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %mask <{capacity = 262144 : i64, consume = true}>
     llvm.call @observe() : () -> ()
     llvm.return
   }

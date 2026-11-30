@@ -14,7 +14,7 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "exact_copy"
     // CHECK-LABEL: regions @exact_copy valid=1
     // CHECK: value-input s0[0,7) s0[8,15) {{.*}} s0[8184,8191){{$}}
-    simulation.func @exact_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @exact_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!exact>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<!exact>
       cf.br ^body
@@ -26,7 +26,7 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "whole_copy"
     // CHECK-LABEL: regions @whole_copy valid=1
     // CHECK: value-input s2[0,8200){{$}}
-    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[2] : !simulation.ref<!whole>
       %output = simulation.context.storage %ctx[3] : !simulation.ref<!whole>
       cf.br ^body

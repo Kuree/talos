@@ -32,7 +32,7 @@ module {
     simulation.code_unit.decl 6 in 0 always hierarchy "always1"
     simulation.code_unit.decl 7 in 0 always hierarchy "always2"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p_initial0 = simulation.spawn @a_initial0(%ctx) :
           !simulation.context -> !simulation.process
       %p_always0 = simulation.spawn @z_always0(%ctx) :
@@ -48,27 +48,27 @@ module {
       simulation.return
     }
     simulation.func @a_initial0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
     simulation.func @a_initial1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
     simulation.func @a_initial2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64, home_region = 10 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64, home_region = 10 : i32}> {
       simulation.return
     }
     simulation.func @z_always0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64, schedule.starts_without_waiting} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> attributes {schedule.starts_without_waiting} {
       simulation.return
     }
     simulation.func @z_always1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       simulation.return
     }
     simulation.func @z_always2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       simulation.return
     }
   }

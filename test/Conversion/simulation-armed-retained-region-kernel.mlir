@@ -41,14 +41,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.storage.decl 3 in 0 : i1 design
     simulation.storage.decl 4 in 0 : i1 design
     simulation.storage.decl 5 in 0 : i1 design
-    simulation.storage.decl 6 in 0 : i1 design {observability = 0 : i32}
+    simulation.storage.decl 6 in 0 : i1 design <{observability = 0 : i32}>
     simulation.code_unit.decl 1 in 0 always hierarchy "a_latch"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "a_latch.$arm" {internal}
+    simulation.code_unit.decl 2 in 0 initial hierarchy "a_latch.$arm" <{internal}>
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "comb_y"
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "comb_z"
     simulation.code_unit.decl 5 in 0 initial hierarchy "check"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @a_latch(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @a_latch_arm(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @comb_y(%ctx) : !simulation.context -> !simulation.process
@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.return
     }
     // always @(a or en) if (en) q = a; after the armed rewrite.
-    simulation.func @a_latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64, schedule.armed_combinational} {
+    simulation.func @a_latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> attributes {schedule.armed_combinational} {
       %a = simulation.context.storage %ctx[0] : !r
       %en = simulation.context.storage %ctx[1] : !r
       %q = simulation.context.storage %ctx[2] : !r
@@ -76,7 +76,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %q : i1, !r
       cf.br ^wait
     }
-    simulation.func @a_latch_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @a_latch_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %en = simulation.context.storage %ctx[1] : !r
       %armed = simulation.context.storage %ctx[6] : !r
@@ -89,7 +89,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.return
     }
     // always_comb y = q ^ b;
-    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r
       %b = simulation.context.storage %ctx[3] : !r
       %y = simulation.context.storage %ctx[4] : !r
@@ -102,7 +102,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %q, %b edges [0, 0] to ^body : !r, !r
     }
     // always_comb z = ~y;
-    simulation.func @comb_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @comb_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %y = simulation.context.storage %ctx[4] : !r
       %z = simulation.context.storage %ctx[5] : !r
       %one = arith.constant true
@@ -113,7 +113,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %zv to %z : i1, !r
       simulation.suspend.change %y to ^body : !r
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r
       %z = simulation.context.storage %ctx[5] : !r
       %one = simulation.time.constant 1

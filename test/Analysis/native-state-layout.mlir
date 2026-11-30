@@ -12,13 +12,13 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.driver.decl 0 in 0 drives 0 :
-        !simulation.logic<4> design {
+        !simulation.logic<4> design <{
       driven_low = 1 : i64,
       driven_width = 2 : i64
-    }
-    simulation.class.decl @Node id 1 {
+    }>
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.storage.decl 2 in 0 : !candidate design
   }
 }

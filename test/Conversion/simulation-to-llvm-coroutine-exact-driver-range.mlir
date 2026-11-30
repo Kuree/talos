@@ -13,10 +13,10 @@ module attributes {
     simulation.code_unit.decl 1 in 0 function hierarchy "exact.drive"
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design
-        {driven_low = 2 : i64, driven_width = 1 : i64}
+        <{driven_low = 2 : i64, driven_width = 1 : i64}>
     simulation.func @exact_slice(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<4>>
       %bit = simulation.driver.extract %driver from 2 :
@@ -58,7 +58,7 @@ module attributes {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design
     simulation.func @mismatched_slice(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<4>>
       %bit = simulation.driver.extract %driver from 2 :
@@ -107,7 +107,7 @@ module attributes {
             {simulation.capture_kind = 5 : i32,
              simulation.descriptor_id = 1 : i64},
         %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %false = arith.constant false
       cf.cond_br %condition, ^left, ^right
     ^left:
@@ -147,14 +147,14 @@ module attributes {
     simulation.code_unit.decl 4 in 0 function hierarchy "identical.drive"
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design
-        {driven_low = 2 : i64, driven_width = 1 : i64}
+        <{driven_low = 2 : i64, driven_width = 1 : i64}>
     simulation.func @identical_join(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<4>>
             {simulation.capture_kind = 5 : i32,
              simulation.descriptor_id = 0 : i64},
         %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %bit = simulation.driver.extract %driver from 2 :
           !simulation.driver<!simulation.logic<4>> ->
           !simulation.driver<!simulation.logic<1>>

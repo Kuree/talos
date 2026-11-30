@@ -34,32 +34,32 @@ module {
     simulation.code_unit.decl 1 in 0 task hierarchy "Base.run"
     simulation.code_unit.decl 2 in 0 task hierarchy "Derived.run"
     simulation.code_unit.decl 3 in 0 initial hierarchy "caller"
-    simulation.class.decl @Base id 1 {
+    simulation.class.decl @Base id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Derived id 2 extends @Base {
+    }>
+    simulation.class.decl @Derived id 2 extends @Base <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @Base_run of @Base slot 0 signature_id 17
         implemented_by @base_run :
       (!simulation.context, !simulation.class_handle<@Base>, i32,
-       !simulation.logic<8>) -> () {
+       !simulation.logic<8>) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @Derived_run of @Derived slot 0 signature_id 17
         implemented_by @derived_run :
       (!simulation.context, !simulation.class_handle<@Derived>, i32,
-       !simulation.logic<8>) -> () {
+       !simulation.logic<8>) -> () <{
         is_final = true, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.func private @base_run(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32},
         %logic: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}> {
       %one = arith.constant 1 : i32
       %sum = arith.addi %value, %one : i32
       %local = simulation.ref.alloc %sum : i32 -> !simulation.ref<i32>
@@ -72,7 +72,7 @@ module {
         %this: !simulation.class_handle<@Derived> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32},
         %logic: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> {
       %one = arith.constant 1 : i32
       %sum = arith.addi %value, %one : i32
       %local = simulation.ref.alloc %sum : i32 -> !simulation.ref<i32>
@@ -83,7 +83,7 @@ module {
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %receiver: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %input = arith.constant 41 : i32
       %bits = arith.constant 9 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>

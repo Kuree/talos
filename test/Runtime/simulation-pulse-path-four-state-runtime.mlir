@@ -25,8 +25,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9931200 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9931200 : i64}> attributes {simulation.lowered} {
       %x_ref = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %z_ref = simulation.context.storage %ctx[1] :
@@ -49,8 +48,7 @@ module attributes {
         %z_ref: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9931201 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9931201 : i64}> attributes {simulation.lowered} {
       %zero = simulation.logic.constant 0 : i1, 0 : i1 :
           !simulation.logic<1>
       %mask = arith.constant 1 : i1
@@ -63,14 +61,14 @@ module attributes {
           active %mask masks[%mask, %mask, %mask] after[%two, %two, %two]
           site 9931201 : 0 group 0 of 2 nonblocking = false
           pulse_transitions %x_to_zero : i12
-          {pulse_error = 2 : i64, pulse_reject = 2 : i64} :
+          <{pulse_error = 2 : i64, pulse_reject = 2 : i64}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       simulation.ref.store_inertial_path %zero to %x_ref write %mask
           active %mask masks[%mask, %mask, %mask]
           after[%seven, %seven, %seven] site 9931201 : 0 group 1 of 2
           nonblocking = false pulse_transitions %z_to_zero : i12
-          {pulse_error = 7 : i64, pulse_reject = 7 : i64} :
+          <{pulse_error = 7 : i64, pulse_reject = 7 : i64}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.logic<1>, i1
 
@@ -78,14 +76,14 @@ module attributes {
           active %mask masks[%mask, %mask, %mask] after[%two, %two, %two]
           site 9931202 : 0 group 0 of 2 nonblocking = false
           pulse_transitions %x_to_zero : i12
-          {pulse_error = 2 : i64, pulse_reject = 2 : i64} :
+          <{pulse_error = 2 : i64, pulse_reject = 2 : i64}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       simulation.ref.store_inertial_path %zero to %z_ref write %mask
           active %mask masks[%mask, %mask, %mask]
           after[%seven, %seven, %seven] site 9931202 : 0 group 1 of 2
           nonblocking = false pulse_transitions %z_to_zero : i12
-          {pulse_error = 7 : i64, pulse_reject = 7 : i64} :
+          <{pulse_error = 7 : i64, pulse_reject = 7 : i64}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.logic<1>, i1
 

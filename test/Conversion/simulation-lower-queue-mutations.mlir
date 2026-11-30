@@ -48,17 +48,18 @@ module {
         %queue: !simulation.ref<!simulation.queue<i32, 1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 8 : i32,
+          code_unit_id = 9700001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.queue", argument = 1,
                 kind = direct, copyOut = false>
           ],
-          code_unit_id = 9700001 : i64,
           simulation.void_function
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 2 : i64, callee_name = "push_back",
             constraint_restrictions = [], has_inline_constraints = false,
             has_iterator_expression = false, has_output_arguments = false,
@@ -66,19 +67,19 @@ module {
             is_system_call = true, node_id = 2 : i64,
             semantic_type = !talos.void, subroutine_kind = 0 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.named_value attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.queue",
-              referenced_symbol = @queue, semantic_type = !queue} {
+              referenced_symbol = @queue, semantic_type = !queue}> {
           }
-          talos.sv.expression.integer_literal attributes {
+          talos.sv.expression.integer_literal <{
               node_id = 4 : i64, constant_value = "4",
-              semantic_type = !int} {
+              semantic_type = !int}> {
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 5 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{node_id = 5 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 2 : i64, callee_name = "push_front",
             constraint_restrictions = [], has_inline_constraints = false,
             has_iterator_expression = false, has_output_arguments = false,
@@ -86,19 +87,19 @@ module {
             is_system_call = true, node_id = 6 : i64,
             semantic_type = !talos.void, subroutine_kind = 0 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.named_value attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.named_value <{
               node_id = 7 : i64, referenced_path = "top.queue",
-              referenced_symbol = @queue, semantic_type = !queue} {
+              referenced_symbol = @queue, semantic_type = !queue}> {
           }
-          talos.sv.expression.integer_literal attributes {
+          talos.sv.expression.integer_literal <{
               node_id = 8 : i64, constant_value = "5",
-              semantic_type = !int} {
+              semantic_type = !int}> {
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 9 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{node_id = 9 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 3 : i64, callee_name = "insert",
             constraint_restrictions = [], has_inline_constraints = false,
             has_iterator_expression = false, has_output_arguments = false,
@@ -106,24 +107,24 @@ module {
             is_system_call = true, node_id = 10 : i64,
             semantic_type = !talos.void, subroutine_kind = 0 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.named_value attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.named_value <{
               node_id = 11 : i64, referenced_path = "top.queue",
-              referenced_symbol = @queue, semantic_type = !queue} {
+              referenced_symbol = @queue, semantic_type = !queue}> {
           }
-          talos.sv.expression.integer_literal attributes {
+          talos.sv.expression.integer_literal <{
               node_id = 12 : i64, constant_value = "1",
-              semantic_type = !int} {
+              semantic_type = !int}> {
           }
-          talos.sv.expression.integer_literal attributes {
+          talos.sv.expression.integer_literal <{
               node_id = 13 : i64, constant_value = "6",
-              semantic_type = !int} {
+              semantic_type = !int}> {
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {
-          node_id = 14 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{
+          node_id = 14 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 2 : i64, callee_name = "delete",
             constraint_restrictions = [], has_inline_constraints = false,
             has_iterator_expression = false, has_output_arguments = false,
@@ -131,20 +132,20 @@ module {
             is_system_call = true, node_id = 15 : i64,
             semantic_type = !talos.void, subroutine_kind = 0 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.named_value attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.named_value <{
               node_id = 16 : i64, referenced_path = "top.queue",
-              referenced_symbol = @queue, semantic_type = !queue} {
+              referenced_symbol = @queue, semantic_type = !queue}> {
           }
-          talos.sv.expression.integer_literal attributes {
+          talos.sv.expression.integer_literal <{
               node_id = 17 : i64, constant_value = "1",
-              semantic_type = !int} {
+              semantic_type = !int}> {
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {
-          node_id = 18 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{
+          node_id = 18 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 1 : i64, callee_name = "delete",
             constraint_restrictions = [], has_inline_constraints = false,
             has_iterator_expression = false, has_output_arguments = false,
@@ -152,10 +153,10 @@ module {
             is_system_call = true, node_id = 19 : i64,
             semantic_type = !talos.void, subroutine_kind = 0 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.named_value attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.named_value <{
               node_id = 20 : i64, referenced_path = "top.queue",
-              referenced_symbol = @queue, semantic_type = !queue} {
+              referenced_symbol = @queue, semantic_type = !queue}> {
           }
         }
       }

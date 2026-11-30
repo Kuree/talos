@@ -33,7 +33,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "copy"
     simulation.code_unit.decl 3 in 0 function hierarchy "invalid_parent"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<128>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!ports>
       %narrow = simulation.context.storage %ctx[2] : !simulation.ref<!word>
@@ -72,7 +72,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %stdout(%format, %copied, %smallok, %exitbits, %unchanged) newline = true radix = <decimal> flags = [0, 0, 0, 0, 0] : !simulation.bytes, i1, i1, !simulation.logic<64>, i1
       simulation.return
     }
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<128>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!ports>
       %narrow = simulation.context.storage %ctx[2] : !simulation.ref<!word>
@@ -113,7 +113,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %result = simulation.ref.load %outside : !simulation.ref<!word> -> !word
       simulation.return %result : !word
     }
-    simulation.func @invalid_parent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %p: !simulation.logic<65> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @invalid_parent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %p: !simulation.logic<65> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!ports>
       %port = simulation.ref.array_element %dst[%p] : (!simulation.ref<!ports>, !simulation.logic<65>) -> !simulation.ref<!word>
       %zero = arith.constant 0 : i32

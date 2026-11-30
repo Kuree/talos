@@ -30,14 +30,14 @@
 // consume and update only on its own taken arm.
 // CFG-LABEL: llvm.func @group.child0.dataflow()
 // CFG-SAME: schedule.eval.ranked_members = array<i32: 0, 3>
-// CFG: schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
+// CFG: schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
 // CFG: llvm.cond_br %{{.*}}, ^[[RUN0:bb[0-9]+]], ^[[CHECK3:bb[0-9]+]]
 // CFG: ^[[RUN0]]:
 // CFG: schedule.ready.word.store %{{.*}}, @__talos_aot_model_ingress_v1[0]
 // CFG: schedule.state.store %{{.*}}, @__talos_state_value[0]
 // CFG: llvm.br ^[[CHECK3]]
 // CFG: ^[[CHECK3]]:
-// CFG-NEXT: schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 3 : i32}
+// CFG-NEXT: schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 3 : i32}>
 // CFG: llvm.cond_br %{{.*}}, ^[[RUN3:bb[0-9]+]], ^[[DONE:bb[0-9]+]]
 // CFG: ^[[RUN3]]:
 // CFG: schedule.ready.word.store %{{.*}}, @__talos_aot_model_ingress_v1[0]
@@ -69,10 +69,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %one32 = llvm.mlir.constant(1 : i32) : i32
     %count = llvm.add %old_count, %one32 : i32
     llvm.store %count, %counter : i32, !llvm.ptr
-    %old = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one = llvm.mlir.constant(1 : i8) : i8
     %value = llvm.add %old, %one : i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @leaf2() {
@@ -81,10 +81,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %one32 = llvm.mlir.constant(1 : i32) : i32
     %count = llvm.add %old_count, %one32 : i32
     llvm.store %count, %counter : i32, !llvm.ptr
-    %old = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one = llvm.mlir.constant(1 : i8) : i8
     %value = llvm.add %old, %one : i8
-    schedule.state.store %value, @__talos_state_value[2] {alignment = 1 : i64} : i8
+    schedule.state.store %value, @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @boundary() {
@@ -112,7 +112,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   }
   llvm.func @group() attributes {schedule.eval.ranked_members = array<i32: 0, 3, 1, 2>, schedule.eval.group_ingress = @__talos_aot_model_ingress_v1} {
     %zero = llvm.mlir.constant(0 : i64) : i64
-    %pending0 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
+    %pending0 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
     %bit0 = llvm.mlir.constant(1 : i64) : i64
     %clear0 = llvm.mlir.constant(-2 : i64) : i64
     %selected0 = llvm.and %pending0, %bit0 : i64
@@ -124,7 +124,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.call @leaf0() : () -> ()
     llvm.br ^check3
   ^check3:
-    %pending3 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 3 : i32}
+    %pending3 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 3 : i32}>
     %bit3 = llvm.mlir.constant(8 : i64) : i64
     %clear3 = llvm.mlir.constant(-9 : i64) : i64
     %selected3 = llvm.and %pending3, %bit3 : i64
@@ -133,13 +133,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   ^execute3:
     %remaining3 = llvm.and %pending3, %clear3 : i64
     schedule.ready.word.store %remaining3, @__talos_aot_model_ingress_v1[0]
-    %old3 = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old3 = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one3 = llvm.mlir.constant(1 : i8) : i8
     %value3 = llvm.add %old3, %one3 : i8
-    schedule.state.store %value3, @__talos_state_value[1] {alignment = 1 : i64} : i8
+    schedule.state.store %value3, @__talos_state_value[1] <{alignment = 1 : i64}> : i8
     llvm.br ^check1
   ^check1:
-    %pending1 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 1 : i32}
+    %pending1 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 1 : i32}>
     %bit1 = llvm.mlir.constant(2 : i64) : i64
     %clear1 = llvm.mlir.constant(-3 : i64) : i64
     %selected1 = llvm.and %pending1, %bit1 : i64
@@ -153,7 +153,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.call @boundary() : () -> ()
     llvm.br ^check2
   ^check2:
-    %pending2 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 2 : i32}
+    %pending2 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 2 : i32}>
     %bit2 = llvm.mlir.constant(4 : i64) : i64
     %clear2 = llvm.mlir.constant(-5 : i64) : i64
     %selected2 = llvm.and %pending2, %bit2 : i64
@@ -169,7 +169,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   }
   llvm.func @candidate() attributes {schedule.eval.ranked_members = array<i32: 0, 3, 1, 2>, schedule.eval.group_ingress = @__talos_aot_model_ingress_v1, schedule.eval.dataflow_candidate = @group} {
     %zero = llvm.mlir.constant(0 : i64) : i64
-    %pending0 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
+    %pending0 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
     %bit0 = llvm.mlir.constant(1 : i64) : i64
     %clear0 = llvm.mlir.constant(-2 : i64) : i64
     %selected0 = llvm.and %pending0, %bit0 : i64
@@ -178,13 +178,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   ^execute0:
     %remaining0 = llvm.and %pending0, %clear0 : i64
     schedule.ready.word.store %remaining0, @__talos_aot_model_ingress_v1[0]
-    %old0 = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old0 = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one0 = llvm.mlir.constant(1 : i8) : i8
     %value0 = llvm.add %old0, %one0 : i8
-    schedule.state.store %value0, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %value0, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.br ^check3
   ^check3:
-    %pending3 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 3 : i32}
+    %pending3 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 3 : i32}>
     %bit3 = llvm.mlir.constant(8 : i64) : i64
     %clear3 = llvm.mlir.constant(-9 : i64) : i64
     %selected3 = llvm.and %pending3, %bit3 : i64
@@ -193,13 +193,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   ^execute3:
     %remaining3 = llvm.and %pending3, %clear3 : i64
     schedule.ready.word.store %remaining3, @__talos_aot_model_ingress_v1[0]
-    %old3 = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old3 = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one3 = llvm.mlir.constant(1 : i8) : i8
     %value3 = llvm.add %old3, %one3 : i8
-    schedule.state.store %value3, @__talos_state_value[1] {alignment = 1 : i64} : i8
+    schedule.state.store %value3, @__talos_state_value[1] <{alignment = 1 : i64}> : i8
     llvm.br ^check1
   ^check1:
-    %pending1 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 1 : i32}
+    %pending1 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 1 : i32}>
     %bit1 = llvm.mlir.constant(2 : i64) : i64
     %clear1 = llvm.mlir.constant(-3 : i64) : i64
     %selected1 = llvm.and %pending1, %bit1 : i64
@@ -213,7 +213,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.call @boundary() : () -> ()
     llvm.br ^check2
   ^check2:
-    %pending2 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 2 : i32}
+    %pending2 = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 2 : i32}>
     %bit2 = llvm.mlir.constant(4 : i64) : i64
     %clear2 = llvm.mlir.constant(-5 : i64) : i64
     %selected2 = llvm.and %pending2, %bit2 : i64
@@ -222,10 +222,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   ^execute2:
     %remaining2 = llvm.and %pending2, %clear2 : i64
     schedule.ready.word.store %remaining2, @__talos_aot_model_ingress_v1[0]
-    %old2 = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old2 = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %one2 = llvm.mlir.constant(1 : i8) : i8
     %value2 = llvm.add %old2, %one2 : i8
-    schedule.state.store %value2, @__talos_state_value[2] {alignment = 1 : i64} : i8
+    schedule.state.store %value2, @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     llvm.br ^done
   ^done:
     llvm.return
@@ -250,7 +250,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %three8 = llvm.mlir.constant(3 : i8) : i8
     %four8 = llvm.mlir.constant(4 : i8) : i8
     llvm.call @group() : () -> ()
-    %result = schedule.state.load @__talos_state_value[2] {alignment = 1 : i64} : i8
+    %result = schedule.state.load @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     %backward = schedule.ready.word.load @__talos_aot_model_ingress_v1[0]
     %c0 = llvm.load %slow0 : !llvm.ptr -> i32
     %c2 = llvm.load %slow2 : !llvm.ptr -> i32
@@ -263,12 +263,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %a = llvm.and %v, %b : i1
     %c = llvm.and %p0, %p2 : i1
     %d = llvm.and %a, %c : i1
-    %visible_middle = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i8
+    %visible_middle = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i8
     %forwarded = llvm.icmp "eq" %visible_middle, %two8 : i8
     %executed = llvm.and %d, %pb : i1
     %first = llvm.and %executed, %forwarded : i1
     llvm.call @group() : () -> ()
-    %held = schedule.state.load @__talos_state_value[2] {alignment = 1 : i64} : i8
+    %held = schedule.state.load @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     %drained = schedule.ready.word.load @__talos_aot_model_ingress_v1[0]
     %h = llvm.icmp "eq" %held, %two8 : i8
     %r = llvm.icmp "eq" %drained, %zero64 : i64
@@ -279,7 +279,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     schedule.ready.word.store %two64, @__talos_aot_model_ingress_v1[0]
     llvm.call @group() : () -> ()
     %fallback = llvm.load %slow2 : !llvm.ptr -> i32
-    %updated = schedule.state.load @__talos_state_value[2] {alignment = 1 : i64} : i8
+    %updated = schedule.state.load @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     %f = llvm.icmp "eq" %fallback, %one : i32
     %u = llvm.icmp "eq" %updated, %three8 : i8
     %third = llvm.and %f, %u : i1
@@ -293,7 +293,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %no_replay = llvm.load %observed : !llvm.ptr -> i32
     %s = llvm.icmp "eq" %resumed, %one : i32
     %n = llvm.icmp "eq" %no_replay, %two : i32
-    %last_output = schedule.state.load @__talos_state_value[2] {alignment = 1 : i64} : i8
+    %last_output = schedule.state.load @__talos_state_value[2] <{alignment = 1 : i64}> : i8
     %last = llvm.icmp "eq" %last_output, %four8 : i8
     %not_replayed = llvm.and %s, %n : i1
     %fourth = llvm.and %not_replayed, %last : i1

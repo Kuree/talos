@@ -10,12 +10,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.actor"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, simulation.power_monitor, schedule.detached_controls, schedule.priority_signal_resume} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32}> attributes {simulation.power_monitor, schedule.detached_controls, schedule.priority_signal_resume} {
       simulation.return
     }
   }
@@ -30,12 +30,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.actor"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 10 : i32, internal, simulation.power_monitor, schedule.detached_controls, schedule.priority_signal_resume} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 10 : i32, internal}> attributes {simulation.power_monitor, schedule.detached_controls, schedule.priority_signal_resume} {
       simulation.return
     }
   }
@@ -50,12 +50,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.actor"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, internal, simulation.power_monitor, schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, internal}> attributes {simulation.power_monitor, schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
       simulation.return
     }
   }
@@ -70,12 +70,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.actor"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, internal, simulation.power_monitor, schedule.priority_signal_resume} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, internal}> attributes {simulation.power_monitor, schedule.priority_signal_resume} {
       simulation.return
     }
   }

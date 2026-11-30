@@ -21,7 +21,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "top.test"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<5>>
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<5>>
       %test = simulation.spawn @test(%ctx, %driver, %net) : !simulation.context, !simulation.driver<!simulation.logic<5>>, !simulation.net<!simulation.logic<5>> -> !simulation.process
@@ -31,7 +31,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<5>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %net: !simulation.net<!simulation.logic<5>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %initial = simulation.logic.constant 0 : i5, 0 : i5 : !simulation.logic<5>
       %none = arith.constant 0 : i5
       %now = simulation.time.constant 0

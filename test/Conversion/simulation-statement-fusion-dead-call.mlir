@@ -22,16 +22,16 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "request"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "response"
     simulation.code_unit.decl 3 in 0 function hierarchy "read_formal"
-    simulation.func @read_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @read_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %v = simulation.ref.load %ref : !simulation.ref<i1> -> i1
       simulation.return %v : i1
     }
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @request(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @response(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %req = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %res = simulation.context.storage %ctx[2] : !simulation.ref<i1>
@@ -51,7 +51,7 @@ module {
       simulation.ref.store %q to %req : i1, !simulation.ref<i1>
       simulation.suspend.any %in, %res edges [0, 0] to ^body : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %req = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %res = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       cf.br ^body

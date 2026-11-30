@@ -15,7 +15,7 @@ module {
     simulation.func @write(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.ref.store %x to %dst : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %x to %dst : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -32,7 +32,7 @@ module {
     simulation.func @write(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 1 : i32, simulation.user_net_driver})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.driver.drive %dst = %x : !simulation.driver<!simulation.logic<8>>, !simulation.logic<8>
       simulation.driver.drive %dst = %x : !simulation.driver<!simulation.logic<8>>, !simulation.logic<8>

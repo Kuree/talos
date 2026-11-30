@@ -19,7 +19,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9000000 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 9000000 : i64, entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0]
           : !simulation.ref<!simulation.logic<1>>
       simulation.clocking_output.track posedge %clock width 1
@@ -29,7 +29,7 @@ module attributes {
 
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9000001 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 9000001 : i64, entry_kind = 1 : i32}> {
       %clock = simulation.context.storage %ctx[0]
           : !simulation.ref<!simulation.logic<1>>
       %current = simulation.clocking_output.current posedge %clock width 1

@@ -16,7 +16,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
     simulation.code_unit.decl 5 in 0 function hierarchy "top.invalid_voltage"
     simulation.code_unit.decl 6 in 0 function hierarchy "top.negative_state"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
 
@@ -37,7 +37,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %name: !simulation.string {simulation.capture_kind = 1 : i32},
         %voltage: f64 {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %state = arith.constant 2 : i32
       %status = simulation.supply.control %ctx %name voltage %voltage state %state
       simulation.return %status : i1
@@ -51,7 +51,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
     simulation.func @off(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %name: !simulation.string {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %nan = arith.constant 0x7FF8000000000000 : f64
       %state = arith.constant 0 : i32
       %status = simulation.supply.control %ctx %name voltage %nan state %state
@@ -66,7 +66,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
     simulation.func @invalid_state(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %name: !simulation.string {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %voltage = arith.constant 1.0 : f64
       %state = arith.constant 3 : i32
       %status = simulation.supply.control %ctx %name voltage %voltage state %state
@@ -81,7 +81,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
     simulation.func @invalid_voltage(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %name: !simulation.string {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %voltage = arith.constant 0x7FF0000000000000 : f64
       %state = arith.constant 2 : i32
       %status = simulation.supply.control %ctx %name voltage %voltage state %state
@@ -96,7 +96,7 @@ module attributes {upf.partial_on_translation = #upf.partial_on_translation<full
     simulation.func @negative_state(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %name: !simulation.string {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %voltage = arith.constant 1.0 : f64
       %state = arith.constant -1 : i32
       %status = simulation.supply.control %ctx %name voltage %voltage state %state

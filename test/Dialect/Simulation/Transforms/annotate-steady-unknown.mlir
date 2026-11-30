@@ -7,7 +7,7 @@
 // may deposit anything, so it records nothing.
 
 // CHECK: simulation.storage.decl 0 in 0 : !simulation.logic<16> design {simulation.steady_unknown = array<i64: 8, 8>}
-// CHECK-NEXT: simulation.storage.decl 1 in 0 : !simulation.logic<1> design{{$}}
+// CHECK-NEXT: simulation.storage.decl 1 in 0 : !simulation.logic<1> design{{ *$}}
 // WRITABLE-NOT: steady_unknown
 
 !c = !simulation.context
@@ -21,7 +21,7 @@ module {
     simulation.storage.decl 1 in 0 : !l1 design {simulation.steady_unknown = array<i64: 0, 1>}
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %half = simulation.context.storage %ctx[0] : !simulation.ref<!l16>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<!l1>
       %one = simulation.logic.constant 1 : i1, 0 : i1 : !l1

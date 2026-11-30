@@ -15,7 +15,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -29,13 +29,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -57,7 +57,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -71,13 +71,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -99,7 +99,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -113,13 +113,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -141,7 +141,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -155,13 +155,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -183,7 +183,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -197,13 +197,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -225,7 +225,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %wide = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -240,13 +240,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -268,7 +268,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %alias = simulation.context.storage %ctx[0] : !r
@@ -283,13 +283,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -311,7 +311,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -326,13 +326,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -354,7 +354,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %wide = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -370,13 +370,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -398,7 +398,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -412,13 +412,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -440,7 +440,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -455,13 +455,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -484,7 +484,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %net = simulation.context.net %ctx[0] : !simulation.net<i1>
@@ -499,13 +499,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !simulation.net<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.net.read %source : !simulation.net<i1> -> i1
       simulation.return %value : i1
     }
@@ -527,7 +527,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -541,13 +541,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -569,7 +569,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -584,13 +584,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -612,7 +612,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -626,13 +626,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
@@ -654,7 +654,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -668,13 +668,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %unbound = simulation.context.storage %ctx[1] : !r
       %value = simulation.ref.load %unbound : !r -> i1
       simulation.return %value : i1
@@ -698,7 +698,7 @@ module {
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.code_unit.decl 4 in 0 function hierarchy "top.write"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -712,18 +712,18 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
-    simulation.func private @write(%ctx: !c {simulation.capture_kind = 0 : i32}, %source: !r {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @write(%ctx: !c {simulation.capture_kind = 0 : i32}, %source: !r {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.ref.store %value to %source : i1, !r
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.call @write(%ctx, %source) : (!c, !r) -> i1
       simulation.return %value : i1
     }
@@ -745,7 +745,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -759,13 +759,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %mask = simulation.event.snapshot.mask %ctx
       %value = arith.trunci %mask : i64 to i1
       simulation.return %value : i1
@@ -788,7 +788,7 @@ module {
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.primary"
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -802,13 +802,13 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %mask = simulation.event.snapshot.mask %ctx
       %value = arith.trunci %mask : i64 to i1
       simulation.return %value : i1
@@ -832,7 +832,7 @@ module {
     simulation.code_unit.decl 3 in 0 observer hierarchy "top.sample"
     simulation.code_unit.decl 4 in 0 function hierarchy "top.direct"
     simulation.func private @owner(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %target = simulation.context.storage %ctx[0] : !r
       %source = simulation.context.storage %ctx[1] : !r
       %initial = arith.constant false
@@ -845,11 +845,11 @@ module {
     }
     simulation.func private @primary(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
     }
-    simulation.func @direct(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @direct(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %source = simulation.context.storage %ctx[1] : !r
       // expected-error @+1 {{snapshot mask evaluators may only run as snapshot samplers}}
       %result = simulation.call @sample(%ctx, %source) : (!c, !r) -> i1
@@ -857,7 +857,7 @@ module {
     }
     simulation.func private @sample(%ctx: !c {simulation.capture_kind = 0 : i32},
         %source: !r {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %mask = simulation.event.snapshot.mask %ctx
       %value = arith.trunci %mask : i64 to i1
       simulation.return %value : i1

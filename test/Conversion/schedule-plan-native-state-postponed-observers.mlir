@@ -12,13 +12,13 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "monitor.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "monitor.child"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %child = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
       simulation.monitor.register %child
       simulation.return
     }
     simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       simulation.return
     }
   }
@@ -33,7 +33,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "dump.root"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       simulation.dump.flush %ctx : (!simulation.context) -> ()
       simulation.return
     }
@@ -50,7 +50,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "plain.root"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       simulation.return
     }
   }

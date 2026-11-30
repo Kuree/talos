@@ -448,13 +448,10 @@ target_link_libraries(TalosNativePartitionTests PRIVATE
   MLIRLLVMDialect
   MLIRParser
   MLIRTransforms
-  LLVMCore
-  LLVMipo
-  LLVMExecutionEngine
-  LLVMInterpreter
-  LLVMSupport
   GTest::gtest_main
 )
+llvm_config(TalosNativePartitionTests ${TALOS_LLVM_LINK_MODE}
+  Core IPO ExecutionEngine Interpreter Support)
 set_target_properties(TalosNativePartitionTests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/runtime/unittests"
 )
@@ -579,7 +576,7 @@ if(TALOS_NATIVE_PLATFORM STREQUAL "linux")
       "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}/lint/native-support"
       "${PROJECT_SOURCE_DIR}" "${TALOS_LLVM_DIST_DIR}"
       "${TALOS_SLANG_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/include"
-      "${TALOS_TARGET_TRIPLE}"
+      "${TALOS_TARGET_TRIPLE}" "${LLVM_PACKAGE_VERSION}" "${LLVM_VERSION_MAJOR}"
     VERBATIM)
 endif()
 set_target_properties(check-talos-lint PROPERTIES FOLDER "Tests")

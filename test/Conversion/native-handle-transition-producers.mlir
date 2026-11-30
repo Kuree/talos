@@ -29,7 +29,7 @@ module attributes {
     // TYPED-NEXT: %[[NEW_UNKNOWN:.*]] = schedule.state.load_handle @__talos_state_unknown[%[[HANDLE]]]
     // TYPED-NEXT: %[[CURRENT:.*]] = llvm.mlir.addressof @__talos_current_context
     // TYPED-NEXT: %[[CONTEXT:.*]] = llvm.load %[[CURRENT]]
-    // TYPED-NEXT: schedule.transition.handle %[[CONTEXT]], %[[HANDLE]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] {source_owner = #schedule.source_owner<codeUnit = 1 : i64, continuation = 0 : i64>} : i8
+    // TYPED-NEXT: schedule.transition.handle %[[CONTEXT]], %[[HANDLE]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] <{source_owner = #schedule.source_owner<codeUnit = 1 : i64, continuation = 0 : i64>}> : i8
     // TYPED-NOT: lifetime.start
     // TYPED-NOT: llvm.call @talos_rt_v1_scheduler_signal_transition
     // TYPED: simulation.return
@@ -37,7 +37,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       simulation.ref.store %value to %ref {schedule.eval.source_owner = #schedule.source_owner<codeUnit = 1 : i64, continuation = 0 : i64>} : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.return
     }
@@ -50,7 +50,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.ref.store %value to %ref : i8, !simulation.ref<i8>
       simulation.return
     }
@@ -70,7 +70,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<72>> {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<72> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.ref.store %value to %ref {schedule.eval.nba_equivalent_store} : !simulation.logic<72>, !simulation.ref<!simulation.logic<72>>
       simulation.return
     }
@@ -83,14 +83,14 @@ module attributes {
     // TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[DESTINATION]]] into %[[NEW_UNKNOWN:[^ ]*]]
     // TYPED-NEXT: %[[CURRENT:.*]] = llvm.mlir.addressof @__talos_current_context
     // TYPED-NEXT: %[[CONTEXT:.*]] = llvm.load %[[CURRENT]]
-    // TYPED-NEXT: schedule.transition.handle_bytes %[[CONTEXT]], %[[DESTINATION]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] {width = 65 : i64}
+    // TYPED-NEXT: schedule.transition.handle_bytes %[[CONTEXT]], %[[DESTINATION]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] <{width = 65 : i64}>
     // TYPED-NOT: llvm.call @talos_rt_v1_scheduler_signal_transition
     // TYPED: simulation.return
     simulation.func @bulk(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32},
         %destination: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
       simulation.ref.store %value to %destination : !simulation.logic<65>, !simulation.ref<!simulation.logic<65>>
       simulation.return

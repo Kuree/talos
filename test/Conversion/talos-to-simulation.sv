@@ -10,7 +10,7 @@
 // OPTIONS: #schedule.graph<version = 1, vpi = read, workers = 2
 
 // The finest precision (1ps, from sim_fast_timescale) is the design's tick.
-// SIM: simulation.design @design attributes {{.*}}time_precision_fs = 1000 : i64
+// SIM: simulation.design @design <{{.*}}time_precision_fs = 1000 : i64
 // SIM-DAG: simulation.scope.decl 0
 // SIM-DAG: simulation.storage.decl
 // SIM-DAG: simulation.net.decl
@@ -29,7 +29,7 @@
 // SIM-DAG: simulation.logic.unary logical_not
 // SIM-DAG: arith.cmpi eq
 // SIM-DAG: simulation.logic.shift left
-// SIM-DAG: -> (!simulation.logic<1>, !simulation.logic<1>, !simulation.logic<1>) attributes {{.*}}entry_kind = 8 : i32
+// SIM-DAG: -> (!simulation.logic<1>, !simulation.logic<1>, !simulation.logic<1>) <{{.*}}entry_kind = 8 : i32
 // SIM-DAG: {{%.*}}:3 = simulation.call
 // SIM-DAG: simulation.ref.store {{%.*}}#1
 // SIM-DAG: simulation.ref.store {{%.*}}#2
@@ -52,7 +52,7 @@
 
 // A constant argument folds through the identity function, and the function
 // nobody calls is dropped with its constant.
-// SCCP: simulation.func private @[[IDENTITY:unit_[0-9]+]](%arg0: !simulation.context{{.*}}) -> i1 attributes
+// SCCP: simulation.func private @[[IDENTITY:unit_[0-9]+]](%arg0: !simulation.context{{.*}}) -> i1 <{
 // SCCP: %[[IDENTITY_RESULT:.*]] = arith.constant true
 // SCCP: simulation.return %[[IDENTITY_RESULT]] : i1
 // SCCP: simulation.func private @[[CALLER:unit_[0-9]+]]({{.*}}!simulation.ref<i1>

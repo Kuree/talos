@@ -20,20 +20,20 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.code_unit.decl 2 in 0 function hierarchy "test.first"
     simulation.code_unit.decl 3 in 0 function hierarchy "test.second"
     simulation.code_unit.decl 4 in 0 function hierarchy "test.pinned"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !r
       simulation.call @first(%ctx, %r) : (!c, !r) -> ()
       simulation.call @second(%ctx, %r) : (!c, !r) -> ()
       simulation.call @pinned(%ctx, %r) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @first(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, test.refs = [@second, @pinned]}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, test.refs = [@pinned]} {
+    simulation.func private @first(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, test.refs = [@second, @pinned]}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {test.refs = [@pinned]} {
       simulation.return
     }
-    simulation.func private @second(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, test.refs = [@pinned]}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @second(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, test.refs = [@pinned]}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
-    simulation.func private @pinned(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @pinned(%ctx: !c {simulation.capture_kind = 0 : i32}, %r: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }

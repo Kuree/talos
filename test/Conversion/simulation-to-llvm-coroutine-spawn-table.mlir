@@ -14,7 +14,7 @@ module attributes {
     simulation.func @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dynamic: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %a = arith.constant 17 : i64
       %b = arith.constant 29 : i64
       %one = simulation.spawn @child(%ctx, %a) : !simulation.context, i64 -> !simulation.process
@@ -34,7 +34,7 @@ module attributes {
     simulation.func @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
   }

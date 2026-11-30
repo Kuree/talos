@@ -28,7 +28,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "third"
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "last"
     simulation.code_unit.decl 6 in 0 initial hierarchy "drive"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !ref
       %b = simulation.context.storage %ctx[1] : !ref
       %c = simulation.context.storage %ctx[2] : !ref
@@ -42,41 +42,41 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %reader = simulation.spawn @drive(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %enable: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %enable: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^eval
     ^eval:
       %value = simulation.ref.load %in : !ref -> i1
       %enable_bit = simulation.ref.load %enable : !ref -> i1
       %next = arith.ori %value, %enable_bit : i1
       simulation.ref.store %next to %out : i1, !ref
-      simulation.suspend.any %in, %enable edges [0, 0] to ^eval {site = #schedule.continuation<id = 1>} : !ref, !ref
+      simulation.suspend.any %in, %enable edges [0, 0] to ^eval <{site = #schedule.continuation<id = 1>}> : !ref, !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^eval
     ^eval:
       %value = simulation.ref.load %in : !ref -> i1
       %pulse = arith.constant false
       simulation.ref.store %pulse to %out : i1, !ref
       simulation.ref.store %value to %out : i1, !ref
-      simulation.suspend.change %in to ^eval {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.change %in to ^eval <{site = #schedule.continuation<id = 2>}> : !ref
     }
-    simulation.func @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^eval
     ^eval:
       %value = simulation.ref.load %in : !ref -> i1
       simulation.ref.store %value to %out : i1, !ref
-      simulation.suspend.change %in to ^eval {site = #schedule.continuation<id = 3>} : !ref
+      simulation.suspend.change %in to ^eval <{site = #schedule.continuation<id = 3>}> : !ref
     }
-    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %enable: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %enable: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^eval
     ^eval:
       %value = simulation.ref.load %in : !ref -> i1
       %enable_bit = simulation.ref.load %enable : !ref -> i1
       %next = arith.andi %value, %enable_bit : i1
       simulation.ref.store %next to %out : i1, !ref
-      simulation.suspend.any %in, %enable edges [0, 0] to ^eval {site = #schedule.continuation<id = 4>} : !ref, !ref
+      simulation.suspend.any %in, %enable edges [0, 0] to ^eval <{site = #schedule.continuation<id = 4>}> : !ref, !ref
     }
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %seed = simulation.context.storage %ctx[4] : !ref
       %gate = simulation.context.storage %ctx[5] : !ref
       %on = arith.constant true

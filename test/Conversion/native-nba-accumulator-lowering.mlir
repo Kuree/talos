@@ -33,13 +33,13 @@ module {
   // TWO: llvm.getelementptr %{{.*}}[80] : (!llvm.ptr) -> !llvm.ptr, i8
   llvm.func @fields(%v: i64, %table: !llvm.ptr) -> i64 {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
-    %old = schedule.nba.acc.load %r[value + 8] {alignment = 8 : i64} : i64
+    %old = schedule.nba.acc.load %r[value + 8] <{alignment = 8 : i64}> : i64
     %new = llvm.or %old, %v : i64
-    schedule.nba.acc.store %new, %r[value + 8] {alignment = 8 : i64, test.tag} : i64
-    %mask = schedule.nba.acc.load %r[write_mask] {alignment = 8 : i64, at_commit} : i64
-    %valid = schedule.nba.acc.load %r[valid] {alignment = 4 : i64, pending_root = 0 : i32} : i32
-    %region = schedule.nba.acc.load %table[exec_region] {alignment = 4 : i64} : i32
-    schedule.nba.acc.store %v, %table[transient + 8] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %new, %r[value + 8] <{alignment = 8 : i64}> {test.tag} : i64
+    %mask = schedule.nba.acc.load %r[write_mask] <{alignment = 8 : i64, at_commit}> : i64
+    %valid = schedule.nba.acc.load %r[valid] <{alignment = 4 : i64, pending_root = 0 : i32}> : i32
+    %region = schedule.nba.acc.load %table[exec_region] <{alignment = 4 : i64}> : i32
+    schedule.nba.acc.store %v, %table[transient + 8] <{alignment = 8 : i64}> : i64
     %flags = llvm.add %valid, %region : i32
     %wide = llvm.zext %flags : i32 to i64
     %sum = llvm.add %mask, %wide : i64
@@ -63,12 +63,12 @@ module {
   llvm.func @blocks(%c: i1, %x: i64) {
     %a = schedule.nba.acc.address @acc : !llvm.ptr
     %b = schedule.nba.acc.address @other : !llvm.ptr
-    schedule.nba.acc.store %x, %a[write_mask] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %x, %b[write_mask] {alignment = 8 : i64} : i64
-    schedule.nba.acc.store %x, %a[write_mask] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %x, %a[write_mask] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %x, %b[write_mask] <{alignment = 8 : i64}> : i64
+    schedule.nba.acc.store %x, %a[write_mask] <{alignment = 8 : i64}> : i64
     llvm.cond_br %c, ^bb1, ^bb2
   ^bb1:
-    schedule.nba.acc.store %x, %a[write_mask] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %x, %a[write_mask] <{alignment = 8 : i64}> : i64
     llvm.br ^bb2
   ^bb2:
     llvm.return

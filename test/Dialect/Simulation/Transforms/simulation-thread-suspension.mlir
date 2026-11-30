@@ -24,7 +24,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
 
-    simulation.func private @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 2 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000010 : i64} {
+    simulation.func private @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 2 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000010 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %truth = simulation.logic.is_true %value : !simulation.logic<1>
       simulation.return %truth : i1
@@ -36,13 +36,13 @@ module {
     // like any other SSA value.
     // CHECK-LABEL: simulation.func @observer_state
     // CHECK: %[[LIVE_OBSERVER:.*]] = simulation.observer.bind @observer
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[OBSERVER_RESUME:.*]](%[[LIVE_OBSERVER]] : !simulation.observer<i1>)
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[OBSERVER_RESUME:bb[0-9]+]](%[[LIVE_OBSERVER]] : !simulation.observer<i1>)
     // CHECK: ^[[OBSERVER_RESUME]](%[[RESTORED_OBSERVER:.*]]: !simulation.observer<i1>):
     // CHECK: simulation.suspend.observe %[[RESTORED_OBSERVER]]
     simulation.func @observer_state(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000017 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000017 : i64}> {
       %bound = simulation.observer.bind @observer
           values(%source, %source : !simulation.ref<!simulation.logic<1>>,
                  !simulation.ref<!simulation.logic<1>>) captures 1 :
@@ -63,13 +63,13 @@ module {
     // CHECK-LABEL: simulation.func @observer_lifetime
     // CHECK: %[[LOCAL:.*]] = simulation.ref.alloc
     // CHECK: %[[BOUND:.*]] = simulation.observer.bind @observer
-    // CHECK: cf.cond_br %{{.*}}, ^[[RESUME:.*]], ^[[WAIT:.*]]
+    // CHECK: cf.cond_br %{{.*}}, ^[[RESUME:bb[0-9]+]], ^[[WAIT:bb[0-9]+]]
     // CHECK: ^[[WAIT]]:
     // CHECK: simulation.suspend.observe %[[BOUND]], %{{.*}}, %[[LOCAL]] conditions 0 edges [0] indices [-1] to ^[[BRIDGE:bb[0-9]+]]
     // CHECK: ^[[BRIDGE]](%{{.*}}: !simulation.ref<!simulation.logic<1>>):
     // CHECK-NEXT: cf.br ^[[RESUME]]
     // CHECK: ^[[RESUME]]:
-    simulation.func @observer_lifetime(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000011 : i64} {
+    simulation.func @observer_lifetime(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000011 : i64}> {
       %initial = simulation.logic.constant false, false : !simulation.logic<1>
       %local = simulation.ref.alloc %initial : !simulation.logic<1> -> !simulation.ref<!simulation.logic<1>>
       %bound = simulation.observer.bind @observer values(%local, %local : !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<1>>) captures 1 : !simulation.observer<i1>
@@ -85,17 +85,17 @@ module {
     // to another predecessor of the shared continuation. This is the
     // non-dominating SSA shape that motivated the private bridge.
     // CHECK-LABEL: simulation.func @observer_nondominating_capture
-    // CHECK: cf.cond_br %{{.*}}, ^[[WAIT:.*]], ^[[DIRECT:.*]]
+    // CHECK: cf.cond_br %{{.*}}, ^[[WAIT:bb[0-9]+]], ^[[DIRECT:bb[0-9]+]]
     // CHECK: ^[[WAIT]]:
     // CHECK: %[[LOCAL:.*]] = simulation.ref.alloc
     // CHECK: %[[BOUND:.*]] = simulation.observer.bind @observer
     // CHECK: simulation.suspend.observe %[[BOUND]], %{{.*}}, %[[LOCAL]] conditions 0 edges [0] indices [-1] to ^[[BRIDGE:bb[0-9]+]]
     // CHECK: ^[[DIRECT]]:
-    // CHECK-NEXT: cf.br ^[[RESUME:.*]]
+    // CHECK-NEXT: cf.br ^[[RESUME:bb[0-9]+]]
     // CHECK: ^[[BRIDGE]](%{{.*}}: !simulation.ref<!simulation.logic<1>>):
     // CHECK-NEXT: cf.br ^[[RESUME]]
     // CHECK: ^[[RESUME]]:
-    simulation.func @observer_nondominating_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000012 : i64} {
+    simulation.func @observer_nondominating_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000012 : i64}> {
       %condition = arith.constant true
       cf.cond_br %condition, ^wait, ^direct
     ^wait:
@@ -110,7 +110,7 @@ module {
       simulation.return
     }
 
-    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
 
@@ -119,10 +119,10 @@ module {
     // CHECK-LABEL: simulation.func @join
     // CHECK: %[[LIVE:.*]] = simulation.ref.load
     // CHECK: %[[PROCESS:.*]] = simulation.spawn
-    // CHECK: simulation.suspend.join any %[[PROCESS]], %[[LIVE]] processes 1 to ^[[JOINED:.*]] : !simulation.process, !simulation.logic<8>
+    // CHECK: simulation.suspend.join any %[[PROCESS]], %[[LIVE]] processes 1 to ^[[JOINED:bb[0-9]+]] : !simulation.process, !simulation.logic<8>
     // CHECK: ^[[JOINED]](%[[ARG:.*]]: !simulation.logic<8>):
     // CHECK: simulation.ref.store %[[ARG]]
-    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %process = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
       simulation.suspend.join any %process processes 1 to ^resume : !simulation.process
@@ -135,10 +135,10 @@ module {
     // explicit continuation operand.
     // CHECK-LABEL: simulation.func @single
     // CHECK: %[[V:.*]] = simulation.ref.load
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[BB:.*]](%[[V]] : !simulation.logic<8>)
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[BB:bb[0-9]+]](%[[V]] : !simulation.logic<8>)
     // CHECK: ^[[BB]](%[[ARG:.*]]: !simulation.logic<8>):
     // CHECK: simulation.ref.store %[[ARG]]
-    simulation.func @single(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+    simulation.func @single(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^resume
@@ -151,12 +151,12 @@ module {
     // argument the first suspension introduced, not from the original value.
     // CHECK-LABEL: simulation.func @chained
     // CHECK: %[[V0:.*]] = simulation.ref.load
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[B1:.*]](%[[V0]] : !simulation.logic<8>)
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[B1:bb[0-9]+]](%[[V0]] : !simulation.logic<8>)
     // CHECK: ^[[B1]](%[[A1:.*]]: !simulation.logic<8>):
-    // CHECK: simulation.suspend.change %{{.*}} to ^[[B2:.*]](%[[A1]] : !simulation.logic<8>)
+    // CHECK: simulation.suspend.change %{{.*}} to ^[[B2:bb[0-9]+]](%[[A1]] : !simulation.logic<8>)
     // CHECK: ^[[B2]](%[[A2:.*]]: !simulation.logic<8>):
     // CHECK: simulation.ref.store %[[A2]]
-    simulation.func @chained(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+    simulation.func @chained(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^first
@@ -169,9 +169,9 @@ module {
 
     // Entry arguments are scheduler-supplied captures and are never threaded.
     // CHECK-LABEL: simulation.func @captures_are_not_threaded
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[BB:.*]]{{$}}
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[BB:bb[0-9]+]]{{ *$}}
     // CHECK: ^[[BB]]:
-    simulation.func @captures_are_not_threaded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000005 : i64} {
+    simulation.func @captures_are_not_threaded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000005 : i64}> {
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^resume
     ^resume:
@@ -184,13 +184,13 @@ module {
     // to its synchronous body. The body edge cannot carry block arguments;
     // only the boundary's resumable exit has continuation operands.
     // CHECK-LABEL: simulation.func @control_body_restored
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[CONTROL_START:.*]](%[[CONTROL_LIVE:.*]] : !simulation.logic<8>)
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[CONTROL_START:bb[0-9]+]](%[[CONTROL_LIVE:.*]] : !simulation.logic<8>)
     // CHECK: ^[[CONTROL_START]](%[[CONTROL_RESTORED:.*]]: !simulation.logic<8>):
-    // CHECK: simulation.control.boundary %{{.*}} resume ^[[CONTROL_EXIT:.*]] body ^[[CONTROL_BODY:.*]]
+    // CHECK: simulation.control.boundary %{{.*}} resume ^[[CONTROL_EXIT:bb[0-9]+]] body ^[[CONTROL_BODY:bb[0-9]+]]
     // CHECK: ^[[CONTROL_EXIT]]:
     // CHECK: ^[[CONTROL_BODY]]:
     // CHECK: simulation.ref.store %[[CONTROL_RESTORED]]
-    simulation.func @control_body_restored(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000016 : i64} {
+    simulation.func @control_body_restored(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000016 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^start
@@ -207,9 +207,9 @@ module {
 
     // A loop back-edge into the continuation must also carry the value.
     // CHECK-LABEL: simulation.func @loop
-    // CHECK: ^[[HDR:.*]](%[[ARG:.*]]: !simulation.logic<8>):
+    // CHECK: ^[[HDR:bb[0-9]+]](%[[ARG:.*]]: !simulation.logic<8>):
     // CHECK: simulation.suspend.change %{{.*}} to ^[[HDR]](%[[ARG]] : !simulation.logic<8>)
-    simulation.func @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9000006 : i64} {
+    simulation.func @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9000006 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       cf.br ^header
     ^header:
@@ -222,13 +222,13 @@ module {
     // header dominates the side block, but threading must not rewrite that
     // side block's current-value consumer back to the previous value.
     // CHECK-LABEL: simulation.func @self_loop_next
-    // CHECK: ^[[SELF_HEADER:.*]](%[[PREVIOUS:.*]]: !simulation.logic<8>):
+    // CHECK: ^[[SELF_HEADER:bb[0-9]+]](%[[PREVIOUS:.*]]: !simulation.logic<8>):
     // CHECK: %[[NEXT:.*]] = simulation.ref.load
-    // CHECK: cf.br ^[[SELF_SIDE:.*]]
+    // CHECK: cf.br ^[[SELF_SIDE:bb[0-9]+]]
     // CHECK: ^[[SELF_SIDE]]:
     // CHECK: simulation.logic.binary xor %[[NEXT]], %[[NEXT]]
     // CHECK: simulation.suspend.change %{{.*}} to ^[[SELF_HEADER]](%[[NEXT]] : !simulation.logic<8>)
-    simulation.func @self_loop_next(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9000014 : i64} {
+    simulation.func @self_loop_next(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9000014 : i64}> {
       %initial = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       cf.br ^header(%initial : !simulation.logic<8>)
     ^header(%previous: !simulation.logic<8>):
@@ -243,13 +243,13 @@ module {
     // The freshly forwarded value can also be defined in a side block inside
     // the loop. It remains distinct from the header's previous-state argument.
     // CHECK-LABEL: simulation.func @self_loop_side_next
-    // CHECK: ^[[SIDE_HEADER:.*]](%[[SIDE_PREVIOUS:.*]]: !simulation.logic<8>):
-    // CHECK: cf.br ^[[SIDE_BODY:.*]]
+    // CHECK: ^[[SIDE_HEADER:bb[0-9]+]](%[[SIDE_PREVIOUS:.*]]: !simulation.logic<8>):
+    // CHECK: cf.br ^[[SIDE_BODY:bb[0-9]+]]
     // CHECK: ^[[SIDE_BODY]]:
     // CHECK: %[[SIDE_NEXT:.*]] = simulation.ref.load
     // CHECK: simulation.logic.binary xor %[[SIDE_NEXT]], %[[SIDE_NEXT]]
     // CHECK: simulation.suspend.change %{{.*}} to ^[[SIDE_HEADER]](%[[SIDE_NEXT]] : !simulation.logic<8>)
-    simulation.func @self_loop_side_next(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9000015 : i64} {
+    simulation.func @self_loop_side_next(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9000015 : i64}> {
       %initial = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       cf.br ^header(%initial : !simulation.logic<8>)
     ^header(%previous: !simulation.logic<8>):
@@ -268,12 +268,12 @@ module {
     // CHECK-LABEL: simulation.func @constants
     // CHECK: %[[MESSAGE:.*]] = simulation.bytes.constant "resumed"
     // CHECK: %[[FD:.*]] = arith.constant 1 : i32
-    // CHECK: simulation.suspend.delay %{{.*}} to ^[[RESUME:.*]]{{$}}
+    // CHECK: simulation.suspend.delay %{{.*}} to ^[[RESUME:bb[0-9]+]]{{ *$}}
     // CHECK: ^[[RESUME]]:
     // CHECK: %[[REMATERIALIZED:.*]] = simulation.bytes.constant "resumed"
     // CHECK: %[[REMATERIALIZED_FD:.*]] = arith.constant {{.*}}1 : i32
     // CHECK: simulation.display {{.*}} to %[[REMATERIALIZED_FD]](%[[REMATERIALIZED]])
-    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       %message = simulation.bytes.constant "resumed"
       %fd = arith.constant 1 : i32
       %delay = simulation.time.constant 1
@@ -294,7 +294,7 @@ module {
     // CHECK: %[[DERIVED:.*]] = simulation.packed.unflatten %[[BITS]]
     // CHECK: simulation.ref.store %[[DERIVED]]
     // CHECK: cf.br ^[[WAIT]]{{$}}
-    simulation.func @loop_constant_expression(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9000013 : i64} {
+    simulation.func @loop_constant_expression(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9000013 : i64}> {
       %bits = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %derived = simulation.packed.unflatten %bits : (!simulation.logic<8>) -> !simulation.packed_array<7 : 0 x !simulation.logic<1>>
       cf.br ^wait
@@ -320,7 +320,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %bits_ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %ref: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000018 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9000018 : i64}> {
       %bits = simulation.ref.load %bits_ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %derived = simulation.packed.unflatten %bits : (!simulation.logic<8>) -> !simulation.packed_array<7 : 0 x !simulation.logic<1>>
       cf.br ^wait
@@ -345,7 +345,7 @@ module {
     // CHECK: cf.br ^[[MERGE]](%[[LIVE]] : !simulation.logic<8>)
     // CHECK: ^[[MERGE]](%[[MERGED:.*]]: !simulation.logic<8>):
     // CHECK: simulation.ref.store %[[MERGED]]
-    simulation.func @merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000008 : i64} {
+    simulation.func @merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000008 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %condition = arith.constant true
       cf.cond_br %condition, ^suspend, ^direct
@@ -369,7 +369,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^[[MERGE:bb[0-9]+]](%[[RESTORED]] : !simulation.logic<8>), ^[[MERGE]](%[[RESTORED]] : !simulation.logic<8>)
     // CHECK: ^[[MERGE]](%[[ARG:.*]]: !simulation.logic<8>):
     // CHECK: simulation.ref.store %[[ARG]]
-    simulation.func @duplicate_edges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000009 : i64} {
+    simulation.func @duplicate_edges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000009 : i64}> {
       %live = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^dispatch

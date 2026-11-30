@@ -22,9 +22,9 @@ simulation.design @bitwise {
   simulation.net.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 1 in 0 : i1 design
   simulation.net.decl 2 in 0 : !simulation.packed_array<1 : 0 x i1> design
-  simulation.driver.decl 0 in 0 drives 2 : !simulation.packed_array<1 : 0 x i1> design {driven_low = 0 : i64, driven_width = 1 : i64}
-  simulation.driver.decl 1 in 0 drives 2 : !simulation.packed_array<1 : 0 x i1> design {driven_low = 1 : i64, driven_width = 1 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 2 : !simulation.packed_array<1 : 0 x i1> design <{driven_low = 0 : i64, driven_width = 1 : i64}>
+  simulation.driver.decl 1 in 0 drives 2 : !simulation.packed_array<1 : 0 x i1> design <{driven_low = 1 : i64, driven_width = 1 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %d = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<1 : 0 x i1>>
     %s = simulation.context.net %ctx[1] : !simulation.net<i1>
     %o0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.packed_array<1 : 0 x i1>>
@@ -33,7 +33,7 @@ simulation.design @bitwise {
     %p1 = simulation.spawn @bit1(%ctx, %d, %s, %o1) : !simulation.context, !simulation.net<!simulation.packed_array<1 : 0 x i1>>, !simulation.net<i1>, !simulation.driver<!simulation.packed_array<1 : 0 x i1>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %s: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %s: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.extract %d from 0 : !simulation.net<!simulation.packed_array<1 : 0 x i1>> -> !simulation.net<i1>
@@ -46,7 +46,7 @@ simulation.design @bitwise {
     simulation.driver.drive %t = %x : !simulation.driver<i1>, i1
     simulation.suspend.any %v, %s edges [0, 0] to ^body : !simulation.net<i1>, !simulation.net<i1>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %s: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %s: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.extract %d from 1 : !simulation.net<!simulation.packed_array<1 : 0 x i1>> -> !simulation.net<i1>
@@ -81,9 +81,9 @@ simulation.design @logic_lanes {
   simulation.net.decl 0 in 0 : !simulation.logic<2> design
   simulation.net.decl 1 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
   simulation.net.decl 2 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
-  simulation.driver.decl 0 in 0 drives 2 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design {driven_low = 0 : i64, driven_width = 1 : i64}
-  simulation.driver.decl 1 in 0 drives 2 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design {driven_low = 1 : i64, driven_width = 1 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 2 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design <{driven_low = 0 : i64, driven_width = 1 : i64}>
+  simulation.driver.decl 1 in 0 drives 2 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design <{driven_low = 1 : i64, driven_width = 1 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %x = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<2>>
     %y = simulation.context.net %ctx[1] : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
     %o0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
@@ -92,7 +92,7 @@ simulation.design @logic_lanes {
     %p1 = simulation.spawn @bit1(%ctx, %x, %y, %o1) : !simulation.context, !simulation.net<!simulation.logic<2>>, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<2>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<2>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %xv = simulation.net.read %x : !simulation.net<!simulation.logic<2>> -> !simulation.logic<2>
@@ -105,7 +105,7 @@ simulation.design @logic_lanes {
     simulation.driver.drive %t = %n : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
     simulation.suspend.any %x, %yv edges [0, 0] to ^body : !simulation.net<!simulation.logic<2>>, !simulation.net<!simulation.logic<1>>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<2>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<2>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %xv = simulation.net.read %x : !simulation.net<!simulation.logic<2>> -> !simulation.logic<2>
@@ -137,9 +137,9 @@ simulation.design @single_bit_reduction {
   simulation.code_unit.decl 3 in 0 continuous hierarchy "bit1"
   simulation.net.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
   simulation.net.decl 1 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
-  simulation.driver.decl 0 in 0 drives 1 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design {driven_low = 0 : i64, driven_width = 1 : i64}
-  simulation.driver.decl 1 in 0 drives 1 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design {driven_low = 1 : i64, driven_width = 1 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 1 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design <{driven_low = 0 : i64, driven_width = 1 : i64}>
+  simulation.driver.decl 1 in 0 drives 1 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design <{driven_low = 1 : i64, driven_width = 1 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %d = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
     %o0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
     %p0 = simulation.spawn @bit0(%ctx, %d, %o0) : !simulation.context, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.process
@@ -147,7 +147,7 @@ simulation.design @single_bit_reduction {
     %p1 = simulation.spawn @bit1(%ctx, %d, %o1) : !simulation.context, !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>, !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.extract %d from 0 : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<1>>
@@ -158,7 +158,7 @@ simulation.design @single_bit_reduction {
     simulation.driver.drive %t = %r : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
     simulation.suspend.change %v to ^body : !simulation.net<!simulation.logic<1>>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.extract %d from 1 : !simulation.net<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<1>>
@@ -190,9 +190,9 @@ simulation.design @unpacked_source {
   simulation.code_unit.decl 3 in 0 continuous hierarchy "row1"
   simulation.storage.decl 0 in 0 : !simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>> design
   simulation.net.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
-  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design {driven_low = 0 : i64, driven_width = 4 : i64}
-  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design {driven_low = 4 : i64, driven_width = 4 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %a = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>
     %o0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>
     %p0 = simulation.spawn @row0(%ctx, %a, %o0) : !simulation.context, !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>, !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.process
@@ -200,7 +200,7 @@ simulation.design @unpacked_source {
     %p1 = simulation.spawn @row1(%ctx, %a, %o1) : !simulation.context, !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>, !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @row0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @row0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %e = simulation.ref.subelement %a[[0]] : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> -> !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
@@ -210,7 +210,7 @@ simulation.design @unpacked_source {
     simulation.driver.drive %t = %f : !simulation.driver<!simulation.logic<4>>, !simulation.logic<4>
     simulation.suspend.change %a to ^body : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>>
   }
-  simulation.func private @row1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @row1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %e = simulation.ref.subelement %a[[1]] : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_array<3 : 0 x !simulation.logic<1>>, #simulation.storage_layout<size = 2, alignment = 1, stride = 1, offsets = []>>> -> !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
@@ -228,8 +228,8 @@ simulation.design @unpacked_source {
 // reader of row 0, so `r2 = r0 ^ y` keeps its process; the independent rows
 // 0 and 1 still merge.
 // CHECK-LABEL: simulation.design @override_blocks_forwarding
-// CHECK: simulation.driver.decl 0 in 0 drives 0 : {{.*}} {driven_low = 0 : i64, driven_width = 8 : i64}
-// CHECK: simulation.driver.decl 1 in 0 drives 0 : {{.*}} {driven_low = 8 : i64, driven_width = 4 : i64}
+// CHECK: simulation.driver.decl 0 in 0 drives 0 : {{.*}} <{driven_low = 0 : i64, driven_width = 8 : i64}>
+// CHECK: simulation.driver.decl 1 in 0 drives 0 : {{.*}} <{driven_low = 8 : i64, driven_width = 4 : i64}>
 // CHECK-DAG: simulation.spawn @r0.coalesced(
 // CHECK-DAG: simulation.spawn @r2(
 simulation.design @override_blocks_forwarding {
@@ -243,10 +243,10 @@ simulation.design @override_blocks_forwarding {
   simulation.net.decl 0 in 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design
   simulation.net.decl 1 in 0 : !simulation.logic<4> design
   simulation.net.decl 2 in 0 : !simulation.logic<4> design
-  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design {driven_low = 0 : i64, driven_width = 4 : i64}
-  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design {driven_low = 4 : i64, driven_width = 4 : i64}
-  simulation.driver.decl 2 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design {driven_low = 8 : i64, driven_width = 4 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+  simulation.driver.decl 2 in 0 drives 0 : !simulation.packed_array<11 : 0 x !simulation.logic<1>> design <{driven_low = 8 : i64, driven_width = 4 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %t = simulation.context.net %ctx[0] : !simulation.net<!simulation.packed_array<11 : 0 x !simulation.logic<1>>>
     %x = simulation.context.net %ctx[1] : !simulation.net<!simulation.logic<4>>
     %y = simulation.context.net %ctx[2] : !simulation.net<!simulation.logic<4>>
@@ -260,7 +260,7 @@ simulation.design @override_blocks_forwarding {
     %p3 = simulation.spawn @forcer(%ctx, %s) : !simulation.context, !simulation.ref<!simulation.logic<4>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @r0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @r0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.read %x : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -268,7 +268,7 @@ simulation.design @override_blocks_forwarding {
     simulation.driver.drive %d = %v : !simulation.driver<!simulation.logic<4>>, !simulation.logic<4>
     simulation.suspend.change %x to ^body : !simulation.net<!simulation.logic<4>>
   }
-  simulation.func private @r1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %y: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @r1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %y: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.read %y : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -276,7 +276,7 @@ simulation.design @override_blocks_forwarding {
     simulation.driver.drive %d = %v : !simulation.driver<!simulation.logic<4>>, !simulation.logic<4>
     simulation.suspend.change %y to ^body : !simulation.net<!simulation.logic<4>>
   }
-  simulation.func private @r2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %t: !simulation.net<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @r2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %t: !simulation.net<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %y: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
     cf.br ^body
   ^body:
     %r = simulation.net.extract %t from 0 : !simulation.net<!simulation.packed_array<11 : 0 x !simulation.logic<1>>> -> !simulation.net<!simulation.logic<4>>
@@ -287,7 +287,7 @@ simulation.design @override_blocks_forwarding {
     simulation.driver.drive %d = %v : !simulation.driver<!simulation.logic<4>>, !simulation.logic<4>
     simulation.suspend.any %r, %y edges [0, 0] to ^body : !simulation.net<!simulation.logic<4>>, !simulation.net<!simulation.logic<4>>
   }
-  simulation.func private @forcer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+  simulation.func private @forcer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
     %c = simulation.logic.constant 5 : i4, 0 : i4 : !simulation.logic<4>
     simulation.override %s = %c assign false : !simulation.ref<!simulation.logic<4>>, !simulation.logic<4>
     simulation.return
@@ -300,8 +300,8 @@ simulation.design @override_blocks_forwarding {
 // bit 0 of the run o[1:0], which the merged process drives after its reads,
 // so the reader keeps its own process.
 // CHECK-LABEL: simulation.design @alias_of_run
-// CHECK: simulation.driver.decl 0 in 0 drives 0 : {{.*}} {driven_low = 0 : i64, driven_width = 2 : i64}
-// CHECK: simulation.driver.decl 1 in 0 drives 0 : {{.*}} {driven_low = 2 : i64, driven_width = 1 : i64}
+// CHECK: simulation.driver.decl 0 in 0 drives 0 : {{.*}} <{driven_low = 0 : i64, driven_width = 2 : i64}>
+// CHECK: simulation.driver.decl 1 in 0 drives 0 : {{.*}} <{driven_low = 2 : i64, driven_width = 1 : i64}>
 // CHECK-DAG: simulation.spawn @bit0.coalesced(
 // CHECK-DAG: simulation.spawn @bit2(
 simulation.design @alias_of_run {
@@ -314,10 +314,10 @@ simulation.design @alias_of_run {
   simulation.net.decl 1 in 0 : !simulation.packed_array<1 : 0 x i1> design
   simulation.net.decl 2 in 0 : i1 design
   simulation.net.connect.decl 0 in 0 1[0] to 0[0] width 2 reversed = false rhs_dominates = true
-  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design {driven_low = 0 : i64, driven_width = 1 : i64}
-  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design {driven_low = 1 : i64, driven_width = 1 : i64}
-  simulation.driver.decl 2 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design {driven_low = 2 : i64, driven_width = 1 : i64}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.driver.decl 0 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design <{driven_low = 0 : i64, driven_width = 1 : i64}>
+  simulation.driver.decl 1 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design <{driven_low = 1 : i64, driven_width = 1 : i64}>
+  simulation.driver.decl 2 in 0 drives 0 : !simulation.packed_array<2 : 0 x i1> design <{driven_low = 2 : i64, driven_width = 1 : i64}>
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %a = simulation.context.net %ctx[2] : !simulation.net<i1>
     %w = simulation.context.net %ctx[1] : !simulation.net<!simulation.packed_array<1 : 0 x i1>>
     %o0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.packed_array<2 : 0 x i1>>
@@ -328,7 +328,7 @@ simulation.design @alias_of_run {
     %p2 = simulation.spawn @bit2(%ctx, %w, %o2) : !simulation.context, !simulation.net<!simulation.packed_array<1 : 0 x i1>>, !simulation.driver<!simulation.packed_array<2 : 0 x i1>> -> !simulation.process
     simulation.return
   }
-  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @bit0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.read %a : !simulation.net<i1> -> i1
@@ -336,7 +336,7 @@ simulation.design @alias_of_run {
     simulation.driver.drive %d = %v : !simulation.driver<i1>, i1
     simulation.suspend.change %a to ^body : !simulation.net<i1>
   }
-  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @bit1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^body
   ^body:
     %v = simulation.net.read %a : !simulation.net<i1> -> i1
@@ -346,7 +346,7 @@ simulation.design @alias_of_run {
     simulation.driver.drive %d = %w : !simulation.driver<i1>, i1
     simulation.suspend.change %a to ^body : !simulation.net<i1>
   }
-  simulation.func private @bit2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %w: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @bit2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %w: !simulation.net<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %o: !simulation.driver<!simulation.packed_array<2 : 0 x i1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
     cf.br ^body
   ^body:
     %r = simulation.net.extract %w from 0 : !simulation.net<!simulation.packed_array<1 : 0 x i1>> -> !simulation.net<i1>

@@ -27,13 +27,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "writer"
     simulation.code_unit.decl 3 in 0 always hierarchy "edge"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !ref
       %e = simulation.spawn @edge(%ctx, %a) : !simulation.context, !ref -> !simulation.process
       %w = simulation.spawn @writer(%ctx, %a) : !simulation.context, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func private @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %element = simulation.ref.subelement %a[[0]] : !ref -> !cell
       %bit = simulation.ref.extract %element from 0 : !cell -> !bit
       cf.br ^wait
@@ -47,7 +47,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.ref.store %next to %seen : i8, !simulation.ref<i8>
       cf.br ^wait
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.logic.constant 0 : i512, 0 : i512 : !lane
       %one = simulation.logic.constant 1 : i512, 0 : i512 : !lane
       %x = simulation.logic.constant 0 : i512, 1 : i512 : !lane

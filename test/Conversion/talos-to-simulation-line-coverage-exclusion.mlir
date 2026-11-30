@@ -19,14 +19,14 @@ module attributes {
     simulation.func @unit(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 1 : i32} {
-      talos.sv.statement.expression_statement attributes {
+        <{code_unit_id = 7 : i64, entry_kind = 1 : i32}> {
+      talos.sv.statement.expression_statement <{
           node_id = 10 : i64,
           source_range = !talos.source_range<"excluded.sv", 4, 3,
-              "excluded.sv", 4, 7, "">} {
-        talos.sv.expression.integer_literal attributes {
+              "excluded.sv", 4, 7, "">}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "1", node_id = 11 : i64,
-            semantic_type = !int} {
+            semantic_type = !int}> {
         }
       }
       simulation.return

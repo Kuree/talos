@@ -44,7 +44,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 6 in 0 always hierarchy "writer2"
     simulation.storage.decl 4 in 0 : !word design
     simulation.code_unit.decl 7 in 0 always hierarchy "writer3"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clock
       %zero = arith.constant false
       simulation.ref.store %zero to %clk : i1, !clock
@@ -68,11 +68,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %observe = simulation.spawn @observe(%ctx, %clk, %q0, %q3) : !simulation.context, !clock, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !clock -> i1
       %one = arith.constant true
@@ -80,10 +80,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clk : i1, !clock
       cf.br ^wait
     }
-    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 2>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 2>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -91,10 +91,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 3>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 3>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -102,10 +102,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 4>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 4>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -113,10 +113,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @writer3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 5>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 5>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -124,11 +124,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %first: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %last: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %first: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %last: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^wait(%zero : i32)
     ^wait(%n: i32):
-      simulation.suspend.edge posedge %clk to ^before(%n : i32) {schedule.procedural_event_wait, site = #schedule.continuation<id = 6>} : !clock
+      simulation.suspend.edge posedge %clk to ^before(%n : i32) <{site = #schedule.continuation<id = 6>}> {schedule.procedural_event_wait} : !clock
     ^before(%iteration: i32):
       %a = simulation.ref.load %first : !ref -> !word
       %b = simulation.ref.load %last : !ref -> !word
@@ -137,7 +137,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %channel = arith.constant 1 : i32
       simulation.display %ctx to %channel(%fmt, %a, %b, %real) newline = true radix = <decimal> flags = [0, 0, 0, 4] : !simulation.bytes, !word, !word, f64
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^after(%iteration : i32) {site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^after(%iteration : i32) <{site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^after(%previous: i32):
       %c = simulation.ref.load %first : !ref -> !word
       %d = simulation.ref.load %last : !ref -> !word
@@ -199,7 +199,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 6 in 0 always hierarchy "writer2"
     simulation.storage.decl 4 in 0 : !word design
     simulation.code_unit.decl 7 in 0 always hierarchy "writer3"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clock
       %zero = arith.constant false
       simulation.ref.store %zero to %clk : i1, !clock
@@ -223,11 +223,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %observe = simulation.spawn @observe(%ctx, %clk, %q0, %q3) : !simulation.context, !clock, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !clock -> i1
       %one = arith.constant true
@@ -235,10 +235,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clk : i1, !clock
       cf.br ^wait
     }
-    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @writer0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 2>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 2>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -246,10 +246,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @writer1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 3>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 3>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -257,10 +257,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @writer2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 4>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 4>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -268,10 +268,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @writer3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @writer3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^update {site = #schedule.continuation<id = 5>} : !clock
+      simulation.suspend.edge posedge %clk to ^update <{site = #schedule.continuation<id = 5>}> : !clock
     ^update:
       %old = simulation.ref.load %q : !ref -> !word
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
@@ -279,12 +279,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %q : (!word, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %first: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %last: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %first: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %last: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %firstDelay = simulation.time.constant 5
-      simulation.suspend.delay %firstDelay to ^before(%zero : i32) {site = #schedule.continuation<id = 132>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %firstDelay to ^before(%zero : i32) <{site = #schedule.continuation<id = 132>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^wait(%n: i32):
-      simulation.suspend.edge posedge %clk to ^before(%n : i32) {schedule.procedural_event_wait, site = #schedule.continuation<id = 6>} : !clock
+      simulation.suspend.edge posedge %clk to ^before(%n : i32) <{site = #schedule.continuation<id = 6>}> {schedule.procedural_event_wait} : !clock
     ^before(%iteration: i32):
       %a = simulation.ref.load %first : !ref -> !word
       %b = simulation.ref.load %last : !ref -> !word
@@ -293,7 +293,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %channel = arith.constant 1 : i32
       simulation.display %ctx to %channel(%fmt, %a, %b, %real) newline = true radix = <decimal> flags = [0, 0, 0, 4] : !simulation.bytes, !word, !word, f64
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^after(%iteration : i32) {site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^after(%iteration : i32) <{site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^after(%previous: i32):
       %c = simulation.ref.load %first : !ref -> !word
       %d = simulation.ref.load %last : !ref -> !word

@@ -53,7 +53,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -72,7 +72,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p3 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -88,7 +88,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -106,7 +106,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -137,7 +137,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -191,7 +191,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -211,7 +211,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -227,7 +227,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -245,7 +245,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -277,7 +277,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -287,7 +287,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %en : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -349,7 +349,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -369,7 +369,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -385,7 +385,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -403,7 +403,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -434,7 +434,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -443,7 +443,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v to %seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -504,7 +504,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -525,7 +525,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -541,7 +541,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -556,7 +556,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -566,7 +566,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n0 to %x : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -597,7 +597,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -606,7 +606,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v to %seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -659,7 +659,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -680,7 +680,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -696,7 +696,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -710,7 +710,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %two = simulation.logic.constant -2 : i2, 0 : i2 : !sel
       cf.br ^body
     ^body:
@@ -721,7 +721,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %rv to %t : !bit, !ref
       simulation.suspend.any %r, %q edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -752,12 +752,12 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.nba.enqueue %one to %q : (!bit, !ref) -> ()
       simulation.return
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -809,7 +809,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -830,7 +830,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -846,7 +846,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -860,7 +860,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %two = simulation.logic.constant -2 : i2, 0 : i2 : !sel
       cf.br ^body
     ^body:
@@ -871,7 +871,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %rv to %t : !bit, !ref
       simulation.suspend.any %r, %q edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -902,12 +902,12 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.nba.enqueue %one to %q : (!bit, !ref) -> ()
       simulation.return
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -962,7 +962,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -981,7 +981,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p3 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1000,7 +1000,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %zero to %clk : !bit, !ref
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1018,7 +1018,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1050,7 +1050,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1104,7 +1104,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1124,7 +1124,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1140,7 +1140,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1158,7 +1158,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1190,7 +1190,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %clk, %arst edges [1, 1] to ^body : !ref, !ref
@@ -1200,7 +1200,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %next to %en : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1254,7 +1254,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1275,7 +1275,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1291,7 +1291,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1309,7 +1309,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1341,7 +1341,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %clk, %arst edges [1, 1] to ^body : !ref, !ref
@@ -1351,7 +1351,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %next to %en : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 10 : i64} {
+    simulation.func @reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}) <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1361,7 +1361,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %na to %arst : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1415,7 +1415,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1435,7 +1435,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1451,7 +1451,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1469,7 +1469,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1500,7 +1500,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %zero_delay = simulation.time.constant 0
       cf.br ^wait
     ^wait:
@@ -1512,7 +1512,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v to %seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1567,7 +1567,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1587,7 +1587,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1603,7 +1603,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1621,7 +1621,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1653,7 +1653,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1663,7 +1663,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %en : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1716,7 +1716,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1737,7 +1737,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1756,7 +1756,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1770,7 +1770,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %t: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %two = simulation.logic.constant -2 : i2, 0 : i2 : !sel
       cf.br ^body
     ^body:
@@ -1781,7 +1781,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %rv to %t : !bit, !ref
       simulation.suspend.any %r, %q edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -1812,12 +1812,12 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.nba.enqueue %one to %q : (!bit, !ref) -> ()
       simulation.return
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -1870,7 +1870,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "hold"
     simulation.code_unit.decl 6 in 0 initial hierarchy "other"
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %s = simulation.context.storage %ctx[1] : !ref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -1891,7 +1891,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p5 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -1908,7 +1908,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       cf.br ^low
     }
     // always_ff @(posedge clk) begin d = ~d; x <= ~x; end
-    simulation.func private @a_regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @a_regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1922,7 +1922,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       cf.br ^wait
     }
     // always_ff @(posedge clk) begin s <= d; z <= z + 1; end
-    simulation.func private @z_regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %s: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @z_regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %s: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1936,7 +1936,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       cf.br ^wait
     }
     // always_comb case ({x, s}) 2'b01: y = 1; 2'b10: y = 0; endcase
-    simulation.func @hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
       cf.br ^body
@@ -1963,7 +1963,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %s, %x edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -1972,7 +1972,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v to %seen : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -2026,7 +2026,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -2046,7 +2046,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -2062,7 +2062,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2079,7 +2079,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -2111,7 +2111,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @async(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %d: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 5 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %clk, %arst edges [1, 1] to ^body : !ref, !ref
@@ -2124,7 +2124,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %next to %en : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -2191,7 +2191,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.storage.decl 10 in 0 : !tri design
     simulation.code_unit.decl 8 in 0 always_ff hierarchy "tail_reg"
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "tail"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -2213,7 +2213,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %ptc = simulation.spawn @tail(%ctx, %zt, %wt) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -2229,7 +2229,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2243,7 +2243,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %x2 : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %sel2: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %sel2: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2257,7 +2257,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %sel2 : (!sel, !sref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -2288,7 +2288,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @shift2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @shift2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -2319,7 +2319,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %seen2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %seen2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2330,7 +2330,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v2 to %seen2 : !bit, !ref
       cf.br ^wait
     }
-    simulation.func private @tail_reg(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @tail_reg(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2341,7 +2341,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -2408,7 +2408,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.storage.decl 10 in 0 : !tri design
     simulation.code_unit.decl 8 in 0 always_ff hierarchy "tail_reg"
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "tail"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -2429,7 +2429,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %ptc = simulation.spawn @tail(%ctx, %zt, %wt) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -2445,7 +2445,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %w: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %v: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @regs_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %w: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %v: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2459,7 +2459,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %q to %v : (!sel, !sref) -> ()
       cf.br ^wait
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2472,7 +2472,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n1 to %x2 : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant false, false : !bit
       cf.br ^body
     ^body:
@@ -2486,7 +2486,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x edges [0, 0] to ^body : !sref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %seen2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %x2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %seen2: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2497,7 +2497,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %v2 to %seen2 : !bit, !ref
       cf.br ^wait
     }
-    simulation.func private @tail_reg(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @tail_reg(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2508,7 +2508,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri
@@ -2552,7 +2552,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 4 in 0 always_ff hierarchy "s1"
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "m2"
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "h2"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %p = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -2573,7 +2573,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @h2(%ctx, %q, %r, %p, %y) : !simulation.context, !ref, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %u: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %u: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.time.constant 5
       simulation.suspend.delay %d to ^toggle
     ^toggle:
@@ -2584,7 +2584,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %n to %clk : !bit, !ref
       simulation.suspend.delay %d to ^toggle
     }
-    simulation.func private @s1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %p: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @s1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %p: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %clk, %rst edges [2, 1] to ^body : !ref, !ref
@@ -2597,7 +2597,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %pn to %p : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @m2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %u: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @m2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %u: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !ref
@@ -2610,7 +2610,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %qv to %u : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @h2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %p: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @h2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %p: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
       cf.br ^body
@@ -2665,7 +2665,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.code_unit.decl 4 in 0 always_ff hierarchy "m"
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "h"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !ref
       %x = simulation.context.storage %ctx[2] : !nref
@@ -2681,7 +2681,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @h(%ctx, %sel, %x, %y) : !simulation.context, !ref, !nref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.time.constant 5
       simulation.suspend.delay %d to ^toggle
     ^toggle:
@@ -2690,7 +2690,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %n to %clk : !bit, !ref
       simulation.suspend.delay %d to ^toggle
     }
-    simulation.func private @m(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !nref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %idx: !iref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @m(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !nref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %idx: !iref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2703,7 +2703,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %one to %sel : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @h(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !nref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @h(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !nref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       %z4 = simulation.logic.constant 0 : i4, 0 : i4 : !nib
       cf.br ^body
@@ -2768,7 +2768,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "tail"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "async"
     simulation.code_unit.decl 10 in 0 initial hierarchy "reset"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %sel = simulation.context.storage %ctx[1] : !sref
       %x = simulation.context.storage %ctx[2] : !ref
@@ -2788,7 +2788,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %p4 = simulation.spawn @tail(%ctx, %z, %w) : !simulation.context, !tref, !tref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -2804,7 +2804,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @regs(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -2822,7 +2822,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %n2 to %z : (!tri, !tref) -> ()
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %sel: !sref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %c0 = simulation.logic.constant 0 : i2, 0 : i2 : !sel
       %c1 = simulation.logic.constant 1 : i2, 0 : i2 : !sel
       %c2 = simulation.logic.constant -2 : i2, 0 : i2 : !sel
@@ -2854,12 +2854,12 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     ^wait:
       simulation.suspend.any %sel, %x, %en edges [0, 0, 0] to ^body : !sref, !ref, !ref
     }
-    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %en: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.nba.enqueue %one to %en : (!bit, !ref) -> ()
       simulation.return
     }
-    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @tail(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %w: !tref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !tref -> !tri

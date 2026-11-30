@@ -24,7 +24,7 @@ module attributes {
     simulation.func @exercise(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %null = simulation.virtual_interface.null
         : !simulation.virtual_interface<"@bus", "">
       %first = simulation.virtual_interface.bind 1

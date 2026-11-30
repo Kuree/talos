@@ -9,8 +9,8 @@
 // access keeps its member as its owner.
 // FITS-LABEL: llvm.func @group()
 // FITS-SAME: schedule.eval.materialized_group_calls = 2
-// FITS: %[[OLD:.*]] = schedule.mask.load @__talos_eval_step_four_state_nba_roots_v1[1] {owner = 0 : i32}
-// FITS: schedule.mask.store %{{.*}}, @__talos_eval_step_four_state_nba_roots_v1[1] {owner = 0 : i32}
+// FITS: %[[OLD:.*]] = schedule.mask.load @__talos_eval_step_four_state_nba_roots_v1[1] <{owner = 0 : i32}>
+// FITS: schedule.mask.store %{{.*}}, @__talos_eval_step_four_state_nba_roots_v1[1] <{owner = 0 : i32}>
 // FITS-NOT: llvm.call
 // FITS: llvm.return
 // OVER-LABEL: llvm.func @group()

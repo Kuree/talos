@@ -216,8 +216,8 @@ std::string program(ArrayRef<Case> cases) {
        << " in 0 always_comb hierarchy \"f" << index << "\"\n"
        << "simulation.func @f" << index
        << "(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})\n"
-       << "    attributes {entry_kind = 4 : i32, code_unit_id = " << index + 1
-       << " : i64} {\n"
+       << "    <{entry_kind = 4 : i32, code_unit_id = " << index + 1
+       << " : i64}> {\n"
        << "  %in = simulation.context.storage %ctx[0] : !simulation.ref<i2>\n"
        << "  %a = simulation.context.storage %ctx[1] : !simulation.ref<i2>\n"
        << "  %b = simulation.context.storage %ctx[2] : !simulation.ref<i2>\n"

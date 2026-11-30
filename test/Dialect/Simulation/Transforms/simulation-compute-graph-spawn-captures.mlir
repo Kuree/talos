@@ -31,7 +31,7 @@ module {
     simulation.storage.decl 2 in 0 : i1 design
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %a = simulation.context.storage %ctx[0] : !r
       %b = simulation.context.storage %ctx[1] : !r
       %zero = arith.constant false
@@ -51,7 +51,7 @@ module {
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = formal, descriptor = 0, formal = 1, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = nba, resource = storage, target = formal, descriptor = 0, formal = 1, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>]
     simulation.func @private(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %state: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}> {
       %old = simulation.ref.load %state : !r -> i1
       %true = arith.constant true
       %new = arith.xori %old, %true : i1
@@ -62,7 +62,7 @@ module {
 
     simulation.func @relay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %state: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}> {
       %p = simulation.spawn @forwarded(%ctx, %state) : !simulation.context, !r -> !simulation.process
       simulation.return
     }
@@ -72,7 +72,7 @@ module {
     // CHECK-SAME: effect_summary = []
     simulation.func @forwarded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %state: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 3 : i64}> {
       %false = arith.constant false
       simulation.ref.store %false to %state : i1, !r
       simulation.return
@@ -84,7 +84,7 @@ module {
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>]
     simulation.func @design(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 4 : i64}> {
       %false = arith.constant false
       simulation.ref.store %false to %target : i1, !r
       simulation.return
@@ -95,14 +95,14 @@ module {
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = trigger, resource = event, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 64, dynamic = false, deferred = false, trigger = none>]
     simulation.func @notify(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 7 : i64}> {
       simulation.event.trigger %event nonblocking = false
       simulation.return
     }
 
     simulation.func @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %p = simulation.spawn @called(%ctx, %target) : !simulation.context, !r -> !simulation.process
       simulation.return
     }
@@ -112,7 +112,7 @@ module {
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = write, resource = storage, target = formal, descriptor = 0, formal = 1,
     simulation.func @called(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 6 : i64}> {
       %false = arith.constant false
       simulation.ref.store %false to %target : i1, !r
       simulation.return

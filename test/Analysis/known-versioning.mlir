@@ -33,7 +33,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // A carried value starting as X and a read checked per iteration.
     // CHECK-LABEL: known-versioning @carried_unknown
     // CHECK: admit loop bb1 operations={{[0-9]+}} benefit={{[0-9]+}} check=3 live-ins=0 checked=1 owned=0 ranged=0
-    simulation.func @carried_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 100 : i64} {
+    simulation.func @carried_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 100 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %c0 = arith.constant 0 : i32
@@ -60,7 +60,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // A copy has no four-state work to remove.
     // CHECK-LABEL: known-versioning @copy
     // CHECK: reject loop bb1: unprofitable
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 101 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 101 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %c0 = arith.constant 0 : i32
@@ -85,7 +85,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // when the iteration begins.
     // CHECK-LABEL: known-versioning @indirect
     // CHECK: reject loop bb1: read reference varies inside the region (simulation.ref.load)
-    simulation.func @indirect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 102 : i64} {
+    simulation.func @indirect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 102 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %index = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
@@ -113,7 +113,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // An X/Z constant inside the iteration stays four-state.
     // CHECK-LABEL: known-versioning @unknown_constant
     // CHECK: reject loop bb1: uses an X/Z constant (simulation.logic.binary)
-    simulation.func @unknown_constant(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 103 : i64} {
+    simulation.func @unknown_constant(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 103 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
@@ -136,7 +136,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // A bit selected by the induction variable is in range by its bound.
     // CHECK-LABEL: known-versioning @ranged
     // CHECK: admit loop bb1 {{.*}} ranged=1
-    simulation.func @ranged(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 104 : i64} {
+    simulation.func @ranged(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 104 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
@@ -162,7 +162,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-LABEL: known-versioning @straight
     // CHECK-DAG: admit run bb0 from simulation.context.storage to simulation.display
     // CHECK-DAG: admit run bb0 from simulation.ref.load to simulation.return
-    simulation.func @straight(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 105 : i64} {
+    simulation.func @straight(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 105 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %a = simulation.ref.load %out : !simulation.ref<!logic8> -> !logic8
       %b = simulation.logic.binary add %a, %a : !logic8
@@ -184,7 +184,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-LABEL: known-versioning @guarded_divide
     // CHECK-DAG: admit run bb1 from simulation.ref.load to simulation.logic.binary
     // CHECK-DAG: admit run bb0 from simulation.context.storage to cf.cond_br
-    simulation.func @guarded_divide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %divisor: i32 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 106 : i64} {
+    simulation.func @guarded_divide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %divisor: i32 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 106 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %start = simulation.ref.load %out : !simulation.ref<!logic8> -> !logic8
@@ -211,7 +211,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-LABEL: known-versioning @ranged_record
     // CHECK-NOT: ranged=1
     // CHECK: admit run bb0 from simulation.aggregate.extract to simulation.return {{.*}} ranged=0
-    simulation.func @ranged_record(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %records: !records {simulation.capture_kind = 2 : i32}, %runtime: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 107 : i64} {
+    simulation.func @ranged_record(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %records: !records {simulation.capture_kind = 2 : i32}, %runtime: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 107 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %seven = arith.constant 7 : i8
       %index = arith.andi %runtime, %seven : i8
@@ -226,7 +226,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // A cycle with two entries is no loop; discovery skips it and ends.
     // CHECK-LABEL: known-versioning @irreducible
     // CHECK: admit run bb3 from simulation.logic.binary to simulation.return
-    simulation.func @irreducible(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 108 : i64} {
+    simulation.func @irreducible(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 108 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %v = simulation.ref.load %out : !simulation.ref<!logic8> -> !logic8
       %bit0 = simulation.logic.extract %v from 0 : !logic8 -> !simulation.logic<1>
@@ -249,7 +249,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // next condition of the chain still forms one run with its arms.
     // CHECK-LABEL: known-versioning @blocked_arm
     // CHECK: admit run bb2 from simulation.logic.extract to simulation.logic.binary
-    simulation.func @blocked_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 109 : i64} {
+    simulation.func @blocked_arm(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 109 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %v = simulation.ref.load %out : !simulation.ref<!logic8> -> !logic8
       %bit0 = simulation.logic.extract %v from 0 : !logic8 -> !simulation.logic<1>
@@ -291,7 +291,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // reference argument used later is no live-out of the run.
     // CHECK-LABEL: known-versioning @argument_end
     // CHECK: admit run bb0 from simulation.context.storage to simulation.time.now
-    simulation.func @argument_end(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 110 : i64} {
+    simulation.func @argument_end(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 110 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!logic8>
       %spare = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %v = simulation.ref.load %out : !simulation.ref<!logic8> -> !logic8

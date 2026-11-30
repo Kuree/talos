@@ -14,7 +14,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       // CHECK: simulation.nba.enqueue
       // CHECK-SAME: site = #schedule.nba_site<id = 0

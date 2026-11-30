@@ -32,8 +32,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9931000 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9931000 : i64}> attributes {simulation.lowered} {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<4>>
       %output = simulation.context.net %ctx[0] :
@@ -54,8 +53,7 @@ module attributes {
         %output: !simulation.net<!simulation.logic<4>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9931001 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9931001 : i64}> attributes {simulation.lowered} {
       %v0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %m0 = arith.constant 0 : i4
       %d0 = simulation.time.constant 0

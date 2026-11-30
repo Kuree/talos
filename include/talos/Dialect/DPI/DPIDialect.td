@@ -17,7 +17,6 @@ def DPIDialect : Dialect {
     dialect defines attributes that annotate operations of other dialects.
   }];
   let useDefaultAttributePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
   let hasOperationAttrVerify = 1;
   let discardableAttrs = (ins
     // Roles of a code unit or function at the DPI boundary.

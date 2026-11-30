@@ -9,7 +9,7 @@
 // pins the variants' bodies; its @dispatch calls them unguarded. A source
 // that reads staged X/Z data has a canonical two-state variant of its own.
 // CHECK-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
-// CHECK: schedule.nba.acc.load %{{.*}}[unknown] {alignment = 8 : i64} : i64
+// CHECK: schedule.nba.acc.load %{{.*}}[unknown] <{alignment = 8 : i64}> : i64
 // CHECK-LABEL: llvm.func internal @__talos_aot_static_nba_commit_two_state_v1(
 // CHECK-NOT: [unknown]
 // CHECK: %[[ZERO:.*]] = llvm.mlir.zero : i64
@@ -27,8 +27,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   llvm.mlir.global internal @acc(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
   llvm.func @__talos_aot_static_nba_commit_v1(%ctx: !llvm.ptr, %frame: !llvm.ptr, %region: i32, %out: !llvm.ptr) -> i32 {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
-    %mask = schedule.nba.acc.load %r[write_mask] {alignment = 8 : i64, at_commit} : i64
-    %staged = schedule.nba.acc.load %r[unknown] {alignment = 8 : i64} : i64
+    %mask = schedule.nba.acc.load %r[write_mask] <{alignment = 8 : i64, at_commit}> : i64
+    %staged = schedule.nba.acc.load %r[unknown] <{alignment = 8 : i64}> : i64
     %written = llvm.and %staged, %mask : i64
     llvm.store %written, %out {alignment = 8 : i64} : i64, !llvm.ptr
     llvm.return %region : i32
@@ -60,7 +60,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   llvm.mlir.global internal @acc(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
   llvm.func @__talos_aot_static_nba_commit_v1(%ctx: !llvm.ptr, %frame: !llvm.ptr, %region: i32, %out: !llvm.ptr) -> i32 {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
-    %staged = schedule.nba.acc.load %r[unknown] {alignment = 8 : i64} : i64
+    %staged = schedule.nba.acc.load %r[unknown] <{alignment = 8 : i64}> : i64
     llvm.store %staged, %out {alignment = 8 : i64} : i64, !llvm.ptr
     llvm.return %region : i32
   }
@@ -86,7 +86,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   llvm.mlir.global internal @acc(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
   llvm.func @__talos_aot_static_nba_commit_v1(%ctx: !llvm.ptr, %frame: !llvm.ptr, %region: i32, %out: !llvm.ptr) -> i32 {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
-    %staged = schedule.nba.acc.load %r[value] {alignment = 8 : i64} : i64
+    %staged = schedule.nba.acc.load %r[value] <{alignment = 8 : i64}> : i64
     llvm.store %staged, %out {alignment = 8 : i64} : i64, !llvm.ptr
     llvm.return %region : i32
   }

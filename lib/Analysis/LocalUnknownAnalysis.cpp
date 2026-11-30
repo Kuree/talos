@@ -990,8 +990,9 @@ bool mayWriteUnmodeled(Operation *op) {
     if (!isa<MemoryEffects::Write>(e.getEffect()))
       return false;
     SideEffects::Resource *resource = e.getResource();
-    return isa<sim::StorageResource, sim::NetResource, sim::ExternalResource,
-               SideEffects::DefaultResource>(resource);
+    return resource == SideEffects::DefaultResource::get() ||
+           isa<sim::StorageResource, sim::NetResource, sim::ExternalResource>(
+               resource);
   });
 }
 

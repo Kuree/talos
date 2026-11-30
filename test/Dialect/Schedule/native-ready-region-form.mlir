@@ -21,10 +21,10 @@ module {
     %one = arith.constant 1 : i64
     cf.cond_br %early, ^left, ^right
   ^left:
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 128 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 128 : i64, consume = false}>
     llvm.return
   ^right:
-    schedule.ready.update @__talos_aot_model_ingress_v1[1], %one {capacity = 128 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[1], %one <{capacity = 128 : i64, consume = false}>
     llvm.return
   }
 }
@@ -58,10 +58,10 @@ module {
     %failed = arith.constant 1 : i32
     cf.cond_br %early, ^left, ^right
   ^left:
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 128 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 128 : i64, consume = false}>
     llvm.return %failed : i32
   ^right:
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 128 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 128 : i64, consume = false}>
     llvm.return %ok : i32
   }
 }

@@ -14,7 +14,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.code_unit.decl 2 in 0 always hierarchy "inactive"
     simulation.code_unit.decl 3 in 0 always hierarchy "observed"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %in = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -31,7 +31,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !simulation.ref<i1>
@@ -48,10 +48,10 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 3 : i32} : !simulation.ref<i1>
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 3 : i32}> : !simulation.ref<i1>
     ^body:
       %value = simulation.ref.load %in : !simulation.ref<i8> -> i8
       simulation.ref.store %value to %out : i8, !simulation.ref<i8>
@@ -66,10 +66,10 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !simulation.ref<i1>
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !simulation.ref<i1>
     ^body:
       %value = simulation.ref.load %in : !simulation.ref<i8> -> i8
       simulation.ref.store %value to %out : i8, !simulation.ref<i8>

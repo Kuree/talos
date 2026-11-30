@@ -13,7 +13,7 @@ module {
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
       %condition = arith.cmpi eq, %value, %one : i32
       %result = scf.if %condition -> i32 {
@@ -28,7 +28,7 @@ module {
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @helper(%ctx, %value)
           {schedule.eval.source_owner = #schedule.source_owner<codeUnit = 9 : i64, continuation = 7 : i32>}
           : (!simulation.context, i32) -> i32

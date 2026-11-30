@@ -51,20 +51,20 @@ module uvm_smoke;
   end
 endmodule
 
-// SLANG: slang.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_object"
-// SLANG: slang.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
-// SLANG: slang.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_component"
-// SLANG: slang.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_test"
-// SLANG: slang.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "smoke_test"
-// SLANG: slang.symbol.subroutine @{{[^ ]+}} attributes {{.*}}hierarchical_name = "smoke_test::run_phase"
+// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_object"
+// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
+// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_component"
+// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_test"
+// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test"
+// SLANG: slang.symbol.subroutine @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test::run_phase"
 // SLANG: slang.timing.delay
-// SLANG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_smoke"
+// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_smoke"
 
-// TALOS: talos.sv.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_object"
-// TALOS: talos.sv.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
-// TALOS: talos.sv.type.class_type @{{[^ ]+}} attributes {{.*}}hierarchical_name = "smoke_test"
-// TALOS: talos.sv.symbol.subroutine @{{[^ ]+}} attributes {{.*}}hierarchical_name = "smoke_test::run_phase"
+// TALOS: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_object"
+// TALOS: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
+// TALOS: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test"
+// TALOS: talos.sv.symbol.subroutine @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test::run_phase"
 // TALOS: talos.sv.timing.delay
-// TALOS: talos.sv.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "uvm_smoke"
+// TALOS: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_smoke"
 // TALOS: !talos.class_handle<@{{.*}}smoke_test>
 // TALOS-NOT: slang.

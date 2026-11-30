@@ -12,9 +12,9 @@ module attributes {
     simulation.scope.decl 1 parent 0 hierarchy "top" {vpi_kind = 32 : i32}
 
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_object.anchor @dpi_import id 1 type 20 in 1 parent @top
         ordinal 0 hierarchy "top.dpi_import" debug "dpi_import" {
       vpi_properties = #simulation.vpi_properties<[
@@ -30,7 +30,7 @@ module attributes {
     simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
   }

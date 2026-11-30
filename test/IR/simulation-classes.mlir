@@ -9,42 +9,45 @@ module {
     simulation.code_unit.decl 3 in 0 task hierarchy "Base.run"
     simulation.code_unit.decl 4 in 0 task hierarchy "Derived.run"
 
-    simulation.class.decl @I id 1 {
+    simulation.class.decl @I id 1 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @Base id 2 {
+    }>
+    simulation.class.decl @Base id 2 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Derived id 3 extends @Base implements [@I] {
+    }>
+    simulation.class.decl @Derived id 3 extends @Base implements [@I] <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @RandomLeaf id 4 {
+    }>
+    simulation.class.decl @RandomLeaf id 4 <{
       is_abstract = false, is_final = false, is_interface = false,
       random_variable_references = [
         #simulation.random_variable_reference<target = @RandomLeaf_value>,
         #simulation.random_variable_reference<
           path = [@RandomLeaf_next], target = @RandomLeaf_value>
       ]
-    }
-    simulation.class.field @RandomLeaf_value of @RandomLeaf at 0 : i8 {
-      is_static = false, is_weak = false,
+    }>
+    simulation.class.field @RandomLeaf_value of @RandomLeaf at 0 : i8 <{
+      is_static = false, is_weak = false
+    }> {
       simulation.random_mode_index = 0 : i64,
       simulation.random_variable_kind = 1 : i32,
       simulation.random_variable_signed = false
     }
     simulation.class.field @RandomLeaf_next of @RandomLeaf at 1 :
-        !simulation.class_handle<@RandomLeaf> {
-      is_static = false, is_weak = false,
-      simulation.random_mode_index = 1 : i64,
-      simulation.random_object_edge
-    }
-    simulation.class.decl @RandomRoot id 5 {
+        !simulation.class_handle<@RandomLeaf> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.random_mode_index = 1 : i64,
+          simulation.random_object_edge
+        }
+    simulation.class.decl @RandomRoot id 5 <{
       is_abstract = false, is_final = false, is_interface = false,
       random_constraint_template = @RandomRoot_constraints,
       random_variable_references = [
         #simulation.random_variable_reference<
           path = [@RandomRoot_child], target = @RandomLeaf_value>
-      ],
+      ]
+    }> {
       test_random_value_references = [
         #simulation.random_value_reference<
           kind = object_field, path = [@RandomRoot_child],
@@ -54,13 +57,14 @@ module {
       ]
     }
     simulation.class.field @RandomRoot_child of @RandomRoot at 0 :
-        !simulation.class_handle<@RandomLeaf> {
-      is_static = false, is_weak = false,
-      simulation.random_mode_index = 0 : i64,
-      simulation.random_object_edge
-    }
+        !simulation.class_handle<@RandomLeaf> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.random_mode_index = 0 : i64,
+          simulation.random_object_edge
+        }
     simulation.random.constraint_template @RandomRoot_constraints
-        of @RandomRoot attributes {
+        of @RandomRoot <{
       references = [
         #simulation.random_value_reference<
           kind = object_field, path = [@RandomRoot_child],
@@ -74,7 +78,7 @@ module {
         #simulation.random_constraint_block_reference<
           kind = storage, storage = 0 : i64>
       ]
-    } {
+    }> {
       %field = simulation.random.constraint_value 0 : i8
       %state = simulation.random.constraint_value 1 : i8
       %equal = arith.cmpi eq, %field, %state : i8
@@ -84,48 +88,48 @@ module {
     }
     simulation.class.method @I_first of @I slot 4294967295
         signature_id 15 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@I>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@I>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @I_second of @I slot 4294967295
         signature_id 16 interface_ordinal 1 :
-      (!simulation.context, !simulation.class_handle<@I>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@I>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @I_run of @I slot 4294967295
         signature_id 19 interface_ordinal 2 :
-      (!simulation.context, !simulation.class_handle<@I>, i64) -> () {
+      (!simulation.context, !simulation.class_handle<@I>, i64) -> () <{
         is_final = false, is_pure = true, is_static = false,
         is_task = true, is_virtual = true
-      }
-    simulation.class.field @Base_value of @Base at 0 offset 8 : i64 {
+      }>
+    simulation.class.field @Base_value of @Base at 0 offset 8 : i64 <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.method @Base_get of @Base slot 0 signature_id 17 implemented_by @base_get :
-      (!simulation.context, !simulation.class_handle<@Base>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_run of @Base slot 1 signature_id 18
         implemented_by @base_run :
-      (!simulation.context, !simulation.class_handle<@Base>, i64) -> () {
+      (!simulation.context, !simulation.class_handle<@Base>, i64) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @Derived_run of @Derived slot 2 signature_id 19
         implemented_by @derived_run :
-      (!simulation.context, !simulation.class_handle<@Derived>, i64) -> () {
+      (!simulation.context, !simulation.class_handle<@Derived>, i64) -> () <{
         is_final = true, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
 
     simulation.func @base_get(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %field = simulation.class.field_ref %this[@Base_value] :
         !simulation.class_handle<@Base> ->
         !simulation.managed_ref<i64, @Base>
@@ -139,7 +143,7 @@ module {
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32},
         %value: i64 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
 
@@ -148,13 +152,13 @@ module {
         %this: !simulation.class_handle<@Derived>
           {simulation.capture_kind = 1 : i32},
         %value: i64 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %null = simulation.class.null :
         !simulation.class_handle<@Derived>
       %object = simulation.class.alloc %ctx :

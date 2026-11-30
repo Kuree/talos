@@ -7,9 +7,9 @@ module attributes {
 } {
   simulation.design @empty_class {
     simulation.scope.decl 0 hierarchy "top"
-    simulation.class.decl @Unused id 1 {
+    simulation.class.decl @Unused id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
   }
 }
 

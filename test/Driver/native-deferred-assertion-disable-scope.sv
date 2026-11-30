@@ -74,8 +74,8 @@ endmodule
 // CHECK-DAG: self-disable-kept
 // CHECK-NOT: BAD-
 
-// IR-DAG: simulation.control.disable {{[0-9]+}} {hierarchical = true, outermost_scope}
-// IR-DAG: simulation.control.disable {{[0-9]+}} {hierarchical = true}{{$}}
+// IR-DAG: simulation.control.disable {{[0-9]+}} <{hierarchical = true, outermost_scope}>
+// IR-DAG: simulation.control.disable {{[0-9]+}} <{hierarchical = true}>{{$}}
 // by_other, by_task and stacked, but neither task:
-// SCOPE-COUNT-3: simulation.control.disable {{[0-9]+}} {hierarchical = true, outermost_scope}
+// SCOPE-COUNT-3: simulation.control.disable {{[0-9]+}} <{hierarchical = true, outermost_scope}>
 // SCOPE-NOT: outermost_scope

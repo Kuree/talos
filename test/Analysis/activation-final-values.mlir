@@ -22,7 +22,7 @@ module {
     // CHECK: values valid=1
     // CHECK-NEXT: value-input s0[0,16) s1[8,16)
     // CHECK-NEXT: final-input s0[0,16)
-    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @whole_copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %scratch = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!array>

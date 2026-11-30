@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-fuse-compute-fragments))' | FileCheck %s --check-prefix=FUSED
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-fuse-compute-fragments{body-fusion=true},talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=BLOCK-ARGS
 
-// FUSED: simulation.design @fusion attributes {
+// FUSED: simulation.design @fusion <{
 // FUSED-SAME: schedule.static_fusion = [#schedule.fusion<id = 0, fragments = [{{[0-9]+}}, {{[0-9]+}}]>]
 // BLOCK-ARGS: simulation.func private @__talos_fused_
 // BLOCK-ARGS: ^bb{{[0-9]+}}(%[[VALUE:.*]]: i32):
@@ -21,7 +21,7 @@ module {
     simulation.func @root(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clock = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %sink = simulation.context.storage %ctx[1] : !simulation.ref<i32>
@@ -41,7 +41,7 @@ module {
         %sink: !simulation.ref<i32>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %sink : !simulation.ref<i32> -> i32
       simulation.return
     }
@@ -54,7 +54,7 @@ module {
         %sink: !simulation.ref<i32>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :
@@ -82,7 +82,7 @@ module {
         %sink: !simulation.ref<i32>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :

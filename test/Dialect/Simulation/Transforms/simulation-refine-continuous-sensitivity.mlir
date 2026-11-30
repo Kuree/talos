@@ -17,7 +17,7 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -33,7 +33,7 @@ module {
     // CHECK: simulation.suspend.any %[[INDEX]], %[[OUTER]] edges [0, 0]
     // KEEP-LABEL: simulation.func private @copy(
     // KEEP: simulation.suspend.any %arg1, %arg2 edges [0, 0]
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -64,14 +64,14 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %copy = simulation.spawn @copy(%ctx, %input, %index, %output) : !simulation.context, !simulation.ref<!outer>, !simulation.ref<i32>, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -102,14 +102,14 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %copy = simulation.spawn @copy(%ctx, %input, %index, %output) : !simulation.context, !simulation.ref<!outer>, !simulation.ref<i32>, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -142,7 +142,7 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -150,7 +150,7 @@ module {
       %second = simulation.spawn @copy(%ctx, %input, %index, %output) : !simulation.context, !simulation.ref<!outer>, !simulation.ref<i32>, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -181,14 +181,14 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %copy = simulation.spawn @copy(%ctx, %input, %index, %output) : !simulation.context, !simulation.ref<!outer>, !simulation.ref<i32>, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i8
       cf.br ^body(%zero : i8)
     ^body(%previous: i8):
@@ -222,7 +222,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 3 in 0 initial hierarchy "writer"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -230,7 +230,7 @@ module {
       %writer = simulation.spawn @writer(%ctx, %output) : !simulation.context, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -240,7 +240,7 @@ module {
       simulation.ref.store %value to %output : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %index edges [0, 0] to ^body : !simulation.ref<!outer>, !simulation.ref<i32>
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i8
       simulation.ref.store %zero to %out : i8, !simulation.ref<i8>
       simulation.return
@@ -270,7 +270,7 @@ module {
     simulation.storage.decl 3 in 0 : i8 design
     simulation.code_unit.decl 3 in 0 function hierarchy "helper"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -279,7 +279,7 @@ module {
       simulation.call @helper(%ctx, %scratch) : (!simulation.context, !simulation.ref<i8>) -> ()
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -289,7 +289,7 @@ module {
       simulation.ref.store %value to %output : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %index edges [0, 0] to ^body : !simulation.ref<!outer>, !simulation.ref<i32>
     }
-    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %one = arith.constant 1 : i8
       simulation.ref.store %one to %out : i8, !simulation.ref<i8>
       simulation.return
@@ -317,7 +317,7 @@ module {
     simulation.storage.decl 3 in 0 : i8 design
     simulation.code_unit.decl 3 in 0 function hierarchy "helper"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -326,7 +326,7 @@ module {
       simulation.call @helper(%ctx, %scratch) : (!simulation.context, !simulation.ref<i8>) -> ()
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -336,7 +336,7 @@ module {
       simulation.ref.store %value to %output : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %index edges [0, 0] to ^body : !simulation.ref<!outer>, !simulation.ref<i32>
     }
-    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %one = arith.constant 1 : i8
       simulation.ref.store %one to %out : i8, !simulation.ref<i8>
       simulation.return
@@ -364,7 +364,7 @@ module {
     simulation.storage.decl 3 in 0 : i8 design
     simulation.code_unit.decl 3 in 0 function hierarchy "helper"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -373,7 +373,7 @@ module {
       simulation.call @helper(%ctx, %scratch) : (!simulation.context, !simulation.ref<i8>) -> ()
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -383,7 +383,7 @@ module {
       simulation.ref.store %value to %output : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %index edges [0, 0] to ^body : !simulation.ref<!outer>, !simulation.ref<i32>
     }
-    simulation.func  @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func  @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %one = arith.constant 1 : i8
       simulation.ref.store %one to %out : i8, !simulation.ref<i8>
       simulation.return
@@ -408,7 +408,7 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -417,7 +417,7 @@ module {
       simulation.override %output = %force assign false : !simulation.ref<i8>, i8
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -449,7 +449,7 @@ module {
     simulation.storage.decl 3 in 0 : i8 design
     simulation.code_unit.decl 3 in 0 function hierarchy "helper"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -458,7 +458,7 @@ module {
       simulation.call @helper(%ctx, %scratch) : (!simulation.context, !simulation.ref<i8>) -> ()
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[1]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -468,7 +468,7 @@ module {
       simulation.ref.store %value to %output : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %index edges [0, 0] to ^body : !simulation.ref<!outer>, !simulation.ref<i32>
     }
-    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %one = arith.constant 1 : i8
       %erased = simulation.argument_ref.from_ref %out : !simulation.ref<i8> -> !simulation.argument_ref<i8>
       simulation.argument_ref.store %one to %erased : i8, !simulation.argument_ref<i8>
@@ -491,12 +491,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 port_input hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -523,12 +523,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 port_output hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 10 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 10 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -555,12 +555,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_latch hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 6 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 6 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -590,12 +590,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -626,12 +626,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -666,12 +666,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -699,12 +699,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -731,12 +731,12 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -764,14 +764,14 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8
       simulation.ref.store %zero to %out : i8, !simulation.ref<i8>
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -798,7 +798,7 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^late
@@ -808,7 +808,7 @@ module {
       simulation.ref.store %zero to %out : i8, !simulation.ref<i8>
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -835,7 +835,7 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %value = simulation.ref.load %input : !simulation.ref<i64> -> i64
       %zero = arith.constant 0 : i64
@@ -848,7 +848,7 @@ module {
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i64>
@@ -878,7 +878,7 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!outer>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -894,7 +894,7 @@ module {
     // CHECK: simulation.suspend.any %[[INDEX]], %[[OUTER]] edges [0, 0]
     // KEEP-LABEL: simulation.func private @copy(
     // KEEP: simulation.suspend.any %arg1, %arg2 edges [0, 0]
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!outer> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %outer = simulation.ref.subelement %input[[999999]] : !simulation.ref<!outer> -> !simulation.ref<!inner>
@@ -924,12 +924,12 @@ module {
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %copy = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
 
       simulation.return
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<64>>

@@ -35,7 +35,7 @@ module attributes {
     simulation.storage.decl 8 in 0 : !simulation.logic<8> design
     simulation.storage.decl 9 in 0 : !simulation.logic<8> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.spawn @writer(%ctx, %clk) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
       simulation.return
@@ -43,10 +43,10 @@ module attributes {
     simulation.func @writer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^write {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^write <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<1>>
     ^write:
       %value = simulation.logic.constant 42 : i8, 0 : i8 : !simulation.logic<8>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>

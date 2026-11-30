@@ -19,7 +19,6 @@ def CoverageDialect : Dialect {
     annotate operations of other dialects.
   }];
   let useDefaultAttributePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
   let hasOperationAttrVerify = 1;
   let discardableAttrs = (ins
     // Module: driver options and source inventory.

@@ -29,7 +29,7 @@ module {
     // MEM-NEXT: must-write s1[0,24)
     // MEM-NEXT: may-write s1[0,24)
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "signed"
-    simulation.func @signed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @signed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -67,7 +67,7 @@ module {
     // MEM-NEXT: must-write s1[0,24)
     // MEM-NEXT: may-write s1[0,24)
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "unsigned"
-    simulation.func @unsigned(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unsigned(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -105,7 +105,7 @@ module {
     // MEM-NEXT: must-write s1[0,24)
     // MEM-NEXT: may-write s1[0,24)
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "reverse_operand"
-    simulation.func @reverse_operand(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reverse_operand(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -143,7 +143,7 @@ module {
     // MEM-NEXT: must-write s1[16,40)
     // MEM-NEXT: may-write s1[16,40)
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "descending"
-    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -176,7 +176,7 @@ module {
     }
     // CHECK-LABEL: regions @zero_trip valid=1
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "zero_trip"
-    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -209,7 +209,7 @@ module {
     }
     // CHECK-LABEL: regions @wrap valid=0 reason=termination
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "wrap"
-    simulation.func @wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -242,7 +242,7 @@ module {
     }
     // CHECK-LABEL: regions @loaded_bound valid=0 reason=termination
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "loaded_bound"
-    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -276,7 +276,7 @@ module {
     }
     // CHECK-LABEL: regions @unproved_inner valid=0 reason=termination
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "unproved_inner"
-    simulation.func @unproved_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @unproved_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %bound = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -314,7 +314,7 @@ module {
     // MEM-NEXT: must-write s1[0,64)
     // MEM-NEXT: may-write s1[0,64)
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "shifted"
-    simulation.func @shifted(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @shifted(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %start = arith.constant 0 : i8

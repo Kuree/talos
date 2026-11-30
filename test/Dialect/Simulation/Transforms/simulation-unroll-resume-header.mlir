@@ -20,7 +20,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 always hierarchy "worker"
     simulation.code_unit.decl 3 in 0 always hierarchy "reversed"
     simulation.code_unit.decl 4 in 0 always hierarchy "from_bits"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %prefix = simulation.string.literal "alternate"
       %alternate = simulation.plusarg.test %ctx, %prefix : (!simulation.context, !simulation.string) -> i32
@@ -38,7 +38,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK: simulation.suspend.delay
     // CHECK-NOT: simulation.suspend.
     // CHECK: simulation.return
-    simulation.func @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       %start = arith.constant 0 : i32
       %alternate = arith.constant 1000 : i32
@@ -98,7 +98,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK-NOT: arith.cmpi
     // CHECK-COUNT-3: simulation.ref.store
     // CHECK: simulation.suspend.delay
-    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %start = arith.constant -1 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -124,7 +124,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // CHECK-NOT: simulation.logic.compare
     // CHECK-COUNT-2: simulation.ref.store
     // CHECK: simulation.suspend.delay
-    simulation.func @from_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @from_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):

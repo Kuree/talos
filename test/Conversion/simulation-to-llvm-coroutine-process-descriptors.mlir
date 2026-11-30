@@ -16,7 +16,7 @@ module attributes {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %capture: i16 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 42 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 42 : i64, entry_kind = 1 : i32}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume(%capture : i16)
     ^resume(%value: i16):
@@ -28,7 +28,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i32>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 43 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 43 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
   }

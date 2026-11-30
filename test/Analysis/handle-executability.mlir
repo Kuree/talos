@@ -16,7 +16,7 @@ module {
     // CHECK: block 2 executable=1
     // CHECK: descriptor=0 low=168 width=24 dynamic=0
     simulation.code_unit.decl 1 in 0 function hierarchy "constant_guard"
-    simulation.func @constant_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @constant_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %test = arith.cmpi ne, %zero, %zero : i32
       cf.cond_br %test, ^dead, ^live
@@ -33,7 +33,7 @@ module {
     // CHECK: descriptor=0 low=168 width=24 dynamic=0
     // CHECK: block 2 executable=1
     simulation.code_unit.decl 2 in 0 function hierarchy "unknown_guard"
-    simulation.func @unknown_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %test: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unknown_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %test: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       cf.cond_br %test, ^conditional, ^done
     ^conditional:
       %l = simulation.ref.subelement %root[[7]] : !simulation.ref<!matrix> -> !simulation.ref<!row>
@@ -49,7 +49,7 @@ module {
     // CHECK: descriptor=0 low=168 width=24 dynamic=0
     // CHECK: descriptor=0 low=168 width=24 dynamic=1
     simulation.code_unit.decl 3 in 0 function hierarchy "mixed_selection"
-    simulation.func @mixed_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: i65 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @mixed_selection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!matrix> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: i65 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %row = simulation.ref.subelement %root[[7]] : !simulation.ref<!matrix> -> !simulation.ref<!row>
       %element = simulation.ref.array_element %row[%index] : (!simulation.ref<!row>, i65) -> !simulation.ref<i3>
       simulation.return

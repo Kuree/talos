@@ -28,7 +28,7 @@ def SDFDelayFileOp : SDFOp<"delay_file", [
       OptionalAttr<SDFDelayValueAttr>:$temperature,
       OptionalAttr<SDFTimeScaleAttr>:$timescale);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "$source `version` $sdf_version attr-dict-with-keyword $body";
+  let assemblyFormat = "$source `version` $sdf_version prop-dict attr-dict-with-keyword $body";
   let hasVerifier = 1;
 }
 

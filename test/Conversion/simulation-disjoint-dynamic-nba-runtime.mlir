@@ -127,7 +127,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %data = simulation.context.storage %ctx[1] :
@@ -166,13 +166,13 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -197,11 +197,11 @@ module attributes {
         %otherIndex: !simulation.ref<!simulation.logic<64>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^resume
-          {site = #schedule.continuation<id = 2>} :
+          <{site = #schedule.continuation<id = 2>}> :
           !simulation.ref<!simulation.logic<1>>
     ^resume:
       %low = simulation.ref.load %index :
@@ -230,7 +230,7 @@ module attributes {
         %data: !simulation.ref<!words> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %index: !simulation.ref<!simulation.logic<64>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %otherIndex: !simulation.ref<!simulation.logic<64>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^separate
     ^separate:

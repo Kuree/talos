@@ -43,7 +43,7 @@ module attributes {
     simulation.storage.decl 1 in 0 : !simulation.logic<1> design
     simulation.storage.decl 2 in 0 : !simulation.logic<1> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -61,11 +61,11 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -75,10 +75,10 @@ module attributes {
     simulation.func @writer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^write {site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^write <{site = #schedule.continuation<id = 2>}> : !simulation.ref<!simulation.logic<1>>
     ^write:
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -89,16 +89,16 @@ module attributes {
       %downstream = simulation.ref.load %b : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %channel = arith.constant 1 : i32
       %format = simulation.bytes.constant "active %b %b"
-      simulation.display %ctx to %channel(%format, %current, %downstream) newline = true radix = <binary> flags = [0, 0, 0] {scope = "nba_settle.writer"} : !simulation.bytes, !simulation.logic<1>, !simulation.logic<1>
+      simulation.display %ctx to %channel(%format, %current, %downstream) newline = true radix = <binary> flags = [0, 0, 0] <{scope = "nba_settle.writer"}> : !simulation.bytes, !simulation.logic<1>, !simulation.logic<1>
       cf.br ^wait
     }
     simulation.func @cascade(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %a to ^write {site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %a to ^write <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!simulation.logic<1>>
     ^write:
       %b = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
       %new = simulation.ref.load %a : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -106,13 +106,13 @@ module attributes {
       %old = simulation.ref.load %b : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %channel = arith.constant 1 : i32
       %format = simulation.bytes.constant "cascade %b %b"
-      simulation.display %ctx to %channel(%format, %new, %old) newline = true radix = <binary> flags = [0, 0, 0] {scope = "nba_settle.cascade"} : !simulation.bytes, !simulation.logic<1>, !simulation.logic<1>
+      simulation.display %ctx to %channel(%format, %new, %old) newline = true radix = <binary> flags = [0, 0, 0] <{scope = "nba_settle.cascade"}> : !simulation.bytes, !simulation.logic<1>, !simulation.logic<1>
       cf.br ^wait
     }
     simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^first {site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^first <{site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^first:
       %a0 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %b0 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -123,7 +123,7 @@ module attributes {
       %fmt0 = simulation.bytes.constant "settled %0d %b %b"
       simulation.display %ctx to %ch0(%fmt0, %now0, %va0, %vb0) newline = true radix = <binary> flags = [0, 0, 0, 0] : !simulation.bytes, i64, !simulation.logic<1>, !simulation.logic<1>
       %delay0 = simulation.time.constant 2
-      simulation.suspend.delay %delay0 to ^second {site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %delay0 to ^second <{site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^second:
       %a1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %b1 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -134,7 +134,7 @@ module attributes {
       %fmt1 = simulation.bytes.constant "settled %0d %b %b"
       simulation.display %ctx to %ch1(%fmt1, %now1, %va1, %vb1) newline = true radix = <binary> flags = [0, 0, 0, 0] : !simulation.bytes, i64, !simulation.logic<1>, !simulation.logic<1>
       %delay1 = simulation.time.constant 2
-      simulation.suspend.delay %delay1 to ^third {site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 3, kind = calendar>}
+      simulation.suspend.delay %delay1 to ^third <{site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 3, kind = calendar>}>
     ^third:
       %a2 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %b2 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>

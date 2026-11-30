@@ -16,30 +16,30 @@ module attributes {
     simulation.code_unit.decl 4 in 0 function hierarchy "guarded_store.write_q"
     simulation.storage.decl 0 in 0 : !simulation.logic<32> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<32>>
       %w = simulation.spawn @watcher(%ctx, %q) : !simulation.context, !simulation.ref<!simulation.logic<32>> -> !simulation.process
       %p = simulation.spawn @initial(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
       simulation.call @write_q(%ctx, %zero) : (!simulation.context, !simulation.logic<32>) -> ()
       simulation.return
     }
     simulation.func @watcher(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^resume {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %q to ^resume <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<32>>
     ^resume:
       cf.br ^wait
     }
     simulation.func @write_q(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<32> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<32>>
       simulation.ref.store %value to %q : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
       simulation.return

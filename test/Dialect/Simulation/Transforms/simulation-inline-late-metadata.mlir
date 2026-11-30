@@ -10,13 +10,13 @@ module {
     simulation.func private @callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {effect_summary = [], entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{effect_summary = [], entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return %value : i32
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %result = simulation.call @callee(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -30,14 +30,14 @@ module {
     simulation.func private @callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 9000011 : i64, entry_kind = 8 : i32,
-                    fragment_abi = #schedule.fragment_abi<version = 1, fragments = []>} {
+        <{code_unit_id = 9000011 : i64, entry_kind = 8 : i32,
+                    fragment_abi = #schedule.fragment_abi<version = 1, fragments = []>}> {
       simulation.return %value : i32
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 9000012 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9000012 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @callee(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -51,7 +51,7 @@ module {
     simulation.func private @callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 9000021 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9000021 : i64, entry_kind = 8 : i32}> {
       %site = "arith.constant"() {
         test.site = #schedule.continuation<id = 1>, value = 0 : i32
       } : () -> i32
@@ -60,7 +60,7 @@ module {
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 9000022 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9000022 : i64, entry_kind = 8 : i32}> {
       %result = simulation.call @callee(%ctx, %value)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32

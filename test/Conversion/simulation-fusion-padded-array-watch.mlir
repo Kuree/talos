@@ -29,7 +29,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "comb_z"
     simulation.code_unit.decl 4 in 0 initial hierarchy "check"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @reader(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @comb_y(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @comb_z(%ctx) : !simulation.context -> !simulation.process
@@ -37,7 +37,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.return
     }
     // always_comb rd = mem[idx];
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!mem>
       %idx = simulation.context.storage %ctx[1] : !simulation.ref<!i>
       %rd = simulation.context.storage %ctx[2] : !simulation.ref<!e>
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %mem, %idx edges [0, 0] to ^body : !simulation.ref<!mem>, !simulation.ref<!i>
     }
     // always_comb rd2 = rd + 1;
-    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %rd = simulation.context.storage %ctx[2] : !simulation.ref<!e>
       %rd2 = simulation.context.storage %ctx[3] : !simulation.ref<!e>
       %one = simulation.logic.constant 1 : i3, 0 : i3 : !simulation.logic<3>
@@ -66,7 +66,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.change %rd to ^body : !simulation.ref<!e>
     }
     // always_comb rd3 = rd2 ^ mem[0];
-    simulation.func @comb_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @comb_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!mem>
       %rd2 = simulation.context.storage %ctx[3] : !simulation.ref<!e>
       %rd3 = simulation.context.storage %ctx[4] : !simulation.ref<!e>
@@ -83,7 +83,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %rd2, %first edges [0, 0] to ^body : !simulation.ref<!e>, !simulation.ref<!e>
     }
     // Keeps rd3 live.
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %rd3 = simulation.context.storage %ctx[4] : !simulation.ref<!e>
       %one = simulation.time.constant 1
       %format = simulation.bytes.constant "rd3=%0d"
@@ -121,13 +121,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "comb_y"
     simulation.code_unit.decl 4 in 0 initial hierarchy "check"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @reader(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @comb_y(%ctx) : !simulation.context -> !simulation.process
       %p3 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!mem>
       %rd = simulation.context.storage %ctx[1] : !simulation.ref<!e>
       %e0 = simulation.ref.subelement %mem[[0]] : !simulation.ref<!mem> -> !simulation.ref<!e>
@@ -143,7 +143,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %out to %rd {simulation.continuous_store} : !e, !simulation.ref<!e>
       simulation.suspend.change %mem to ^body : !simulation.ref<!mem>
     }
-    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %rd = simulation.context.storage %ctx[1] : !simulation.ref<!e>
       %rd2 = simulation.context.storage %ctx[2] : !simulation.ref<!e>
       %one = simulation.logic.constant 1 : i3, 0 : i3 : !simulation.logic<3>
@@ -156,7 +156,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %out to %rd2 {simulation.continuous_store} : !e, !simulation.ref<!e>
       simulation.suspend.change %rd to ^body : !simulation.ref<!e>
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %rd3 = simulation.context.storage %ctx[2] : !simulation.ref<!e>
       %one = simulation.time.constant 1
       %format = simulation.bytes.constant "rd2=%0d"

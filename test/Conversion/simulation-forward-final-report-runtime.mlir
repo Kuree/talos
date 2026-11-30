@@ -32,7 +32,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 7 in 0 initial hierarchy "drive"
     simulation.code_unit.decl 8 in 0 initial hierarchy "finish"
     simulation.code_unit.decl 9 in 0 initial hierarchy "reactive_drive"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @live(%ctx) : !simulation.context -> !simulation.process
@@ -41,7 +41,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p5 = simulation.spawn @reactive_drive(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -83,7 +83,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -98,7 +98,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^done:
       simulation.return
     }
-    simulation.func private @live(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @live(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[3] : !simulation.ref<i32>
@@ -129,7 +129,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @live_report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 6 : i64, home_region = 16 : i32} {
+    simulation.func private @live_report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 6 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[3] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -144,7 +144,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^done:
       simulation.return
     }
-    simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %zero = simulation.time.constant 0
       %two = simulation.time.constant 2
@@ -158,7 +158,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %false to %a : (i1, !simulation.ref<i1>) -> ()
       simulation.return
     }
-    simulation.func private @reactive_drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64, domain = 1 : i32, home_region = 10 : i32} {
+    simulation.func private @reactive_drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9 : i64, domain = 1 : i32, home_region = 10 : i32}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %four = simulation.time.constant 4
       simulation.suspend.delay %four to ^reactive
@@ -167,7 +167,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %true to %a : i1, !simulation.ref<i1>
       simulation.return
     }
-    simulation.func private @finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %five = simulation.time.constant 5
       simulation.suspend.delay %five to ^end
     ^end:

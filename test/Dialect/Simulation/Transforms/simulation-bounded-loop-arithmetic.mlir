@@ -29,7 +29,7 @@ module {
     // UNROLL-LABEL: simulation.func @signed_wrap(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @signed_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @signed_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -51,7 +51,7 @@ module {
     // UNROLL-LABEL: simulation.func @unsigned_wrap(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @unsigned_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unsigned_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -73,7 +73,7 @@ module {
     // UNROLL-LABEL: simulation.func @descending_wrap(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @descending_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @descending_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %start = arith.constant 255 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -95,7 +95,7 @@ module {
     // UNROLL-LABEL: simulation.func @inclusive_wrap(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @inclusive_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @inclusive_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %start = arith.constant 254 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -118,7 +118,7 @@ module {
     // UNROLL-LABEL: simulation.func @negative_stride(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @negative_stride(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @negative_stride(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %start = arith.constant 5 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -141,7 +141,7 @@ module {
     // UNROLL-LABEL: simulation.func @subtract_negative(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @subtract_negative(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @subtract_negative(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %start = arith.constant -5 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -164,7 +164,7 @@ module {
     // UNROLL-LABEL: simulation.func @reversed(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -187,7 +187,7 @@ module {
     // UNROLL-LABEL: simulation.func @exact_ne(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @exact_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @exact_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -209,7 +209,7 @@ module {
     // UNROLL-LABEL: simulation.func @unreachable_ne(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @unreachable_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @unreachable_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -232,7 +232,7 @@ module {
     // UNROLL-LABEL: simulation.func @modular_ne(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @modular_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @modular_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %start = arith.constant 254 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -255,7 +255,7 @@ module {
     // UNROLL-LABEL: simulation.func @one_eq(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @one_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @one_eq(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %start = arith.constant 3 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -278,7 +278,7 @@ module {
     // UNROLL-LABEL: simulation.func @zero_trip_zero_stride(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @zero_trip_zero_stride(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @zero_trip_zero_stride(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %start = arith.constant 4 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -300,7 +300,7 @@ module {
     // UNROLL-LABEL: simulation.func @stuck(
     // UNROLL: cf.cond_br
     // UNROLL: simulation.return
-    simulation.func @stuck(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+    simulation.func @stuck(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %start = arith.constant 0 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -323,7 +323,7 @@ module {
     // UNROLL-LABEL: simulation.func @last_representable(
     // UNROLL-NOT: cf.
     // UNROLL: simulation.return
-    simulation.func @last_representable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func @last_representable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %start = arith.constant 123 : i8
       cf.br ^head(%start : i8)
     ^head(%i: i8):
@@ -346,7 +346,7 @@ module {
     // UNROLL-NOT: cf.
     // UNROLL: simulation.ref.store %[[SIX]]
     // UNROLL: simulation.return
-    simulation.func @accumulator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 100 : i64} {
+    simulation.func @accumulator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 100 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero, %zero : i32, i32)
     ^head(%sum: i32, %i: i32):

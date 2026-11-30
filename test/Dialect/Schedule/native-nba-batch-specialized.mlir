@@ -51,11 +51,11 @@ module {
   llvm.mlir.global external @valid() : i32
   llvm.func @specialized(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %status = schedule.nba.batch %ctx, %region, %changed {
-      schedule.nba.commit 1 {layout = #wide}
-      schedule.nba.commit 2 {layout = #aux2}
-      schedule.nba.commit 3 {layout = #constant}
-      schedule.nba.commit 63 {layout = #aux63}
-      schedule.nba.commit 65 {layout = #fixed}
+      schedule.nba.commit 1 <{layout = #wide}>
+      schedule.nba.commit 2 <{layout = #aux2}>
+      schedule.nba.commit 3 <{layout = #constant}>
+      schedule.nba.commit 63 <{layout = #aux63}>
+      schedule.nba.commit 65 <{layout = #fixed}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return

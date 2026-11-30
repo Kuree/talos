@@ -13,7 +13,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "different"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "effectful"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %a = simulation.spawn @folded(%ctx, %in, %out) : !simulation.context, !simulation.ref<i8>, !simulation.ref<i8> -> !simulation.process
@@ -28,7 +28,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^activation:
@@ -54,7 +54,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^activation:
@@ -80,7 +80,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %reset = arith.constant 0 : i8
       simulation.ref.store %reset to %out : i8, !simulation.ref<i8>

@@ -25,7 +25,7 @@ module {
     // CHECK: ^[[WAIT]](%[[WAIT_VALUE:.*]]: i8):
     // CHECK: simulation.suspend.change %{{.*}} to ^[[RESUME]](%[[WAIT_VALUE]] : i8)
     // CHECK-NOT: simulation.ref.load
-    simulation.func @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+    simulation.func @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       %snapshot = simulation.ref.load %source : !simulation.ref<i8> -> i8
       %zero = arith.constant 0 : i32
       cf.br ^header(%zero : i32)

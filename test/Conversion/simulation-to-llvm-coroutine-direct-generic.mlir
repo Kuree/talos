@@ -17,7 +17,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<128>>
       %process = simulation.spawn @process(%ctx, %storage) :
@@ -31,7 +31,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<128>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<128>> -> !simulation.logic<128>
       simulation.ref.store %value to %state :

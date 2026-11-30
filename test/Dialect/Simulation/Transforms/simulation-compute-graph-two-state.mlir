@@ -47,7 +47,7 @@ module {
     simulation.func @forwards_only(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %s: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %loaded = simulation.ref.load %s : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^mid
@@ -61,7 +61,7 @@ module {
     simulation.func @also_consumes(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %s: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %loaded = simulation.ref.load %s : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^next
@@ -74,7 +74,7 @@ module {
 
     simulation.func @known_callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %bits = arith.constant 23 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       simulation.return %known : !simulation.logic<8>
@@ -82,7 +82,7 @@ module {
 
     simulation.func @interproc_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %known = simulation.call @known_callee(%ctx) : (!simulation.context) -> !simulation.logic<8>
       %local = simulation.ref.alloc %known : !simulation.logic<8> -> !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %known to %local : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -91,14 +91,14 @@ module {
 
     simulation.func @unknown_callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.return %unknown : !simulation.logic<8>
     }
 
     simulation.func @interproc_unknown_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000006 : i64}> {
       %unknown = simulation.call @unknown_callee(%ctx) : (!simulation.context) -> !simulation.logic<8>
       %local = simulation.ref.alloc %unknown : !simulation.logic<8> -> !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %unknown to %local : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -107,7 +107,7 @@ module {
 
     simulation.func @spawn_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %bits = arith.constant 42 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %process = simulation.spawn @spawned_known(%ctx, %known) : !simulation.context, !simulation.logic<8> -> !simulation.process
@@ -119,7 +119,7 @@ module {
     simulation.func private @spawned_known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %known: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       %inverted = simulation.logic.unary bit_not %known : (!simulation.logic<8>) -> !simulation.logic<8>
       simulation.return
     }

@@ -49,7 +49,7 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.initial"
     // expected-error @below {{only a scope-capable statement may be marked is_scope}}
-    simulation.statement.decl 1 in 1 scope 0 type 38 {is_scope}
+    simulation.statement.decl 1 in 1 scope 0 type 38 <{is_scope}>
   }
 }
 

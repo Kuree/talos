@@ -1,5 +1,6 @@
 #ifndef TALOS_DIALECT_UPF_OPS_H
 #define TALOS_DIALECT_UPF_OPS_H
+#include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/SymbolTable.h"

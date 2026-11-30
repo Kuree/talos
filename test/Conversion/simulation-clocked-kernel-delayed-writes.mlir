@@ -39,7 +39,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always_ff hierarchy "port0"
     simulation.code_unit.decl 4 in 0 always_ff hierarchy "port1"
     simulation.code_unit.decl 5 in 0 initial hierarchy "drive"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clkref
       %array = simulation.context.storage %ctx[1] : !ramref
       %we0 = simulation.context.storage %ctx[2] : !bitref
@@ -59,7 +59,7 @@ module attributes {
       %p3 = simulation.spawn @drive(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = arith.constant true
       %zero = arith.constant false
@@ -119,7 +119,7 @@ module attributes {
     // CHECK: cf.br ^bb1
     // CHECK-NOT: simulation.nba.enqueue
     // CHECK: }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %array: !ramref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %we: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %a: !indexref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %wv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %rv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %array: !ramref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %we: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %a: !indexref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %wv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %rv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clkref
@@ -137,7 +137,7 @@ module attributes {
       simulation.nba.enqueue %value to %target : (!word, !wordref) -> ()
       cf.br ^wait
     }
-    simulation.func private @port_1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %array: !ramref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %we: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %a: !indexref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %wv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %rv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @port_1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clkref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %array: !ramref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %we: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %a: !indexref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %wv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}, %rv: !wordref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clkref
@@ -157,7 +157,7 @@ module attributes {
     }
     // Edges at 5, 15 and 25. The first writes 11 to element 3. At the second
     // both ports write element 3, and the second port also reads it.
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %array = simulation.context.storage %ctx[1] : !ramref
       %we0 = simulation.context.storage %ctx[2] : !bitref
       %we1 = simulation.context.storage %ctx[3] : !bitref

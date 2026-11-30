@@ -28,7 +28,7 @@ simulation.design @joined_member {
   simulation.code_unit.decl 3 in 0 always hierarchy "member"
   simulation.code_unit.decl 4 in 0 always hierarchy "sibling"
   simulation.code_unit.decl 5 in 0 initial hierarchy "reader"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %clk = simulation.context.storage %ctx[0] : !bit
     %q = simulation.context.storage %ctx[1] : !word
     %r = simulation.context.storage %ctx[2] : !byte
@@ -40,7 +40,7 @@ simulation.design @joined_member {
     %o = simulation.spawn @reader(%ctx, %q, %r) : !simulation.context, !word, !byte -> !simulation.process
     simulation.return
   }
-  simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+  simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
     %delay = simulation.time.constant 5
     %one = arith.constant true
     simulation.suspend.delay %delay to ^toggle
@@ -50,7 +50,7 @@ simulation.design @joined_member {
     simulation.ref.store %n to %clk : i1, !bit
     simulation.suspend.delay %delay to ^toggle
   }
-  simulation.func private @member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !word {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %choice: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %idx: !index {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !word {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %choice: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %idx: !index {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.edge posedge %clk to ^body : !bit
@@ -70,7 +70,7 @@ simulation.design @joined_member {
     simulation.nba.enqueue %value to %part : (i4, !simulation.ref<i4>) -> ()
     cf.br ^wait
   }
-  simulation.func private @sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %r: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.edge posedge %clk to ^body : !bit
@@ -79,7 +79,7 @@ simulation.design @joined_member {
     simulation.nba.enqueue %value to %r : (i8, !byte) -> ()
     cf.br ^wait
   }
-  simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !word {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+  simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !word {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
     %delay = simulation.time.constant 100
     simulation.suspend.delay %delay to ^read
   ^read:

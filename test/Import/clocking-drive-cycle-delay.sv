@@ -15,8 +15,8 @@ module top;
   end
 endmodule
 
-// CHECK: slang.timing.cycle_delay attributes {node_id =
-// CHECK-NEXT: slang.expression.integer_literal attributes {constant_value = "2"
+// CHECK: slang.timing.cycle_delay <{node_id =
+// CHECK-NEXT: slang.expression.integer_literal <{constant_value = "2"
 // CHECK-NEXT: {{^ *}}}{{$}}
 // CHECK-NEXT: {{^ *}}}{{$}}
-// CHECK: slang.timing.cycle_delay attributes {clocking_event_edge = 0 : i32, clocking_event_monitor, clocking_event_path = "top.dcb"
+// CHECK: slang.timing.cycle_delay <{{.*}}> attributes {clocking_event_edge = 0 : i32, clocking_event_monitor, clocking_event_path = "top.dcb"

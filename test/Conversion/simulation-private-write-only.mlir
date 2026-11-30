@@ -19,7 +19,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 3 in 0 : i8 static {coverage.toggle_observable}
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 23 : i8
       simulation.call @write(%ctx, %value) : (!simulation.context, i8) -> ()
       %read = simulation.call @read(%ctx) : (!simulation.context) -> i8
@@ -43,7 +43,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     // VISIBLE: simulation.return
     simulation.func private @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %dead = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %value to %dead : i8, !simulation.ref<i8>
       simulation.ref.store %value to %dead : i8, !simulation.ref<i8>
@@ -57,13 +57,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       simulation.return
     }
     simulation.func private @read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %ref = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %value = simulation.ref.load %ref : !simulation.ref<i8> -> i8
       simulation.return %value : i8
     }
     simulation.func private @watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %ref = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^wait
     ^wait:

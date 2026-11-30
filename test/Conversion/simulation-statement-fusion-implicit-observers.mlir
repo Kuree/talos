@@ -25,13 +25,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -44,7 +44,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -55,7 +55,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -99,13 +99,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -118,7 +118,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -129,7 +129,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -175,13 +175,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -194,7 +194,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -205,7 +205,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -252,14 +252,14 @@ module {
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
     simulation.code_unit.decl 4 in 0 always hierarchy "sample"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       %d = simulation.spawn @sample(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -272,7 +272,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -283,7 +283,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -299,7 +299,7 @@ module {
     ^wait:
       simulation.suspend.any %input, %enable edges [0, 0] to ^body : !r, !f
     }
-    simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %state = simulation.context.storage %ctx[4] : !r
       %count = simulation.context.storage %ctx[7] : !r
       cf.br ^wait
@@ -340,13 +340,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 continuous hierarchy "held"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -359,7 +359,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -370,7 +370,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -414,13 +414,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -433,7 +433,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -444,7 +444,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -492,14 +492,14 @@ module {
     simulation.code_unit.decl 2 in 1 continuous hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "held"
     simulation.code_unit.decl 4 in 0 initial hierarchy "writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @held(%ctx) : !simulation.context -> !simulation.process
       %d = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %response = simulation.context.storage %ctx[2] : !r
       %request = simulation.context.storage %ctx[3] : !r
@@ -512,7 +512,7 @@ module {
       simulation.ref.store %i to %request : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[3] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -523,7 +523,7 @@ module {
       simulation.ref.store %r to %response : i8, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @held(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[5] : !r
       %enable = simulation.context.storage %ctx[1] : !f
       %state = simulation.context.storage %ctx[4] : !r
@@ -539,7 +539,7 @@ module {
     ^wait:
       simulation.suspend.any %input, %enable edges [0, 0] to ^body : !r, !f
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %state = simulation.context.storage %ctx[4] : !r
       %zero = arith.constant 0 : i8
       %one = simulation.time.constant 1

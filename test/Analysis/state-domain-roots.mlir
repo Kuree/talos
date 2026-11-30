@@ -28,7 +28,7 @@ module {
         %transitive: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
         %single: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %multiple: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       %old = simulation.ref.load %self : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -48,7 +48,7 @@ module {
     simulation.func private @forward(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.return %value : !simulation.logic<8>
     }
   }

@@ -26,7 +26,7 @@ module {
     // READ-LABEL: simulation.func @writer
     // READ-NOT: simulation.ref.alloc
     // READ: simulation.ref.load %arg1
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %zero = arith.constant 0 : i32

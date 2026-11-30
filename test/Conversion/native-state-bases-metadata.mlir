@@ -19,8 +19,8 @@ module {
   // CHECK-LABEL: llvm.func @keep_metadata(
   // CHECK: llvm.mlir.addressof @__talos_state_value_base
   // CHECK: llvm.intr.assume
-  // CHECK: llvm.load {{.*}} {alias_scopes = [#[[VALUE_SCOPE]]], alignment = 1 : i64, noalias_scopes = [#[[MASK_SCOPE]]], tbaa = [#[[TAG]]]} : !llvm.ptr -> i8
-  // CHECK: llvm.store {{.*}} {alias_scopes = [#[[MASK_SCOPE]]], alignment = 1 : i64, noalias_scopes = [#[[VALUE_SCOPE]]]} : i8, !llvm.ptr
+  // CHECK: llvm.load {{.*}} {alias_scopes = [#[[VALUE_SCOPE]], #[[PLANE_V:[a-zA-Z0-9_]+]]], alignment = 1 : i64, noalias_scopes = [#[[MASK_SCOPE]], #[[PLANE_X:[a-zA-Z0-9_]+]]], tbaa = [#[[TAG]]]} : !llvm.ptr -> i8
+  // CHECK: llvm.store {{.*}} {alias_scopes = [#[[MASK_SCOPE]], #[[PLANE_X]]], alignment = 1 : i64, noalias_scopes = [#[[VALUE_SCOPE]], #[[PLANE_V]]]} : i8, !llvm.ptr
   // CHECK: llvm.return
   llvm.func @keep_metadata(%c: i1, %x: i8) -> i8 {
     %vp = llvm.mlir.addressof @__talos_state_value : !llvm.ptr

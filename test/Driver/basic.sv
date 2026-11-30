@@ -24,15 +24,15 @@ module driver_top;
   initial value = `DRIVER_VALUE;
 endmodule
 
-// SLANG-DAG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top.helper"
-// SLANG-DAG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top"
-// SLANG-DAG: slang.symbol.variable @{{[^ ]+}} attributes {{.*}}semantic_type = !slang.packed_array<7 : 0 x
+// SLANG-DAG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top.helper"
+// SLANG-DAG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top"
+// SLANG-DAG: slang.symbol.variable @{{[^ ]+}} <{{.*}}semantic_type = !slang.packed_array<7 : 0 x
 // SLANG: macro_expansion_stack = [{{.*}}name = "DRIVER_VALUE"
 // SLANG-SAME: original_source_range = !slang.source_range<"<command-line>"
 // SLANG-SAME: source_range = !slang.source_range<"{{.*}}basic.sv"
 
-// TALOS-DAG: talos.sv.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top.helper"
-// TALOS-DAG: talos.sv.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top"
+// TALOS-DAG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top.helper"
+// TALOS-DAG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top"
 // TALOS-DAG: !talos.ranged_packed_array<7 : 0 x
 // TALOS-NOT: slang.
 
@@ -53,8 +53,8 @@ endmodule
 // VERSION: talos version
 // VERSION: slang version {{[0-9]+\.[0-9]+\.0\+0$}}
 
-// FILELIST-DAG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top.helper"
-// FILELIST-DAG: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "driver_top"
+// FILELIST-DAG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top.helper"
+// FILELIST-DAG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "driver_top"
 
 // BAD-STD: talos: error: unsupported SystemVerilog revision 'invalid'
 // NO-INPUT: talos: error: no input files

@@ -25,7 +25,7 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : i1 design
     simulation.func @probe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32}) -> (i1, i1, i1, i1)
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<i1>
       %one = arith.constant true

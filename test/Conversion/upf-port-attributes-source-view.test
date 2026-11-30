@@ -10,10 +10,10 @@
 
 //--- mismatch.mlir
 module {
-  upf.supply @p names ["/top/p"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/g"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.supply @p names ["/top/p"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/g"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @CORE functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"]
-  upf.domain @PD elements ["top.dut"] power @p on [] {ground = @g, primary = @CORE, isolation_control = "top.iso", isolation_top = "top.dut", isolation_diff_supply_only = true}
+  upf.domain @PD elements ["top.dut"] power @p on [] <{ground = @g, primary = @CORE, isolation_control = "top.iso", isolation_top = "top.dut", isolation_diff_supply_only = true}>
   simulation.design @design {
     simulation.scope.decl 0 hierarchy "top"
     simulation.scope.decl 1 parent 0 hierarchy "top.dut" source_definition "leaf"
@@ -25,11 +25,11 @@ module {
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 1 in 0 port_output hierarchy "top.dut.$port_connection_0"
     upf.port_binding scope 1 ordinal 0 actor 1
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @connection(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @connection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 10 : i32, code_unit_id = 1 : i64} {
+    simulation.func private @connection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 10 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %data = simulation.ref.load %out : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -42,10 +42,10 @@ module {
 
 //--- debug.mlir
 module {
-  upf.supply @p names ["/top/p"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/g"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.supply @p names ["/top/p"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/g"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @CORE functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"]
-  upf.domain @PD elements ["top.dut"] power @p on [] {ground = @g, primary = @CORE, isolation_control = "top.iso", isolation_top = "top.dut", isolation_diff_supply_only = true}
+  upf.domain @PD elements ["top.dut"] power @p on [] <{ground = @g, primary = @CORE, isolation_control = "top.iso", isolation_top = "top.dut", isolation_diff_supply_only = true}>
   upf.port_attributes "top.dut.\\other " at 0 width 1 of 1 properties {UPF_receiver_supply = "CORE"} scope "top.dut" top "top.dut" {receiver_supply = @CORE}
   simulation.design @design {
     simulation.scope.decl 0 hierarchy "top"
@@ -58,11 +58,11 @@ module {
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 1 in 0 port_output hierarchy "top.dut.$port_connection_0"
     upf.port_binding scope 1 ordinal 0 actor 1
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @connection(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @connection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 10 : i32, code_unit_id = 1 : i64} {
+    simulation.func private @connection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 10 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %data = simulation.ref.load %out : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

@@ -36,7 +36,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @caller(%ctx) :
           !simulation.context -> !simulation.process
       %other = simulation.spawn @waiter(%ctx) :
@@ -46,7 +46,7 @@ module attributes {
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %current = simulation.process.current
       simulation.call @die(%ctx, %current) : (!simulation.context, !simulation.process) -> ()
       simulation.call @pause(%ctx, %current) : (!simulation.context, !simulation.process) -> ()
@@ -56,7 +56,7 @@ module attributes {
 
     simulation.func @waiter(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:
@@ -68,7 +68,7 @@ module attributes {
     simulation.func private @die(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.process.control kill %target to ^after
     ^after:
       simulation.return
@@ -77,7 +77,7 @@ module attributes {
     simulation.func private @pause(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.process.control suspend %target to ^after
     ^after:
       simulation.return
@@ -86,7 +86,7 @@ module attributes {
     simulation.func private @wake(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       simulation.process.control resume %target to ^after
     ^after:
       simulation.return

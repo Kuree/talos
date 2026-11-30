@@ -23,7 +23,7 @@ module {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %native = simulation.spawn @native(%ctx) :
           !simulation.context -> !simulation.process
       %managed = simulation.spawn @managed(%ctx) :
@@ -42,14 +42,14 @@ module {
     simulation.func @native(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
 
     simulation.func @managed(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %text = simulation.string.literal "native"
       simulation.return
     }
@@ -57,7 +57,7 @@ module {
     simulation.func @real_reactive(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0.0 : f64
       simulation.return
     }
@@ -67,9 +67,10 @@ module {
             {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.multiclock_sequence_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 5 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.multiclock_sequence_coordinator} {
       simulation.suspend.clock_set %clock conditions 0 edges [1]
           indices [-1] site 17 to ^done :
           !simulation.ref<!simulation.logic<1>>

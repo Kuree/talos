@@ -50,17 +50,17 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.storage.decl 1 in 0 : !simulation.logic<32> design
     simulation.storage.decl 2 in 0 : !simulation.logic<64> design
     simulation.storage.decl 3 in 0 : !w8 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !r1
       %data = simulation.context.storage %ctx[1] : !r32
       %index = simulation.context.storage %ctx[2] : !r64
       %p = simulation.spawn @update(%ctx, %clock, %data, %index) : !simulation.context, !r1, !r32, !r64 -> !simulation.process
       simulation.return
     }
-    simulation.func @update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !r32 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %index: !r64 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !r32 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %index: !r64 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clock to ^resume {site = #schedule.continuation<id = 2>} : !r1
+      simulation.suspend.change %clock to ^resume <{site = #schedule.continuation<id = 2>}> : !r1
     ^resume:
       %low = simulation.ref.load %index : !r64 -> !simulation.logic<64>
       %base = simulation.ref.extract %data from 8 : !r32 -> !r16

@@ -31,7 +31,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: simulation.logic.binary
     // CHECK: simulation.return
     simulation.func @scalar(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %p0 = simulation.logic.binary mul %x, %x : !simulation.logic<8>
@@ -58,7 +58,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: i256 ->
     // CHECK: simulation.return
     simulation.func @memory(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %scalar = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %scalar : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %p0 = simulation.logic.binary mul %x, %x : !simulation.logic<8>
@@ -84,7 +84,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: simulation.logic.binary
     // CHECK: simulation.return
     simulation.func @fully_known(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.inductive_two_state} {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %p0 = simulation.logic.binary mul %x, %x : !simulation.logic<8>
@@ -102,7 +102,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: %[[S:.*]] = simulation.assert.sampled_read
     // CHECK-NEXT: simulation.return %[[S]]
     simulation.func @snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.native.known_activation, schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.native.known_activation, schedule.eval.inductive_two_state} {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %s = simulation.assert.sampled_read %ctx from %r : (!simulation.context, !simulation.ref<!simulation.logic<8>>) -> !simulation.logic<8>
       simulation.return %s : !simulation.logic<8>

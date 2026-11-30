@@ -18,7 +18,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.logic<2> {simulation.capture_kind = 2 : i32}, %cell: i32 {simulation.capture_kind = 2 : i32}, %bit: !simulation.logic<32> {simulation.capture_kind = 2 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @update(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.logic<2> {simulation.capture_kind = 2 : i32}, %cell: i32 {simulation.capture_kind = 2 : i32}, %bit: !simulation.logic<32> {simulation.capture_kind = 2 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %one = simulation.logic.constant 1 : i32, 0 : i32 : !simulation.logic<32>
       %next = simulation.logic.binary add %bit, %one : !simulation.logic<32>

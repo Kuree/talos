@@ -13,7 +13,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "private_array"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %observed = simulation.ref.load %out : !simulation.ref<i8> -> i8
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -21,7 +21,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       %p = simulation.spawn @process(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %tmp = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i8>

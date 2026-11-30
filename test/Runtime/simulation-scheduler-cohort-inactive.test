@@ -27,7 +27,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.storage.decl 5 in 0 : i64 design
     simulation.code_unit.decl 5 in 0 initial hierarchy "top.reactive_first"
     simulation.code_unit.decl 6 in 0 initial hierarchy "top.reactive_sibling"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @sibling(%ctx) : !simulation.context -> !simulation.process
       %r0 = simulation.spawn @reactive_first(%ctx) : !simulation.context -> !simulation.process
@@ -35,7 +35,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %c = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.time.constant 1
       simulation.suspend.delay %d to ^active
     ^active:
@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %later to %serial_storage : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %d = simulation.time.constant 1
       simulation.suspend.delay %d to ^active
     ^active:
@@ -65,7 +65,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %c to %s : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @reactive_first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64, home_region = 10 : i32} {
+    simulation.func @reactive_first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64, home_region = 10 : i32}> {
       %d = simulation.time.constant 1
       simulation.suspend.delay %d to ^active
     ^active:
@@ -83,7 +83,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %later to %serial_storage : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @reactive_sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64, home_region = 10 : i32} {
+    simulation.func @reactive_sibling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64, home_region = 10 : i32}> {
       %d = simulation.time.constant 1
       simulation.suspend.delay %d to ^active
     ^active:
@@ -95,7 +95,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %c to %s : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %d = simulation.time.constant 2
       simulation.suspend.delay %d to ^show
     ^show:

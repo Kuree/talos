@@ -32,7 +32,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "driver"
     simulation.code_unit.decl 5 in 0 always hierarchy "clock"
     simulation.code_unit.decl 6 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 6 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 6 : i64}> {
       %clock = simulation.context.storage %ctx[4] : !simulation.ref<!simulation.logic<1>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       simulation.ref.store %zero to %clock : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
@@ -47,7 +47,7 @@ module attributes {
       %d = simulation.spawn @driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %address = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %bank_address = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %bank_result = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
@@ -89,7 +89,7 @@ module attributes {
     ^wait:
       simulation.suspend.any %address, %bank_result edges [0, 0] to ^resume : !simulation.ref<!simulation.logic<8>>, !simulation.ref<!simulation.logic<8>>
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %result = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
       cf.br ^body
@@ -102,7 +102,7 @@ module attributes {
       simulation.ref.store %nibble to %lower : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       simulation.suspend.change %address to ^body : !simulation.ref<!simulation.logic<8>>
     }
-    simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body : !simulation.ref<!simulation.logic<1>>
@@ -113,7 +113,7 @@ module attributes {
       simulation.nba.enqueue %r to %sample : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       cf.br ^wait
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %clock = simulation.context.storage %ctx[4] : !simulation.ref<!simulation.logic<1>>
       %delay = simulation.time.constant 1
       cf.br ^wait
@@ -125,7 +125,7 @@ module attributes {
       simulation.ref.store %next to %clock : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       cf.br ^wait
     }
-    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %output = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
       %sample = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<8>>

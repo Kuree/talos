@@ -50,17 +50,17 @@ module {
       cf.cond_br %more, ^body, ^finish
     ^body:
       %mask = arith.shli %one, %i : i64
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask {capacity = 4096 : i64, consume = false}
-      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %mask <{capacity = 4096 : i64, consume = false}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high <{capacity = 4096 : i64, consume = false}>
       llvm.store %i, %ordinary : i64, !llvm.ptr
       %odd_bit = arith.andi %i, %one : i64
       %odd = arith.cmpi ne, %odd_bit, %zero : i64
       cf.cond_br %odd, ^add, ^consume
     ^add:
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = false}>
       cf.br ^advance
     ^consume:
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
       cf.br ^advance
     ^advance:
       %next = arith.addi %i, %one : i64
@@ -69,12 +69,12 @@ module {
       %prior = llvm.load %alias : !llvm.ptr -> i64
       llvm.store %prior, %before : i64, !llvm.ptr
       llvm.call @observe(%n) : (i64) -> ()
-      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high {capacity = 4096 : i64, consume = true}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %eight {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high <{capacity = 4096 : i64, consume = true}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %eight <{capacity = 4096 : i64, consume = false}>
       %current = llvm.load %symbol_alias : !llvm.ptr -> i64
       llvm.store %current, %after : i64, !llvm.ptr
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %sixteen {capacity = 4096 : i64, consume = true}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %thirtytwo {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %sixteen <{capacity = 4096 : i64, consume = true}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %thirtytwo <{capacity = 4096 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return
@@ -86,11 +86,11 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     %keep = arith.constant -2 : i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = false}>
     %pending = llvm.load %alias : !llvm.ptr -> i64
     %consumed = arith.andi %pending, %keep : i64
     llvm.store %consumed, %alias : i64, !llvm.ptr
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
     llvm.return
   }
 }

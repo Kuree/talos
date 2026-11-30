@@ -25,7 +25,7 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail(%[[CONTEXT]], %[[STATUS]])
   // CHECK-NEXT: llvm.return
   llvm.func @known(%context: !llvm.ptr, %handle: i64, %value: !llvm.ptr) {
-    schedule.nba.stage %context, %handle, %value {site = 3 : i64, state_bits = 128 : i64, width = 8 : i64}
+    schedule.nba.stage %context, %handle, %value <{site = 3 : i64, state_bits = 128 : i64, width = 8 : i64}>
     llvm.return
   }
 
@@ -40,7 +40,7 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail(%[[CONTEXT]], %[[STATUS]])
   // CHECK-NEXT: llvm.return
   llvm.func @unknown(%context: !llvm.ptr, %handle: i64, %value: !llvm.ptr, %unknown: !llvm.ptr) {
-    schedule.nba.stage %context, %handle, %value, %unknown {site = 17 : i64, state_bits = 128 : i64, width = 72 : i64}
+    schedule.nba.stage %context, %handle, %value, %unknown <{site = 17 : i64, state_bits = 128 : i64, width = 72 : i64}>
     llvm.return
   }
 }

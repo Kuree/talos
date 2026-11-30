@@ -23,7 +23,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_latch hierarchy "first"
     simulation.code_unit.decl 3 in 0 always_latch hierarchy "second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -31,7 +31,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %b = simulation.spawn @second(%ctx, %input, %middle, %output) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 6 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 6 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !ref -> !word
@@ -40,7 +40,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 6 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 6 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -72,7 +72,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -80,7 +80,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %b = simulation.spawn @second(%ctx, %input, %middle, %output) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !ref -> !word
@@ -90,7 +90,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -123,7 +123,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -131,7 +131,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %b = simulation.spawn @second(%ctx, %input, %middle, %output) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %output : !ref -> !word
@@ -140,7 +140,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -172,7 +172,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -180,7 +180,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %b = simulation.spawn @second(%ctx, %input, %middle, %output) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !ref -> !word
@@ -189,7 +189,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -223,7 +223,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "second"
     simulation.code_unit.decl 4 in 0 initial hierarchy "driver"
     simulation.code_unit.decl 5 in 0 task hierarchy "stimulus"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %middle = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !ref
@@ -232,7 +232,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %d = simulation.spawn @driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !ref -> !word
@@ -241,7 +241,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.change %input to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %middle: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %a = simulation.ref.load %input : !ref -> !word
@@ -250,13 +250,13 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.ref.store %next to %output : !word, !ref
       simulation.suspend.any %input, %middle edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %bufferDest = simulation.context.storage %ctx[1] : !ref
       simulation.task.call @stimulus(%ctx, %bufferDest) arguments 2 to ^done : !simulation.context, !ref
     ^done:
       simulation.return
     }
-    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 5 : i64} {
+    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %buffer: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^write
     ^write:

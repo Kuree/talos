@@ -7,7 +7,7 @@
 // and resumes after the Observed region (14.10). A wait with no resume region
 // starts its attribute list with the schedule markers.
 // CHECK-LABEL: simulation.func private @unit_4(
-// CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} {resume_region = 9 : i32
+// CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} <{resume_region = 9 : i32
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK: simulation.suspend.edge_iff posedge %{{.+}} iff %{{.+}} to ^{{.+}} {schedule.procedural_event_wait
 // A declared iff or an event list is watched by the block's monitor process,

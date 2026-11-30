@@ -17,17 +17,17 @@ module attributes {
     simulation.func @unit(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 1 : i32} {
-      talos.sv.statement.expression_statement attributes {
+        <{code_unit_id = 7 : i64, entry_kind = 1 : i32}> {
+      talos.sv.statement.expression_statement <{
           node_id = 10 : i64,
           source_range = !talos.source_range<"coverage.sv", 4, 3,
-              "coverage.sv", 4, 7, "">} {
-        talos.sv.expression.integer_literal attributes {
+              "coverage.sv", 4, 7, "">}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "1", node_id = 11 : i64,
-            semantic_type = !int} {
+            semantic_type = !int}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {
+      talos.sv.statement.expression_statement <{
           macro_expansion_stack = [{
             definition = !talos.source_range<"nested-a.svh", 2, 1,
                 "nested-a.svh", 2, 1, "">,
@@ -39,16 +39,16 @@ module attributes {
           original_source_range = !talos.source_range<"macro-a.svh", 1, 1,
               "macro-a.svh", 1, 5, "M">,
           source_range = !talos.source_range<"coverage.sv", 4, 9,
-              "coverage.sv", 4, 13, "M">} {
-        talos.sv.expression.integer_literal attributes {
+              "coverage.sv", 4, 13, "M">}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "2", node_id = 13 : i64,
-            semantic_type = !int} {
+            semantic_type = !int}> {
         }
       }
       // This deliberately shares the expansion range and frontend node ID.
       // Its distinct definition range must still produce a distinct stable
       // point rather than a hash collision.
-      talos.sv.statement.expression_statement attributes {
+      talos.sv.statement.expression_statement <{
           macro_expansion_stack = [{
             definition = !talos.source_range<"nested-b.svh", 2, 1,
                 "nested-b.svh", 2, 1, "">,
@@ -60,22 +60,22 @@ module attributes {
           original_source_range = !talos.source_range<"macro-a.svh", 1, 1,
               "macro-a.svh", 1, 5, "M">,
           source_range = !talos.source_range<"coverage.sv", 4, 9,
-              "coverage.sv", 4, 13, "M">} {
-        talos.sv.expression.integer_literal attributes {
+              "coverage.sv", 4, 13, "M">}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "3", node_id = 14 : i64,
-            semantic_type = !int} {
+            semantic_type = !int}> {
         }
       }
       // This shares the invocation and expansion stack with the preceding
       // point but has a distinct fully original range. Its expansion stack is
       // intentionally attached only to the nested expression.
-      talos.sv.statement.expression_statement attributes {
+      talos.sv.statement.expression_statement <{
           node_id = 12 : i64,
           original_source_range = !talos.source_range<"macro-b.svh", 1, 1,
               "macro-b.svh", 1, 5, "M">,
           source_range = !talos.source_range<"coverage.sv", 4, 9,
-              "coverage.sv", 4, 13, "M">} {
-        talos.sv.expression.integer_literal attributes {
+              "coverage.sv", 4, 13, "M">}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "4",
             macro_expansion_stack = [{
               definition = !talos.source_range<"nested-b.svh", 2, 1,
@@ -85,7 +85,7 @@ module attributes {
               name = "M"
             }],
             node_id = 15 : i64,
-            semantic_type = !int} {
+            semantic_type = !int}> {
         }
       }
       simulation.return

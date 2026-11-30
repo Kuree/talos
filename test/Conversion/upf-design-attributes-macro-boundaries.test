@@ -21,15 +21,15 @@
 //--- inside.mlir
 module {
   upf.supply @p names ["/top/p"] writable = true
-  upf.domain @PD elements ["top.box.inner"] power @p on [] {isolation_control = "top.iso", isolation_top = "top"}
-  upf.design_attributes <path = "top.box", kind = instance> {soft_macro = true}
+  upf.domain @PD elements ["top.box.inner"] power @p on [] <{isolation_control = "top.iso", isolation_top = "top"}>
+  upf.design_attributes <path = "top.box", kind = instance> <{soft_macro = true}>
   upf.hierarchy [#upf.hierarchy_scope<path = "top", parent = "", instance = true>, #upf.hierarchy_scope<path = "top.box", parent = "top", instance = true>, #upf.hierarchy_scope<path = "top.box.inner", parent = "top.box", instance = true>]
 }
 //--- outside.mlir
 module {
   upf.supply @p names ["/top/p"] writable = true
-  upf.domain @PD elements ["top.box"] power @p on [] {isolation_control = "top.iso", isolation_top = "top"}
-  upf.design_attributes <path = "top.box", kind = instance> {soft_macro = true}
+  upf.domain @PD elements ["top.box"] power @p on [] <{isolation_control = "top.iso", isolation_top = "top"}>
+  upf.design_attributes <path = "top.box", kind = instance> <{soft_macro = true}>
   simulation.design @tree {
     simulation.scope.decl 0 hierarchy "top"
     simulation.scope.decl 1 parent 0 hierarchy "top.box" source_definition "wrapper"
@@ -39,19 +39,19 @@ module {
 //--- inherited.mlir
 module {
   upf.supply @p names ["/top/p"] writable = true
-  upf.domain @PD elements ["top"] power @p on [] {atomic = true, excluded_elements = ["top.box"]}
-  upf.design_attributes <path = "top.box", kind = instance> {hard_macro = true, properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}
+  upf.domain @PD elements ["top"] power @p on [] <{atomic = true, excluded_elements = ["top.box"]}>
+  upf.design_attributes <path = "top.box", kind = instance> <{hard_macro = true, upf_properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}>
 }
 //--- parent.mlir
 module {
   upf.supply @p names ["/top/p"] writable = true
   upf.domain @PD elements ["top", "top.box"] power @p on []
-  upf.design_attributes <path = "top.box", kind = instance> {hard_macro = true, properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}
+  upf.design_attributes <path = "top.box", kind = instance> <{hard_macro = true, upf_properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}>
 }
 //--- separate.mlir
 module {
   upf.supply @p names ["/top/p"] writable = true
   upf.domain @PARENT elements ["top"] power @p on []
   upf.domain @MACRO elements ["top.box"] power @p on []
-  upf.design_attributes <path = "top.box", kind = instance> {hard_macro = true, properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}
+  upf.design_attributes <path = "top.box", kind = instance> <{hard_macro = true, upf_properties = {UPF_is_hard_macro = "TRUE", UPF_simstate_behavior = "SIMSTATE_ONLY"}}>
 }

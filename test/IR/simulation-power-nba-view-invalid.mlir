@@ -14,7 +14,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -26,7 +26,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -47,7 +47,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -59,7 +59,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -80,7 +80,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -92,7 +92,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -113,7 +113,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -125,7 +125,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -146,7 +146,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -158,7 +158,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -179,7 +179,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -191,7 +191,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -212,7 +212,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -224,7 +224,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -245,7 +245,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -258,7 +258,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %view window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !simulation.ref<i8>, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -280,7 +280,7 @@ module {
     simulation.storage.decl 2 in 0 : i128 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -294,7 +294,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%projected, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -316,7 +316,7 @@ module {
     simulation.storage.decl 2 in 0 : i64 automatic
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -329,7 +329,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%automatic, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -350,7 +350,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -362,7 +362,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}, %captured: !r {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}, %captured: !r {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -383,7 +383,7 @@ module {
     simulation.storage.decl 1 in 0 : i64 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
-    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %zero = arith.constant 0 : i64
@@ -395,7 +395,7 @@ module {
       simulation.power.nba.enqueue_view %ctx, %value in %root window (%zero, %end) at %zero when %valid guard %guard epochs (%epoch, %zero, %epoch, %zero) : (!c, !v, !r, i64, i64, i64, i1, !o, !e, i64, !e, i64) -> ()
       simulation.return
     }
-    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       %state = simulation.context.storage %ctx[0] : !r
       %data = arith.constant 0 : i16

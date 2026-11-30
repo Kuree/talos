@@ -55,6 +55,6 @@ endmodule
 
 `pragma protect end_protected
 
-// IR: talos.sv.symbol.definition @{{[^ ]+}} attributes {{.*}}name = "protected_nested"
+// IR: talos.sv.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_nested"
 // IR-NOT: qngn_oybpx
 // OUTPUT: PROTECT_NESTED_OK

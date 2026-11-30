@@ -39,5 +39,5 @@ module {}
 module {
   upf.supply @rail names ["/top/VDD"] writable = true
   // expected-error @+1 {{domain element must not be empty}}
-  upf.domain @Invalid elements ["top.a"] power @rail on [] {excluded_elements = [""]}
+  upf.domain @Invalid elements ["top.a"] power @rail on [] <{excluded_elements = [""]}>
 }

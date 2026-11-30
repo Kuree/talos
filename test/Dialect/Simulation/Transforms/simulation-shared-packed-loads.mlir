@@ -26,7 +26,7 @@ module {
     // CHECK: %[[B:.*]] = simulation.aggregate.extract %[[WORD]][1]
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %[[A]], %[[B]]
-    simulation.func @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!word>
       %value = simulation.ref.load %root : !simulation.ref<!word> -> !word
       %a = simulation.aggregate.extract %value[0] : (!word) -> i8
@@ -38,7 +38,7 @@ module {
     // CHECK: %[[ELEMENT:.*]] = simulation.ref.subelement %{{.*}}{{\[\[0\]\]}}
     // CHECK-NEXT: %[[VALUE:.*]] = simulation.ref.load %[[ELEMENT]]
     // CHECK-NEXT: simulation.return %[[VALUE]] : i8
-    simulation.func @single(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @single(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!word>
       %value = simulation.ref.load %root : !simulation.ref<!word> -> !word
       %a = simulation.aggregate.extract %value[0] : (!word) -> i8
@@ -51,7 +51,7 @@ module {
     // CHECK-DAG: %[[A:.*]] = simulation.ref.load %[[FIRST]]
     // CHECK-DAG: %[[B:.*]] = simulation.ref.load %[[SECOND]]
     // CHECK: simulation.return %[[A]], %[[B]]
-    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!wide>
       %value = simulation.ref.load %root : !simulation.ref<!wide> -> !wide
       %a = simulation.aggregate.extract %value[0] : (!wide) -> i8
@@ -69,7 +69,7 @@ module {
     // CHECK: %[[B:.*]] = simulation.aggregate.extract %[[SNAPSHOT]][1]
     // CHECK-NOT: simulation.ref.load
     // CHECK: simulation.return %[[A]], %[[B]]
-    simulation.func @four_state_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %replacement: !logic_word {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @four_state_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %replacement: !logic_word {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[2] : !simulation.ref<!logic_word>
       %value = simulation.ref.load %root : !simulation.ref<!logic_word> -> !logic_word
       simulation.ref.store %replacement to %root : !logic_word, !simulation.ref<!logic_word>
@@ -85,7 +85,7 @@ module {
     // CHECK-NEXT: %[[SNAPSHOT:.*]] = simulation.ref.load %[[FIELD]]
     // CHECK: simulation.ref.store %arg1 to %[[ROOT]]
     // CHECK-NEXT: simulation.return %[[SNAPSHOT]]
-    simulation.func @single_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %replacement: !word {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @single_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %replacement: !word {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!word>
       %value = simulation.ref.load %root : !simulation.ref<!word> -> !word
       simulation.ref.store %replacement to %root : !word, !simulation.ref<!word>

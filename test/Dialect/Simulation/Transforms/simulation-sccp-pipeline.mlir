@@ -10,7 +10,7 @@ module {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %condition = arith.constant true
       cf.cond_br %condition, ^live, ^dead
@@ -28,7 +28,7 @@ module {
     simulation.func private @dead_after_sccp(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %storage: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.ref.store %value to %storage : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return

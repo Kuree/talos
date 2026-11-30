@@ -32,7 +32,7 @@ module attributes {
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.post_trigger"
     simulation.storage.decl 5 in 0 : i64 design hierarchy "top.before_post"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %trigger = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %never = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %post = simulation.context.storage %ctx[4] : !simulation.ref<i1>
@@ -47,7 +47,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @observed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64, home_region = 8 : i32} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64, home_region = 8 : i32}> {
       %trigger = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %parent = simulation.context.storage %ctx[3] : !simulation.ref<i64>
       %child = simulation.spawn @prime(%ctx) : !simulation.context -> !simulation.process
@@ -58,8 +58,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @prime(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64, internal,
-                    schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %never = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %child = simulation.spawn @grandchild(%ctx) : !simulation.context -> !simulation.process
       simulation.suspend.change %never to ^done : !simulation.ref<i1>
@@ -67,8 +66,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @grandchild(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 7 : i64, internal,
-                    schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 7 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %primed = simulation.context.storage %ctx[2] : !simulation.ref<i64>
       %never = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %first = simulation.scheduler.cohort %ctx
@@ -78,7 +76,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @active(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %trigger = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       simulation.suspend.change %trigger to ^show : !simulation.ref<i1>
     ^show:
@@ -96,7 +94,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^fire
     ^fire:
@@ -109,9 +107,9 @@ module attributes {
       simulation.return
     }
     simulation.func private @post(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %trigger = simulation.context.storage %ctx[4] : !simulation.ref<i1>
-      simulation.suspend.change %trigger to ^show {resume_region = 9 : i32} : !simulation.ref<i1>
+      simulation.suspend.change %trigger to ^show <{resume_region = 9 : i32}> : !simulation.ref<i1>
     ^show:
       %before = simulation.context.storage %ctx[5] : !simulation.ref<i64>
       %old = simulation.ref.load %before : !simulation.ref<i64> -> i64

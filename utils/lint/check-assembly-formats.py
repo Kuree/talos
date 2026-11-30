@@ -8,13 +8,13 @@ import sys
 
 
 sdk, source, build = map(Path, sys.argv[1:])
-dialects = {"slang", "talos", "simulation", "schedule", "runtime", "sdf", "saif"}
+dialects = {"slang", "talos", "simulation", "schedule", "runtime", "sdf", "saif", "upf"}
 inputs = [
     build / "include/talos/Dialect/Slang/SlangOps.td",
     build / "include/talos/Dialect/Talos/TalosASTOps.td",
     *[
         source / f"include/talos/Dialect/{name}/{name}Ops.td"
-        for name in ["Talos", "Simulation", "Schedule", "Runtime", "SDF", "SAIF"]
+        for name in ["Talos", "Simulation", "Schedule", "Runtime", "SDF", "SAIF", "UPF"]
     ],
 ]
 seen = set()
@@ -34,6 +34,8 @@ for td in inputs:
             text=True,
         )
     )
+    property_constraints = set(records["!instanceof"].get("Attr", []))
+    property_constraints.update(records["!instanceof"].get("Property", []))
     for kind, dialect_field in [
         ("Op", "opDialect"),
         ("AttrDef", "dialect"),
@@ -53,6 +55,12 @@ for td in inputs:
             if not record["assemblyFormat"] and not record["hasCustomAssemblyFormat"]:
                 errors.append(f"{dialect}: {name} has no custom assembly format")
             if kind == "Op":
+                fmt = record["assemblyFormat"] or ""
+                if fmt and "prop-dict" not in fmt:
+                    explicit = set(re.findall(r"\$(\w+)", fmt))
+                    for constraint, field in record["arguments"]["args"]:
+                        if constraint["def"] in property_constraints and field not in explicit:
+                            errors.append(f"{dialect}: {name} must print {field} in prop-dict")
                 values = {
                     value: records[constraint["def"]]
                     for constraint, value in (

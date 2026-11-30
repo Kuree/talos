@@ -5,9 +5,9 @@
 module {
   upf.supply @r names ["/top/VDD"] writable = true
   upf.supply @g names ["/top/G"] writable = true
-  upf.supply_set @p functions #f required ["power", "ground"] {owner = @P}
-  upf.supply_set @c functions #f required ["power", "ground"] {owner = @C}
-  upf.domain @P elements [] power @r on [] {primary = @p, ground = @g}
+  upf.supply_set @p functions #f required ["power", "ground"] <{owner = @P}>
+  upf.supply_set @c functions #f required ["power", "ground"] <{owner = @C}>
+  upf.domain @P elements [] power @r on [] <{primary = @p, ground = @g}>
   upf.composite_domain @C subdomains [@P] primary @c
   // CHECK: simulation.design @empty_composite
   simulation.design @empty_composite {
@@ -18,7 +18,7 @@ module {
     // CHECK: simulation.return
     // CHECK-NOT: simulation.func
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

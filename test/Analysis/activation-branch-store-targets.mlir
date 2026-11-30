@@ -17,7 +17,7 @@ module {
     // CHECK: values valid=1
     // CHECK-NEXT: value-input s0[0,1) s1[0,8){{$}}
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "branch_targets"
-    simulation.func @branch_targets(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @branch_targets(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %select = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %left = simulation.context.storage %ctx[2] : !simulation.ref<i8>

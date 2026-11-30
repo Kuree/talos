@@ -18,7 +18,7 @@ module attributes {
         %right: !simulation.logic<8>
             {simulation.capture_kind = 1 : i32})
         -> !simulation.logic<8>
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %selected = arith.select %condition, %left, %right :
           !simulation.logic<8>
       simulation.return %selected : !simulation.logic<8>
@@ -27,7 +27,7 @@ module attributes {
     simulation.func @caller(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %condition = arith.constant true
       %left = simulation.logic.constant 1 : i8, 0 : i8 :
           !simulation.logic<8>

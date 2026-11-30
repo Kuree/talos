@@ -14,7 +14,7 @@ module attributes {
     simulation.func @f64_to_i64(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: f64 {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %result = arith.bitcast %value : f64 to i64
       simulation.return %result : i64
     }
@@ -22,7 +22,7 @@ module attributes {
     simulation.func @i64_to_f64(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i64 {simulation.capture_kind = 1 : i32}) -> f64
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %result = arith.bitcast %value : i64 to f64
       simulation.return %result : f64
     }
@@ -30,7 +30,7 @@ module attributes {
     simulation.func @f32_to_i32(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: f32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %result = arith.bitcast %value : f32 to i32
       simulation.return %result : i32
     }
@@ -38,7 +38,7 @@ module attributes {
     simulation.func @i32_to_f32(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> f32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000004 : i64}> {
       %result = arith.bitcast %value : i32 to f32
       simulation.return %result : f32
     }

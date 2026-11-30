@@ -33,13 +33,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "request"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "bank"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "upper"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @request(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @bank(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @upper(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %low = simulation.ref.extract %input from 0 : !simulation.ref<i8> -> !simulation.ref<i4>
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -57,7 +57,7 @@ module {
       simulation.ref.store %request to %address : i8, !simulation.ref<i8>
       simulation.suspend.any %low, %response edges [0, 0] to ^body : !simulation.ref<i4>, !simulation.ref<i8>
     }
-    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %response = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^body
@@ -68,7 +68,7 @@ module {
       simulation.ref.store %result to %response : i8, !simulation.ref<i8>
       simulation.suspend.change %address to ^body : !simulation.ref<i8>
     }
-    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %high = simulation.ref.extract %storage from 4 : !simulation.ref<i8> -> !simulation.ref<i4>
@@ -105,13 +105,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "request"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "bank"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "upper"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @request(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @bank(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @upper(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %low = simulation.ref.extract %input from 0 : !simulation.ref<i8> -> !simulation.ref<i4>
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -129,7 +129,7 @@ module {
       simulation.ref.store %request to %address : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %response = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^body
@@ -140,7 +140,7 @@ module {
       simulation.ref.store %result to %response : i8, !simulation.ref<i8>
       simulation.suspend.change %address to ^body : !simulation.ref<i8>
     }
-    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %high = simulation.ref.extract %storage from 4 : !simulation.ref<i8> -> !simulation.ref<i4>
@@ -176,13 +176,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "request"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "bank"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "upper"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @request(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @bank(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @upper(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @request(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %low = simulation.ref.extract %input from 0 : !simulation.ref<i8> -> !simulation.ref<i4>
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -200,7 +200,7 @@ module {
       simulation.ref.store %request to %address : i8, !simulation.ref<i8>
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %response = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^body
@@ -211,7 +211,7 @@ module {
       simulation.ref.store %result to %response : i8, !simulation.ref<i8>
       simulation.suspend.change %address to ^body : !simulation.ref<i8>
     }
-    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @upper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %high = simulation.ref.extract %storage from 4 : !simulation.ref<i8> -> !simulation.ref<i4>

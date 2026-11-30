@@ -56,7 +56,7 @@ module attributes {
     simulation.code_unit.decl 2 in 1 always_comb hierarchy "transform"
     simulation.code_unit.decl 3 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 4 in 0 initial hierarchy "stimulus"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 3 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.spawn @producer_and_consumer(%ctx) : !simulation.context -> !simulation.process
       %request = simulation.context.net %ctx[1] : !simulation.net<!byte>
       %alternate = simulation.context.net %ctx[2] : !simulation.net<!byte>
@@ -64,7 +64,7 @@ module attributes {
       %s = simulation.spawn @stimulus(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<!value>
       %request = simulation.context.driver %ctx[1] : !simulation.driver<!byte>
       %response = simulation.context.net %ctx[0] : !simulation.net<!value>
@@ -80,7 +80,7 @@ module attributes {
       simulation.driver.drive %request = %packed : !simulation.driver<!byte>, !byte
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<!value>, !simulation.net<!value>
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %request: !simulation.net<!byte> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %alternate: !simulation.net<!byte> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %request: !simulation.net<!byte> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %alternate: !simulation.net<!byte> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %choose = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %response = simulation.context.driver %ctx[0] : !simulation.driver<!value>
       cf.br ^body
@@ -101,7 +101,7 @@ module attributes {
     }
     // Exercise both select arms, a changed unselected input, and switching
     // back after that change. Positive delays let each activation settle.
-    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<!value>
       %choose = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!value>

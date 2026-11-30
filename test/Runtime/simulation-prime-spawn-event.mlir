@@ -25,7 +25,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9920000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9920000 : i64}> {
       %parent = simulation.spawn @parent(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -33,7 +33,7 @@ module attributes {
 
     simulation.func private @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9920001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9920001 : i64}> {
       %event = simulation.event.create
       %waiter = simulation.spawn @waiter(%ctx, %event) :
           !simulation.context, !simulation.event -> !simulation.process
@@ -44,9 +44,7 @@ module attributes {
     simulation.func private @waiter(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9920002 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9920002 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event %event to ^resumed
 
     ^resumed:

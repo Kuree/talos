@@ -15,17 +15,17 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 function hierarchy "C.method"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.caller"
-    simulation.class.decl @C id 1 {
+    simulation.class.decl @C id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @C_method of @C slot 0 signature_id 17
         implemented_by @method :
       (!simulation.context, !simulation.class_handle<@C>,
        !simulation.string, !array, !managed, !reference, !queue)
-      -> (!simulation.string, !array, !managed, !reference, !queue) {
+      -> (!simulation.string, !array, !managed, !reference, !queue) <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.func @method(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
@@ -35,7 +35,7 @@ module attributes {
         %r: !reference {simulation.capture_kind = 1 : i32},
         %q: !queue {simulation.capture_kind = 1 : i32})
         -> (!simulation.string, !array, !managed, !reference, !queue)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.return %s, %a, %m, %r, %q :
         !simulation.string, !array, !managed, !reference, !queue
     }
@@ -47,7 +47,7 @@ module attributes {
         %m: !managed {simulation.capture_kind = 1 : i32},
         %r: !reference {simulation.capture_kind = 1 : i32},
         %q: !queue {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %result:5 = simulation.class.virtual_call
         %this[@C_method] slot 0 signature_id 17(%s, %a, %m, %r, %q) :
         (!simulation.class_handle<@C>, !simulation.string,

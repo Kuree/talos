@@ -11,30 +11,30 @@
 
 //--- invalid.mlir
 module {
-  upf.supply @a names ["/A"] writable = true {initial_value = 0 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 0 : i64}>
   // expected-error @+1 {{functional equivalence contradicts known initial supply values}}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000001 : i64}
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000001 : i64}>
   upf.equivalent [@a, @b] kind interchangeable
 }
 // -----
 module {
-  upf.supply @a names ["/A"] writable = true {initial_value = 4000001 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 4000001 : i64}>
   // expected-error @+1 {{functional equivalence contradicts known initial supply values}}
-  upf.supply @b names ["/B"] writable = true {initial_value = 3200001 : i64}
+  upf.supply @b names ["/B"] writable = true <{initial_value = 3200001 : i64}>
   upf.equivalent [@a, @b] kind functional
 }
 // -----
 module {
-  upf.supply @a names ["/A"] writable = true {initial_value = 4000002 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 4000002 : i64}>
   // expected-error @+1 {{functional equivalence contradicts known initial supply values}}
-  upf.supply @b names ["/B"] writable = true {initial_value = 3200002 : i64}
+  upf.supply @b names ["/B"] writable = true <{initial_value = 3200002 : i64}>
   upf.equivalent [@a, @b] kind interchangeable
 }
 // -----
 module {
-  upf.supply @a names ["/A"] writable = true {initial_value = 4000001 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 4000001 : i64}>
   // expected-error @+1 {{functional equivalence contradicts known initial supply values}}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000002 : i64}
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000002 : i64}>
   upf.equivalent [@a, @b] kind functional
 }
 // -----
@@ -46,25 +46,25 @@ module attributes {runtime.llvm_prepared} {
 }
 //--- valid.mlir
 module @case0 {
-  upf.supply @a names ["/A"] writable = true {initial_value = 0 : i64}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000000 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 0 : i64}>
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000000 : i64}>
   upf.equivalent [@a, @b] kind electrical
 }
 // -----
 module @case1 {
-  upf.supply @a names ["/A"] writable = true {initial_value = 0 : i64}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000000 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 0 : i64}>
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000000 : i64}>
   upf.equivalent [@a, @b] kind interchangeable
 }
 // -----
 module @case2 {
-  upf.supply @a names ["/A"] writable = true {initial_value = 3 : i64}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000003 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 3 : i64}>
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000003 : i64}>
   upf.equivalent [@a, @b] kind interchangeable
 }
 // -----
 module @case3 {
-  upf.supply @a names ["/A"] writable = true {initial_value = 4000001 : i64}
-  upf.supply @b names ["/B"] writable = true {initial_value = 4000001 : i64}
+  upf.supply @a names ["/A"] writable = true <{initial_value = 4000001 : i64}>
+  upf.supply @b names ["/B"] writable = true <{initial_value = 4000001 : i64}>
   upf.equivalent [@a, @b] kind functional
 }

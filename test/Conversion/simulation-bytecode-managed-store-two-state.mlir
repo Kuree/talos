@@ -10,18 +10,18 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 function hierarchy "top.write"
 
-    simulation.class.decl @C id 1 {
+    simulation.class.decl @C id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.field @C_field of @C at 0 : !simulation.logic<4> {
+    }>
+    simulation.class.field @C_field of @C at 0 : !simulation.logic<4> <{
       is_static = false, is_weak = false
-    }
+    }>
 
     simulation.func private @write(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C>
           {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %field = simulation.class.field_ref %this[@C_field]
           : !simulation.class_handle<@C>
           -> !simulation.managed_ref<!simulation.logic<4>, @C>

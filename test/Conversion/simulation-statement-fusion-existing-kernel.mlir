@@ -30,12 +30,12 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "existing_kernel"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "response"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "existing_second_owner"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @existing_kernel(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @response(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @existing_kernel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.native.region_body, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 1 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
+    simulation.func private @existing_kernel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.native.region_body, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 1 : i64, continuation = 1 : i32>, #schedule.source_owner<codeUnit = 3 : i64, continuation = 2 : i32>]} {
       %input = simulation.context.storage %ctx[0] : !r
       %address = simulation.context.storage %ctx[1] : !r
       %response = simulation.context.storage %ctx[2] : !r
@@ -49,7 +49,7 @@ module {
       simulation.ref.store %shared to %address : i8, !r
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !r, !r
     }
-    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body

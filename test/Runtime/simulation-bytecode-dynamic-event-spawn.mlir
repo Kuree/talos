@@ -24,7 +24,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9910000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9910000 : i64}> {
       %parent = simulation.spawn @parent(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -32,7 +32,7 @@ module attributes {
 
     simulation.func private @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9910001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9910001 : i64}> {
       %event = simulation.event.create
       %child = simulation.spawn @child(%ctx, %event) :
           !simulation.context, !simulation.event -> !simulation.process
@@ -50,7 +50,7 @@ module attributes {
     simulation.func private @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9910002 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 9910002 : i64}> {
       simulation.event.trigger %event nonblocking = false
       simulation.return
     }

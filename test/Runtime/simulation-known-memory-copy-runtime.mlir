@@ -30,13 +30,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 6 in 0 function hierarchy "top.known_static"
     simulation.code_unit.decl 7 in 0 always hierarchy "top.watch"
     simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %watch = simulation.spawn @watch(%ctx) : !simulation.context -> !simulation.process
       %run = simulation.spawn @run(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @run(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !ref
       %dst = simulation.context.storage %ctx[1] : !ref
       %known = simulation.logic.constant 514631507721405312519378913364952599437893773118507240507895286931579072255 : i256, 0 : i256 : !word
@@ -45,13 +45,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %known to %src : !word, !ref
       simulation.ref.store %other to %dst : !word, !ref
       %delay0 = simulation.time.constant 1
-      simulation.suspend.delay %delay0 to ^copy {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay0 to ^copy <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^copy:
       simulation.call @known_dynamic(%ctx, %dst) : (!simulation.context, !ref) -> ()
       %r0 = simulation.ref.load %dst : !ref -> !word
       %ok0 = simulation.logic.compare case_eq %r0, %known : (!word, !word) -> i1
       %delay1 = simulation.time.constant 1
-      simulation.suspend.delay %delay1 to ^clear {site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay1 to ^clear <{site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^clear:
       // Value bits are identical before/after this copy; only U changes.
       simulation.ref.store %mixed to %dst : !word, !ref
@@ -59,7 +59,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %r1 = simulation.ref.load %dst : !ref -> !word
       %ok1 = simulation.logic.compare case_eq %r1, %known : (!word, !word) -> i1
       %delay2 = simulation.time.constant 1
-      simulation.suspend.delay %delay2 to ^finish {site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %delay2 to ^finish <{site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^finish:
       simulation.ref.store %mixed to %src : !word, !ref
       simulation.call @canonical_dynamic(%ctx, %dst) : (!simulation.context, !ref) -> ()
@@ -92,7 +92,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // LOWER-NOT: @__talos_state_unknown
     // LOWER: llvm.return
     simulation.func @known_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dst: !ref {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !ref
       %v = simulation.ref.load %src {schedule.native.known_read} : !ref -> !word
       simulation.ref.store %v to %dst {schedule.native.known_store} : !word, !ref
@@ -103,7 +103,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // LOWER-COUNT-2: llvm.call @talos_rt_v1_native_state_store_plane
     // LOWER: llvm.return
     simulation.func @rhs_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dst: !ref {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %src = simulation.context.storage %ctx[0] : !ref
       %v = simulation.ref.load %src {schedule.native.known_read} : !ref -> !word
       simulation.ref.store %v to %dst : !word, !ref
@@ -114,7 +114,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // LOWER-COUNT-2: llvm.call @talos_rt_v1_native_state_store_plane
     // LOWER: llvm.return
     simulation.func @canonical_dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dst: !ref {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %src = simulation.context.storage %ctx[0] : !ref
       %v = simulation.ref.load %src : !ref -> !word
       simulation.ref.store %v to %dst : !word, !ref
@@ -123,7 +123,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // LOWER-LABEL: llvm.func @known_static(
     // LOWER: llvm.return
     simulation.func @known_static(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %src = simulation.context.storage %ctx[0] : !ref
       %dst = simulation.context.storage %ctx[1] : !ref
       %v = simulation.ref.load %src {schedule.native.known_read} : !ref -> !word
@@ -131,12 +131,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
     simulation.func private @watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       %dst = simulation.context.storage %ctx[1] : !ref
       %bit = simulation.ref.extract %dst from 0 : !ref -> !simulation.ref<!simulation.logic<1>>
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %bit to ^count {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %bit to ^count <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<1>>
     ^count:
       %counter = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %old = simulation.ref.load %counter : !simulation.ref<i32> -> i32

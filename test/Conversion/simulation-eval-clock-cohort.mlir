@@ -45,7 +45,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.scope.decl 9 parent 0
     simulation.code_unit.decl 11 in 9 always hierarchy "change"
     simulation.storage.decl 10 in 0 : i8 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clock
       %other = simulation.context.storage %ctx[1] : !clock
       %c0 = simulation.spawn @clock0(%ctx, %clk) : !simulation.context, !clock -> !simulation.process
@@ -60,7 +60,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %change = simulation.spawn @change(%ctx, %clk, %other) : !simulation.context, !clock, !clock -> !simulation.process
       simulation.return
     }
-    simulation.func @clock0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
@@ -72,7 +72,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clk : i1, !clock
       cf.br ^wait
     }
-    simulation.func @clock1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @clock1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 3
@@ -84,7 +84,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clk : i1, !clock
       cf.br ^wait
     }
-    simulation.func @rise_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @rise_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clock
@@ -96,7 +96,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @rise_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @rise_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clock
@@ -111,7 +111,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %reload to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @fall_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @fall_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !clock
@@ -123,7 +123,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @fall_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @fall_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !clock
@@ -135,7 +135,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @other_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 8 : i64} {
+    simulation.func @other_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %other to ^body : !clock
@@ -147,7 +147,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @other_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 9 : i64} {
+    simulation.func @other_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %other to ^body : !clock
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @async_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 10 : i64} {
+    simulation.func @async_reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 10 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %clk, %other edges [1, 1] to ^body : !clock, !clock
@@ -171,7 +171,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %out : (i8, !word) -> ()
       cf.br ^wait
     }
-    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 11 : i64} {
+    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 11 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clk to ^body : !clock
@@ -216,7 +216,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // Each inlined member's NBA stage keeps its owner: its accumulator field
 // stores and its dirty-root mark, which certifies the member's capture.
 // OWNER-LABEL: llvm.func @__talos_eval_ranked_group_2(
-// OWNER: schedule.nba.acc.store %{{.*}}[value] {alignment = 8 : i64, owner = 6 : i32} : i64
-// OWNER: schedule.nba.index.store %{{.*}}, @__talos_aot_nba_dirty_roots_v1[0] {capture = array<i64: 0, 3, 8, 255, 2, 6>, owner = 6 : i32, root = 0 : i32}
-// OWNER: schedule.nba.acc.store %{{.*}}[value] {alignment = 8 : i64, owner = 7 : i32} : i64
-// OWNER: schedule.nba.index.store %{{.*}}, @__talos_aot_nba_dirty_roots_v1[0] {capture = array<i64: 1, 4, 8, 255, 2, 7>, owner = 7 : i32, root = 1 : i32}
+// OWNER: schedule.nba.acc.store %{{.*}}[value] <{alignment = 8 : i64, owner = 6 : i32}> : i64
+// OWNER: schedule.nba.index.store %{{.*}}, @__talos_aot_nba_dirty_roots_v1[0] <{capture = array<i64: 0, 3, 8, 255, 2, 6>, owner = 6 : i32, root = 0 : i32}>
+// OWNER: schedule.nba.acc.store %{{.*}}[value] <{alignment = 8 : i64, owner = 7 : i32}> : i64
+// OWNER: schedule.nba.index.store %{{.*}}, @__talos_aot_nba_dirty_roots_v1[0] <{capture = array<i64: 1, 4, 8, 255, 2, 7>, owner = 7 : i32, root = 1 : i32}>

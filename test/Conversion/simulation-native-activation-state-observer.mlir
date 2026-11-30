@@ -17,31 +17,31 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   llvm.func @activation() attributes {schedule.eval.raw_captures} {
     %base = schedule.state.address @__talos_state_value : !llvm.ptr
     %one = llvm.mlir.constant(1 : i8) : i8
-    %old = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %old = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %next = llvm.add %old, %one : i8
-    schedule.state.store %next, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %next, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %address = llvm.ptrtoint %base : !llvm.ptr to i64
     %offset = llvm.sub %address, %address : i64
     llvm.call @notify(%offset) : (i64) -> ()
-    %current = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %current = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %twice = llvm.add %current, %one : i8
-    schedule.state.store %twice, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %twice, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %other = schedule.state.window_address @__talos_state_value[4] : !llvm.ptr
     %source = llvm.mlir.addressof @source : !llvm.ptr
     %length = llvm.mlir.constant(1 : i64) : i64
     "llvm.intr.memcpy"(%other, %source, %length) {isVolatile = false} : (!llvm.ptr, !llvm.ptr, i64) -> ()
     llvm.call @observer() : () -> ()
-    %observed = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %observed = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %final = llvm.add %observed, %one : i8
-    schedule.state.store %final, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %final, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @read_state(%index: i64) -> i8 {
-    %value = schedule.state.load @__talos_state_value[%index] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[%index] <{alignment = 1 : i64}> : i8
     llvm.return %value : i8
   }
   llvm.func @write_state(%value: i8) {
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
 }

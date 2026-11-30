@@ -19,7 +19,7 @@ module {
     // CHECK: %[[TOTAL:.*]] = arith.constant 2016 : i32
     // CHECK-NOT: cf.
     // CHECK: simulation.return %[[TOTAL]] : i32
-    simulation.func @constant_reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @constant_reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 64 : i32
@@ -42,7 +42,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @every_store_observable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @every_store_observable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 64 : i32
@@ -65,7 +65,7 @@ module {
     // CHECK: simulation.ref.store %[[SEVEN]]
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @constant_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @constant_guard(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %seven = arith.constant 7 : i32
@@ -94,7 +94,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK-NOT: cf.
     // CHECK: simulation.return %[[LAST]] : i8
-    simulation.func @local_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @local_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %initial = simulation.aggregate.default : !simulation.unpacked_array<0 : 15 x i8>
       %array = simulation.ref.alloc %initial : !simulation.unpacked_array<0 : 15 x i8> -> !simulation.ref<!simulation.unpacked_array<0 : 15 x i8>>
       %zero = arith.constant 0 : i32
@@ -122,7 +122,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @unrelated_dead_code(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @unrelated_dead_code(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %never = arith.constant false
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -157,7 +157,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: arith.addi
     // CHECK: simulation.return
-    simulation.func @construction_limit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @construction_limit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 64 : i32

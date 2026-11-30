@@ -9,8 +9,8 @@ module {
   llvm.func @member(%v: i8) -> i8 {
     %a = schedule.state.address @__talos_state_value : !llvm.ptr
     llvm.call @use(%a) : (!llvm.ptr) -> ()
-    schedule.state.store %v, @__talos_state_value[2] {alignment = 1 : i64} : i8
-    %x = schedule.state.load @__talos_state_value[3] {alignment = 1 : i64} : i8
+    schedule.state.store %v, @__talos_state_value[2] <{alignment = 1 : i64}> : i8
+    %x = schedule.state.load @__talos_state_value[3] <{alignment = 1 : i64}> : i8
     llvm.return %x : i8
   }
   // CHECK-LABEL: llvm.func @group(
@@ -24,14 +24,14 @@ module {
   }
 
   llvm.func @handle_member(%context: !llvm.ptr, %handle: i64, %v: i8, %buffer: !llvm.ptr) -> i8 {
-    %x = schedule.state.load_handle @__talos_state_value[%handle] {state_bits = 128 : i64} : i8
-    %changed = schedule.state.store_handle %v, @__talos_state_value[%handle] {state_bits = 128 : i64} : i8
-    schedule.state.load_handle_bytes @__talos_state_value[%handle] into %buffer {state_bits = 128 : i64, width = 65 : i64}
-    schedule.state.store_handle_bytes %buffer, @__talos_state_value[%handle] changed %buffer {state_bits = 128 : i64, width = 65 : i64}
-    schedule.state.frame_store %v to %handle {state_bits = 128 : i64} : i8
-    %status = schedule.state.load_automatic %context, %handle into %buffer {width = 65 : i64}
+    %x = schedule.state.load_handle @__talos_state_value[%handle] <{state_bits = 128 : i64}> : i8
+    %changed = schedule.state.store_handle %v, @__talos_state_value[%handle] <{state_bits = 128 : i64}> : i8
+    schedule.state.load_handle_bytes @__talos_state_value[%handle] into %buffer <{state_bits = 128 : i64, width = 65 : i64}>
+    schedule.state.store_handle_bytes %buffer, @__talos_state_value[%handle] changed %buffer <{state_bits = 128 : i64, width = 65 : i64}>
+    schedule.state.frame_store %v to %handle <{state_bits = 128 : i64}> : i8
+    %status = schedule.state.load_automatic %context, %handle into %buffer <{width = 65 : i64}>
     schedule.transition.handle %context, %handle from %x to %v : i8
-    schedule.transition.handle_bytes %context, %handle from %buffer to %buffer {width = 65 : i64}
+    schedule.transition.handle_bytes %context, %handle from %buffer to %buffer <{width = 65 : i64}>
     llvm.return %x : i8
   }
   // CHECK-LABEL: llvm.func @handle_group(

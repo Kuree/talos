@@ -20,7 +20,7 @@ module {
     // CHECK-NEXT: must-write s0[0,24)
     // CHECK: value-input s2[0,4) s3[0,8)
     simulation.code_unit.decl 1 in 0 function hierarchy "complete_snapshot"
-    simulation.func @complete_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @complete_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
@@ -52,7 +52,7 @@ module {
     // CHECK-NEXT: must-write s0[0,24)
     // CHECK: value-input s0[0,8) s0[12,20) s2[0,4)
     simulation.code_unit.decl 2 in 0 function hierarchy "partial_snapshot"
-    simulation.func @partial_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @partial_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
@@ -80,7 +80,7 @@ module {
     // CHECK: activation @intermediate_publication valid=1 complete=1
     // CHECK: value-input s1[0,8) s2[0,4) s3[0,8)
     simulation.code_unit.decl 3 in 0 function hierarchy "intermediate_publication"
-    simulation.func @intermediate_publication(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @intermediate_publication(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
@@ -98,7 +98,7 @@ module {
     // CHECK: activation @control_dependence valid=1 complete=1
     // CHECK: value-input s1[8,12)
     simulation.code_unit.decl 4 in 0 function hierarchy "control_dependence"
-    simulation.func @control_dependence(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @control_dependence(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %out : !simulation.ref<!elt> -> !elt
       %high = simulation.aggregate.extract %old[0] : (!elt) -> !simulation.logic<4>
@@ -117,7 +117,7 @@ module {
     // CHECK: activation @unknown_selector valid=1 complete=1
     // CHECK: value-input s0[0,24) s1[0,12) s4[0,32)
     simulation.code_unit.decl 5 in 0 function hierarchy "unknown_selector"
-    simulation.func @unknown_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @unknown_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %out : !simulation.ref<!arr> -> !arr
@@ -133,7 +133,7 @@ module {
     // CHECK: activation @invalid_selector valid=1 complete=1
     // CHECK: value-input s0[0,24)
     simulation.code_unit.decl 6 in 0 function hierarchy "invalid_selector"
-    simulation.func @invalid_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @invalid_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %out : !simulation.ref<!arr> -> !arr
@@ -148,7 +148,7 @@ module {
     // CHECK: activation @x_selector valid=1 complete=1
     // CHECK: value-input s0[0,24)
     simulation.code_unit.decl 7 in 0 function hierarchy "x_selector"
-    simulation.func @x_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @x_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %replacement = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %out : !simulation.ref<!arr> -> !arr
@@ -164,7 +164,7 @@ module {
     // CHECK-NEXT: live-in s1[0,12)
     // CHECK: value-input{{$}}
     simulation.code_unit.decl 8 in 0 function hierarchy "dead_snapshot"
-    simulation.func @dead_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @dead_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %out : !simulation.ref<!elt> -> !elt
       %fresh = simulation.aggregate.default : !elt
@@ -177,7 +177,7 @@ module {
     // CHECK: activation @conditional_snapshot valid=1 complete=1
     // CHECK: value-input s1[0,8) s2[0,4) s3[0,8) s4[0,32)
     simulation.code_unit.decl 9 in 0 function hierarchy "conditional_snapshot"
-    simulation.func @conditional_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @conditional_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %high = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
@@ -203,7 +203,7 @@ module {
     // CHECK: activation @logic_projection valid=1 complete=1
     // CHECK: value-input s2[0,4)
     simulation.code_unit.decl 10 in 0 function hierarchy "logic_projection"
-    simulation.func @logic_projection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @logic_projection(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %high = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
       %out = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<4>>
@@ -222,7 +222,7 @@ module {
     // CHECK: activation @invalid_extract valid=1 complete=1
     // CHECK: value-input{{$}}
     simulation.code_unit.decl 11 in 0 function hierarchy "invalid_extract"
-    simulation.func @invalid_extract(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @invalid_extract(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %array = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!elt>
       %old = simulation.ref.load %array : !simulation.ref<!arr> -> !arr
@@ -236,7 +236,7 @@ module {
     // CHECK: activation @address_dependence valid=1 complete=0
     // CHECK: value-input s4[0,32)
     simulation.code_unit.decl 12 in 0 function hierarchy "address_dependence"
-    simulation.func @address_dependence(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @address_dependence(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!arr>
       %selector = simulation.context.storage %ctx[4] : !simulation.ref<i32>
       %index = simulation.ref.load %selector : !simulation.ref<i32> -> i32
@@ -251,7 +251,7 @@ module {
     // CHECK: activation @stored_value valid=1 complete=1
     // CHECK: value-input s3[0,4)
     simulation.code_unit.decl 13 in 0 function hierarchy "stored_value"
-    simulation.func @stored_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+    simulation.func @stored_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %in = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>
       %out = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %in : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -268,7 +268,7 @@ module {
     // CHECK: activation @swapped_arguments valid=1 complete=1
     // CHECK: value-input s2[0,4)
     simulation.code_unit.decl 14 in 0 function hierarchy "swapped_arguments"
-    simulation.func @swapped_arguments(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func @swapped_arguments(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %in = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<4>>
       %out = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %in : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>

@@ -33,35 +33,36 @@ module {
         %snapshot1: !simulation.ref<!simulation.logic<4>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9940001 : i64,
-                    simulation.timing_path_rules = [
+        <{entry_kind = 7 : i32, code_unit_id = 9940001 : i64}> attributes {
+          simulation.timing_path_rules = [
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot0"], polarity = 0, delays = [1, 2, 3, 4, 5, 6],
                         selection = #simulation.timing_path_selection<inputLows = [0], inputWidths = [2], outputLow = 0, outputWidth = 2, outputRootWidth = 2, driverNode = 2>,
                         condition = #simulation.timing_path_condition<kind = none, group = 0>>,
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot1"], polarity = 0, delays = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
                         selection = #simulation.timing_path_selection<inputLows = [2], inputWidths = [2], outputLow = 0, outputWidth = 2, outputRootWidth = 2, driverNode = 3>,
                         condition = #simulation.timing_path_condition<kind = none, group = 1>>],
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.low", argument = 1, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.high", argument = 2, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.source", argument = 3, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "top.snapshot0", argument = 4, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.snapshot1", argument = 5, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+                      #simulation.argument_binding<path = "top.snapshot1", argument = 5, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 1 : i64,
-          semantic_type = !logic4} {
-        talos.sv.expression.concatenation attributes {
-            node_id = 10 : i64, semantic_type = !logic4} {
-          talos.sv.expression.named_value attributes {
+          semantic_type = !logic4}> {
+        talos.sv.expression.concatenation <{
+            node_id = 10 : i64, semantic_type = !logic4}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.high",
-              referenced_symbol = @high, semantic_type = !logic2} {}
-          talos.sv.expression.named_value attributes {
+              referenced_symbol = @high, semantic_type = !logic2}> {}
+          talos.sv.expression.named_value <{
               node_id = 2 : i64, referenced_path = "top.low",
-              referenced_symbol = @low, semantic_type = !logic2} {}
+              referenced_symbol = @low, semantic_type = !logic2}> {}
         }
-        talos.sv.expression.named_value attributes {
+        talos.sv.expression.named_value <{
             node_id = 4 : i64, referenced_path = "top.source",
-            referenced_symbol = @source, semantic_type = !logic4} {}
+            referenced_symbol = @source, semantic_type = !logic4}> {}
       }
       simulation.return
     }

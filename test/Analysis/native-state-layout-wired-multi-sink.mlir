@@ -6,12 +6,12 @@ module attributes {
   simulation.design @wired_multi_sink {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{
       resolution_kind = 3 : i32
-    }
-    simulation.net.decl 2 in 0 : !simulation.logic<1> design {
+    }>
+    simulation.net.decl 2 in 0 : !simulation.logic<1> design <{
       resolution_kind = 3 : i32
-    }
+    }>
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = true
     simulation.net.connect.decl 1 in 0 0[0] to 2[0] width 1 reversed = false rhs_dominates = true
   }

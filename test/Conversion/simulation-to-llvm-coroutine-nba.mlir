@@ -13,7 +13,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.logic.constant 42 : i8, 0 : i8 :
           !simulation.logic<8>
       simulation.nba.enqueue %value to %destination :
@@ -25,7 +25,7 @@ module attributes {
            !simulation.ref<!simulation.logic<8>>,
            !simulation.time) -> ()
       simulation.nba.enqueue %value to %destination
-          {clocking_output = 42 : i64} :
+          <{clocking_output = 42 : i64}> :
           (!simulation.logic<8>,
            !simulation.ref<!simulation.logic<8>>) -> ()
       simulation.return

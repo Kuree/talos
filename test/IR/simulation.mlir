@@ -1,7 +1,7 @@
 // RUN: talos-opt %s | talos-opt | FileCheck %s
 
 module {
-  simulation.design @roundtrip attributes {time_precision_fs = 1000 : i64} {
+  simulation.design @roundtrip <{time_precision_fs = 1000 : i64}> {
     simulation.scope.decl 0 hierarchy "top" debug "top"
     simulation.scope.decl 1 parent 0 hierarchy "top.child"
     simulation.code_unit.decl 10 in 0 root_initializer hierarchy "__talos_root" debug "root initializer"
@@ -11,14 +11,14 @@ module {
     simulation.code_unit.decl 14 in 1 observer hierarchy "top.child.observer"
     simulation.storage.decl 0 in 1 : !simulation.logic<8> design hierarchy "top.child.state"
     simulation.net.decl 0 in 1 : !simulation.logic<8> design hierarchy "top.child.wire"
-    simulation.net.decl 1 in 1 : !simulation.logic<1> design hierarchy "top.child.cap" {
+    simulation.net.decl 1 in 1 : !simulation.logic<1> design hierarchy "top.child.cap" <{
       charge_strength = 4 : i32,
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.driver.decl 0 in 1 drives 0 : !simulation.logic<8> design
-        {strength0 = 5 : i32, strength1 = 3 : i32}
+        <{strength0 = 5 : i32, strength1 = 3 : i32}>
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 10 : i64, entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 10 : i64, entry_kind = 0 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
@@ -26,20 +26,20 @@ module {
       simulation.return
     }
 
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> attributes {code_unit_id = 11 : i64, entry_kind = 8 : i32, simulation.bindings = [#simulation.argument_binding<path = "value", argument = 1, kind = direct, copyOut = false>, #simulation.constant_binding<path = "P", value = #simulation.frozen_constant<value = [-3 : i8, 0 : i8], isSigned = true> : !simulation.logic<8>>]} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> <{code_unit_id = 11 : i64, entry_kind = 8 : i32}> attributes {simulation.bindings = [#simulation.argument_binding<path = "value", argument = 1, kind = direct, copyOut = false>, #simulation.constant_binding<path = "P", value = #simulation.frozen_constant<value = [-3 : i8, 0 : i8], isSigned = true> : !simulation.logic<8>>]} {
       simulation.return %value : !simulation.logic<8>
     }
 
-    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 12 : i64, entry_kind = 1 : i32} {
+    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 12 : i64, entry_kind = 1 : i32}> {
       simulation.return
     }
 
-    simulation.func private @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> !simulation.logic<8> attributes {code_unit_id = 14 : i64, entry_kind = 14 : i32} {
+    simulation.func private @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> !simulation.logic<8> <{code_unit_id = 14 : i64, entry_kind = 14 : i32}> {
       %value = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.return %value : !simulation.logic<8>
     }
 
-    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %net: !simulation.net<!simulation.logic<8>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 13 : i64, entry_kind = 1 : i32} {
+    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %net: !simulation.net<!simulation.logic<8>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 13 : i64, entry_kind = 1 : i32}> {
       %bits = arith.constant 5 : i8
       %index = arith.constant 1 : i32
       %logic_index = simulation.logic.constant 1 : i32, 0 : i32 : !simulation.logic<32>
@@ -117,7 +117,7 @@ module {
   }
 }
 
-// CHECK: simulation.design @roundtrip attributes {time_precision_fs = 1000 : i64}
+// CHECK: simulation.design @roundtrip <{time_precision_fs = 1000 : i64}>
 // CHECK: simulation.code_unit.decl 10 in 0 root_initializer hierarchy "__talos_root"
 // CHECK: simulation.code_unit.decl 11 in 0 function hierarchy "top.callee"
 // CHECK: simulation.storage.decl 0 in 1 : !simulation.logic<8>

@@ -14,14 +14,14 @@ module {
 
     simulation.func private @opaque(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     // Nine calls at weight five plus one state read at weight three.
     simulation.func private @special48(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
@@ -39,7 +39,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
@@ -59,7 +59,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
@@ -87,7 +87,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
       simulation.call @opaque(%ctx) : (!simulation.context) -> ()
@@ -114,7 +114,7 @@ module {
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %c48 = arith.constant 48 : i32
       %c49 = arith.constant 49 : i32

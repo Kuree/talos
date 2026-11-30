@@ -33,8 +33,8 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_native_state_load_plane(%{{.*}}, %[[BASE]], %{{.*}}, %[[HANDLE]], %{{.*}}, %[[PLANE]], %[[FALLBACK]], %[[BUFFER]])
   // CHECK-NEXT: llvm.return
   llvm.func @load_bytes(%handle: i64, %buffer: !llvm.ptr) {
-    schedule.state.load_handle_bytes @__talos_state_value[%handle] into %buffer {state_bits = 128 : i64, width = 7 : i64}
-    schedule.state.load_handle_bytes @__talos_state_unknown[%handle] into %buffer {state_bits = 128 : i64, width = 7 : i64}
+    schedule.state.load_handle_bytes @__talos_state_value[%handle] into %buffer <{state_bits = 128 : i64, width = 7 : i64}>
+    schedule.state.load_handle_bytes @__talos_state_unknown[%handle] into %buffer <{state_bits = 128 : i64, width = 7 : i64}>
     llvm.return
   }
 
@@ -52,8 +52,8 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_native_state_store_continuous_plane(%{{.*}}, %[[BASE]], %{{.*}}, %[[HANDLE]], %{{.*}}, %[[PLANE]], %[[BUFFER]], %[[CHANGED]])
   // CHECK-NEXT: llvm.return
   llvm.func @store_bytes(%handle: i64, %buffer: !llvm.ptr, %changed: !llvm.ptr) {
-    schedule.state.store_handle_bytes %buffer, @__talos_state_unknown[%handle] changed %changed {state_bits = 128 : i64, width = 200 : i64}
-    schedule.state.store_handle_bytes %buffer, @__talos_state_value[%handle] changed %changed continuous {state_bits = 128 : i64, width = 200 : i64}
+    schedule.state.store_handle_bytes %buffer, @__talos_state_unknown[%handle] changed %changed <{state_bits = 128 : i64, width = 200 : i64}>
+    schedule.state.store_handle_bytes %buffer, @__talos_state_value[%handle] changed %changed continuous <{state_bits = 128 : i64, width = 200 : i64}>
     llvm.return
   }
 
@@ -76,7 +76,7 @@ module {
   // CHECK-NEXT: llvm.intr.lifetime.end %[[OUT]]
   // CHECK-NEXT: llvm.return %[[LOADED]] : i7
   llvm.func @load(%handle: i64) -> i7 {
-    %value = schedule.state.load_handle @__talos_state_unknown[%handle] {state_bits = 128 : i64} : i7
+    %value = schedule.state.load_handle @__talos_state_unknown[%handle] <{state_bits = 128 : i64}> : i7
     llvm.return %value : i7
   }
 
@@ -89,7 +89,7 @@ module {
   // CHECK-NEXT: llvm.intr.lifetime.end %[[OUT]]
   // CHECK-NEXT: llvm.return %[[LOADED]] : i65
   llvm.func @load_value(%handle: i64) -> i65 {
-    %value = schedule.state.load_handle @__talos_state_value[%handle] {state_bits = 128 : i64} : i65
+    %value = schedule.state.load_handle @__talos_state_value[%handle] <{state_bits = 128 : i64}> : i65
     llvm.return %value : i65
   }
 
@@ -121,7 +121,7 @@ module {
   // CHECK-NEXT: %[[RESULT:.*]] = arith.cmpi ne, %[[BYTE]], %[[ZERO]] : i8
   // CHECK-NEXT: llvm.return %[[RESULT]] : i1
   llvm.func @store(%handle: i64, %value: i200) -> i1 {
-    %changed = schedule.state.store_handle %value, @__talos_state_value[%handle] continuous {state_bits = 128 : i64} : i200
+    %changed = schedule.state.store_handle %value, @__talos_state_value[%handle] continuous <{state_bits = 128 : i64}> : i200
     llvm.return %changed : i1
   }
 
@@ -132,7 +132,7 @@ module {
   // CHECK: %[[RESULT:.*]] = arith.cmpi ne
   // CHECK-NEXT: llvm.return %[[RESULT]] : i1
   llvm.func @store_unknown(%handle: i64, %value: i8) -> i1 {
-    %changed = schedule.state.store_handle %value, @__talos_state_unknown[%handle] {state_bits = 128 : i64} : i8
+    %changed = schedule.state.store_handle %value, @__talos_state_unknown[%handle] <{state_bits = 128 : i64}> : i8
     llvm.return %changed : i1
   }
 
@@ -159,8 +159,8 @@ module {
   // CHECK: llvm.call @talos_rt_v1_native_frame_store(%{{.*}}, %{{.*}}, %[[NO_PLANE]], %{{.*}}, %[[HANDLE]], %{{.*}}, %[[TWO_STATE]], %{{.*}}, %[[NO_UNKNOWN]])
   // CHECK-NEXT: llvm.return
   llvm.func @frame(%handle: i64, %value: i7, %unknown: i7) {
-    schedule.state.frame_store %value, %unknown to %handle four_state continuous {state_bits = 128 : i64} : i7, i7
-    schedule.state.frame_store %value to %handle {state_bits = 128 : i64} : i7
+    schedule.state.frame_store %value, %unknown to %handle four_state continuous <{state_bits = 128 : i64}> : i7, i7
+    schedule.state.frame_store %value to %handle <{state_bits = 128 : i64}> : i7
     llvm.return
   }
 
@@ -173,8 +173,8 @@ module {
   // CHECK: %[[KNOWN:.*]] = llvm.mlir.zero : !llvm.ptr
   // CHECK-NEXT: llvm.call @talos_rt_v1_native_frame_store_wide(%{{.*}}, %[[KNOWN]])
   llvm.func @wide_frame(%handle: i64, %value: i129, %unknown: i129) {
-    schedule.state.frame_store %value, %unknown to %handle four_state {state_bits = 256 : i64} : i129, i129
-    schedule.state.frame_store %value to %handle four_state {state_bits = 256 : i64} : i129
+    schedule.state.frame_store %value, %unknown to %handle four_state <{state_bits = 256 : i64}> : i129, i129
+    schedule.state.frame_store %value to %handle four_state <{state_bits = 256 : i64}> : i129
     llvm.return
   }
 
@@ -201,8 +201,8 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_native_frame_store(%{{.*}}, %[[VALUE_PLANE]], %[[NO_PLANE]], %{{.*}}, %[[HANDLE]], %{{.*}}, %[[CONTINUOUS]], %[[VALUE_WORD]], %[[NO_UNKNOWN]])
   // CHECK-NEXT: llvm.return
   llvm.func @frame_flags(%handle: i64, %value: i7) {
-    schedule.state.frame_store %value to %handle four_state {state_bits = 128 : i64} : i7
-    schedule.state.frame_store %value to %handle continuous {state_bits = 128 : i64} : i7
+    schedule.state.frame_store %value to %handle four_state <{state_bits = 128 : i64}> : i7
+    schedule.state.frame_store %value to %handle continuous <{state_bits = 128 : i64}> : i7
     llvm.return
   }
 
@@ -222,7 +222,7 @@ module {
   llvm.func @nested(%handle: i64, %read: i1) -> i7 {
     llvm.cond_br %read, ^read, ^skip
   ^read:
-    %value = schedule.state.load_handle @__talos_state_value[%handle] {state_bits = 128 : i64} : i7
+    %value = schedule.state.load_handle @__talos_state_value[%handle] <{state_bits = 128 : i64}> : i7
     llvm.br ^done(%value : i7)
   ^skip:
     %zero = llvm.mlir.constant(0 : i7) : i7
@@ -243,7 +243,7 @@ module {
   // CHECK-NEXT: %[[STATUS:.*]] = llvm.call @talos_rt_v1_native_state_load_plane(%[[CONTEXT]], %[[BUFFER]], %[[STATE]], %[[HANDLE]], %[[WIDTH]], %[[PLANE]], %[[FALLBACK]], %[[BUFFER]])
   // CHECK-NEXT: llvm.return %[[STATUS]]
   llvm.func @automatic(%context: !llvm.ptr, %handle: i64, %buffer: !llvm.ptr) -> i32 {
-    %status = schedule.state.load_automatic %context, %handle into %buffer unknown {width = 65 : i64}
+    %status = schedule.state.load_automatic %context, %handle into %buffer unknown <{width = 65 : i64}>
     llvm.return %status : i32
   }
 
@@ -256,7 +256,7 @@ module {
   // CHECK-NEXT: %[[STATUS:.*]] = llvm.call @talos_rt_v1_native_state_load_plane(%[[CONTEXT]], %[[BUFFER]], %[[STATE]], %[[HANDLE]], %[[WIDTH]], %[[PLANE]], %[[FALLBACK]], %[[BUFFER]])
   // CHECK-NEXT: llvm.return %[[STATUS]]
   llvm.func @automatic_value(%context: !llvm.ptr, %handle: i64, %buffer: !llvm.ptr) -> i32 {
-    %status = schedule.state.load_automatic %context, %handle into %buffer {width = 8 : i64}
+    %status = schedule.state.load_automatic %context, %handle into %buffer <{width = 8 : i64}>
     llvm.return %status : i32
   }
 }

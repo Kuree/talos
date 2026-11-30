@@ -1176,11 +1176,11 @@ public:
   matchAndRewrite(sim::SimRandomInitializationEnterOp op,
                   OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
     rewriter.replaceOp(op, emitRandomInitializationEnter(
                                rewriter, op.getLoc(),
-                               adaptor.getContext().front(), op.getScope()));
+                               adaptor.getExecutionContext().front(), op.getScope()));
     return success();
   }
 };
@@ -1193,10 +1193,10 @@ public:
   matchAndRewrite(sim::SimRandomInitializationLeaveOp op,
                   OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getActivation().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getActivation().size() != 1)
       return failure();
     emitRandomInitializationLeave(rewriter, op.getLoc(),
-                                  adaptor.getContext().front(),
+                                  adaptor.getExecutionContext().front(),
                                   adaptor.getActivation().front());
     rewriter.eraseOp(op);
     return success();
@@ -1210,9 +1210,9 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomNextOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value output =
         entryAlloca(rewriter, op.getLoc(), rewriter.getI64Type(), 1, 8);
     Value status = LLVM::CallOp::create(
@@ -1236,10 +1236,10 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimLegacyRandomOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
     Type i32 = rewriter.getI32Type();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value output = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
     Value status = LLVM::CallOp::create(
                        rewriter, op.getLoc(), TypeRange{i32},
@@ -1261,9 +1261,9 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomStateOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Type i64 = rewriter.getI64Type();
     Value snapshot = entryAlloca(rewriter, op.getLoc(), i64, 2, 8);
     Value incrementAddress = byteGEP(rewriter, op.getLoc(), snapshot, 8);
@@ -1290,10 +1290,10 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomSetStateOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getState().size() != 1 ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getState().size() != 1 ||
         adaptor.getIncrement().size() != 1)
       return failure();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Type i64 = rewriter.getI64Type();
     Value snapshot = entryAlloca(rewriter, op.getLoc(), i64, 2, 8);
     LLVM::StoreOp::create(rewriter, op.getLoc(), adaptor.getState().front(),
@@ -1325,7 +1325,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimSampledReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getSource().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getSource().size() != 1)
       return failure();
     SmallVector<Type> types;
     if (failed(
@@ -1339,7 +1339,7 @@ public:
     if (!plane || (types.size() == 2 && (real || types[1] != plane)))
       return failure();
     Location loc = op.getLoc();
-    Value ctx = adaptor.getContext().front();
+    Value ctx = adaptor.getExecutionContext().front();
     Type i64 = rewriter.getI64Type(),
          pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     bool fourState = types.size() == 2;
@@ -1477,7 +1477,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimSampledHistoryOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getCurrent().empty() ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getCurrent().empty() ||
         adaptor.getCurrent().size() > 2 || adaptor.getGate().size() != 1)
       return failure();
     SmallVector<Type> resultTypes;
@@ -1520,12 +1520,12 @@ public:
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::SampledHistory),
-            ValueRange{adaptor.getContext().front(), c64(op.getId()),
+            ValueRange{adaptor.getExecutionContext().front(), c64(op.getId()),
                        c64(plane.getWidth()), c64(op.getDepth()),
                        c32(resultTypes.size() == 2), gate, currentValue,
                        currentUnknown, outputValue, outputUnknown})
             .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), adaptor.getContext().front(),
+    reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);
     SmallVector<Value> results{
         LLVM::LoadOp::create(rewriter, op.getLoc(), plane, outputValue, 1)};
@@ -1544,7 +1544,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimClockedSampleUpdateOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getCurrent().empty() ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getCurrent().empty() ||
         adaptor.getCurrent().size() > 2 || adaptor.getGate().size() != 1)
       return failure();
     auto plane = dyn_cast<IntegerType>(adaptor.getCurrent().front().getType());
@@ -1576,12 +1576,12 @@ public:
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::ClockedSampleUpdate),
-            ValueRange{adaptor.getContext().front(), c64(op.getId()),
+            ValueRange{adaptor.getExecutionContext().front(), c64(op.getId()),
                        c64(plane.getWidth()), c64(op.getDepth()),
                        c32(adaptor.getCurrent().size() == 2), gate,
                        currentValue, currentUnknown})
             .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), adaptor.getContext().front(),
+    reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);
     rewriter.eraseOp(op);
     return success();
@@ -1595,7 +1595,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimClockedSampleReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
     SmallVector<Type> resultTypes;
     if (failed(getTypeConverter()->convertType(op.getResult().getType(),
@@ -1618,12 +1618,12 @@ public:
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::ClockedSampleRead),
-            ValueRange{adaptor.getContext().front(), c64(op.getId()),
+            ValueRange{adaptor.getExecutionContext().front(), c64(op.getId()),
                        c64(plane.getWidth()), c64(op.getDepth()),
                        c64(op.getAge()), c32(resultTypes.size() == 2),
                        outputValue, outputUnknown})
             .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), adaptor.getContext().front(),
+    reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);
     SmallVector<Value> results{
         LLVM::LoadOp::create(rewriter, op.getLoc(), plane, outputValue, 1)};
@@ -1642,9 +1642,9 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomSeedOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getSeed().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getSeed().size() != 1)
       return failure();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value status = LLVM::CallOp::create(
                        rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
                        getNativeRuntimeCallee(rewriter.getContext(),
@@ -1664,9 +1664,9 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomBoundedOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getBound().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getBound().size() != 1)
       return failure();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value output =
         entryAlloca(rewriter, op.getLoc(), rewriter.getI64Type(), 1, 8);
     Value status =
@@ -1691,11 +1691,11 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomDistributionOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getSeed().size() != 1 ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getSeed().size() != 1 ||
         adaptor.getFirst().size() != 1 || adaptor.getSecond().size() != 1)
       return failure();
     Type i32 = rewriter.getI32Type();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value output = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
     Value nextSeed = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
     Value status =
@@ -1726,12 +1726,12 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimStochasticQueueOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getId().size() != 2 ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getId().size() != 2 ||
         adaptor.getFirst().size() != 2 || adaptor.getSecond().size() != 2)
       return failure();
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value primaryValue = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
     Value primaryUnknown = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
     Value secondaryValue = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
@@ -1925,7 +1925,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimRandomSolveOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getStart().size() != 1 ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getStart().size() != 1 ||
         adaptor.getMutableMask().size() != 1 ||
         adaptor.getConstraintMask().size() != 1 ||
         adaptor.getMaxAttempts().size() != 1 ||
@@ -1954,7 +1954,7 @@ public:
     Value assignment = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
     Value successStorage = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
     Value nextRngState = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     auto c64 = [&](uint64_t value) {
       return llvmConstant(rewriter, op.getLoc(), i64, value);
     };
@@ -1992,7 +1992,7 @@ public:
   matchAndRewrite(Op op,
                   typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getStart().size() != 1 ||
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getStart().size() != 1 ||
         adaptor.getMutableMask().size() != 1 ||
         adaptor.getConstraintMask().size() != 1 ||
         adaptor.getRngState().size() != 1 ||
@@ -2094,7 +2094,7 @@ public:
         entryAlloca(rewriter, op.getLoc(), i64, assignmentWords, 8);
     Value successStorage = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
     Value nextRngState = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     SmallVector<Value> arguments{context,
                                  programAddress,
                                  c64(program.size()),

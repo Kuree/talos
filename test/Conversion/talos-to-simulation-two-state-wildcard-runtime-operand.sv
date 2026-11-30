@@ -32,9 +32,8 @@ endmodule
 // CHECK: %[[PAT:.*]] = arith.andi %[[RHS]], %[[MASK2]] : i4
 // CHECK: arith.cmpi eq, %[[LHS]], %[[PAT]] : i4
 // The 4-bit cast keeps ??10: mask 0b0011, bits 0b0010.
-// CHECK: %[[C2:.*]] = simulation.packed.flatten {{.*}} -> i4
 // CHECK: %[[CASTMASK:.*]] = arith.constant {simulation.rematerialized} 3 : i4
-// CHECK: %[[ITEM:.*]] = arith.andi %[[C2]], %[[CASTMASK]] : i4
+// CHECK: %[[ITEM:.*]] = arith.andi %[[C]], %[[CASTMASK]] : i4
 // CHECK: %[[CASTBITS:.*]] = arith.constant {simulation.rematerialized} 2 : i4
 // CHECK: arith.cmpi eq, %[[ITEM]], %[[CASTBITS]] : i4
 // The signed cast sign-extends 1??? to 1111_1???: mask and bits 0xf8 = -8.

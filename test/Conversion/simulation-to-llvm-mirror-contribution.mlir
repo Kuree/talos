@@ -55,12 +55,12 @@ module attributes {
     simulation.net.decl 0 in 0 : !l8 design
     simulation.net.decl 1 in 0 : !l8 design
     simulation.net.decl 2 in 0 : !l8 design
-    simulation.driver.decl 0 in 0 drives 0 : !l8 design {driven_low = 3 : i64, driven_width = 1 : i64, simulation.contribution_mirrors_net}
-    simulation.driver.decl 1 in 0 drives 1 : !l8 design {driven_low = 3 : i64, driven_width = 1 : i64}
-    simulation.driver.decl 2 in 0 drives 2 : !l8 design {driven_low = 3 : i64, driven_width = 1 : i64, simulation.contribution_mirrors_net}
+    simulation.driver.decl 0 in 0 drives 0 : !l8 design <{driven_low = 3 : i64, driven_width = 1 : i64}> {simulation.contribution_mirrors_net}
+    simulation.driver.decl 1 in 0 drives 1 : !l8 design <{driven_low = 3 : i64, driven_width = 1 : i64}>
+    simulation.driver.decl 2 in 0 drives 2 : !l8 design <{driven_low = 3 : i64, driven_width = 1 : i64}> {simulation.contribution_mirrors_net}
     simulation.func @mirror(%ctx: !c {simulation.capture_kind = 0 : i32},
                             %v: !l1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d = simulation.context.driver %ctx[0] : !d8
       %b = simulation.driver.extract %d from 3 : !d8 -> !d1
       simulation.driver.drive %b = %v : !d1, !l1
@@ -68,14 +68,14 @@ module attributes {
     }
     simulation.func @plain(%ctx: !c {simulation.capture_kind = 0 : i32},
                            %v: !l1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %d = simulation.context.driver %ctx[1] : !d8
       %b = simulation.driver.extract %d from 3 : !d8 -> !d1
       simulation.driver.drive %b = %v : !d1, !l1
       simulation.return
     }
     simulation.func @state(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %d = simulation.context.driver %ctx[2] : !d8
       %b = simulation.driver.extract %d from 3 : !d8 -> !d1
       %old = simulation.driver.read %b : !d1 -> !l1

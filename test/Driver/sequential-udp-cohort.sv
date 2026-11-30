@@ -138,4 +138,4 @@ endmodule
 // Calls can reside in coroutine resume functions printed after the members.
 // LLVM-DAG: call {{.*}}@__talos_region_kernel_{{.*}}.__member
 // LLVM-DAG: define {{.*}}@__talos_region_kernel_{{.*}}.__member{{.*}}#[[NOINLINE:[0-9]+]] {
-// LLVM: attributes #[[NOINLINE]] = { noinline{{.*}} }
+// LLVM: attributes #[[NOINLINE]] = { {{.*}}noinline{{.*}} }

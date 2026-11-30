@@ -17,7 +17,7 @@ module {
     simulation.storage.decl 1 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "conditional"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %guard = simulation.context.storage %ctx[1] : !ref
       %zero = arith.constant false
@@ -25,7 +25,7 @@ module {
       %p = simulation.spawn @conditional(%ctx, %clk, %guard, %private) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func private @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %guard: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %count: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %guard: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %count: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge_iff posedge %clk iff %guard to ^body : !ref, !ref

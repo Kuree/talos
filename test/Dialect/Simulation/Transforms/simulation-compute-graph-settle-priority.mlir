@@ -14,8 +14,8 @@ module {
   // CHECK-SAME: #schedule.group<fragments = [3]
   simulation.design @settle_priority {
     simulation.code_unit.decl 1 in 0 initial hierarchy "waiter"
-    simulation.code_unit.decl 2 in 0 port_output hierarchy "trigger_port" {internal}
-    simulation.code_unit.decl 3 in 0 port_output hierarchy "data_port" {internal}
+    simulation.code_unit.decl 2 in 0 port_output hierarchy "trigger_port" <{internal}>
+    simulation.code_unit.decl 3 in 0 port_output hierarchy "data_port" <{internal}>
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 1 in 0 : i1 design
@@ -26,7 +26,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %data: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %trigger: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %data : !simulation.ref<i1> -> i1
@@ -37,7 +37,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %output: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %internal: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 10 : i32, code_unit_id = 2 : i64, internal} {
+        <{entry_kind = 10 : i32, code_unit_id = 2 : i64, internal}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %internal : !simulation.ref<i1> -> i1
@@ -49,7 +49,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %output: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %internal: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 10 : i32, code_unit_id = 3 : i64, internal} {
+        <{entry_kind = 10 : i32, code_unit_id = 3 : i64, internal}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %internal : !simulation.ref<i1> -> i1

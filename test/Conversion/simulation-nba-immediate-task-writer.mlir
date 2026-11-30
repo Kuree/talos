@@ -20,7 +20,7 @@ module {
     simulation.code_unit.decl 3 in 0 always hierarchy "clocked"
     simulation.code_unit.decl 4 in 0 task hierarchy "mutate"
     simulation.code_unit.decl 5 in 0 initial hierarchy "caller"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %q = simulation.context.storage %ctx[1] : !q
       %a = simulation.spawn @toggler(%ctx, %clk) : !simulation.context, !clk -> !simulation.process
@@ -28,7 +28,7 @@ module {
       %c = simulation.spawn @caller(%ctx, %q) : !simulation.context, !q -> !simulation.process
       simulation.return
     }
-    simulation.func private @toggler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @toggler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %five = simulation.time.constant 5
@@ -40,7 +40,7 @@ module {
       simulation.ref.store %n to %clk : i1, !clk
       cf.br ^wait
     }
-    simulation.func private @clocked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !q {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @clocked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !q {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clk
@@ -51,7 +51,7 @@ module {
       simulation.nba.enqueue %n to %q : (i8, !q) -> ()
       cf.br ^wait
     }
-    simulation.func private @mutate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dest: !q {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @mutate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dest: !q {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 4 : i64}> {
       %one = simulation.time.constant 1
       simulation.suspend.delay %one to ^body
     ^body:
@@ -59,7 +59,7 @@ module {
       simulation.ref.store %c to %dest : i8, !q
       simulation.return
     }
-    simulation.func private @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !q {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !q {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %six = simulation.time.constant 6
       simulation.suspend.delay %six to ^call
     ^call:

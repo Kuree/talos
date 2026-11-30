@@ -10,7 +10,7 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   schedule.native_scheduler = 3 : i32
 } {
-  simulation.design @procedural_self_reactivation attributes {
+  simulation.design @procedural_self_reactivation <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -88,7 +88,7 @@ module attributes {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "self.root"
     simulation.code_unit.decl 2 in 0 always hierarchy "self.loop"
@@ -97,7 +97,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %state = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %loop = simulation.spawn @loop(%ctx, %state) :
@@ -114,12 +114,11 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    schedule.native.region_body} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> attributes {schedule.native.region_body} {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %state to ^resume
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^resume:
       %value = simulation.ref.load %state :
@@ -136,13 +135,13 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 2>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 2>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

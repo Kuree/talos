@@ -37,7 +37,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 10 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 11 in 0 initial hierarchy "drive"
     simulation.code_unit.decl 12 in 0 initial hierarchy "check"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 10 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 10 : i64}> {
       %p0 = simulation.spawn @copy_integer(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @reader_integer(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @writer_integer(%ctx) : !simulation.context -> !simulation.process
@@ -48,7 +48,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p7 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @copy_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @copy_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i130>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i130>
       cf.br ^body
@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : i130, !simulation.ref<i130>
       simulation.suspend.change %input to ^body : !simulation.ref<i130>
     }
-    simulation.func @reader_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @reader_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %whole = simulation.context.storage %ctx[1] : !simulation.ref<i130>
       %input = simulation.ref.extract %whole from 65 : !simulation.ref<i130> -> !simulation.ref<i1>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i1>
@@ -67,7 +67,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : i1, !simulation.ref<i1>
       simulation.suspend.change %input to ^body : !simulation.ref<i1>
     }
-    simulation.func @writer_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @writer_integer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %whole = simulation.context.storage %ctx[0] : !simulation.ref<i130>
       %output = simulation.ref.extract %whole from 129 : !simulation.ref<i130> -> !simulation.ref<i1>
@@ -77,7 +77,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : i1, !simulation.ref<i1>
       simulation.suspend.change %input to ^body : !simulation.ref<i1>
     }
-    simulation.func @copy_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @copy_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[3] : !simulation.ref<!packed>
       %output = simulation.context.storage %ctx[4] : !simulation.ref<!packed>
       cf.br ^body
@@ -86,7 +86,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : !packed, !simulation.ref<!packed>
       simulation.suspend.change %input to ^body : !simulation.ref<!packed>
     }
-    simulation.func @reader_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @reader_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %whole = simulation.context.storage %ctx[4] : !simulation.ref<!packed>
       %input = simulation.ref.extract %whole from 65 : !simulation.ref<!packed> -> !simulation.ref<i1>
       %output = simulation.context.storage %ctx[5] : !simulation.ref<i1>
@@ -96,7 +96,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : i1, !simulation.ref<i1>
       simulation.suspend.change %input to ^body : !simulation.ref<i1>
     }
-    simulation.func @writer_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @writer_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %input = simulation.context.storage %ctx[5] : !simulation.ref<i1>
       %whole = simulation.context.storage %ctx[3] : !simulation.ref<!packed>
       %output = simulation.ref.extract %whole from 129 : !simulation.ref<!packed> -> !simulation.ref<i1>
@@ -106,7 +106,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %output : i1, !simulation.ref<i1>
       simulation.suspend.change %input to ^body : !simulation.ref<i1>
     }
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 11 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
       %integer = simulation.context.storage %ctx[0] : !simulation.ref<i130>
       %a = simulation.ref.extract %integer from 65 : !simulation.ref<i130> -> !simulation.ref<i1>
       %packed = simulation.context.storage %ctx[3] : !simulation.ref<!packed>
@@ -138,7 +138,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %true to %b : i1, !simulation.ref<i1>
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 12 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 12 : i64}> {
       %integer = simulation.context.storage %ctx[1] : !simulation.ref<i130>
       %packed = simulation.context.storage %ctx[4] : !simulation.ref<!packed>
       %base = arith.constant 340282366920938463555608327800315969537 : i130

@@ -13,7 +13,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "initial_suspend"
     simulation.func @initial_suspend(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.dump.flush %ctx : (!simulation.context) -> ()
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^done
@@ -44,7 +44,7 @@ module attributes {
 // SPLIT-LABEL: define void @initial_suspend.__talos_coro_ramp(
 // SPLIT-NOT: call i32 @talos_rt_v1_dump_flush
 // SPLIT-LABEL: define i32 @initial_suspend.__talos_native_requirements(
-// SPLIT-LABEL: define internal fastcc void @initial_suspend.__talos_coro_ramp.resume(
+// SPLIT-LABEL: define internal void @initial_suspend.__talos_coro_ramp.resume(
 // SPLIT: call i32 @talos_rt_v1_dump_flush
-// SPLIT-LABEL: define internal fastcc void @initial_suspend.__talos_coro_ramp.destroy(
+// SPLIT-LABEL: define internal void @initial_suspend.__talos_coro_ramp.destroy(
 // SPLIT-NOT: call i32 @talos_rt_v1_dump_flush

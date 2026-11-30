@@ -28,7 +28,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9950000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9950000 : i64}> {
       %array = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>
       %process = simulation.spawn @initial(%ctx, %array) :
@@ -43,7 +43,7 @@ module attributes {
         %array: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9950001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9950001 : i64}> {
       %index = simulation.logic.constant 0 : i65, 0 : i65 :
           !simulation.logic<65>
       %element = simulation.ref.array_element %array[%index] :

@@ -64,12 +64,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 3 in 0 function hierarchy "copy"
     simulation.code_unit.decl 4 in 0 initial hierarchy "check"
     simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %k = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %source = simulation.context.storage %ctx[1] : !simulation.ref<!words>
       %destination = simulation.context.storage %ctx[2] : !simulation.ref<!req>
       %field = simulation.ref.subelement %destination[[1]] : !simulation.ref<!req> -> !simulation.ref<!words>
@@ -98,7 +98,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
     simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %source = simulation.context.storage %ctx[1] : !simulation.ref<!words>
       %destination = simulation.context.storage %ctx[2] : !simulation.ref<!req>
       %source4 = simulation.context.storage %ctx[3] : !simulation.ref<!vec>

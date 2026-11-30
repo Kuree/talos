@@ -45,7 +45,7 @@ public:
         op.getBarrierLocal()
             ? getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBarrierGuard)
             : getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBatchGuard);
-    SmallVector<Value> guardArgs{op.getContext(), address(layout.getPlan()),
+    SmallVector<Value> guardArgs{op.getExecutionContext(), address(layout.getPlan()),
                                  op.getBarrier()};
     auto roots = op.getBody().getOps<schedule::NativeNBACommitOp>();
     if (!roots.empty() &&
@@ -187,7 +187,7 @@ public:
             ? getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBarrierFinish)
             : getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBatchFinish),
         {},
-        {op.getContext(), load(stages), load(commits),
+        {op.getExecutionContext(), load(stages), load(commits),
          resize(ne(pending, c(0)), i32)});
     cf::BranchOp::create(b, loc, done);
     op.erase();
@@ -401,7 +401,7 @@ private:
     // Publish both planes before notifying any promotion certificate.
     pack(up, newUnknown, writeMask);
     call(getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaBatchKnownness),
-         {}, {op.getContext(), offset, width, oldUnknown, newUnknown});
+         {}, {op.getExecutionContext(), offset, width, oldUnknown, newUnknown});
     cf::BranchOp::create(b, loc, after);
     b.setInsertionPointToStart(after);
     return observed;

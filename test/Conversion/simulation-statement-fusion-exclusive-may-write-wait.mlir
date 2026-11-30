@@ -26,14 +26,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "comb_y"
     simulation.code_unit.decl 3 in 0 initial hierarchy "check"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @latch(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @comb_y(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // always_comb if (en) q = a;
-    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %en = simulation.context.storage %ctx[1] : !r
       %q = simulation.context.storage %ctx[2] : !r
@@ -49,7 +49,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %a, %en edges [0, 0] to ^body : !r, !r
     }
     // always_comb y = q ^ b;
-    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r
       %b = simulation.context.storage %ctx[3] : !r
       %y = simulation.context.storage %ctx[4] : !r
@@ -62,7 +62,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %q, %b edges [0, 0] to ^body : !r, !r
     }
     // Keeps q and y live.
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r
       %y = simulation.context.storage %ctx[4] : !r
       %one = simulation.time.constant 1
@@ -107,7 +107,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 3 in 0 initial hierarchy "check"
     simulation.code_unit.decl 4 in 0 initial hierarchy "poke"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @latch(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @comb_y(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
@@ -115,7 +115,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.return
     }
     // always_comb if (en) q[0] = a;
-    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %en = simulation.context.storage %ctx[1] : !r
       %q = simulation.context.storage %ctx[2] : !r2
@@ -132,7 +132,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %a, %en edges [0, 0] to ^body : !r, !r
     }
     // always_comb y = ^q ^ b;
-    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @comb_y(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r2
       %b = simulation.context.storage %ctx[3] : !r
       %y = simulation.context.storage %ctx[4] : !r
@@ -149,7 +149,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.suspend.any %q, %b edges [0, 0] to ^body : !r2, !r
     }
     // initial #1 q[1] = 1;
-    simulation.func @poke(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @poke(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %q = simulation.context.storage %ctx[2] : !r2
       %q1 = simulation.ref.extract %q from 1 : !r2 -> !r
       %one = simulation.time.constant 1
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %t to %q1 : i1, !r
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %y = simulation.context.storage %ctx[4] : !r
       %two = simulation.time.constant 2
       %format = simulation.bytes.constant "y=%0d"

@@ -297,8 +297,7 @@ FailureOr<PreparedOrdinaryNativeFunction>
 prepareOrdinaryFunction(sim::SimFuncOp function) {
   if (failed(lowerSimulationTimeOperations(function)))
     return failure();
-  bool privateSymbol = SymbolTable::getSymbolVisibility(function) ==
-                       SymbolTable::Visibility::Private;
+  auto visibility = SymbolTable::getSymbolVisibility(function);
   Location location = function.getLoc();
   std::string symbolName = function.getSymName().str();
   FunctionType functionType = function.getFunctionType();
@@ -362,14 +361,13 @@ prepareOrdinaryFunction(sim::SimFuncOp function) {
                            TypeAttr::get(FunctionType::get(
                                function.getContext(), inputTypes, resultTypes)),
                            StringAttr{}, ArrayAttr{}, ArrayAttr{}, UnitAttr{});
-  if (privateSymbol)
-    replacement.setPrivate();
+  SymbolTable::setSymbolVisibility(replacement, visibility);
   native::set<native::EntryKind>(replacement,
                                  builder.getI32IntegerAttr(entryKind));
   native::set<native::ScratchSize>(replacement, builder.getI64IntegerAttr(0));
   copyNativePartition(function, replacement);
   if (outlinedPassthrough)
-    replacement->setAttr("passthrough", outlinedPassthrough);
+    replacement->setAttr("llvm.no_inline", builder.getUnitAttr());
   if (evalFourStateSource)
     ::talos::schedule::set<::talos::schedule::Field::EvalFourStateSource>(
         replacement, evalFourStateSource);

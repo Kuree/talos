@@ -29,15 +29,15 @@ module {
   llvm.func @exercise(%a: i64, %b: i64) {
     %zero = arith.constant 0 : i64
     %all = arith.constant -1 : i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %a {capacity = 262144 : i64, consume = false}
-    schedule.ready.update @__talos_aot_model_ingress_v1[63], %b {capacity = 262144 : i64, consume = false}
-    schedule.ready.update @__talos_aot_model_ingress_v1[64], %a {capacity = 262144 : i64, consume = true}
-    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %all {capacity = 262144 : i64, consume = true}
-    schedule.ready.commit @__talos_aot_model_ingress_v1[0], %a, %b {capacity = 262144 : i64}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %a <{capacity = 262144 : i64, consume = false}>
+    schedule.ready.update @__talos_aot_model_ingress_v1[63], %b <{capacity = 262144 : i64, consume = false}>
+    schedule.ready.update @__talos_aot_model_ingress_v1[64], %a <{capacity = 262144 : i64, consume = true}>
+    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %all <{capacity = 262144 : i64, consume = true}>
+    schedule.ready.commit @__talos_aot_model_ingress_v1[0], %a, %b <{capacity = 262144 : i64}>
     llvm.call @observe() : () -> ()
-    schedule.ready.update @__talos_aot_model_ingress_v1[63], %all {capacity = 262144 : i64, consume = true}
-    schedule.ready.update @__talos_aot_model_ingress_v1[64], %zero {capacity = 262144 : i64, consume = false}
-    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %a {capacity = 262144 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[63], %all <{capacity = 262144 : i64, consume = true}>
+    schedule.ready.update @__talos_aot_model_ingress_v1[64], %zero <{capacity = 262144 : i64, consume = false}>
+    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %a <{capacity = 262144 : i64, consume = false}>
     %trap = arith.cmpi ult, %a, %zero : i64
     cf.cond_br %trap, ^trap, ^done
   ^trap:

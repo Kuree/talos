@@ -16,7 +16,7 @@ module attributes {
 
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %text = simulation.string.literal ".5"
       %constant = simulation.string.parse_real_constant %text :
         (!simulation.string) -> f64

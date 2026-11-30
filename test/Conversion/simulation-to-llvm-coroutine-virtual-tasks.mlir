@@ -9,28 +9,28 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.caller"
     simulation.code_unit.decl 2 in 0 task hierarchy "Base.run"
 
-    simulation.class.decl @Runner id 1 {
+    simulation.class.decl @Runner id 1 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @Base id 2 implements [@Runner] {
+    }>
+    simulation.class.decl @Base id 2 implements [@Runner] <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.class.method @Runner_run of @Runner slot 4294967295
       signature_id 17 interface_ordinal 0 :
       (!simulation.context, !simulation.class_handle<@Runner>, f32,
        !simulation.logic<8>, !simulation.class_handle<@Base>,
-       !simulation.ref<i32>) -> () {
+       !simulation.ref<i32>) -> () <{
         is_final = false, is_pure = true, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_run of @Base slot 0 signature_id 17
       implemented_by @base_run :
       (!simulation.context, !simulation.class_handle<@Base>, f32,
        !simulation.logic<8>, !simulation.class_handle<@Base>,
-       !simulation.ref<i32>) -> () {
+       !simulation.ref<i32>) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
 
     simulation.func @base_run(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
@@ -43,13 +43,13 @@ module attributes {
           {simulation.capture_kind = 2 : i32},
         %reference: !simulation.ref<i32>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %receiver = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Base>
       %interface = simulation.class.cast %receiver :

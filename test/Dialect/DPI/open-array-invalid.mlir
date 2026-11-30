@@ -36,15 +36,15 @@ simulation.design @mismatch {
   simulation.scope.decl 0
   simulation.code_unit.decl 1 in 0 initial hierarchy "host"
   simulation.func private @host(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-      attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+      <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
     %arg = arith.constant 0 : i8
     // expected-error @+1 {{DPI formal copy-out must use its input layout}}
-    %ret:2 = simulation.dpi.call "edit" id 1 scope 0 context %ctx : !simulation.context(%arg) {
+    %ret:2 = simulation.dpi.call "edit" id 1 scope 0 context %ctx : !simulation.context(%arg) <{
       abi_signature = [#dpi.abi<kind = open_array, direction = inout, width = 1, fourState = false, isSigned = false>,
                        #dpi.abi<kind = open_array, direction = output, width = 1, fourState = false, isSigned = false>],
       open_array_layouts = [#a, #b], is_context = false, is_pure = false, is_task = false,
       source_column = 1 : i32, source_file = "host.sv", source_line = 1 : i32
-    } : (i8) -> (i8, !runtime.status)
+    }> : (i8) -> (i8, !runtime.status)
     simulation.return
   }
 }

@@ -16,11 +16,11 @@ module attributes {
     simulation.net.decl 0 in 0 : !simulation.logic<128> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<128> design
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<128> design
-        {driven_low = 64 : i64, driven_width = 64 : i64}
+        <{driven_low = 64 : i64, driven_width = 64 : i64}>
     simulation.func @drive_full(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<128> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<128>>
       simulation.driver.drive %driver = %value :

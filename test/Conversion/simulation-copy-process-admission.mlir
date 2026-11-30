@@ -35,7 +35,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 1 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
@@ -46,18 +46,18 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 10 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 10 : i32, code_unit_id = 2 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
       simulation.ref.store %value to %sink : !word, !ref
-      simulation.suspend.change %source to ^loop {site = #schedule.continuation<id = 7>} : !ref
+      simulation.suspend.change %source to ^loop <{site = #schedule.continuation<id = 7>}> : !ref
     }
     simulation.func @continuous_copy(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^loop
     ^loop:
       simulation.ref.copy %source to %sink : !ref
@@ -67,7 +67,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 4 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
@@ -78,7 +78,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 5 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
@@ -90,7 +90,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 6 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
@@ -103,7 +103,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       cf.br ^loop
     ^loop:
       %value = simulation.ref.load %source : !ref -> !word
@@ -114,7 +114,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 8 : i64}> {
       %initial = simulation.ref.load %source : !ref -> !word
       cf.br ^loop(%initial : !word)
     ^loop(%previous: !word):

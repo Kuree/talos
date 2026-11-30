@@ -34,7 +34,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -76,7 +76,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -103,7 +103,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
       simulation.ref.store %v to %r : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
@@ -125,7 +125,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -152,7 +152,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
       simulation.ref.store %v to %r : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
@@ -174,7 +174,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -201,7 +201,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
       simulation.ref.store %v to %r : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
@@ -226,7 +226,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -253,7 +253,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -277,7 +277,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -304,7 +304,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -330,7 +330,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -357,7 +357,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -382,7 +382,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -409,7 +409,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -434,7 +434,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -461,7 +461,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -486,7 +486,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -513,7 +513,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -539,7 +539,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c0 = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
@@ -566,7 +566,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %n = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %v = simulation.net.read %n : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
@@ -590,7 +590,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -617,7 +617,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
       %delay = simulation.time.constant 5
@@ -640,7 +640,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -667,7 +667,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %foreign: !simulation.logic<4> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %foreign: !simulation.logic<4> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       simulation.ref.store %foreign to %r : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       simulation.return
@@ -686,9 +686,9 @@ module {
 module {
   simulation.design @external_setter {
     simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !simulation.logic<4> design {observability = 2 : i32}
+    simulation.storage.decl 0 in 0 : !simulation.logic<4> design <{observability = 2 : i32}>
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -731,7 +731,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.port.decl 0 in 0 source 0 net = false at 0 : !simulation.logic<4> input ordinal 0 hierarchy "input"
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -774,7 +774,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.storage.decl 1 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -801,7 +801,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %other : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
@@ -809,7 +809,7 @@ module {
       simulation.return
     }
     simulation.code_unit.decl 3 in 0 function hierarchy "back"
-    simulation.func @back(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @back(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
@@ -833,7 +833,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.storage.decl 1 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -860,7 +860,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %other : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
@@ -868,7 +868,7 @@ module {
       simulation.return
     }
     simulation.code_unit.decl 3 in 0 function hierarchy "back"
-    simulation.func @back(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @back(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
       simulation.ref.store %v to %other : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
@@ -890,7 +890,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %whole = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %x = simulation.logic.extract %whole from 0 : !simulation.logic<4> -> !simulation.logic<2>
@@ -918,7 +918,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.ref.extract %r from 0 : !simulation.ref<!simulation.logic<4>> -> !simulation.ref<!simulation.logic<2>>
       %v = simulation.logic.constant 0 : i2, 3 : i2 : !simulation.logic<2>
@@ -941,7 +941,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %whole = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %x = simulation.logic.extract %whole from 0 : !simulation.logic<4> -> !simulation.logic<2>
@@ -969,7 +969,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %low = simulation.ref.extract %r from 0 : !simulation.ref<!simulation.logic<4>> -> !simulation.ref<!simulation.logic<2>>
       %v = simulation.logic.constant 3 : i2, 3 : i2 : !simulation.logic<2>
@@ -992,7 +992,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<2> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<2>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<2>> -> !simulation.logic<2>
       %c0 = simulation.logic.constant 2 : i2, 2 : i2 : !simulation.logic<2>
@@ -1034,7 +1034,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<2> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<2>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<2>> -> !simulation.logic<2>
       %c0 = simulation.logic.constant 2 : i2, 2 : i2 : !simulation.logic<2>
@@ -1076,7 +1076,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1118,7 +1118,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1160,7 +1160,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1203,7 +1203,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -1245,7 +1245,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1287,7 +1287,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<130> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<130>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<130>> -> !simulation.logic<130>
       %c0 = simulation.logic.constant 0 : i130, 1361129467683753853853498429727072845823 : i130 : !simulation.logic<130>
@@ -1329,7 +1329,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<3 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
       %whole = simulation.ref.load %r : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>> -> !simulation.packed_array<3 : 0 x !simulation.logic<1>>
       %x = simulation.packed.flatten %whole : (!simulation.packed_array<3 : 0 x !simulation.logic<1>>) -> !simulation.logic<4>
@@ -1372,7 +1372,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>>
       %whole = simulation.ref.load %r : !simulation.ref<!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>> -> !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
       %x = simulation.aggregate.extract %whole[0] : (!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>) -> !simulation.logic<4>
@@ -1415,7 +1415,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %whole = simulation.aggregate.default : !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
       %x = simulation.aggregate.extract %whole[0] : (!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>) -> !simulation.logic<4>
@@ -1458,7 +1458,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %known = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %element = simulation.aggregate.construct %known : (!simulation.logic<4>) -> !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
@@ -1505,7 +1505,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>>
       %whole = simulation.ref.load %r : !simulation.ref<!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>> -> !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
       %x = simulation.aggregate.extract %whole[0] : (!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>) -> !simulation.logic<4>
@@ -1548,7 +1548,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %whole = simulation.aggregate.default : !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
       %x = simulation.aggregate.extract %whole[0] : (!simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>) -> !simulation.logic<4>
@@ -1591,7 +1591,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %known = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %element = simulation.aggregate.construct %known : (!simulation.logic<4>) -> !simulation.unpacked_struct<[#simulation.field<name = "v", type = !simulation.logic<4>, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [15 : i4, 15 : i4], isSigned = false> : !simulation.logic<4>>]>
@@ -1639,7 +1639,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.storage.decl 1 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1666,7 +1666,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -1691,7 +1691,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.storage.decl 1 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1718,7 +1718,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
@@ -1742,7 +1742,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1769,7 +1769,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %enable: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %enable: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
       %drive = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1793,7 +1793,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1820,7 +1820,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %enable: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %enable: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
       %drive = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1844,7 +1844,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1871,7 +1871,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %known = simulation.logic.constant 1 : i4, 0 : i4 : !simulation.logic<4>
       %v = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -1900,7 +1900,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1927,7 +1927,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %known = simulation.logic.constant 1 : i4, 0 : i4 : !simulation.logic<4>
       %v = simulation.logic.constant 15 : i4, 15 : i4 : !simulation.logic<4>
@@ -1956,7 +1956,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<4> design
     simulation.code_unit.decl 1 in 0 function hierarchy "check"
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -1983,7 +1983,7 @@ module {
       simulation.return %count : i32
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "write"
-    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
       cf.br ^loop(%v : !simulation.logic<4>)

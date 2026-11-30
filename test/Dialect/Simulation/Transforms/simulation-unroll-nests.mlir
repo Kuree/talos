@@ -16,7 +16,7 @@ module {
     // CHECK-COUNT-6: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -47,7 +47,7 @@ module {
     // CHECK-COUNT-10: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @dependent_start(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @dependent_start(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -78,7 +78,7 @@ module {
     // CHECK-COUNT-10: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @dependent_expression(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @dependent_expression(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -109,7 +109,7 @@ module {
     // CHECK-COUNT-16: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @rectangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @rectangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -140,7 +140,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @unknown_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %n: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @unknown_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %n: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -171,7 +171,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @too_many_outer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @too_many_outer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 65 : i32
@@ -203,7 +203,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
     // CHECK: cf.cond_br
-    simulation.func @inner_break(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %stop: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @inner_break(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %stop: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -252,7 +252,7 @@ module {
     // CHECK-COUNT-64: simulation.ref.store
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @exactly_64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @exactly_64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -271,7 +271,7 @@ module {
     // CHECK-LABEL: simulation.func @over_64(
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @over_64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @over_64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -290,7 +290,7 @@ module {
     // CHECK-LABEL: simulation.func @once_root(
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @once_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 10 : i64} {
+    simulation.func @once_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 10 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
@@ -310,7 +310,7 @@ module {
     // CHECK-LABEL: simulation.func @once_initial(
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @once_initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 11 : i64} {
+    simulation.func @once_initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 11 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -329,7 +329,7 @@ module {
     // CHECK-LABEL: simulation.func @once_final(
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @once_final(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 2 : i32, code_unit_id = 12 : i64} {
+    simulation.func @once_final(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 2 : i32, code_unit_id = 12 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -348,7 +348,7 @@ module {
     // CHECK-LABEL: simulation.func @once_port(
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.store
-    simulation.func @once_port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 11 : i32, code_unit_id = 13 : i64} {
+    simulation.func @once_port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 11 : i32, code_unit_id = 13 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -373,7 +373,7 @@ module {
     // RAW: simulation.logic.compare
     // RAW: cf.cond_br
     // RAW: simulation.ref.store
-    simulation.func @unknown_four_state_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func @unknown_four_state_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 4 : i32
@@ -405,11 +405,11 @@ module {
     simulation.code_unit.decl 15 in 0 function hierarchy "straight_line"
     // CHECK-LABEL: simulation.func @straight_line(
     // CHECK: simulation.return
-    simulation.func @straight_line(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+    simulation.func @straight_line(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       simulation.return
     }
     // CHECK: simulation.func private @external
-    simulation.func private @external(!simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32}
+    simulation.func private @external(!simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32}>
 
     // Both loops have termination envelopes, but the inner trip count remains
     // unknown after outer replication. Discard the entire trial expansion.
@@ -426,7 +426,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @bounded_unknown_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %n: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 16 : i64} {
+    simulation.func @bounded_unknown_inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %n: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %four = arith.constant 4 : i32

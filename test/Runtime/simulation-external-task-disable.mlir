@@ -29,7 +29,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9970000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9970000 : i64}> {
       %caller = simulation.spawn @caller(%ctx) :
           !simulation.context -> !simulation.process
       %disabler = simulation.spawn @disabler(%ctx) :
@@ -39,8 +39,7 @@ module attributes {
 
     simulation.func private @worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 9970001 : i64,
-                    simulation.control_target_id = 1 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 9970001 : i64}> attributes {simulation.control_target_id = 1 : i64} {
       %activation = simulation.control.enter 1
       %delay = simulation.time.constant 10
       simulation.suspend.delay %delay to ^resume(
@@ -52,7 +51,7 @@ module attributes {
 
     simulation.func private @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9970002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9970002 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^call
     ^call:
@@ -70,11 +69,11 @@ module attributes {
 
     simulation.func private @disabler(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9970003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9970003 : i64}> {
       %delay = simulation.time.constant 2
       simulation.suspend.delay %delay to ^disable
     ^disable:
-      simulation.control.disable 1 {hierarchical = true}
+      simulation.control.disable 1 <{hierarchical = true}>
       simulation.return
     }
   }

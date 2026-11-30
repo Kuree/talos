@@ -12,11 +12,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 4 in 0 always hierarchy "strength_periodic_alias.clock0"
     simulation.code_unit.decl 6 in 0 always hierarchy "strength_periodic_alias.clock1"
     simulation.code_unit.decl 5 in 0 always hierarchy "strength_periodic_alias.forward"
-    simulation.storage.decl 0 in 0 : !simulation.logic<8> design {observability = 0 : i32}
-    simulation.storage.decl 1 in 0 : !simulation.logic<2> design {observability = 0 : i32}
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {observability = 0 : i32}
+    simulation.storage.decl 0 in 0 : !simulation.logic<8> design <{observability = 0 : i32}>
+    simulation.storage.decl 1 in 0 : !simulation.logic<2> design <{observability = 0 : i32}>
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{observability = 0 : i32}>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
-    simulation.func @root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, domain = 0 : i32, effect_summary = [], entry_kind = 0 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [9]>, home_region = 2 : i32} {
+    simulation.func @root(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, domain = 0 : i32, effect_summary = [], entry_kind = 0 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [9]>, home_region = 2 : i32}> {
       %0 = simulation.context.storage %arg0[0] : !simulation.ref<!simulation.logic<8>>
       %1 = simulation.context.storage %arg0[1] : !simulation.ref<!simulation.logic<2>>
       %2 = simulation.ref.extract %1 from 0 : !simulation.ref<!simulation.logic<2>> -> !simulation.ref<!simulation.logic<1>>
@@ -29,49 +29,49 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %9 = simulation.spawn @forward(%arg0, %3, %4) : !simulation.context, !simulation.ref<!simulation.logic<1>>, !simulation.driver<!simulation.logic<1>> -> !simulation.process
       simulation.return
     }
-    simulation.func @initialize(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 2 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = nba, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 8, dynamic = false, deferred = false, trigger = none>], entry_kind = 1 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [8]>, home_region = 2 : i32} {
+    simulation.func @initialize(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 2 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = nba, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 8, dynamic = false, deferred = false, trigger = none>], entry_kind = 1 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [8]>, home_region = 2 : i32}> {
       %0 = simulation.logic.constant 42 : i8, 0 : i8 : !simulation.logic<8>
-      simulation.nba.enqueue %0 to %arg1 {site = #schedule.nba_site<id = 0, commit = 13, storage = fixed_slot>} : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
+      simulation.nba.enqueue %0 to %arg1 <{site = #schedule.nba_site<id = 0, commit = 13, storage = fixed_slot>}> : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       simulation.return
     }
-    simulation.func @watcher(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 3 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = watch, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 8, dynamic = false, deferred = false, trigger = change>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [10, 11, 12]>, home_region = 2 : i32, schedule.eval.body = @watcher.__talos_eval_body_0} {
+    simulation.func @watcher(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 3 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = watch, resource = storage, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 8, dynamic = false, deferred = false, trigger = change>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [10, 11, 12]>, home_region = 2 : i32}> attributes {schedule.eval.body = @watcher.__talos_eval_body_0} {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
-      simulation.suspend.change %arg1 to ^bb2 {site = #schedule.continuation<id = 12>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %arg1 to ^bb2 <{site = #schedule.continuation<id = 12>}> : !simulation.ref<!simulation.logic<8>>
     ^bb2:  // pred: ^bb1
       cf.br ^bb1
     }
-    simulation.func @clock0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 0 : i64, simulation.descriptor_packed_low = 0 : i64, simulation.descriptor_root_type = !simulation.logic<2>}) attributes {code_unit_id = 4 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [0, 1, 2]>, home_region = 2 : i32} {
+    simulation.func @clock0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 0 : i64, simulation.descriptor_packed_low = 0 : i64, simulation.descriptor_root_type = !simulation.logic<2>}) <{code_unit_id = 4 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [0, 1, 2]>, home_region = 2 : i32}> {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
       %0 = simulation.time.constant 2
-      simulation.suspend.delay %0 to ^bb2 {site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %0 to ^bb2 <{site = #schedule.continuation<id = 2>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %1 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %2 = simulation.logic.unary bit_not %1 : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %2 to %arg1 : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       cf.br ^bb1
     }
-    simulation.func @clock1(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 1 : i64, simulation.descriptor_packed_low = 1 : i64, simulation.descriptor_root_type = !simulation.logic<2>}) attributes {code_unit_id = 6 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [3, 4, 5]>, home_region = 2 : i32} {
+    simulation.func @clock1(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 1 : i64, simulation.descriptor_packed_low = 1 : i64, simulation.descriptor_root_type = !simulation.logic<2>}) <{code_unit_id = 6 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = write, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [3, 4, 5]>, home_region = 2 : i32}> {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb2
       %0 = simulation.time.constant 2
-      simulation.suspend.delay %0 to ^bb2 {site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %0 to ^bb2 <{site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %1 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %2 = simulation.logic.unary bit_not %1 : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %2 to %arg1 : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       cf.br ^bb1
     }
-    simulation.func @forward(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 1 : i64, simulation.descriptor_packed_low = 1 : i64, simulation.descriptor_root_type = !simulation.logic<2>}, %arg2: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 5 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = drive, resource = net, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = watch, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = change>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [6, 7]>, home_region = 2 : i32} {
+    simulation.func @forward(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_low = 1 : i64, simulation.descriptor_packed_low = 1 : i64, simulation.descriptor_root_type = !simulation.logic<2>}, %arg2: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 5 : i64, domain = 0 : i32, effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = drive, resource = net, target = descriptor, descriptor = 0, formal = 0, low = 0, width = 1, dynamic = false, deferred = false, trigger = none>, #schedule.effect<effect = watch, resource = storage, target = descriptor, descriptor = 1, formal = 0, low = 1, width = 1, dynamic = false, deferred = false, trigger = change>], entry_kind = 3 : i32, fragment_abi = #schedule.fragment_abi<version = 1, fragments = [6, 7]>, home_region = 2 : i32}> {
       cf.br ^bb1
     ^bb1:  // 2 preds: ^bb0, ^bb1
       %0 = simulation.ref.load %arg1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.driver.drive %arg2 = %0 : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
-      simulation.suspend.change %arg1 to ^bb1 {site = #schedule.continuation<id = 7>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %arg1 to ^bb1 <{site = #schedule.continuation<id = 7>}> : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.code_unit.decl 7 in 0 function hierarchy "watcher.__talos_eval_body_0" debug "generated native eval body" {internal}
-    simulation.func private @watcher.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {code_unit_id = 7 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32, schedule.eval.borrowed_captures, schedule.eval.continuation = 12 : i32, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 3 : i64, continuation = 12 : i32>]} {
+    simulation.code_unit.decl 7 in 0 function hierarchy "watcher.__talos_eval_body_0" debug "generated native eval body" <{internal}>
+    simulation.func private @watcher.__talos_eval_body_0(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 7 : i64, domain = 0 : i32, entry_kind = 8 : i32, home_region = 2 : i32}> attributes {schedule.eval.borrowed_captures, schedule.eval.continuation = 12 : i32, schedule.eval.raw_captures, schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 3 : i64, continuation = 12 : i32>]} {
       cf.br ^bb1
     ^bb1:  // pred: ^bb0
       simulation.return

@@ -13,7 +13,7 @@ module {
   simulation.func @cohort_effects(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %target: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-      attributes {entry_kind = 12 : i32} {
+      <{entry_kind = 12 : i32}> {
     %before = simulation.scheduler.cohort %ctx
     simulation.nba.enqueue %before to %target : (i64, !simulation.ref<i64>) -> ()
     %queued = simulation.scheduler.cohort %ctx

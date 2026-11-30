@@ -23,19 +23,19 @@
 // RUNTIME: function stages valid 1
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "aarch64-unknown-linux-gnu"} {
-  simulation.design @function_stages attributes {
+  simulation.design @function_stages <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "check"
     simulation.code_unit.decl 3 in 0 function hierarchy "loop_function"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %limit = arith.constant 16 : i64
@@ -60,7 +60,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %channel(%fmt, %valid_final) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i1
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i64 {simulation.capture_kind = 1 : i32}) -> i3 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i64 {simulation.capture_kind = 1 : i32}) -> i3 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = arith.constant 680564733841876927351024328558856110097 : i131
       %mutable = arith.constant 2722258935367507707706996859454145691647 : i131
       %lower = arith.constant 1361129467683753853853498429727072845823 : i131
@@ -134,7 +134,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %result = arith.ori %outcome, %valid_bit : i3
       simulation.return %result : i3
     }
-    simulation.func @loop_function(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %arg: i64 {simulation.capture_kind = 1 : i32}) -> i64 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @loop_function(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %arg: i64 {simulation.capture_kind = 1 : i32}) -> i64 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %base = arith.constant 513 : i64

@@ -31,14 +31,14 @@ module attributes {
     simulation.code_unit.decl 3 in 0 function hierarchy "poll"
     simulation.code_unit.decl 4 in 0 function hierarchy "reach"
     simulation.code_unit.decl 5 in 0 initial hierarchy "tick"
-    simulation.class.decl @Object id 1 {
+    simulation.class.decl @Object id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
 
     simulation.func private @make(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.class_handle<@Object>
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       simulation.return %object : !simulation.class_handle<@Object>
@@ -55,7 +55,7 @@ module attributes {
     simulation.func @allocate(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.class_handle<@Object>
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %first = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       %second = simulation.class.alloc %ctx :
@@ -81,7 +81,7 @@ module attributes {
     simulation.func @poll(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.class_handle<@Object>
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       simulation.gc.safepoint %ctx : !simulation.context
@@ -102,7 +102,7 @@ module attributes {
     simulation.func @reach(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.class_handle<@Object>
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       %cold = arith.constant false
@@ -126,7 +126,7 @@ module attributes {
     // POLLED: simulation.return
     simulation.func @tick(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 1 : i32}> {
       %held = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       %delay = simulation.time.constant 5

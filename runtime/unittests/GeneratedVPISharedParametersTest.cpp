@@ -319,7 +319,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
       text += R"mlir(
     simulation.vpi_definition_member.decl @N of @cell type 41 ordinal 0 name "N"
     simulation.vpi_definition_specialization.decl @same of @cell
-    simulation.vpi_definition_member.specialize @same member @N type #int {immutable_value = #four}
+    simulation.vpi_definition_member.specialize @same member @N type #int <{immutable_value = #four}>
 )mlir";
     for (unsigned index = 0; index != count; ++index) {
       const std::string id = std::to_string(index);
@@ -343,7 +343,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     }
     text += R"mlir(
     simulation.code_unit.decl 1 in 1 initial hierarchy "i0.initial"
-    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} { simulation.return }
+    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> { simulation.return }
   }
 })mlir";
     auto module = mlir::parseSourceString<mlir::ModuleOp>(text, &context);

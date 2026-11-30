@@ -20,17 +20,17 @@ module attributes {
   llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8",
   simulation.class_bitstream_source
 } {
-  talos.sv.symbol.definition @top_def attributes {
+  talos.sv.symbol.definition @top_def <{
     definition_kind = 0 : i32, hierarchical_name = "top", name = "top",
     node_id = 1 : i64
-  } {}
-  talos.sv.symbol.root @root attributes {
+  }> {}
+  talos.sv.symbol.root @root <{
     hierarchical_name = "$root", name = "$root", node_id = 2 : i64
-  } {
-    talos.sv.symbol.compilation_unit @unit attributes {
+  }> {
+    talos.sv.symbol.compilation_unit @unit <{
       hierarchical_name = "$unit", node_id = 3 : i64
-    } {
-      talos.sv.type.class_type @C attributes {
+    }> {
+      talos.sv.type.class_type @C <{
         bitstream_width = 8 : i64, declared_interfaces = [],
         generic_parameter_paths = [], generic_parameter_symbols = [],
         has_base_constructor_call = false, has_cycles = false,
@@ -40,78 +40,90 @@ module attributes {
         semantic_type = !class,
         this_variable_path = "C::this",
         this_variable_symbol = @root::@unit::@C::@class_this
-      } {
-        talos.sv.symbol.class_property @value attributes {
+      }> {
+        talos.sv.symbol.class_property @value <{
           hierarchical_name = "C::value", member_visibility = 0 : i32,
           name = "value", node_id = 5 : i64,
           semantic_type = !talos.integral<8, false, false, 7 : 0, byte>
-        } {}
-        talos.sv.symbol.subroutine @direct attributes {
+        }> {}
+        talos.sv.symbol.subroutine @direct <{
           hierarchical_name = "C::direct", name = "direct", node_id = 6 : i64,
           return_variable_path = "C::direct.direct",
           return_variable_symbol = @root::@unit::@C::@direct::@direct_result,
           semantic_type = !talos.subroutine<() -> !bits, false>,
           subroutine_kind = 0 : i32,
           this_variable_path = "C::direct.this",
-          this_variable_symbol = @root::@unit::@C::@direct::@direct_this,
+          this_variable_symbol = @root::@unit::@C::@direct::@direct_this
+        }> attributes {
           time_precision_fs = 1 : i64, time_unit_fs = 1 : i64
         } {
-          talos.sv.statement.expression_statement attributes {
+          talos.sv.statement.expression_statement <{
             node_id = 123 : i64
-          } {
-            talos.sv.expression.assignment attributes {
-              assignment_kind = 0 : i32, is_signed = false,
+          }> {
+            talos.sv.expression.assignment <{
+              assignment_kind = 0 : i32,
               node_id = 124 : i64, semantic_type = !bits
+            }> attributes {
+              is_signed = false
             } {
-              talos.sv.expression.named_value attributes {
-                is_signed = false, node_id = 125 : i64,
+              talos.sv.expression.named_value <{
+                node_id = 125 : i64,
                 referenced_path = "C::direct.streamed",
                 referenced_symbol = @root::@unit::@C::@direct::@streamed,
                 semantic_type = !bits
+              }> attributes {
+                is_signed = false
               } {}
-              talos.sv.expression.streaming attributes {
-                bitstream_width = 8 : i64, is_fixed_size = true,
-                is_signed = false, node_id = 121 : i64,
+              talos.sv.expression.streaming <{
+                bitstream_width = 8 : i64, is_fixed_size = true, node_id = 121 : i64,
                 semantic_type = !talos.void, slice_size = 0 : i64,
                 stream_count = 1 : i64, stream_with_flags = array<i64: 0>
+              }> attributes {
+                is_signed = false
               } {
-                talos.sv.expression.named_value attributes {
-                  is_signed = false, node_id = 122 : i64,
+                talos.sv.expression.named_value <{
+                  node_id = 122 : i64,
                   referenced_path = "C::direct.this",
                   referenced_symbol = @root::@unit::@C::@direct::@direct_this,
                   semantic_type = !class
+                }> attributes {
+                  is_signed = false
                 } {}
               }
             }
           }
-          talos.sv.statement.return attributes {node_id = 7 : i64} {
-            talos.sv.expression.conversion attributes {
-              is_implicit = false, is_signed = false, node_id = 8 : i64,
+          talos.sv.statement.return <{node_id = 7 : i64}> {
+            talos.sv.expression.conversion <{
+              node_id = 8 : i64,
               semantic_type = !bits
+            }> attributes {
+              is_implicit = false, is_signed = false
             } {
-              talos.sv.expression.named_value attributes {
-                is_signed = false, node_id = 9 : i64,
+              talos.sv.expression.named_value <{
+                node_id = 9 : i64,
                 referenced_path = "C::direct.this",
                 referenced_symbol = @root::@unit::@C::@direct::@direct_this,
                 semantic_type = !class
+              }> attributes {
+                is_signed = false
               } {}
             }
           }
-          talos.sv.symbol.variable @streamed attributes {
+          talos.sv.symbol.variable @streamed <{
             hierarchical_name = "C::direct.streamed", lifetime = 0 : i32,
             name = "streamed", node_id = 120 : i64, semantic_type = !bits
-          } {}
-          talos.sv.symbol.variable @direct_result attributes {
+          }> {}
+          talos.sv.symbol.variable @direct_result <{
             hierarchical_name = "C::direct.direct", is_compiler_generated,
             name = "direct", node_id = 10 : i64, semantic_type = !bits
-          } {}
-          talos.sv.symbol.variable @direct_this attributes {
+          }> {}
+          talos.sv.symbol.variable @direct_this <{
             hierarchical_name = "C::direct.this", is_compiler_generated,
             is_const, name = "this", node_id = 11 : i64,
             semantic_type = !class
-          } {}
+          }> {}
         }
-        talos.sv.symbol.subroutine @indirect attributes {
+        talos.sv.symbol.subroutine @indirect <{
           hierarchical_name = "C::indirect", name = "indirect",
           node_id = 12 : i64,
           return_variable_path = "C::indirect.indirect",
@@ -119,69 +131,79 @@ module attributes {
           semantic_type = !talos.subroutine<(!class) -> !bits, false>,
           subroutine_kind = 0 : i32,
           this_variable_path = "C::indirect.this",
-          this_variable_symbol = @root::@unit::@C::@indirect::@indirect_this,
+          this_variable_symbol = @root::@unit::@C::@indirect::@indirect_this
+        }> attributes {
           time_precision_fs = 1 : i64, time_unit_fs = 1 : i64
         } {
-          talos.sv.statement.return attributes {node_id = 13 : i64} {
-            talos.sv.expression.conversion attributes {
-              is_implicit = false, is_signed = false, node_id = 14 : i64,
+          talos.sv.statement.return <{node_id = 13 : i64}> {
+            talos.sv.expression.conversion <{
+              node_id = 14 : i64,
               semantic_type = !bits
+            }> attributes {
+              is_implicit = false, is_signed = false
             } {
-              talos.sv.expression.named_value attributes {
-                is_signed = false, node_id = 15 : i64,
+              talos.sv.expression.named_value <{
+                node_id = 15 : i64,
                 referenced_path = "C::indirect.other",
                 referenced_symbol = @root::@unit::@C::@indirect::@other,
                 semantic_type = !class
+              }> attributes {
+                is_signed = false
               } {}
             }
           }
-          talos.sv.symbol.variable @indirect_result attributes {
+          talos.sv.symbol.variable @indirect_result <{
             hierarchical_name = "C::indirect.indirect", is_compiler_generated,
             name = "indirect", node_id = 16 : i64, semantic_type = !bits
-          } {}
-          talos.sv.symbol.formal_argument @other attributes {
+          }> {}
+          talos.sv.symbol.formal_argument @other <{
             direction = 0 : i32, hierarchical_name = "C::indirect.other",
             name = "other", node_id = 17 : i64, semantic_type = !class
-          } {}
-          talos.sv.symbol.variable @indirect_this attributes {
+          }> {}
+          talos.sv.symbol.variable @indirect_this <{
             hierarchical_name = "C::indirect.this", is_compiler_generated,
             is_const, name = "this", node_id = 18 : i64,
             semantic_type = !class
-          } {}
+          }> {}
         }
-        talos.sv.symbol.variable @class_this attributes {
+        talos.sv.symbol.variable @class_this <{
           hierarchical_name = "C::this", is_compiler_generated, is_const,
           name = "this", node_id = 19 : i64, semantic_type = !class
-        } {}
+        }> {}
       }
     }
-    talos.sv.symbol.instance @top attributes {
+    talos.sv.symbol.instance @top <{
       hierarchical_name = "top", is_uninstantiated = false, name = "top",
       node_id = 20 : i64, referenced_path = "top",
       referenced_symbol = @top_def
-    } {
-      talos.sv.symbol.instance_body @top_body attributes {
-        hierarchical_name = "top", name = "top", node_id = 21 : i64,
+    }> {
+      talos.sv.symbol.instance_body @top_body <{
+        hierarchical_name = "top", name = "top", node_id = 21 : i64
+      }> attributes {
         time_precision_fs = 1 : i64,
         time_unit_fs = 1 : i64
       } {
-        talos.sv.symbol.variable @object attributes {
+        talos.sv.symbol.variable @object <{
           hierarchical_name = "top.object", lifetime = 1 : i32,
           name = "object", node_id = 129 : i64, semantic_type = !class
-        } {}
-        talos.sv.symbol.variable @nibbles attributes {
+        }> {}
+        talos.sv.symbol.variable @nibbles <{
           hierarchical_name = "top.nibbles", lifetime = 1 : i32,
           name = "nibbles", node_id = 130 : i64, semantic_type = !nibbles
-        } {
-          talos.sv.expression.conversion attributes {
-            is_implicit = false, is_signed = false, node_id = 131 : i64,
+        }> {
+          talos.sv.expression.conversion <{
+            node_id = 131 : i64,
             semantic_type = !nibbles
+          }> attributes {
+            is_implicit = false, is_signed = false
           } {
-            talos.sv.expression.named_value attributes {
-              is_signed = false, node_id = 132 : i64,
+            talos.sv.expression.named_value <{
+              node_id = 132 : i64,
               referenced_path = "top.object",
               referenced_symbol = @root::@top::@top_body::@object,
               semantic_type = !class
+            }> attributes {
+              is_signed = false
             } {}
           }
         }

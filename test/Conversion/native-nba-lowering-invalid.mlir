@@ -22,7 +22,7 @@ module {
   llvm.func @unknown() -> i64 {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
     // expected-error @below {{accesses the X/Z field of a two-state NBA accumulator record}}
-    %x = schedule.nba.acc.load %r[unknown] {alignment = 8 : i64} : i64
+    %x = schedule.nba.acc.load %r[unknown] <{alignment = 8 : i64}> : i64
     llvm.return %x : i64
   }
 }
@@ -72,7 +72,7 @@ module {
   llvm.func @unknown_store(%x: i64) {
     %r = schedule.nba.acc.address @acc : !llvm.ptr
     // expected-error @below {{accesses the X/Z field of a two-state NBA accumulator record}}
-    schedule.nba.acc.store %x, %r[unknown] {alignment = 8 : i64} : i64
+    schedule.nba.acc.store %x, %r[unknown] <{alignment = 8 : i64}> : i64
     llvm.return
   }
 }

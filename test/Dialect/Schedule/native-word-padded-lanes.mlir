@@ -30,16 +30,18 @@
 !packedref = !simulation.ref<!packed>
 !rows = !simulation.unpacked_array<0 : 1 x !up, #simulation.storage_layout<size = 16, alignment = 1, stride = 8, offsets = []>>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-  simulation.design @unpacked attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 1, 3, 5>,
+  simulation.design @unpacked <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 1, 3, 5>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "copy"
@@ -54,7 +56,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @copy(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !upref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
-      %dst: !downref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.eval.raw_captures} {
+      %dst: !downref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.raw_captures} {
       %start = arith.constant -4 : i32
       cf.br ^head(%start : i32)
     ^head(%i: i32):
@@ -78,7 +80,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @mixed(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !packedref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
-      %dst: !downref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.raw_captures} {
+      %dst: !downref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.raw_captures} {
       %start = arith.constant -4 : i32
       cf.br ^head(%start : i32)
     ^head(%i: i32):
@@ -101,7 +103,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     // Outer iterations touch disjoint byte slots despite logical width three.
     // Inner iterations intentionally read and write the same selected slot.
     simulation.func @nested(
-      %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.raw_captures} {
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.raw_captures} {
       %start = arith.constant -4 : i32
       %zero = arith.constant 0 : i32
       cf.br ^head(%start : i32)

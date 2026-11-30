@@ -20,7 +20,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %left: !simulation.covergroup_handle<@cg> {simulation.capture_kind = 1 : i32},
         %right: !simulation.covergroup_handle<@other> {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %equal = simulation.covergroup.equal %left, %right :
         !simulation.covergroup_handle<@cg>, !simulation.covergroup_handle<@other>
       simulation.return %equal : i1

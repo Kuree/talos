@@ -2,10 +2,10 @@
 // RUN: talos-opt %s --address-native-state-through-bases | talos-translate --mlir-to-llvmir | %llvm_dist/bin/opt -passes=verify -disable-output
 
 // The GEP index width may be smaller than both the pointer and its integer
-// operand. 128 fits this allocation but wraps to -128 in an 8-bit GEP index.
+// operand. 128 fits the allocation but wraps to -128 in an 8-bit GEP index.
 // No bounded-state alias scope may be inferred from its original i64 value.
 module attributes {llvm.data_layout = "e-p:64:64:64:8"} {
-  llvm.mlir.global internal @__talos_state_value(dense<0> : tensor<256xi8>) : !llvm.array<256 x i8>
+  llvm.mlir.global internal @__talos_state_value(dense<0> : tensor<200xi8>) : !llvm.array<200 x i8>
   llvm.func @metadata_only() attributes {schedule.eval.state_metadata_only}
   // CHECK-LABEL: llvm.func @wrapped_index
   // CHECK-NOT: alias_scopes

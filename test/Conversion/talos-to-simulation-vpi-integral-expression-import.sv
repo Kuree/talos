@@ -1,6 +1,6 @@
 // RUN: %talos --std=1800-2023 -emit-talos %s -o %t
 // RUN: FileCheck %s --input-file=%t
-// CHECK: talos.sv.expression.conversion attributes {is_implicit = false
+// CHECK: talos.sv.expression.conversion <{{.*}}> attributes {is_implicit = false
 
 module top;
   bit [7:0] a, b;

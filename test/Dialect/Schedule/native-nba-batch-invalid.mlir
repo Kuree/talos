@@ -59,7 +59,7 @@ module {
   llvm.func @bad_consumer(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %r = schedule.nba.batch %ctx, %region, %changed {
       // expected-error @+1 {{requires consumers within root and ready capacity}}
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -72,7 +72,7 @@ module {
   llvm.func @bad_range(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %r = schedule.nba.batch %ctx, %region, %changed {
       // expected-error @+1 {{commit range must lie within the batch state layout}}
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -86,7 +86,7 @@ module {
   llvm.func @bad_constant_target(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %r = schedule.nba.batch %ctx, %region, %changed {
       // expected-error @+1 {{constant slot target must lie within its root}}
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -100,7 +100,7 @@ module {
   llvm.func @bad_constant_target(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %r = schedule.nba.batch %ctx, %region, %changed {
       // expected-error @+1 {{constant slot target must lie within its root}}
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -114,7 +114,7 @@ module {
   llvm.func @bad_constant_target(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     %r = schedule.nba.batch %ctx, %region, %changed {
       // expected-error @+1 {{constant slot target must lie within its root}}
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -129,7 +129,7 @@ module {
   llvm.func @bad_ingress(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     // expected-error @+1 {{layout ingress must name the generated ingress ready set, not 'ingress'}}
     %r = schedule.nba.batch %ctx, %region, %changed {
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return
@@ -142,7 +142,7 @@ module {
   llvm.func @held_ingress(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
     // expected-error @+1 {{layout ingress must name the generated ingress ready set, not '__talos_eval_nba_held_wakes_v1'}}
     %r = schedule.nba.batch %ctx, %region, %changed {
-      schedule.nba.commit 0 {layout = #root}
+      schedule.nba.commit 0 <{layout = #root}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return

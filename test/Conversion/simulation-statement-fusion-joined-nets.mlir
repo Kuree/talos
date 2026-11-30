@@ -43,7 +43,7 @@ module attributes {
     simulation.code_unit.decl 2 in 1 always_comb hierarchy "choose"
     simulation.code_unit.decl 3 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 4 in 0 initial hierarchy "stimulus"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 3 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.net %ctx[0] : !simulation.net<i8>
       %b = simulation.context.net %ctx[1] : !simulation.net<i8>
       %c = simulation.context.net %ctx[2] : !simulation.net<i8>
@@ -52,7 +52,7 @@ module attributes {
       %s = simulation.spawn @stimulus(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<i8>
       %response = simulation.context.net %ctx[3] : !simulation.net<i8>
@@ -65,7 +65,7 @@ module attributes {
       simulation.driver.drive %driver = %value : !simulation.driver<i8>, i8
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.net<i8>
     }
-    simulation.func @choose(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %c: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @choose(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %c: !simulation.net<i8> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %response = simulation.context.driver %ctx[3] : !simulation.driver<i8>
       %selector = simulation.context.storage %ctx[2] : !simulation.ref<i2>
@@ -101,7 +101,7 @@ module attributes {
       simulation.driver.drive %response = %value : !simulation.driver<i8>, i8
       simulation.suspend.any %a, %b, %c, %input, %selector edges [0, 0, 0, 0, 0] to ^body : !simulation.net<i8>, !simulation.net<i8>, !simulation.net<i8>, !simulation.ref<i8>, !simulation.ref<i2>
     }
-    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @stimulus(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %selector = simulation.context.storage %ctx[2] : !simulation.ref<i2>

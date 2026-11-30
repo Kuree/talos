@@ -28,7 +28,7 @@ module {
     simulation.code_unit.decl 6 in 0 initial hierarchy "zero"
     simulation.code_unit.decl 7 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 8 in 0 task hierarchy "touch"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %q = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -43,7 +43,7 @@ module {
     }
     // CHECK: phases phases valid=1
     // CHECK: @clock: ^0{1|-} ^1{1|1} ^2{-|1} ^3{-|1}
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -59,7 +59,7 @@ module {
     }
     // The clock's NBA lands in phase 2, so the edge-triggered body runs there.
     // CHECK: @flop: ^0{1|-} ^1{1|2} ^2{-|2}
-    simulation.func private @flop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @flop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -72,7 +72,7 @@ module {
     // `q` changes after the flop's NBA region; a blocking echo of it changes
     // `r` in that same phase.
     // CHECK: @echo: ^0{1|-} ^1{1|3} ^2{-|3}
-    simulation.func @echo(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @echo(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %q to ^body : !ref
@@ -84,7 +84,7 @@ module {
     // A process that reschedules its own trigger through an NBA may run in
     // every later phase, but never before its first wake.
     // CHECK: @pingpong: ^0{1|-} ^1{1|-} ^2{2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32+|-}
-    simulation.func @pingpong(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @pingpong(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       cf.br ^start
     ^start:
@@ -97,7 +97,7 @@ module {
       simulation.suspend.change %x to ^body : !ref
     }
     // CHECK: @zero: ^0{1|-} ^1{any|-}
-    simulation.func @zero(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @zero(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %delay = simulation.time.constant 0
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -105,7 +105,7 @@ module {
     }
     // A nonsuspending task returns to the caller's phase-1 activation.
     // CHECK: @caller: ^0{1|-} ^1{-|1} ^2{-|1}
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 3
       %s = simulation.context.storage %ctx[4] : !ref
       simulation.suspend.delay %delay to ^call
@@ -115,7 +115,7 @@ module {
       simulation.return
     }
     // CHECK: @touch: ^0{-|1}
-    simulation.func private @touch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @touch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 8 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store %one to %s : !bit, !ref
       simulation.return
@@ -160,7 +160,7 @@ module {
     simulation.code_unit.decl 9 in 0 fork hierarchy "child"
     simulation.code_unit.decl 10 in 0 initial hierarchy "waiter"
     simulation.code_unit.decl 11 in 0 task hierarchy "sync"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %port = simulation.context.storage %ctx[1] : !ref
       %seed = simulation.context.storage %ctx[2] : !ref
@@ -177,7 +177,7 @@ module {
       simulation.return
     }
     // CHECK-LABEL: phases starts valid=1
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -192,14 +192,14 @@ module {
       cf.br ^low
     }
     // CHECK: @copy: ^0{1|-} ^1{1|2}
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %clk : !ref -> !bit
       simulation.ref.store %value to %port {simulation.continuous_store} : !bit, !ref
       simulation.suspend.change %clk to ^body : !ref
     }
-    simulation.func @bump(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @bump(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 3
       %zero = simulation.logic.constant false, false : !bit
       simulation.suspend.delay %delay to ^write
@@ -207,7 +207,7 @@ module {
       simulation.ref.store %zero to %seed : !bit, !ref
       simulation.return
     }
-    simulation.func @mirror(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %copy: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 5 : i64} {
+    simulation.func @mirror(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %copy: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 9 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %seed : !ref -> !bit
@@ -215,7 +215,7 @@ module {
       simulation.suspend.change %seed to ^body : !ref
     }
     // CHECK: @parent: ^0{1|-} ^1{-|1}
-    simulation.func @parent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @parent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^fork
     ^fork:
@@ -223,19 +223,19 @@ module {
       simulation.return
     }
     // CHECK: @kid: ^0{-|1}
-    simulation.func private @kid(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @kid(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 13 : i32, code_unit_id = 7 : i64}> {
       simulation.return
     }
-    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %p = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK: @child: ^0{any|any}
-    simulation.func private @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 13 : i32, code_unit_id = 9 : i64}> {
       simulation.return
     }
     // CHECK: @waiter: ^0{1|-} ^1{-|1} ^2{-|2}
-    simulation.func @waiter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 10 : i64} {
+    simulation.func @waiter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^call
     ^call:
@@ -244,7 +244,7 @@ module {
       simulation.return
     }
     // CHECK: @sync: ^0{-|1} ^1{-|2}
-    simulation.func private @sync(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 11 : i64} {
+    simulation.func private @sync(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 11 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       simulation.suspend.edge posedge %clk to ^done : !ref
     ^done:
@@ -277,7 +277,7 @@ module {
     simulation.code_unit.decl 3 in 0 port_input hierarchy "copy"
     simulation.code_unit.decl 4 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 5 in 0 task hierarchy "fill"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %port = simulation.context.storage %ctx[1] : !ref
       %p0 = simulation.spawn @clock(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
@@ -286,7 +286,7 @@ module {
       simulation.return
     }
     // CHECK-LABEL: phases local_formals valid=1
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -301,14 +301,14 @@ module {
       cf.br ^low
     }
     // CHECK: @copy: ^0{1|-} ^1{1|2}
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %clk : !ref -> !bit
       simulation.ref.store %value to %port {simulation.continuous_store} : !bit, !ref
       simulation.suspend.change %clk to ^body : !ref
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 3
       %zero = simulation.logic.constant false, false : !bit
       %actual = simulation.context.storage %ctx[2] : !ref
@@ -322,7 +322,7 @@ module {
       simulation.return
     }
     // CHECK: @fill: ^0{-|1}
-    simulation.func private @fill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @fill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store %one to %out : !bit, !ref
       simulation.return
@@ -348,7 +348,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "gen"
     simulation.code_unit.decl 3 in 0 initial hierarchy "ghost"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !ref
       %false = arith.constant false
       %p0 = simulation.spawn @gen(%ctx, %q) : !simulation.context, !ref -> !simulation.process
@@ -361,7 +361,7 @@ module {
     }
     // CHECK-LABEL: phases dead valid=1
     // CHECK: @gen: ^0{1|-} ^1{-|-} ^2{1|-} ^3{-|1}
-    simulation.func @gen(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @gen(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %false = arith.constant false
       %one = simulation.logic.constant true, false : !bit
       %delay = simulation.time.constant 2
@@ -375,7 +375,7 @@ module {
       simulation.return
     }
     // CHECK: @ghost: ^0{-|-}
-    simulation.func @ghost(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @ghost(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
     // CHECK: s0 changes {-|-}

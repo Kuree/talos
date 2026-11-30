@@ -18,7 +18,7 @@ module attributes {
         %input: !simulation.ref<!simulation.logic<4>>
             {simulation.capture_kind = 1 : i32},
         %low: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %view = simulation.ref.dyn_extract %input from %low :
           (!simulation.ref<!simulation.logic<4>>, i64) ->
           !simulation.ref<!simulation.logic<2>>

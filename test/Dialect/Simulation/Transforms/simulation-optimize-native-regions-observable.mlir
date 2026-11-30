@@ -6,9 +6,8 @@
 // that a single 0 -> 2 update would lose.
 
 module {
-  simulation.design @native_region attributes {
-      schedule.nba.transient_observable = array<i64: 0>,
-      compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
+  simulation.design @native_region <{
+    compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
         nodes = [#schedule.nba_commit<id = 7, slots = [],
           accumulatorSites = [0, 1], frontierSites = [],
           effect = <effect = write, resource = storage, target = descriptor,
@@ -21,7 +20,10 @@ module {
                                feedback = []>]>,
           #schedule.region<kind = observed, groups = []>,
           #schedule.region<kind = reactive, groups = []>,
-          #schedule.region<kind = postponed, groups = []>]>} {
+          #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64: 0>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always hierarchy "native_region.region"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
@@ -35,9 +37,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32,
-                    code_unit_id = 1 : i64,
-                    schedule.native.region_body} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> attributes {schedule.native.region_body} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :
@@ -45,20 +45,20 @@ module {
     ^body:
       %first = simulation.logic.constant 1 : i8, 0 : i8 :
           !simulation.logic<8>
-      simulation.nba.enqueue %first to %target {
+      simulation.nba.enqueue %first to %target <{
         site = #schedule.nba_site<id = 0, commit = 7,
           storage = root_accumulator>
-      } : (!simulation.logic<8>,
+      }> : (!simulation.logic<8>,
            !simulation.ref<!simulation.logic<8>>) -> ()
       %overwrite = arith.constant true
       cf.cond_br %overwrite, ^overwrite, ^join
     ^overwrite:
       %last = simulation.logic.constant 2 : i8, 0 : i8 :
           !simulation.logic<8>
-      simulation.nba.enqueue %last to %target {
+      simulation.nba.enqueue %last to %target <{
         site = #schedule.nba_site<id = 1, commit = 7,
           storage = root_accumulator>
-      } : (!simulation.logic<8>,
+      }> : (!simulation.logic<8>,
            !simulation.ref<!simulation.logic<8>>) -> ()
       cf.br ^join
     ^join:
@@ -77,7 +77,7 @@ module {
 
 // Without an observability inventory every root counts as observable.
 module {
-  simulation.design @native_region attributes {
+  simulation.design @native_region <{
       compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
         nodes = [#schedule.nba_commit<id = 7, slots = [],
           accumulatorSites = [0, 1], frontierSites = [],
@@ -91,7 +91,7 @@ module {
                                feedback = []>]>,
           #schedule.region<kind = observed, groups = []>,
           #schedule.region<kind = reactive, groups = []>,
-          #schedule.region<kind = postponed, groups = []>]>} {
+          #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always hierarchy "native_region.region"
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
@@ -105,9 +105,7 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32,
-                    code_unit_id = 1 : i64,
-                    schedule.native.region_body} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> attributes {schedule.native.region_body} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^body :
@@ -115,20 +113,20 @@ module {
     ^body:
       %first = simulation.logic.constant 1 : i8, 0 : i8 :
           !simulation.logic<8>
-      simulation.nba.enqueue %first to %target {
+      simulation.nba.enqueue %first to %target <{
         site = #schedule.nba_site<id = 0, commit = 7,
           storage = root_accumulator>
-      } : (!simulation.logic<8>,
+      }> : (!simulation.logic<8>,
            !simulation.ref<!simulation.logic<8>>) -> ()
       %overwrite = arith.constant true
       cf.cond_br %overwrite, ^overwrite, ^join
     ^overwrite:
       %last = simulation.logic.constant 2 : i8, 0 : i8 :
           !simulation.logic<8>
-      simulation.nba.enqueue %last to %target {
+      simulation.nba.enqueue %last to %target <{
         site = #schedule.nba_site<id = 1, commit = 7,
           storage = root_accumulator>
-      } : (!simulation.logic<8>,
+      }> : (!simulation.logic<8>,
            !simulation.ref<!simulation.logic<8>>) -> ()
       cf.br ^join
     ^join:

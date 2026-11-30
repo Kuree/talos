@@ -31,7 +31,7 @@ endmodule
 // CHECK-LABEL: talos.sv.statement.concurrent_assertion
 // CHECK: referenced_path = "top.p"
 // CHECK-NEXT: talos.sv.assertion.clocking
-// CHECK-NEXT: talos.sv.timing.signal_event attributes {edge_kind = 1
+// CHECK-NEXT: talos.sv.timing.signal_event <{edge_kind = 1
 // CHECK-NEXT: talos.sv.expression.named_value {{.*}}referenced_path = "top.clk"
 // CHECK: talos.sv.assertion.disable_iff
 // CHECK-NEXT: talos.sv.expression.conversion
@@ -41,6 +41,6 @@ endmodule
 // CHECK-LABEL: talos.sv.statement.concurrent_assertion
 // CHECK: referenced_path = "top.s"
 // CHECK-NEXT: talos.sv.assertion.clocking
-// CHECK-NEXT: talos.sv.timing.signal_event attributes {edge_kind = 1
+// CHECK-NEXT: talos.sv.timing.signal_event <{edge_kind = 1
 // CHECK-NEXT: talos.sv.expression.named_value {{.*}}referenced_path = "top.flowing"
 `endif

@@ -28,7 +28,7 @@ module attributes {
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %sink: !simulation.ref<!simulation.logic<65>>
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 9000013 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 9000013 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
@@ -43,12 +43,12 @@ module attributes {
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %sink: !simulation.ref<!simulation.logic<65>>
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 9 : i32, code_unit_id = 9000014 : i64} {
+        <{entry_kind = 9 : i32, code_unit_id = 9000014 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
       simulation.ref.store %value to %sink : !simulation.logic<65>, !simulation.ref<!simulation.logic<65>>
-      simulation.suspend.change %source to ^body {site = #schedule.continuation<id = 7>} : !simulation.ref<!simulation.logic<65>>
+      simulation.suspend.change %source to ^body <{site = #schedule.continuation<id = 7>}> : !simulation.ref<!simulation.logic<65>>
     }
 
     simulation.code_unit.decl 9000015 in 0 always hierarchy "test.generated_execution.table_process"
@@ -58,9 +58,9 @@ module attributes {
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !simulation.ref<i64>
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000015 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9000015 : i64}> {
       simulation.suspend.change %source to ^choose
-          {site = #schedule.continuation<id = 3>, schedule.procedural_event_wait} : !simulation.ref<i64>
+          <{site = #schedule.continuation<id = 3>}> {schedule.procedural_event_wait} : !simulation.ref<i64>
     ^choose:
       %value = simulation.ref.load %source : !simulation.ref<i64> -> i64
       %zero = arith.constant 0 : i64
@@ -70,12 +70,12 @@ module attributes {
       %eleven = arith.constant 11 : i64
       simulation.ref.store %eleven to %sink : i64, !simulation.ref<i64>
       simulation.suspend.edge posedge %source to ^choose
-          {site = #schedule.continuation<id = 7>} : !simulation.ref<i64>
+          <{site = #schedule.continuation<id = 7>}> : !simulation.ref<i64>
     ^any:
       %twenty_two = arith.constant 22 : i64
       simulation.ref.store %twenty_two to %sink : i64, !simulation.ref<i64>
       simulation.suspend.any %source, %sink edges [0, 2] to ^done
-          {site = #schedule.continuation<id = 13>, resume_region = 16 : i32} :
+          <{site = #schedule.continuation<id = 13>, resume_region = 16 : i32}> :
           !simulation.ref<i64>, !simulation.ref<i64>
     ^done:
       simulation.return
@@ -89,9 +89,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %signal: !simulation.ref<i64> {simulation.capture_kind = 3 : i32,
                                       simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9000012 : i64,
-                    schedule.native.region_body,
-                    schedule.eval.reconstructs_continuation_args} {
+        <{entry_kind = 7 : i32, code_unit_id = 9000012 : i64}> attributes {schedule.native.region_body, schedule.eval.reconstructs_continuation_args} {
       %zero = arith.constant 0 : i64
       cf.br ^body(%zero : i64)
     ^body(%value: i64):
@@ -107,7 +105,7 @@ module attributes {
     simulation.func @execution_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %one = arith.constant 1 : i64
       %next = arith.addi %capture, %one : i64
       %first_delay = simulation.time.constant 3
@@ -122,7 +120,7 @@ module attributes {
     simulation.func @failing_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %descriptor: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^failed
     ^failed:
@@ -133,7 +131,7 @@ module attributes {
     simulation.func @event_trigger_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^trigger
     ^trigger:
@@ -143,7 +141,7 @@ module attributes {
 
     simulation.func @short_child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -156,7 +154,7 @@ module attributes {
 
     simulation.func @await_child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000005 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -170,7 +168,7 @@ module attributes {
     simulation.func @consume_automatic_ref(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i64> -> i64
       simulation.return
     }
@@ -178,7 +176,7 @@ module attributes {
     simulation.func @automatic_child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^check
     ^check:
@@ -197,7 +195,7 @@ module attributes {
 
     simulation.func @automatic_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000008 : i64}> {
       cf.br ^allocate
     ^allocate:
       %initial = arith.constant 5 : i64
@@ -216,7 +214,7 @@ module attributes {
 
     simulation.func @automatic_loop_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000009 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000009 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^allocate(%zero : i32)
     ^allocate(%iteration: i32):
@@ -241,7 +239,7 @@ module attributes {
 
     simulation.func @long_child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000010 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000010 : i64}> {
       %delay = simulation.time.constant 2
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -254,7 +252,7 @@ module attributes {
 
     simulation.func @orchestration_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000011 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000011 : i64}> {
       %event = simulation.context.event %ctx[77] : !simulation.event
       %trigger = simulation.spawn @event_trigger_process(%ctx, %event) :
           !simulation.context, !simulation.event -> !simulation.process

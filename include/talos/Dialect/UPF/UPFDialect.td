@@ -16,7 +16,6 @@ def UPFDialect : Dialect {
     UPF lowering resolves the intent into simulation storage, processes, and
     power-qualified updates, then erases the UPF declarations.
   }];
-  let usePropertiesForAttributes = 0;
   let useDefaultAttributePrinterParser = 1;
   let hasOperationAttrVerify = 1;
 }

@@ -23,7 +23,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.code_unit.decl 4 in 0 function hierarchy "helper"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %c = simulation.spawn @clock(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       %w = simulation.spawn @work(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
@@ -32,7 +32,7 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -47,7 +47,7 @@ module attributes {
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^body : !simulation.ref<i1>
@@ -68,7 +68,7 @@ module attributes {
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %result = simulation.ref.load %ref : !simulation.ref<i1> -> i1
       simulation.return %result : i1
@@ -94,7 +94,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.code_unit.decl 4 in 0 function hierarchy "helper"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %c = simulation.spawn @clock(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       %w = simulation.spawn @work(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
@@ -103,7 +103,7 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -118,7 +118,7 @@ module attributes {
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^body : !simulation.ref<i1>
@@ -139,7 +139,7 @@ module attributes {
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       simulation.ref.store %value to %ref : i1, !simulation.ref<i1>
       simulation.return %value : i1
@@ -165,7 +165,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.code_unit.decl 4 in 0 function hierarchy "helper"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %c = simulation.spawn @clock(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       %w = simulation.spawn @work(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
@@ -174,7 +174,7 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -189,7 +189,7 @@ module attributes {
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^body : !simulation.ref<i1>
@@ -210,7 +210,7 @@ module attributes {
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %result = simulation.call @helper(%ctx, %value) : (!simulation.context, i1) -> i1
       simulation.return %result : i1
     }

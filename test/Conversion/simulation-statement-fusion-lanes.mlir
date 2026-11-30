@@ -30,18 +30,18 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "sel"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "mux"
     simulation.code_unit.decl 3 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %s = simulation.spawn @sink(%ctx) : !simulation.context -> !simulation.process
       %a = simulation.spawn @sel(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @mux(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @sink(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %way = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<3>>
       %v = simulation.ref.load %way : !simulation.ref<!simulation.logic<3>> -> !simulation.logic<3>
       simulation.return
     }
-    simulation.func @sel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @sel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %way = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<3>>
       %sel = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       cf.br ^body
@@ -51,7 +51,7 @@ module {
       simulation.ref.store %bit to %sel : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.suspend.change %way to ^body : !simulation.ref<!simulation.logic<3>>
     }
-    simulation.func @mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @mux(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %way = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<3>>
       %sel = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %lru = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<2>>
@@ -99,19 +99,19 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "reader"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "writer"
     simulation.code_unit.decl 4 in 0 initial hierarchy "sink"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %s = simulation.spawn @sink(%ctx) : !simulation.context -> !simulation.process
       %a = simulation.spawn @copy(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @reader(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @sink(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @sink(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %v = simulation.ref.load %out : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       simulation.return
     }
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.source_owners = [#copy_owner]} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.source_owners = [#copy_owner]} {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       cf.br ^body
@@ -120,7 +120,7 @@ module {
       simulation.ref.store %v to %out {schedule.eval.source_owner = #copy_owner} : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       simulation.suspend.change %in to ^body : !simulation.ref<!simulation.logic<4>>
     }
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %flag = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
       %mode = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<1>>
@@ -133,7 +133,7 @@ module {
       simulation.ref.store %f to %flag : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.suspend.any %bit0, %mode edges [0, 0] to ^body : !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %flag = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
       %bit3 = simulation.ref.extract %in from 3 : !simulation.ref<!simulation.logic<4>> -> !simulation.ref<!simulation.logic<1>>

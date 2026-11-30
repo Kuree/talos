@@ -11,7 +11,7 @@ module {
     simulation.scope.decl 0
     simulation.func @worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %unknown = simulation.logic.constant 0 : i1, 1 : i1 : !simulation.logic<1>
       simulation.return
     }
@@ -22,7 +22,7 @@ module {
     simulation.scope.decl 0
     simulation.func @worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %known = simulation.logic.constant 1 : i1, 0 : i1 : !simulation.logic<1>
       simulation.return
     }

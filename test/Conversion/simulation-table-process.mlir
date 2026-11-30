@@ -20,9 +20,9 @@ module attributes {
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %sink: !simulation.ref<i64>
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000015 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9000015 : i64}> {
       simulation.suspend.change %source to ^choose
-          {site = #schedule.continuation<id = 3>, schedule.procedural_event_wait} : !simulation.ref<i64>
+          <{site = #schedule.continuation<id = 3>}> {schedule.procedural_event_wait} : !simulation.ref<i64>
     ^choose:
       %value = simulation.ref.load %source : !simulation.ref<i64> -> i64
       %zero = arith.constant 0 : i64
@@ -32,12 +32,12 @@ module attributes {
       %eleven = arith.constant 11 : i64
       simulation.ref.store %eleven to %sink : i64, !simulation.ref<i64>
       simulation.suspend.edge posedge %source to ^choose
-          {site = #schedule.continuation<id = 7>} : !simulation.ref<i64>
+          <{site = #schedule.continuation<id = 7>}> : !simulation.ref<i64>
     ^any:
       %twenty_two = arith.constant 22 : i64
       simulation.ref.store %twenty_two to %sink : i64, !simulation.ref<i64>
       simulation.suspend.any %source, %sink edges [0, 2] to ^done
-          {site = #schedule.continuation<id = 13>, resume_region = 16 : i32} :
+          <{site = #schedule.continuation<id = 13>, resume_region = 16 : i32}> :
           !simulation.ref<i64>, !simulation.ref<i64>
     ^done:
       simulation.return

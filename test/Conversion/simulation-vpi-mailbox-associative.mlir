@@ -53,24 +53,24 @@ module attributes {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
-    simulation.vpi_typespec.decl @wide id 0 in 0 owner @std hierarchy "std::wide$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #wide_mailbox, message_type = !wide}
-    simulation.storage.decl 0 in 1 : !simulation.mailbox<!wide> design hierarchy "top.wide" {vpi_type = #wide_mailbox}
-    simulation.vpi_typespec.decl @strings id 1 in 0 owner @std hierarchy "std::strings$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #strings_mailbox, message_type = !strings}
-    simulation.storage.decl 1 in 1 : !simulation.mailbox<!strings> design hierarchy "top.strings" {vpi_type = #strings_mailbox}
-    simulation.vpi_typespec.decl @records id 2 in 0 owner @std hierarchy "std::records$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #records_mailbox, message_type = !records}
-    simulation.storage.decl 2 in 1 : !simulation.mailbox<!records> design hierarchy "top.records" {vpi_type = #records_mailbox}
-    simulation.vpi_typespec.decl @wildcard id 3 in 0 owner @std hierarchy "std::wildcard$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #wildcard_mailbox, message_type = !wildcard}
-    simulation.storage.decl 3 in 1 : !simulation.mailbox<!wildcard> design hierarchy "top.wildcard" {vpi_type = #wildcard_mailbox}
-    simulation.vpi_typespec.decl @nested id 4 in 0 owner @std hierarchy "std::nested$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #nested_mailbox, message_type = !nested}
-    simulation.storage.decl 4 in 1 : !simulation.mailbox<!nested> design hierarchy "top.nested" {vpi_type = #nested_mailbox}
+    simulation.vpi_typespec.decl @wide id 0 in 0 owner @std hierarchy "std::wide$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #wide_mailbox, message_type = !wide}>
+    simulation.storage.decl 0 in 1 : !simulation.mailbox<!wide> design hierarchy "top.wide" <{vpi_type = #wide_mailbox}>
+    simulation.vpi_typespec.decl @strings id 1 in 0 owner @std hierarchy "std::strings$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #strings_mailbox, message_type = !strings}>
+    simulation.storage.decl 1 in 1 : !simulation.mailbox<!strings> design hierarchy "top.strings" <{vpi_type = #strings_mailbox}>
+    simulation.vpi_typespec.decl @records id 2 in 0 owner @std hierarchy "std::records$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #records_mailbox, message_type = !records}>
+    simulation.storage.decl 2 in 1 : !simulation.mailbox<!records> design hierarchy "top.records" <{vpi_type = #records_mailbox}>
+    simulation.vpi_typespec.decl @wildcard id 3 in 0 owner @std hierarchy "std::wildcard$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #wildcard_mailbox, message_type = !wildcard}>
+    simulation.storage.decl 3 in 1 : !simulation.mailbox<!wildcard> design hierarchy "top.wildcard" <{vpi_type = #wildcard_mailbox}>
+    simulation.vpi_typespec.decl @nested id 4 in 0 owner @std hierarchy "std::nested$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #nested_mailbox, message_type = !nested}>
+    simulation.storage.decl 4 in 1 : !simulation.mailbox<!nested> design hierarchy "top.nested" <{vpi_type = #nested_mailbox}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

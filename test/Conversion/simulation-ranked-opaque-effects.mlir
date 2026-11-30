@@ -28,7 +28,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 3 in 0 always hierarchy "observer"
     simulation.code_unit.decl 4 in 0 continuous hierarchy "after"
     simulation.code_unit.decl 5 in 0 initial hierarchy "check"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %e = simulation.context.storage %ctx[0] : !eref
       %s1 = simulation.context.storage %ctx[1] : !vref
       %s2 = simulation.context.storage %ctx[2] : !vref
@@ -41,19 +41,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %c = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^wait:
-      simulation.suspend.change %input to ^body {site = #schedule.continuation<id = 2>} : !vref
+      simulation.suspend.change %input to ^body <{site = #schedule.continuation<id = 2>}> : !vref
     ^body:
       %v = simulation.ref.load %input : !vref -> i8
       simulation.ref.store %v to %output : i8, !vref
       cf.br ^wait
     }
-    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %event: !eref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %event: !eref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %input to ^body {site = #schedule.continuation<id = 3>} : !vref
+      simulation.suspend.change %input to ^body <{site = #schedule.continuation<id = 3>}> : !vref
     ^body:
       %ev = simulation.ref.load %event : !eref -> !simulation.event
       %hit = simulation.event.triggered %ev
@@ -63,16 +63,16 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %output : i8, !vref
       cf.br ^wait
     }
-    simulation.func @after(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func @after(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^wait:
-      simulation.suspend.change %input to ^body {site = #schedule.continuation<id = 4>} : !vref
+      simulation.suspend.change %input to ^body <{site = #schedule.continuation<id = 4>}> : !vref
     ^body:
       %v = simulation.ref.load %input : !vref -> i8
       simulation.ref.store %v to %output : i8, !vref
       cf.br ^wait
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^first
     ^first:

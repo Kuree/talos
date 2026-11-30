@@ -16,7 +16,7 @@ module {
     simulation.storage.decl 0 in 0 : i8 design
     simulation.storage.decl 1 in 0 : i8 design
     simulation.func @a_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -26,7 +26,7 @@ module {
       simulation.suspend.change %input to ^body : !simulation.ref<i8>
     }
     simulation.func @z_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %target = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 42 : i8
       simulation.ref.store %value to %target : i8, !simulation.ref<i8>
@@ -49,7 +49,7 @@ module {
     simulation.storage.decl 0 in 0 : i8 design
     simulation.storage.decl 1 in 0 : i8 design
     simulation.func @a_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -61,7 +61,7 @@ module {
       simulation.suspend.change %input to ^body : !simulation.ref<i8>
     }
     simulation.func @z_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %target = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 42 : i8
       simulation.ref.store %value to %target : i8, !simulation.ref<i8>
@@ -79,7 +79,7 @@ module {
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 1 in 0 : i1 design
     simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
@@ -89,7 +89,7 @@ module {
       simulation.suspend.change %input to ^body : !simulation.ref<i1>
     }
     simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i1>
@@ -113,14 +113,14 @@ module {
     simulation.code_unit.decl 2 in 0 final hierarchy "postponed"
     simulation.storage.decl 0 in 0 : i8 design
     simulation.func @a_active(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %target = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 42 : i8
       simulation.ref.store %value to %target : i8, !simulation.ref<i8>
       simulation.return
     }
     simulation.func @b_postponed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 2 : i32, code_unit_id = 2 : i64, home_region = 16 : i32} {
+        <{entry_kind = 2 : i32, code_unit_id = 2 : i64, home_region = 16 : i32}> {
       %target = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = simulation.ref.load %target : !simulation.ref<i8> -> i8
       simulation.return

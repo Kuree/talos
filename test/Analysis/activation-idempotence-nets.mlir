@@ -28,7 +28,7 @@ module {
 
     // CHECK-LABEL: regions @implicit_hold valid=1
     // CHECK-NEXT: idempotent=1
-    simulation.func @implicit_hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @implicit_hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %enable = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
       %input = simulation.context.net %ctx[1] : !net
       %output = simulation.context.storage %ctx[0] : !ref
@@ -47,7 +47,7 @@ module {
 
     // CHECK-LABEL: regions @explicit_hold valid=1
     // CHECK-NEXT: idempotent=1
-    simulation.func @explicit_hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @explicit_hold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %enable = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
       %input = simulation.context.net %ctx[1] : !net
       %output = simulation.context.storage %ctx[0] : !ref
@@ -69,7 +69,7 @@ module {
 
     // CHECK-LABEL: regions @old_snapshot valid=1
     // CHECK-NEXT: idempotent=0
-    simulation.func @old_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @old_snapshot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.net %ctx[1] : !net
       %state = simulation.context.storage %ctx[0] : !ref
       %output = simulation.context.storage %ctx[1] : !ref
@@ -84,7 +84,7 @@ module {
 
     // CHECK-LABEL: regions @state_selector valid=1
     // CHECK-NEXT: idempotent=0
-    simulation.func @state_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @state_selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.net %ctx[2] : !simulation.net<!simulation.logic<16>>
       %low = simulation.net.extract %input from 0 : !simulation.net<!simulation.logic<16>> -> !net
       %high = simulation.net.extract %input from 8 : !simulation.net<!simulation.logic<16>> -> !net
@@ -103,7 +103,7 @@ module {
 
     // CHECK-LABEL: regions @net_write valid=1
     // CHECK-NEXT: idempotent=0
-    simulation.func @net_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64} {
+    simulation.func @net_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!word>
       %net = simulation.context.net %ctx[1] : !net

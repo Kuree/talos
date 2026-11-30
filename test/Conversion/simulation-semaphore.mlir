@@ -14,7 +14,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %worker = simulation.spawn @worker(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -22,7 +22,7 @@ module attributes {
 
     simulation.func @worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %semaphore = simulation.semaphore.create %zero :

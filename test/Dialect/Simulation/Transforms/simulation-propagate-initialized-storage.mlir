@@ -15,7 +15,7 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.storage.decl 1 in 0 : !simulation.logic<32> design
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.call @init_int(%ctx) : (!simulation.context) -> ()
       simulation.call @init_logic(%ctx) : (!simulation.context) -> ()
       %int = simulation.context.storage %ctx[0] : !simulation.ref<i32>
@@ -26,7 +26,7 @@ module {
 
     // CHECK-LABEL: simulation.func @init_int
     // CHECK: simulation.ref.store
-    simulation.func @init_int(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @init_int(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %value = arith.constant 81 : i32
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
@@ -35,7 +35,7 @@ module {
 
     // CHECK-LABEL: simulation.func @init_logic
     // CHECK: simulation.ref.store
-    simulation.func @init_logic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @init_logic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %value = simulation.logic.constant 17 : i32, 1 : i32 : !simulation.logic<32>
       %ref = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       simulation.ref.store %value to %ref : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -50,7 +50,7 @@ module {
     // VPI-LABEL: simulation.func @reader
     // VPI: simulation.ref.load
     // VPI: simulation.ref.load
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %int: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %logic: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %int: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %logic: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.ref.load %int : !simulation.ref<i32> -> i32
       %b = simulation.ref.load %logic : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.return
@@ -68,19 +68,19 @@ module {
     simulation.code_unit.decl 13 in 0 initial hierarchy "late"
     simulation.storage.decl 0 in 0 : i32 design
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 10 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 10 : i64}> {
       simulation.call @early(%ctx) : (!simulation.context) -> ()
       simulation.call @init(%ctx) : (!simulation.context) -> ()
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %process = simulation.spawn @late(%ctx, %ref) : !simulation.context, !simulation.ref<i32> -> !simulation.process
       simulation.return
     }
-    simulation.func @early(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @early(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %value = simulation.ref.load %ref : !simulation.ref<i32> -> i32
       simulation.return
     }
-    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %value = arith.constant 81 : i32
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
@@ -88,7 +88,7 @@ module {
     }
     // CHECK-LABEL: simulation.func @late
     // CHECK: simulation.ref.load
-    simulation.func @late(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 13 : i64} {
+    simulation.func @late(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 13 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i32> -> i32
       simulation.return
     }
@@ -105,14 +105,14 @@ module {
     simulation.code_unit.decl 23 in 0 initial hierarchy "writer"
     simulation.storage.decl 0 in 0 : i32 design
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 20 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 20 : i64}> {
       simulation.call @init(%ctx) : (!simulation.context) -> ()
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %reader = simulation.spawn @reader(%ctx, %ref) : !simulation.context, !simulation.ref<i32> -> !simulation.process
       %writer = simulation.spawn @writer(%ctx, %ref) : !simulation.context, !simulation.ref<i32> -> !simulation.process
       simulation.return
     }
-    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64} {
+    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 21 : i64}> {
       %value = arith.constant 81 : i32
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
@@ -120,11 +120,11 @@ module {
     }
     // CHECK-LABEL: simulation.func @reader
     // CHECK: simulation.ref.load
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 22 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 22 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i32> -> i32
       simulation.return
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 23 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 23 : i64}> {
       %value = arith.constant 82 : i32
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
       simulation.return
@@ -142,14 +142,14 @@ module {
     simulation.code_unit.decl 33 in 0 initial hierarchy "writer"
     simulation.storage.decl 0 in 0 : !simulation.logic<32> design
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 30 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 30 : i64}> {
       simulation.call @init(%ctx) : (!simulation.context) -> ()
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<32>>
       %reader = simulation.spawn @reader(%ctx, %ref) : !simulation.context, !simulation.ref<!simulation.logic<32>> -> !simulation.process
       %writer = simulation.spawn @writer(%ctx, %ref) : !simulation.context, !simulation.ref<!simulation.logic<32>> -> !simulation.process
       simulation.return
     }
-    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 31 : i64} {
+    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 31 : i64}> {
       %value = simulation.logic.constant 17 : i32, 0 : i32 : !simulation.logic<32>
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<32>>
       simulation.ref.store %value to %ref : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -157,11 +157,11 @@ module {
     }
     // CHECK-LABEL: simulation.func @reader
     // CHECK: simulation.ref.load
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 32 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 32 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.return
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 33 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 33 : i64}> {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %bit = simulation.ref.extract %ref from 0 : !simulation.ref<!simulation.logic<32>> -> !simulation.ref<!simulation.logic<1>>
       simulation.ref.store %zero to %bit : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
@@ -179,13 +179,13 @@ module {
     simulation.code_unit.decl 42 in 0 initial hierarchy "reader"
     simulation.storage.decl 0 in 0 : i32 design
 
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 40 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 40 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %reader = simulation.spawn @reader(%ctx, %ref) : !simulation.context, !simulation.ref<i32> -> !simulation.process
       simulation.call @init(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
-    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 41 : i64} {
+    simulation.func @init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 41 : i64}> {
       %value = arith.constant 81 : i32
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       simulation.ref.store %value to %ref : i32, !simulation.ref<i32>
@@ -193,7 +193,7 @@ module {
     }
     // CHECK-LABEL: simulation.func @reader
     // CHECK: simulation.ref.load
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 42 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 42 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i32> -> i32
       simulation.return
     }

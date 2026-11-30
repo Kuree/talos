@@ -24,7 +24,7 @@ module {
   simulation.design @anchor_source_kind_mismatch {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 0 ordinal 0
-        hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}
+        hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}>
     simulation.vpi_object.anchor @generated id 1 type 134 in 0 parent @top
         ordinal 0 hierarchy "top.g" debug "g"
     simulation.statement.decl 1 scope 0 type 8
@@ -39,7 +39,7 @@ module {
   simulation.design @backed_anchor_source {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 0 ordinal 0
-        hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}
+        hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}>
     simulation.statement.decl 1 scope 0 type 8
     // expected-error @below {{backed anchor source must use its canonical scope or code-unit ID}}
     simulation.vpi_statement_relation.decl anchor 0 type 32 selector 8 ordinal 0 modes 2 to 1
@@ -53,7 +53,7 @@ module {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     simulation.scope.decl 1 parent 0 hierarchy "top.child" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 0 ordinal 0
-        hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}
+        hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}>
     simulation.vpi_object.anchor @generated id 1 type 134 in 0 parent @top
         ordinal 0 hierarchy "top.g" debug "g"
     simulation.statement.decl 1 scope 1 type 8

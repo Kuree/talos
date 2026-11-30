@@ -14,7 +14,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       %one = arith.constant 1 : i32
       cf.br ^use(%one : i32)
@@ -33,7 +33,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       cf.br ^loop(%live : i32)
     ^loop(%current: i32):
@@ -57,7 +57,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       cf.br ^loop
     ^loop:
@@ -84,7 +84,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       %initial_delay = simulation.time.constant 1
       simulation.suspend.delay %initial_delay to ^start(%live : i32)
@@ -119,7 +119,7 @@ module {
     simulation.func @constant_dag(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 1 : i32}> {
       %two = arith.constant 2 : i32
       %three = arith.constant 3 : i32
       %derived = arith.addi %two, %three : i32
@@ -146,7 +146,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 1 : i32}> {
       cf.br ^make_value
     ^make_value:
       %live = arith.addi %input, %input : i32
@@ -176,7 +176,7 @@ module {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %live = arith.addi %input, %input : i32
       %condition = arith.constant true
       cf.cond_br %condition, ^use, ^use
@@ -191,7 +191,7 @@ module {
     simulation.func @duplicate_successor_constants(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %one = arith.constant 1 : i32
       %two = arith.constant 2 : i32
       cf.cond_br %condition, ^use(%one, %two : i32, i32), ^use(%one, %two : i32, i32)
@@ -207,46 +207,46 @@ module {
 // values that cross a suspension need a continuation lane.
 // CHECK-LABEL: simulation.func @process
 // CHECK: %[[LIVE:.*]] = arith.addi
-// CHECK: cf.br ^[[USE:.*]]{{$}}
+// CHECK: cf.br ^[[USE:bb[0-9]+]]{{$}}
 // CHECK: ^[[USE]]:
 // CHECK-NEXT: %[[ONE:.*]] = arith.constant 1 : i32
 // CHECK-NEXT: %[[SUM:.*]] = arith.addi %[[LIVE]], %[[ONE]]
 // CHECK: simulation.file.flush %{{.*}}, %[[SUM]]
 
 // CHECK-LABEL: simulation.func @cyclic_resume
-// CHECK: cf.br ^[[LOOP:.*]](%[[LIVE:.*]] : i32)
+// CHECK: cf.br ^[[LOOP:bb[0-9]+]](%[[LIVE:.*]] : i32)
 // CHECK: ^[[LOOP]](%[[CURRENT:.*]]: i32):
-// CHECK: cf.cond_br %{{.*}}, ^[[WAIT:.*]](%[[CURRENT]] : i32), ^[[USE:.*]](%[[CURRENT]] : i32)
+// CHECK: cf.cond_br %{{.*}}, ^[[WAIT:bb[0-9]+]](%[[CURRENT]] : i32), ^[[USE:bb[0-9]+]](%[[CURRENT]] : i32)
 // CHECK: ^[[WAIT]](%[[WAIT_VALUE:.*]]: i32):
-// CHECK: simulation.suspend.delay %{{.*}} to ^[[RESUME:.*]](%[[WAIT_VALUE]] : i32)
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RESUME:bb[0-9]+]](%[[WAIT_VALUE]] : i32)
 // CHECK: ^[[RESUME]](%[[RESTORED:.*]]: i32):
 // CHECK: cf.br ^[[LOOP]](%[[RESTORED]] : i32)
 // CHECK: ^[[USE]](%[[USE_VALUE:.*]]: i32):
 // CHECK: simulation.file.flush %{{.*}}, %[[USE_VALUE]]
 
 // CHECK-LABEL: simulation.func @side_resume
-// CHECK: cf.br ^[[SIDE_LOOP:.*]](%[[SIDE_LIVE:.*]] : i32)
+// CHECK: cf.br ^[[SIDE_LOOP:bb[0-9]+]](%[[SIDE_LIVE:.*]] : i32)
 // CHECK: ^[[SIDE_LOOP]](%[[SIDE_CURRENT:.*]]: i32):
-// CHECK: cf.cond_br %{{.*}}, ^[[SIDE_WAIT:.*]](%[[SIDE_CURRENT]] : i32), ^[[SIDE_USE:.*]](%[[SIDE_CURRENT]] : i32)
+// CHECK: cf.cond_br %{{.*}}, ^[[SIDE_WAIT:bb[0-9]+]](%[[SIDE_CURRENT]] : i32), ^[[SIDE_USE:bb[0-9]+]](%[[SIDE_CURRENT]] : i32)
 // CHECK: ^[[SIDE_WAIT]](%[[SIDE_WAIT_VALUE:.*]]: i32):
-// CHECK: simulation.suspend.delay %{{.*}} to ^[[SIDE_RESUME:.*]](%[[SIDE_WAIT_VALUE]] : i32)
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[SIDE_RESUME:bb[0-9]+]](%[[SIDE_WAIT_VALUE]] : i32)
 // CHECK: ^[[SIDE_RESUME]](%[[SIDE_RESTORED:.*]]: i32):
-// CHECK: cf.br ^[[SIDE:.*]](%[[SIDE_RESTORED]] : i32)
+// CHECK: cf.br ^[[SIDE:bb[0-9]+]](%[[SIDE_RESTORED]] : i32)
 // CHECK: ^[[SIDE]](%[[SIDE_VALUE:.*]]: i32):
 // CHECK: cf.br ^[[SIDE_LOOP]](%[[SIDE_VALUE]] : i32)
 // CHECK: ^[[SIDE_USE]](%[[SIDE_USE_VALUE:.*]]: i32):
 // CHECK: simulation.file.flush %{{.*}}, %[[SIDE_USE_VALUE]]
 
 // CHECK-LABEL: simulation.func @control_side_resume
-// CHECK: simulation.control.boundary %[[CONTROL_ACTIVATION:.*]] resume ^[[CONTROL_EXIT:.*]] body ^[[CONTROL_BODY:.*]]
+// CHECK: simulation.control.boundary %[[CONTROL_ACTIVATION:.*]] resume ^[[CONTROL_EXIT:bb[0-9]+]] body ^[[CONTROL_BODY:bb[0-9]+]]
 // CHECK: ^[[CONTROL_BODY]]:
-// CHECK: cf.br ^[[CONTROL_LOOP:.*]](%{{.*}}, %[[CONTROL_ACTIVATION]] : i32, !simulation.control)
+// CHECK: cf.br ^[[CONTROL_LOOP:bb[0-9]+]](%{{.*}}, %[[CONTROL_ACTIVATION]] : i32, !simulation.control)
 // CHECK: ^[[CONTROL_LOOP]](%[[CONTROL_VALUE:.*]]: i32, %[[CONTROL_CURRENT:.*]]: !simulation.control):
-// CHECK: cf.cond_br %{{.*}}, ^[[CONTROL_WAIT:.*]](%[[CONTROL_VALUE]], %[[CONTROL_CURRENT]] : i32, !simulation.control), ^[[CONTROL_USE:.*]](%[[CONTROL_VALUE]], %[[CONTROL_CURRENT]] : i32, !simulation.control)
+// CHECK: cf.cond_br %{{.*}}, ^[[CONTROL_WAIT:bb[0-9]+]](%[[CONTROL_VALUE]], %[[CONTROL_CURRENT]] : i32, !simulation.control), ^[[CONTROL_USE:bb[0-9]+]](%[[CONTROL_VALUE]], %[[CONTROL_CURRENT]] : i32, !simulation.control)
 // CHECK: ^[[CONTROL_WAIT]](%[[CONTROL_WAIT_VALUE:.*]]: i32, %[[CONTROL_WAIT_ACTIVATION:.*]]: !simulation.control):
-// CHECK: simulation.suspend.delay %{{.*}} to ^[[CONTROL_RESUME:.*]](%[[CONTROL_WAIT_VALUE]], %[[CONTROL_WAIT_ACTIVATION]] : i32, !simulation.control)
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[CONTROL_RESUME:bb[0-9]+]](%[[CONTROL_WAIT_VALUE]], %[[CONTROL_WAIT_ACTIVATION]] : i32, !simulation.control)
 // CHECK: ^[[CONTROL_RESUME]](%[[CONTROL_RESTORED:.*]]: i32, %[[CONTROL_RESTORED_ACTIVATION:.*]]: !simulation.control):
-// CHECK: cf.br ^[[CONTROL_SIDE:.*]](%[[CONTROL_RESTORED]], %[[CONTROL_RESTORED_ACTIVATION]] : i32, !simulation.control)
+// CHECK: cf.br ^[[CONTROL_SIDE:bb[0-9]+]](%[[CONTROL_RESTORED]], %[[CONTROL_RESTORED_ACTIVATION]] : i32, !simulation.control)
 // CHECK: ^[[CONTROL_SIDE]](%[[CONTROL_SIDE_VALUE:.*]]: i32, %[[CONTROL_SIDE_ACTIVATION:.*]]: !simulation.control):
 // CHECK: cf.br ^[[CONTROL_LOOP]](%[[CONTROL_SIDE_VALUE]], %[[CONTROL_SIDE_ACTIVATION]] : i32, !simulation.control)
 // CHECK: ^[[CONTROL_USE]](%[[CONTROL_USE_VALUE:.*]]: i32, %[[CONTROL_USE_ACTIVATION:.*]]: !simulation.control):
@@ -267,15 +267,15 @@ module {
 // CHECK-NEXT: simulation.file.flush %{{.*}}, %[[USE_DERIVED]]
 
 // CHECK-LABEL: simulation.func @body_defined_resume
-// CHECK: ^[[BODY_DEF:.*]]:
+// CHECK: ^[[BODY_DEF:bb[0-9]+]]:
 // CHECK-NEXT: %[[BODY_LIVE:.*]] = arith.addi
-// CHECK-NEXT: cf.br ^[[BODY_LOOP:.*]](%[[BODY_LIVE]] : i32)
+// CHECK-NEXT: cf.br ^[[BODY_LOOP:bb[0-9]+]](%[[BODY_LIVE]] : i32)
 // CHECK: ^[[BODY_LOOP]](%[[BODY_CURRENT:.*]]: i32):
-// CHECK: cf.cond_br %{{.*}}, ^[[BODY_WAIT:.*]](%[[BODY_CURRENT]] : i32), ^[[BODY_USE:.*]](%[[BODY_CURRENT]] : i32)
+// CHECK: cf.cond_br %{{.*}}, ^[[BODY_WAIT:bb[0-9]+]](%[[BODY_CURRENT]] : i32), ^[[BODY_USE:bb[0-9]+]](%[[BODY_CURRENT]] : i32)
 // CHECK: ^[[BODY_WAIT]](%[[BODY_WAIT_VALUE:.*]]: i32):
-// CHECK: simulation.suspend.delay %{{.*}} to ^[[BODY_RESUME:.*]](%[[BODY_WAIT_VALUE]] : i32)
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[BODY_RESUME:bb[0-9]+]](%[[BODY_WAIT_VALUE]] : i32)
 // CHECK: ^[[BODY_RESUME]](%[[BODY_RESTORED:.*]]: i32):
-// CHECK: cf.br ^[[BODY_SIDE:.*]](%[[BODY_RESTORED]] : i32)
+// CHECK: cf.br ^[[BODY_SIDE:bb[0-9]+]](%[[BODY_RESTORED]] : i32)
 // CHECK: ^[[BODY_SIDE]](%[[BODY_SIDE_VALUE:.*]]: i32):
 // CHECK: cf.br ^[[BODY_LOOP]](%[[BODY_SIDE_VALUE]] : i32)
 // CHECK: ^[[BODY_USE]](%[[BODY_USE_VALUE:.*]]: i32):
@@ -283,12 +283,12 @@ module {
 
 // CHECK-LABEL: simulation.func @duplicate_successor_process
 // CHECK: %[[DUP_LIVE:.*]] = arith.addi
-// CHECK: cf.cond_br %{{.*}}, ^[[DUP_USE:.*]], ^[[DUP_USE]]{{$}}
+// CHECK: cf.cond_br %{{.*}}, ^[[DUP_USE:bb[0-9]+]], ^[[DUP_USE]]{{$}}
 // CHECK: ^[[DUP_USE]]:
 // CHECK: simulation.file.flush %{{.*}}, %[[DUP_LIVE]]
 
 // CHECK-LABEL: simulation.func @duplicate_successor_constants
-// CHECK: cf.cond_br %{{.*}}, ^[[CONST_USE:.*]], ^[[CONST_USE]]
+// CHECK: cf.cond_br %{{.*}}, ^[[CONST_USE:bb[0-9]+]], ^[[CONST_USE]]
 // CHECK: ^[[CONST_USE]]:
 // CHECK: %[[CONST_ONE:.*]] = arith.constant 1 : i32
 // CHECK: %[[CONST_TWO:.*]] = arith.constant 2 : i32

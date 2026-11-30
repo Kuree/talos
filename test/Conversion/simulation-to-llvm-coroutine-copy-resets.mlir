@@ -11,27 +11,31 @@ module attributes {
   simulation.design @copy_resets {
     simulation.scope.decl 0 hierarchy "top"
     simulation.covergroup.decl @cg schema 1 debug ""
-    simulation.class.decl @Base id 1 {
+    simulation.class.decl @Base id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @Base_flag of @Base at 0 : i8 {
+    }>
+    simulation.class.field @Base_flag of @Base at 0 : i8 <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.field @Base_group of @Base at 1 :
-        !simulation.covergroup_handle<@cg> {
-      is_static = false, is_weak = false, simulation.embedded_covergroup
-    }
+        !simulation.covergroup_handle<@cg> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.embedded_covergroup
+        }
     simulation.class.field @Base_shared of @Base at 2 :
-        !simulation.covergroup_handle<@cg> {
+        !simulation.covergroup_handle<@cg> <{
       is_static = false, is_weak = false
-    }
-    simulation.class.decl @Derived id 2 extends @Base {
+    }>
+    simulation.class.decl @Derived id 2 extends @Base <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.class.field @Derived_group of @Derived at 0 :
-        !simulation.covergroup_handle<@cg> {
-      is_static = false, is_weak = false, simulation.embedded_covergroup
-    }
+        !simulation.covergroup_handle<@cg> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.embedded_covergroup
+        }
   }
 }
 

@@ -9,26 +9,30 @@ module attributes {
         #simulation.vpi_property<selector = 22 : i32, value = 1 : i32>
       ]>
     }
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design hierarchy "top.wand" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design hierarchy "top.wand" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 2 : i32>
       ]>
     }
-    simulation.net.decl 2 in 0 : !simulation.logic<1> design hierarchy "top.triand" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 2 in 0 : !simulation.logic<1> design hierarchy "top.triand" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 8 : i32>
       ]>
     }
-    simulation.net.decl 3 in 0 : !simulation.logic<1> design hierarchy "top.wor" {
-      resolution_kind = 4 : i32,
+    simulation.net.decl 3 in 0 : !simulation.logic<1> design hierarchy "top.wor" <{
+      resolution_kind = 4 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 3 : i32>
       ]>
     }
-    simulation.net.decl 4 in 0 : !simulation.logic<1> design hierarchy "top.trior" {
-      resolution_kind = 4 : i32,
+    simulation.net.decl 4 in 0 : !simulation.logic<1> design hierarchy "top.trior" <{
+      resolution_kind = 4 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 9 : i32>
       ]>
@@ -55,14 +59,16 @@ module attributes {
         #simulation.vpi_property<selector = 22 : i32, value = 1 : i32>
       ]>
     }
-    simulation.net.decl 6 in 0 : !simulation.logic<1> design hierarchy "top.wand_a" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 6 in 0 : !simulation.logic<1> design hierarchy "top.wand_a" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 2 : i32>
       ]>
     }
-    simulation.net.decl 7 in 0 : !simulation.logic<1> design hierarchy "top.wand_b" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 7 in 0 : !simulation.logic<1> design hierarchy "top.wand_b" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 2 : i32>
       ]>
@@ -85,14 +91,16 @@ module attributes {
         #simulation.vpi_property<selector = 22 : i32, value = 1 : i32>
       ]>
     }
-    simulation.net.decl 13 in 0 : !simulation.logic<1> design hierarchy "top.mixed_wand" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 13 in 0 : !simulation.logic<1> design hierarchy "top.mixed_wand" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 2 : i32>
       ]>
     }
-    simulation.net.decl 14 in 0 : !simulation.logic<1> design hierarchy "top.mixed_triand" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 14 in 0 : !simulation.logic<1> design hierarchy "top.mixed_triand" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 8 : i32>
       ]>
@@ -102,8 +110,9 @@ module attributes {
 
     // An untyped interconnect inherits an exact built-in dominant endpoint.
     simulation.net.decl 9 in 0 : !simulation.logic<1> design hierarchy "top.interconnect"
-    simulation.net.decl 15 in 0 : !simulation.logic<1> design hierarchy "top.interconnect_wand" {
-      resolution_kind = 3 : i32,
+    simulation.net.decl 15 in 0 : !simulation.logic<1> design hierarchy "top.interconnect_wand" <{
+      resolution_kind = 3 : i32
+    }> {
       vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 2 : i32>
       ]>
@@ -133,7 +142,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

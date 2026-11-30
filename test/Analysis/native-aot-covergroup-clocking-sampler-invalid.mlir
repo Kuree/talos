@@ -22,7 +22,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock_ref = simulation.context.storage %ctx[0] :
           !simulation.ref<i1>
       %handle = simulation.covergroup.null :
@@ -41,7 +41,7 @@ module {
         %clock_ref: !simulation.ref<i1>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -58,9 +58,10 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64,
-                    simulation.covergroup_event_sample_evaluator,
-                    simulation.covergroup_strobe_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> attributes {
+          simulation.covergroup_event_sample_evaluator,
+          simulation.covergroup_strobe_sample_evaluator
+        } {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -69,7 +70,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock_ref: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 5 : i64}> {
       %value = simulation.ref.load %clock_ref : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -81,11 +82,14 @@ module {
         %clock_ref: !simulation.ref<i1>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64,
-                    domain = 0 : i32, home_region = 2 : i32, internal,
-                    schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 4 : i64,
+          domain = 0 : i32, home_region = 2 : i32, internal
+        }> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %initial = simulation.ref.load %clock_ref :
           !simulation.ref<i1> -> i1
       %primary = simulation.observer.bind @primary
@@ -101,7 +105,7 @@ module {
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %observer] conditions 0 edges [1]
           indices [-1]
-          {strobe = true} : !simulation.covergroup_handle<@cg>,
+          <{strobe = true}> : !simulation.covergroup_handle<@cg>,
           !simulation.observer<i1>, i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
     ^parked:

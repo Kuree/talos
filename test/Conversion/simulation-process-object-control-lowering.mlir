@@ -17,7 +17,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @control(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -25,7 +25,7 @@ module attributes {
 
     simulation.func @control(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %current = simulation.process.current
       simulation.process.control resume %current to
           ^after_resume(%current : !simulation.process)

@@ -163,10 +163,10 @@ module {
         name "a" direction input
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @left
-    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" {
+    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     // expected-error @+1 {{member does not belong to the scope's VPI definition}}
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
@@ -229,10 +229,10 @@ module {
         definition @cell specialization @spec
     simulation.scope.decl 2 parent 0 hierarchy "right" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 2 : i1 design hierarchy "right.a" {
+    simulation.storage.decl 0 in 2 : i1 design hierarchy "right.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     // expected-error @+1 {{non-ref expression endpoint belongs to a different scope}}
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
@@ -254,10 +254,10 @@ module {
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
     simulation.storage.decl 0 in 1 : !simulation.logic<1> design
-        hierarchy "top.a" {
+        hierarchy "top.a" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
   }
@@ -277,10 +277,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
   }
@@ -300,10 +300,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i2 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i2 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [1, 0], children = [], childNames = []>
-    }
+    }>
     // expected-error @+1 {{ref actual type does not match its specialized member type}}
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
@@ -324,10 +324,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.net.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.net.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     // expected-error @+1 {{expression endpoint is not legal for a VPI IO declaration}}
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = net, id = 0 : i64>
@@ -350,26 +350,26 @@ module {
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_typespec.decl @formal_t id 0 in 1 owner @top
-        hierarchy "top.formal_t" debug "formal_t" {
+        hierarchy "top.formal_t" debug "formal_t" <{
       target_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@formal_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @actual_t id 1 in 1 owner @top
-        hierarchy "top.actual_t" debug "actual_t" {
+        hierarchy "top.actual_t" debug "actual_t" <{
       target_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@actual_t]>
-    }
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    }>
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@actual_t]>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
   }
@@ -391,25 +391,25 @@ module {
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_typespec.decl @iface_t id 0 in 1 owner @top
-        hierarchy "iface_t" debug "iface_t" {
+        hierarchy "iface_t" debug "iface_t" <{
       origin = 1 : i32,
       target_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "iface_t",
           symbol = @iface_t, modport = "", range = [], children = [],
           childNames = []>
-    }
+    }>
     simulation.storage.decl 0 in 0
         : !simulation.virtual_interface<"iface_t", ""> design
-        hierarchy "actual" {
+        hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "iface_t",
           symbol = @iface_t, modport = "", range = [], children = [],
           childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
   }
@@ -429,10 +429,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" {
+    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
     // expected-error @+1 {{duplicates an instance binding for the same VPI member}}
@@ -478,10 +478,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
     // expected-error @+1 {{target must be a canonical VPI port}}
@@ -504,10 +504,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 inout
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -532,10 +532,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 input
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -560,10 +560,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 input
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -589,10 +589,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 inout
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -629,10 +629,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" {
+    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 input
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -657,10 +657,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_definition_member.bind scope 1 member @a expr
         <kind = storage, id = 0 : i64>
     // expected-error @+1 {{references an unknown port target ID}}
@@ -688,10 +688,10 @@ module {
           isFourState = false, range = [0, 0], children = [], childNames = []>
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
         definition @cell specialization @spec
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i1 inout
         ordinal 0 hierarchy "top.a" debug "a"
     simulation.vpi_definition_member.bind scope 1 member @a expr
@@ -722,10 +722,10 @@ module {
         definition @cell specialization @spec
     simulation.scope.decl 2 parent 1 hierarchy "top.left" vpi_kind 32
     simulation.scope.decl 3 parent 1 hierarchy "top.right" vpi_kind 32
-    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" {
+    simulation.storage.decl 0 in 0 : i1 design hierarchy "actual" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 1 in 2 : i1 design hierarchy "top.left.a"
     simulation.storage.decl 2 in 3 : i1 design hierarchy "top.right.a"
     simulation.port.decl 0 in 2 source 1 net = false at 0 : i1 input

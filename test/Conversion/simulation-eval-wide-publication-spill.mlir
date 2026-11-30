@@ -20,9 +20,9 @@
 // CHECK-NEXT: %[[OLD_UNKNOWN_SLOT:[0-9]+]] = llvm.alloca %{{[0-9]+}} x i4097 {alignment = 1 : i64} : (i64) -> !llvm.ptr
 // CHECK-NEXT: llvm.mlir.constant(1 : i64) : i64
 // CHECK-NEXT: %[[OLD_SLOT:[0-9]+]] = llvm.alloca %{{[0-9]+}} x i4097 {alignment = 1 : i64} : (i64) -> !llvm.ptr
-// CHECK: %[[OLD_WORDS:[0-9]+]] = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i4104
+// CHECK: %[[OLD_WORDS:[0-9]+]] = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i4104
 // CHECK-NEXT: %[[OLD:[0-9]+]] = llvm.trunc %[[OLD_WORDS]] : i4104 to i4097
-// CHECK-NEXT: %[[OLD_UNKNOWN_WORDS:[0-9]+]] = schedule.state.load @__talos_state_unknown[1] {alignment = 1 : i64} : i4104
+// CHECK-NEXT: %[[OLD_UNKNOWN_WORDS:[0-9]+]] = schedule.state.load @__talos_state_unknown[1] <{alignment = 1 : i64}> : i4104
 // CHECK-NEXT: %[[OLD_UNKNOWN:[0-9]+]] = llvm.trunc %[[OLD_UNKNOWN_WORDS]] : i4104 to i4097
 // CHECK: %[[NEW:[0-9]+]] = arith.select %{{[0-9]+}}, %{{[^ ]+}}, %[[OLD]] : i4097
 // CHECK: %[[NEW_UNKNOWN:[0-9]+]] = arith.select %{{[0-9]+}}, %{{[^ ]+}}, %[[OLD_UNKNOWN]] : i4097
@@ -79,7 +79,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.code_unit.decl 3 in 0 always hierarchy "spill"
     simulation.code_unit.decl 4 in 0 always hierarchy "change"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %data = simulation.context.storage %ctx[1] : !wref
       %zero = arith.constant false
@@ -91,11 +91,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %c = simulation.spawn @change(%ctx, %data) : !simulation.context, !wref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !ref -> i1
       %one = arith.constant true
@@ -103,19 +103,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %new to %clk : i1, !ref
       cf.br ^wait
     }
-    simulation.func @spill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @spill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^write {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.change %clk to ^write <{site = #schedule.continuation<id = 2>}> : !ref
     ^write:
       %value = simulation.logic.constant 1 : i4097, 0 : i4097 : !wide
       simulation.ref.store %value to %data : !wide, !wref
       cf.br ^wait
     }
-    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %data to ^wait {site = #schedule.continuation<id = 3>} : !wref
+      simulation.suspend.change %data to ^wait <{site = #schedule.continuation<id = 3>}> : !wref
     }
   }
 }
@@ -125,8 +125,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // 4096 bits, the widest plane without a temporary: shifts.
 // CHECK-LABEL: func.func private @shift.__talos_eval_body_0(
 // CHECK-NOT: llvm.alloca
-// CHECK: %[[OLD:[0-9]+]] = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i4096
-// CHECK-NEXT: %[[OLD_UNKNOWN:[0-9]+]] = schedule.state.load @__talos_state_unknown[1] {alignment = 1 : i64} : i4096
+// CHECK: %[[OLD:[0-9]+]] = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i4096
+// CHECK-NEXT: %[[OLD_UNKNOWN:[0-9]+]] = schedule.state.load @__talos_state_unknown[1] <{alignment = 1 : i64}> : i4096
 // CHECK: %[[NEW:[0-9]+]] = arith.select %{{[0-9]+}}, %{{[^ ]+}}, %[[OLD]] : i4096
 // CHECK: %[[NEW_UNKNOWN:[0-9]+]] = arith.select %{{[0-9]+}}, %{{[^ ]+}}, %[[OLD_UNKNOWN]] : i4096
 // CHECK-NOT: llvm.alloca
@@ -154,7 +154,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.code_unit.decl 3 in 0 always hierarchy "shift"
     simulation.code_unit.decl 4 in 0 always hierarchy "change"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %data = simulation.context.storage %ctx[1] : !wref
       %zero = arith.constant false
@@ -166,11 +166,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %c = simulation.spawn @change(%ctx, %data) : !simulation.context, !wref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !ref -> i1
       %one = arith.constant true
@@ -178,19 +178,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %new to %clk : i1, !ref
       cf.br ^wait
     }
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^write {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.change %clk to ^write <{site = #schedule.continuation<id = 2>}> : !ref
     ^write:
       %value = simulation.logic.constant 1 : i4096, 0 : i4096 : !wide
       simulation.ref.store %value to %data : !wide, !wref
       cf.br ^wait
     }
-    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @change(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %data to ^wait {site = #schedule.continuation<id = 3>} : !wref
+      simulation.suspend.change %data to ^wait <{site = #schedule.continuation<id = 3>}> : !wref
     }
   }
 }

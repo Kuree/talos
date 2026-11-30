@@ -9,38 +9,38 @@
 
 //--- valid.mlir
 module {
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_is_hard_macro = "FALSE", UPF_is_power_aware_model = "FALSE", custom = "literal;$x"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_is_hard_macro = "FALSE", UPF_is_power_aware_model = "FALSE", custom = "literal;$x"}}>
   upf.model_attributes "leaf" properties {UPF_switch_cell_type = "fine_grain"} scope "top" top "top"
 }
 //--- invalid.mlir
 module {
   // expected-error @+1 {{invalid design attribute property}}
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_simstate_behavior = "invalid"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_simstate_behavior = "invalid"}}>
 }
 // -----
 module {
   // expected-error @+1 {{invalid design attribute property}}
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_is_power_aware_model = "invalid"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_is_power_aware_model = "invalid"}}>
 }
 // -----
 module {
   // expected-error @+1 {{invalid design attribute property}}
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_pg_type = "primary_power"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_pg_type = "primary_power"}}>
 }
 // -----
 module {
   // expected-error @+1 {{model-derived property requires an instance target}}
-  upf.design_attributes <path = "top.q", kind = signal> {properties = {UPF_is_power_aware_model = "FALSE"}}
+  upf.design_attributes <path = "top.q", kind = signal> <{upf_properties = {UPF_is_power_aware_model = "FALSE"}}>
 }
 // -----
 module {
   // expected-error @+1 {{macro flag disagrees with its property}}
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_is_hard_macro = "TRUE"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_is_hard_macro = "TRUE"}}>
 }
 // -----
 module {
   // expected-error @+1 {{retention attribute disagrees with its property}}
-  upf.design_attributes <path = "top.dut", kind = instance> {properties = {UPF_retention = "required"}}
+  upf.design_attributes <path = "top.dut", kind = instance> <{upf_properties = {UPF_retention = "required"}}>
 }
 // -----
 module {
@@ -59,5 +59,5 @@ module {
 module {
   upf.supply @p names ["/top/p"] writable = false
   // expected-error @+1 {{isolation context requires a nonempty design top and an isolation control}}
-  upf.domain @PD elements ["top.box"] power @p on [] {isolation_top = "top"}
+  upf.domain @PD elements ["top.box"] power @p on [] <{isolation_top = "top"}>
 }

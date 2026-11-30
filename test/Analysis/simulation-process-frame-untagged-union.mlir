@@ -13,15 +13,15 @@ module attributes {
   simulation.design @frame_analysis {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 initial hierarchy "untagged_frame"
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.func @untagged_frame(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %value: !untagged
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

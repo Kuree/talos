@@ -33,7 +33,7 @@ module {
   // CHECK-SAME: #schedule.scheduler_ingress<trigger = 0, owner = 4, readyBit = 0, fragment = 4>
   // CHECK-SAME: #schedule.scheduler_ingress<trigger = 0, owner = 5, readyBit = 0, fragment = 5>
   // CHECK-SAME: #schedule.scheduler_ingress<trigger = 0, owner = 0, readyBit = 2, fragment = 6>]
-  simulation.design @schedule attributes {
+  simulation.design @schedule <{
     compute_graph = #schedule.graph<
       version = 1, vpi = full, workers = 1,
       nodes = [
@@ -112,7 +112,7 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 }

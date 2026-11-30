@@ -11,9 +11,9 @@ module attributes {
   simulation.design @block_events {
     simulation.scope.decl 0 hierarchy "block_events"
     simulation.covergroup.decl @cg schema 1
-    simulation.class.decl @Object id 1 {
+    simulation.class.decl @Object id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.code_unit.decl 1 in 0 observer
       hierarchy "block_events.sample"
     simulation.code_unit.decl 2 in 0 initial
@@ -28,8 +28,9 @@ module attributes {
           {simulation.capture_kind = 2 : i32},
         %receiver: !simulation.class_handle<@Object>
           {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {
-          code_unit_id = 1 : i64, entry_kind = 14 : i32, internal,
+        <{
+          code_unit_id = 1 : i64, entry_kind = 14 : i32, internal
+        }> attributes {
           simulation.covergroup_block_event_sample_evaluator,
           schedule.observer_width = 1 : i32,
           schedule.observer_four_state = false,
@@ -42,7 +43,7 @@ module attributes {
     simulation.func @run(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %handle = simulation.covergroup.null :
         !simulation.covergroup_handle<@cg>
       %receiver = simulation.class.null :
@@ -52,23 +53,23 @@ module attributes {
                !simulation.class_handle<@Object>) captures 2 :
         !simulation.observer<i1>
       simulation.covergroup.block_event.register
-          %ctx, %handle, %receiver, %sampler {
+          %ctx, %handle, %receiver, %sampler <{
         target_ids = array<i64: 101, 102>, event_kinds = array<i32: 0, 1>
-      } : (!simulation.context, !simulation.covergroup_handle<@cg>,
+      }> : (!simulation.context, !simulation.covergroup_handle<@cg>,
            !simulation.class_handle<@Object>, !simulation.observer<i1>) -> ()
-      simulation.covergroup.block_event.fire %ctx, %receiver {
+      simulation.covergroup.block_event.fire %ctx, %receiver <{
         target_id = 101 : i64, event_kind = #simulation.block_event_kind<begin>
-      } : (!simulation.context, !simulation.class_handle<@Object>) -> ()
+      }> : (!simulation.context, !simulation.class_handle<@Object>) -> ()
       simulation.return
     }
 
     simulation.func @run_receiver_free(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
-      simulation.covergroup.block_event.fire %ctx {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
+      simulation.covergroup.block_event.fire %ctx <{
         target_id = 102 : i64, event_kind = #simulation.block_event_kind<end>
-      } : (!simulation.context) -> ()
+      }> : (!simulation.context) -> ()
       simulation.return
     }
   }

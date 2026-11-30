@@ -25,7 +25,7 @@ module {
     simulation.storage.decl 5 in 0 : !l16 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @classes(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %m = simulation.context.storage %ctx[2] : !r8
@@ -83,7 +83,7 @@ module {
     simulation.storage.decl 3 in 0 : !l8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @paths(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r8
       %src = simulation.context.storage %ctx[1] : !r8
       %k = simulation.context.storage %ctx[2] : !r8
@@ -144,19 +144,19 @@ module {
     simulation.code_unit.decl 3 in 0 function hierarchy "top.writer"
     simulation.func @square(%ctx: !c {simulation.capture_kind = 0 : i32},
                             %v: !l8 {simulation.capture_kind = 1 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %p = simulation.logic.binary mul %v, %v : !l8
       simulation.return %p : !l8
     }
     simulation.func @writer(%ctx: !c {simulation.capture_kind = 0 : i32},
                             %v: !l8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %b = simulation.context.storage %ctx[1] : !r8
       simulation.ref.store %v to %b : !l8, !r8
       simulation.return
     }
     simulation.func @calls(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %t = simulation.context.storage %ctx[2] : !r8
@@ -201,7 +201,7 @@ module {
     simulation.storage.decl 3 in 0 : !memory design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @checked(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %d = simulation.context.storage %ctx[2] : !r8
@@ -266,7 +266,7 @@ module {
     simulation.storage.decl 6 in 0 : !l8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @selections(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %valid = simulation.context.storage %ctx[0] : !r16
       %invalid = simulation.context.storage %ctx[1] : !r16
       %island = simulation.context.storage %ctx[2] : !r16
@@ -326,7 +326,7 @@ module {
     simulation.storage.decl 3 in 0 : !l8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @revisits(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !r8
       %src = simulation.context.storage %ctx[1] : !r8
       %s = simulation.context.storage %ctx[2] : !r8
@@ -376,7 +376,7 @@ module {
     simulation.storage.decl 0 in 0 : !memory design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @small_access(%ctx: !c {simulation.capture_kind = 0 : i32}, %selector: i2 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %i = arith.extui %selector : i2 to i64
       %slot = simulation.ref.array_element %mem[%i] : (!simulation.ref<!memory>, i64) -> !r8
@@ -406,7 +406,7 @@ module {
     simulation.storage.decl 0 in 0 : !memory design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @large_access(%ctx: !c {simulation.capture_kind = 0 : i32}, %selector: i2 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %i = arith.extui %selector : i2 to i64
       %slot = simulation.ref.array_element %mem[%i] : (!simulation.ref<!memory>, i64) -> !r8

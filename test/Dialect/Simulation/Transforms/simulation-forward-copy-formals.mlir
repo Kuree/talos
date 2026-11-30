@@ -27,7 +27,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -36,27 +36,27 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -88,7 +88,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -97,28 +97,28 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.task.call @helper(%ctx, %actual) arguments 2 to ^done : !c, !r
     ^done:
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -155,7 +155,7 @@ module {
     simulation.storage.decl 2 in 0 : !l design
     simulation.storage.decl 3 in 0 : !l design
     simulation.storage.decl 4 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -168,39 +168,39 @@ module {
       %caller = simulation.spawn @caller(%ctx, %n) : !c, !r -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @copy_other(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @copy_other(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 6 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader_other(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @reader_other(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}, %actual: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}, %actual: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -229,7 +229,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -238,27 +238,27 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -287,7 +287,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64, test.address_taken = @helper} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> attributes {test.address_taken = @helper} {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -296,27 +296,27 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -345,7 +345,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -354,27 +354,27 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.call @helper(%ctx, %actual) {test.address_taken = @helper} : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return
@@ -407,7 +407,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -418,14 +418,14 @@ module {
       %caller = simulation.spawn @caller(%ctx, %s) : !c, !r -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.any %in edges [1] to ^body : !r
@@ -434,14 +434,14 @@ module {
       simulation.ref.store %v to %out : !l, !r
       cf.br ^wait
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}, %actual: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}, %actual: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^write
     ^write:
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %one = simulation.logic.constant 1 : i4, 0 : i4 : !l
       simulation.ref.store %zero to %formal : !l, !r
@@ -472,7 +472,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -481,28 +481,28 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       %choose = arith.constant true
       simulation.call @helper(%ctx, %actual, %choose) : (!c, !r, i1) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %opaque = func.call @factory(%ctx) : (!c) -> !r
       cf.cond_br %choose, ^from_formal, ^from_opaque
     ^from_formal:
@@ -543,7 +543,7 @@ module {
     simulation.storage.decl 0 in 0 : !l design
     simulation.storage.decl 1 in 0 : !l design
     simulation.storage.decl 2 in 0 : !l design
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s = simulation.context.storage %ctx[0] : !r
       %n = simulation.context.storage %ctx[1] : !r
       %d = simulation.context.storage %ctx[2] : !r
@@ -552,27 +552,27 @@ module {
       %caller = simulation.spawn @caller(%ctx) : !c -> !simulation.process
       simulation.return
     }
-    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @copy(%ctx: !c {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !r -> !l
       simulation.ref.store %v to %dst : !l, !r
       simulation.suspend.change %src to ^body : !r
     }
-    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @reader(%ctx: !c {simulation.capture_kind = 0 : i32}, %in: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %in : !r -> !l
       simulation.ref.store %v to %out : !l, !r
       simulation.suspend.change %in to ^body : !r
     }
-    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @caller(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !l
       %actual = simulation.ref.alloc %zero : !l -> !r
       simulation.call @helper(%ctx, %actual) : (!c, !r) -> ()
       simulation.return
     }
-    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @helper(%ctx: !c {simulation.capture_kind = 0 : i32}, %formal: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %v = simulation.ref.load %formal : !r -> !l
       simulation.ref.store %v to %formal : !l, !r
       simulation.return

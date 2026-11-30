@@ -13,7 +13,7 @@ module attributes {
     simulation.func private @store_x(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %x = simulation.logic.constant 0 : i8, -1 : i8 :
           !simulation.logic<8>
       simulation.ref.store %x to %ref : !simulation.logic<8>,
@@ -23,7 +23,7 @@ module attributes {
 
     simulation.func @arithmetic_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %three = arith.constant 3 : i64

@@ -60,6 +60,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
@@ -3356,7 +3357,11 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
                                                  sim::EventRegion::Inactive));
     for (unsigned index : sequence) {
       Member &member = members[index];
-      for (Block *source : member.bodyBlocks) {
+      // A dominating definition can occur later in the region's block list.
+      // Traverse from the activation entry so it is mapped before its uses.
+      for (Block *source : llvm::depth_first(member.body)) {
+        if (source == member.wait)
+          continue;
         builder.setInsertionPointToEnd(mappings[index].lookup(source));
         for (Operation &operation : *source)
           builder.clone(operation, mappings[index]);

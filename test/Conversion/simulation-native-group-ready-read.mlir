@@ -13,7 +13,7 @@ module {
   llvm.mlir.global internal @observed(0 : i32) : i32
   llvm.func @producer() attributes {schedule.eval.infallible} {
     %two = llvm.mlir.constant(2 : i64) : i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
     llvm.return
   }
   llvm.func @consumer() attributes {schedule.eval.infallible} {
@@ -33,21 +33,21 @@ module {
     %zero = llvm.mlir.constant(0 : i64) : i64
     %one = llvm.mlir.constant(1 : i64) : i64
     %two = llvm.mlir.constant(2 : i64) : i64
-    %first = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 64 : i64}
+    %first = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 64 : i64}>
     %bit0 = llvm.and %first, %one : i64
     %active0 = llvm.icmp "ne" %bit0, %zero : i64
     llvm.cond_br %active0, ^first, ^next
   ^first:
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = true}>
     llvm.call @producer() {schedule.eval.group_member = 0 : i32} : () -> ()
     llvm.br ^next
   ^next:
-    %second = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 64 : i64}
+    %second = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 64 : i64}>
     %bit1 = llvm.and %second, %two : i64
     %active1 = llvm.icmp "ne" %bit1, %zero : i64
     llvm.cond_br %active1, ^second, ^done
   ^second:
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = true}>
     llvm.call @consumer() {schedule.eval.group_member = 1 : i32} : () -> ()
     llvm.br ^done
   ^done:

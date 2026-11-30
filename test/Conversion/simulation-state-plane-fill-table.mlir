@@ -29,7 +29,7 @@ module attributes {
   simulation.design @connected_initial_values {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
-    simulation.net.decl 1 in 0 : !simulation.logic<2> design {resolution_kind = 6 : i32}
+    simulation.net.decl 1 in 0 : !simulation.logic<2> design <{resolution_kind = 6 : i32}>
     simulation.net.connect.decl 0 in 0 0[1] to 1[0] width 2 reversed = false rhs_dominates = true
   }
 }

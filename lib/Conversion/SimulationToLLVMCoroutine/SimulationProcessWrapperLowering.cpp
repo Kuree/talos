@@ -339,6 +339,9 @@ FailureOr<LLVM::LLVMFuncOp> makeDirectFragmentWrapper(
     StringRef wrapperName, uint32_t actorSlot, uint32_t continuation,
     const SimulationProcessFrameAnalysis &analysis, bool materializeBody,
     DirectFragmentTerminationCache *cache) {
+  // The module-level wrapper calls through the enclosing design symbol.
+  if (body.isPrivate())
+    body.setNested();
   OpBuilder builder(module.getContext());
   builder.setInsertionPointToEnd(module.getBody());
   Location location = body.getLoc();

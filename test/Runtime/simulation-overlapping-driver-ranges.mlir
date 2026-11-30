@@ -21,9 +21,9 @@ module attributes {
     simulation.net.decl 0 in 0 : !simulation.logic<2> design
         hierarchy "overlapping_driver_ranges.value"
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<2> design
-        {driven_low = 0 : i64, driven_width = 2 : i64}
+        <{driven_low = 0 : i64, driven_width = 2 : i64}>
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<2> design
-        {driven_low = 0 : i64, driven_width = 1 : i64}
+        <{driven_low = 0 : i64, driven_width = 1 : i64}>
     simulation.code_unit.decl 9960000 in 0 root_initializer
         hierarchy "overlapping_driver_ranges.root"
     simulation.code_unit.decl 9960001 in 0 continuous
@@ -35,7 +35,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9960000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9960000 : i64}> {
       %whole = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %member = simulation.context.driver %ctx[1] :
@@ -59,7 +59,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<2>>
             {simulation.capture_kind = 5 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9960001 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9960001 : i64}> {
       %value = simulation.logic.constant 2 : i2, 0 : i2 :
           !simulation.logic<2>
       simulation.driver.drive %driver = %value :
@@ -73,7 +73,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<2>>
             {simulation.capture_kind = 5 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9960002 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9960002 : i64}> {
       %bit = simulation.driver.extract %driver from 0 :
           !simulation.driver<!simulation.logic<2>> ->
           !simulation.driver<!simulation.logic<1>>
@@ -90,7 +90,7 @@ module attributes {
         %net: !simulation.net<!simulation.logic<2>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9960003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9960003 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:

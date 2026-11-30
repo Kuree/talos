@@ -38,25 +38,25 @@ module attributes {
   simulation.design @value_layouts {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" {
-      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
-    simulation.vpi_typespec.decl @alias id 0 in 1 owner @top hierarchy "top.enum_t" debug "enum_t" {
-      origin = 0 : i32, target_type = #enum}
-    simulation.vpi_box_type.decl @enum id 12 : i32 {vpi_type = #alias_enum}
-    simulation.vpi_box_type.decl @integer id 1 : i32 {vpi_type = #int}
-    simulation.vpi_box_type.decl @logic id 2 : !simulation.logic<13> {vpi_type = #logic}
-    simulation.vpi_box_type.decl @real id 3 : f64 {vpi_type = #real}
-    simulation.vpi_box_type.decl @string id 4 : !simulation.string {vpi_type = #string}
-    simulation.vpi_box_type.decl @semaphore id 5 : !simulation.semaphore {vpi_type = #semaphore}
-    simulation.vpi_box_type.decl @mailbox id 6 : !simulation.mailbox<i32> {vpi_type = #mailbox}
-    simulation.vpi_box_type.decl @dynamic id 7 : !simulation.dynamic_array<!simulation.string> {vpi_type = #dynamic}
-    simulation.vpi_box_type.decl @record id 8 : !record {vpi_type = #record}
-    simulation.vpi_box_type.decl @overlap id 9 : !overlap {vpi_type = #overlap}
-    simulation.vpi_box_type.decl @tagged id 10 : !tagged {vpi_type = #tagged}
-    simulation.vpi_box_type.decl @array id 11 : !simulation.unpacked_array<2 : 1 x !record> {vpi_type = #array}
+    simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0 hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
+    simulation.vpi_typespec.decl @alias id 0 in 1 owner @top hierarchy "top.enum_t" debug "enum_t" <{
+      origin = 0 : i32, target_type = #enum}>
+    simulation.vpi_box_type.decl @enum id 12 : i32 <{vpi_type = #alias_enum}>
+    simulation.vpi_box_type.decl @integer id 1 : i32 <{vpi_type = #int}>
+    simulation.vpi_box_type.decl @logic id 2 : !simulation.logic<13> <{vpi_type = #logic}>
+    simulation.vpi_box_type.decl @real id 3 : f64 <{vpi_type = #real}>
+    simulation.vpi_box_type.decl @string id 4 : !simulation.string <{vpi_type = #string}>
+    simulation.vpi_box_type.decl @semaphore id 5 : !simulation.semaphore <{vpi_type = #semaphore}>
+    simulation.vpi_box_type.decl @mailbox id 6 : !simulation.mailbox<i32> <{vpi_type = #mailbox}>
+    simulation.vpi_box_type.decl @dynamic id 7 : !simulation.dynamic_array<!simulation.string> <{vpi_type = #dynamic}>
+    simulation.vpi_box_type.decl @record id 8 : !record <{vpi_type = #record}>
+    simulation.vpi_box_type.decl @overlap id 9 : !overlap <{vpi_type = #overlap}>
+    simulation.vpi_box_type.decl @tagged id 10 : !tagged <{vpi_type = #tagged}>
+    simulation.vpi_box_type.decl @array id 11 : !simulation.unpacked_array<2 : 1 x !record> <{vpi_type = #array}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

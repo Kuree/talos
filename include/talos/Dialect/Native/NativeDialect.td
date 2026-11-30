@@ -18,7 +18,6 @@ def NativeDialect : Dialect {
     and are consumed before LLVM translation.
   }];
   let useDefaultAttributePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
   let hasOperationAttrVerify = 1;
   let discardableAttrs = (ins
     // Module: compilation options.

@@ -18,7 +18,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %process = simulation.spawn @coordinator(%ctx, %clock) :
@@ -32,9 +32,10 @@ module {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.multiclock_sequence_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 2 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.multiclock_sequence_coordinator} {
       cf.br ^wait
     ^wait:
       simulation.suspend.clock_set %clock conditions 0 edges [1]

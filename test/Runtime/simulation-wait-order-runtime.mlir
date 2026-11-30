@@ -37,7 +37,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9930000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9930000 : i64}> {
       %parent = simulation.spawn @parent(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -45,7 +45,7 @@ module attributes {
 
     simulation.func private @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9930001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9930001 : i64}> {
       %ordered_a = simulation.event.create
       %ordered_b = simulation.event.create
       %ordered = simulation.spawn @ordered(%ctx, %ordered_a, %ordered_b) :
@@ -112,9 +112,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930002 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930002 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %carried = arith.constant 73 : i32
       simulation.suspend.event_order %a, %b, %carried events 2 to ^resumed :
           !simulation.event, !simulation.event, i32
@@ -143,9 +141,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930003 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930003 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:
@@ -169,9 +165,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930004 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930004 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:
@@ -195,9 +189,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930005 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930005 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:
@@ -221,9 +213,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930006 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930006 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:
@@ -246,9 +236,7 @@ module attributes {
     simulation.func private @single_persistent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930007 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930007 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %event events 1 to ^resumed :
           !simulation.event
     ^resumed:
@@ -272,9 +260,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: !simulation.event {simulation.capture_kind = 1 : i32},
         %b: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 9930008 : i64,
-                    internal, schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 9930008 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       simulation.suspend.event_order %a, %b events 2 to ^resumed :
           !simulation.event, !simulation.event
     ^resumed:

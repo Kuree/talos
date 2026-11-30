@@ -141,13 +141,13 @@ bool isCovergroupClockingSamplerActorImpl(sim::SimFuncOp function) {
     if (registration)
       return false;
     if (auto storage = dyn_cast<sim::SimContextStorageOp>(operation)) {
-      if (storage.getContext() != function.getArgument(0))
+      if (storage.getExecutionContext() != function.getArgument(0))
         return false;
     } else if (auto net = dyn_cast<sim::SimContextNetOp>(operation)) {
-      if (net.getContext() != function.getArgument(0))
+      if (net.getExecutionContext() != function.getArgument(0))
         return false;
     } else if (auto driver = dyn_cast<sim::SimContextDriverOp>(operation)) {
-      if (driver.getContext() != function.getArgument(0))
+      if (driver.getExecutionContext() != function.getArgument(0))
         return false;
     } else if (auto binding = dyn_cast<sim::SimObserverBindOp>(operation)) {
       bindings.push_back(binding);
@@ -189,7 +189,7 @@ bool isCovergroupClockingSamplerActorImpl(sim::SimFuncOp function) {
     return false;
   return sampler.getDependencies().empty() && !sampler.getCaptures().empty() &&
          sampler.getCaptures().front() == function.getArgument(1) &&
-         registration.getContext() == function.getArgument(0) &&
+         registration.getExecutionContext() == function.getArgument(0) &&
          registration.getHandle() == function.getArgument(1) &&
          registration.getSampler() == sampler.getResult() && wait &&
          wait->getNumSuccessors() == 1 && wait->getSuccessor(0) == &parked &&
@@ -247,7 +247,7 @@ bool isNegativeTimingDelayCommit(sim::SimFuncOp function) {
                        ? sim::SimReturnOp{}
                        : dyn_cast<sim::SimReturnOp>(&*publishIt++);
   return storage && store && terminate && publishIt == publish.end() &&
-         storage.getContext() == entry.getArgument(0) &&
+         storage.getExecutionContext() == entry.getArgument(0) &&
          store.getReference() == storage.getResult() &&
          store.getValue() == publish.getArgument(0) &&
          terminate.getOperands().empty();

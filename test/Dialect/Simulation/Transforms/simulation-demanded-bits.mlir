@@ -10,7 +10,7 @@ module {
     // CHECK-NOT: simulation.logic.binary
     // CHECK: simulation.logic.constant 0 : i8, 0 : i8
     // CHECK: simulation.return
-    simulation.func @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %mask = simulation.logic.constant 65280 : i16, 0 : i16 : !simulation.logic<16>
       %a = simulation.logic.binary and %input, %mask : !simulation.logic<16>
       cf.cond_br %choose, ^left, ^right
@@ -25,7 +25,7 @@ module {
     // Observing the whole value preserves its high unknown bits.
     // CHECK-LABEL: simulation.func @whole
     // CHECK: simulation.logic.binary and
-    simulation.func @whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %mask = simulation.logic.constant 65280 : i16, 0 : i16 : !simulation.logic<16>
       %a = simulation.logic.binary and %input, %mask : !simulation.logic<16>
       simulation.return %a : !simulation.logic<16>
@@ -38,7 +38,7 @@ module {
     // CHECK-NOT: arith.select
     // CHECK: simulation.logic.constant 0 : i8, 0 : i8
     // CHECK: simulation.return
-    simulation.func @selected_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %other: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @selected_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %other: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %mask = simulation.logic.constant 65280 : i16, 0 : i16 : !simulation.logic<16>
       %a = simulation.logic.binary and %input, %mask : !simulation.logic<16>
       %b = simulation.logic.binary and %other, %mask : !simulation.logic<16>
@@ -53,7 +53,7 @@ module {
     // CHECK: simulation.logic.binary and
     // CHECK: arith.select
     // CHECK: simulation.return
-    simulation.func @selected_whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %other: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @selected_whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %other: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<16> <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %mask = simulation.logic.constant 65280 : i16, 0 : i16 : !simulation.logic<16>
       %a = simulation.logic.binary and %input, %mask : !simulation.logic<16>
       %b = simulation.logic.binary and %other, %mask : !simulation.logic<16>

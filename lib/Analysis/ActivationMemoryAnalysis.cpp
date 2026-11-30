@@ -1688,20 +1688,14 @@ private:
       return (argument && argument.getOwner() == target) ||
              liveness.isLiveIn(value, target) || induction.contains(value);
     };
-    for (auto it = state.constants.begin(); it != state.constants.end();) {
-      if (!needed(it->first))
-        state.constants.erase(it++);
-      else
-        ++it;
-    }
-    for (auto it = state.references.begin(); it != state.references.end();) {
-      auto known = handles.find(it->first);
-      if (!needed(it->first) ||
-          (known != handles.end() && known->second == it->second))
-        state.references.erase(it++);
-      else
-        ++it;
-    }
+    state.constants.remove_if([&](const auto &entry) {
+      return !needed(entry.first);
+    });
+    state.references.remove_if([&](const auto &entry) {
+      auto known = handles.find(entry.first);
+      return !needed(entry.first) ||
+             (known != handles.end() && known->second == entry.second);
+    });
     return propagate(target, std::move(state), values, condition);
   }
   void foldConstants(Operation *op, Memory &state) {

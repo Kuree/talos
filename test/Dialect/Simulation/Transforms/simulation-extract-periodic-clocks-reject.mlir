@@ -7,7 +7,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -15,7 +15,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -42,7 +42,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -50,7 +50,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 0
@@ -77,7 +77,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -85,7 +85,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -112,7 +112,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -120,7 +120,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -150,7 +150,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       %q = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
@@ -159,7 +159,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -186,7 +186,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.process.control kill %p to ^done
@@ -196,7 +196,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -223,7 +223,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -231,7 +231,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -258,7 +258,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -266,7 +266,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64, domain = 1 : i32, home_region = 10 : i32} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64, domain = 1 : i32, home_region = 10 : i32}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -293,7 +293,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -301,7 +301,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4
@@ -325,7 +325,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
       simulation.return
@@ -333,7 +333,7 @@ module {
     simulation.func private @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %a = simulation.time.constant 4

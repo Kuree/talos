@@ -20,7 +20,7 @@ module {
 
     simulation.func private @store(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %value = arith.constant 1 : i32
       simulation.ref.store %value to %storage : i32, !simulation.ref<i32>
@@ -29,7 +29,7 @@ module {
 
     simulation.func private @drive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<i32>
       %value = arith.constant 2 : i32
       simulation.driver.drive %driver = %value : !simulation.driver<i32>, i32
@@ -38,7 +38,7 @@ module {
 
     simulation.func private @nba(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %value = arith.constant 3 : i32
       simulation.nba.enqueue %value to %storage : (i32, !simulation.ref<i32>) -> ()
@@ -47,7 +47,7 @@ module {
 
     simulation.func private @event(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %event = simulation.context.event %ctx[0] : !simulation.event
       simulation.event.trigger %event nonblocking = false
       %value = arith.constant 4 : i32
@@ -56,7 +56,7 @@ module {
 
     simulation.func private @allocate(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %value = arith.constant 5 : i32
       %storage = simulation.ref.alloc %value : i32 -> !simulation.ref<i32>
       simulation.return %value : i32
@@ -64,7 +64,7 @@ module {
 
     simulation.func private @io(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %fd = arith.constant 1 : i32
       %text = simulation.bytes.constant "effect"
       simulation.display %ctx to %fd(%text) newline = true radix = <decimal>
@@ -74,7 +74,7 @@ module {
 
     simulation.func private @status(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %bits = arith.constant 0 : i32
       %status = runtime.status.from_bits %bits
       simulation.status.check %status
@@ -83,7 +83,7 @@ module {
 
     simulation.func private @unknown(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       "mystery.effect"() : () -> ()
       %value = arith.constant 8 : i32
       simulation.return %value : i32
@@ -93,7 +93,7 @@ module {
     // read-only IO operation keeps its containing call active.
     simulation.func private @io_read(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %fd = arith.constant 0 : i32
       %eof = simulation.file.eof %ctx, %fd
           : (!simulation.context, i32) -> i32
@@ -105,15 +105,15 @@ module {
     // verify that such effects propagate conservatively through defined calls.
     simulation.func private @heap_external(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     simulation.func private @rng_external(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     simulation.func private @heap(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %value = simulation.call @heap_external(%ctx)
           : (!simulation.context) -> i32
       simulation.return %value : i32
@@ -121,7 +121,7 @@ module {
 
     simulation.func private @rng(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %value = simulation.call @rng_external(%ctx)
           : (!simulation.context) -> i32
       simulation.return %value : i32
@@ -129,7 +129,7 @@ module {
 
     simulation.func private @external(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     // Every effectful call stays active even though its result is unused. The
     // defined callees lose that result; the external ABI remains pinned.
@@ -148,7 +148,7 @@ module {
     // CHECK: %{{.*}} = simulation.call @external(%arg0) : (!simulation.context) -> i32
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %store = simulation.call @store(%ctx) : (!simulation.context) -> i32
       %drive = simulation.call @drive(%ctx) : (!simulation.context) -> i32
       %nba = simulation.call @nba(%ctx) : (!simulation.context) -> i32

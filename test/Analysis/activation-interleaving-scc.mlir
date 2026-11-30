@@ -58,13 +58,13 @@ simulation.design @lanes {
   simulation.code_unit.decl 5 in 0 always_comb hierarchy "feedback.c"
   simulation.code_unit.decl 6 in 0 always_comb hierarchy "unwatched.p"
   simulation.code_unit.decl 7 in 0 always_comb hierarchy "unwatched.c"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @consumer(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @sample(%ctx) : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+  simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
     %x = simulation.context.storage %ctx[0] : !bref
     %y = simulation.context.storage %ctx[1] : !nref
     cf.br ^body
@@ -78,7 +78,7 @@ simulation.design @lanes {
     simulation.ref.store %low to %y : !nib, !nref
     simulation.suspend.change %x to ^body : !bref
   }
-  simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+  simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
     %x = simulation.context.storage %ctx[0] : !bref
     %high = simulation.ref.extract %x from 4 : !bref -> !nref
     %y = simulation.context.storage %ctx[1] : !nref
@@ -92,7 +92,7 @@ simulation.design @lanes {
     simulation.ref.store %v to %high : !nib, !nref
     simulation.suspend.change %y to ^body : !nref
   }
-  simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+  simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
     %clk = simulation.context.storage %ctx[2] : !simulation.ref<i1>
     %y = simulation.context.storage %ctx[1] : !nref
     %saved = simulation.context.storage %ctx[3] : !nref
@@ -104,7 +104,7 @@ simulation.design @lanes {
     simulation.nba.enqueue %v to %saved : (!nib, !nref) -> ()
     cf.br ^wait
   }
-  simulation.func @feedback_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+  simulation.func @feedback_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
     %x = simulation.context.storage %ctx[4] : !bref
     %y = simulation.context.storage %ctx[5] : !nref
     cf.br ^body
@@ -114,7 +114,7 @@ simulation.design @lanes {
     simulation.ref.store %high to %y : !nib, !nref
     simulation.suspend.change %x to ^body : !bref
   }
-  simulation.func @feedback_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+  simulation.func @feedback_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
     %x = simulation.context.storage %ctx[4] : !bref
     %high = simulation.ref.extract %x from 4 : !bref -> !nref
     %y = simulation.context.storage %ctx[5] : !nref
@@ -124,7 +124,7 @@ simulation.design @lanes {
     simulation.ref.store %v to %high : !nib, !nref
     simulation.suspend.change %y to ^body : !nref
   }
-  simulation.func @unwatched_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+  simulation.func @unwatched_producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
     %x = simulation.context.storage %ctx[6] : !bref
     %low = simulation.ref.extract %x from 0 : !bref -> !nref
     %y = simulation.context.storage %ctx[7] : !bref
@@ -136,7 +136,7 @@ simulation.design @lanes {
     simulation.ref.store %lower to %y : !byte, !bref
     simulation.suspend.change %low to ^body : !nref
   }
-  simulation.func @unwatched_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+  simulation.func @unwatched_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
     %x = simulation.context.storage %ctx[6] : !bref
     %y = simulation.context.storage %ctx[7] : !bref
     %low = simulation.ref.extract %y from 0 : !bref -> !nref

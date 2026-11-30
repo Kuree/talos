@@ -25,12 +25,12 @@ module {
     simulation.storage.decl 2 in 0 : !bit design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !aref
       %other = simulation.context.storage %ctx[1] : !aref
       %index = simulation.context.storage %ctx[2] : !ref
@@ -49,7 +49,7 @@ module {
     ^join:
       simulation.suspend.any %other, %index edges [0, 0] to ^body : !aref, !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[1] : !aref
       %other = simulation.context.storage %ctx[0] : !aref
       %index = simulation.context.storage %ctx[2] : !ref
@@ -94,7 +94,7 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.second"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "t.third"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %flags = simulation.context.storage %ctx[0] : !fref
       %index = simulation.context.storage %ctx[3] : !ref
       %low = simulation.ref.extract %flags from 0 : !fref -> !ref
@@ -107,7 +107,7 @@ module {
       %b = simulation.spawn @third(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %flags = simulation.context.storage %ctx[0] : !fref
       %a = simulation.context.storage %ctx[1] : !ref
       %index = simulation.context.storage %ctx[3] : !ref
@@ -125,7 +125,7 @@ module {
       simulation.ref.store %one to %sel : !bit, !ref
       simulation.suspend.any %a, %index edges [0, 0] to ^body : !ref, !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %flags = simulation.context.storage %ctx[0] : !fref
       %a = simulation.context.storage %ctx[1] : !ref
       %b = simulation.context.storage %ctx[2] : !ref
@@ -148,7 +148,7 @@ module {
     ^join:
       simulation.suspend.any %low, %b, %index edges [0, 0, 0] to ^body : !ref, !ref, !ref
     }
-    simulation.func @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[1] : !ref
       %b = simulation.context.storage %ctx[2] : !ref
       %saved = simulation.context.storage %ctx[5] : !ref
@@ -179,12 +179,12 @@ module {
     simulation.storage.decl 1 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 3 in 0 initial hierarchy "disabler"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @disabler(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !ref
       %in = simulation.context.storage %ctx[1] : !ref
       %zero = arith.constant false
@@ -197,8 +197,8 @@ module {
       simulation.control.leave %scope
       simulation.suspend.change %in to ^body : !ref
     }
-    simulation.func @disabler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
-      simulation.control.disable 10 {hierarchical = true}
+    simulation.func @disabler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
+      simulation.control.disable 10 <{hierarchical = true}>
       simulation.return
     }
   }

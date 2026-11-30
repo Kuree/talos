@@ -28,9 +28,9 @@ module {
     simulation.storage.decl 1 in 0 : i4 design
     simulation.storage.decl 2 in 0 : i2 design
     simulation.net.decl 0 in 0 : i4 design
-    simulation.driver.decl 0 in 0 drives 0 : i4 design {driven_low = 0 : i64, driven_width = 2 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : i4 design {driven_low = 2 : i64, driven_width = 2 : i64}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.driver.decl 0 in 0 drives 0 : i4 design <{driven_low = 0 : i64, driven_width = 2 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : i4 design <{driven_low = 2 : i64, driven_width = 2 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i2>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<i2>
       %d = simulation.context.storage %ctx[1] : !simulation.ref<i4>
@@ -43,7 +43,7 @@ module {
       %p3 = simulation.spawn @writer(%ctx, %a, %b) : !simulation.context, !simulation.ref<i2>, !simulation.ref<i2> -> !simulation.process
       simulation.return
     }
-    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -51,7 +51,7 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<i2>, i2
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -59,14 +59,14 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<i2>, i2
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.net.read %in : !simulation.net<i4> -> i4
       simulation.ref.store %v to %out : i4, !simulation.ref<i4>
       simulation.suspend.change %in to ^body {schedule.procedural_event_wait} : !simulation.net<i4>
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %c = arith.constant 1 : i2
       simulation.ref.store %c to %a : i2, !simulation.ref<i2>
       simulation.ref.store %c to %b : i2, !simulation.ref<i2>
@@ -100,9 +100,9 @@ module {
     simulation.storage.decl 1 in 0 : !p4 design
     simulation.storage.decl 2 in 0 : !p2 design
     simulation.net.decl 0 in 0 : !p4 design
-    simulation.driver.decl 0 in 0 drives 0 : !p4 design {driven_low = 0 : i64, driven_width = 2 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : !p4 design {driven_low = 2 : i64, driven_width = 2 : i64}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.driver.decl 0 in 0 drives 0 : !p4 design <{driven_low = 0 : i64, driven_width = 2 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : !p4 design <{driven_low = 2 : i64, driven_width = 2 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!p2>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<!p2>
       %d = simulation.context.storage %ctx[1] : !simulation.ref<!p4>
@@ -115,7 +115,7 @@ module {
       %p3 = simulation.spawn @writer(%ctx, %a, %b) : !simulation.context, !simulation.ref<!p2>, !simulation.ref<!p2> -> !simulation.process
       simulation.return
     }
-    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<!p4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<!p4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<!p2> -> !p2
@@ -123,7 +123,7 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<!p2>, !p2
       simulation.suspend.change %src to ^body : !simulation.ref<!p2>
     }
-    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<!p4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<!p4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<!p2> -> !p2
@@ -131,14 +131,14 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<!p2>, !p2
       simulation.suspend.change %src to ^body : !simulation.ref<!p2>
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<!p4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<!p4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<!p4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<!p4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.net.read %in : !simulation.net<!p4> -> !p4
       simulation.ref.store %v to %out : !p4, !simulation.ref<!p4>
       simulation.suspend.change %in to ^body {schedule.procedural_event_wait} : !simulation.net<!p4>
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<!p2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %bits = arith.constant 1 : i2
       %c = simulation.packed.unflatten %bits : (i2) -> !p2
       simulation.ref.store %c to %a : !p2, !simulation.ref<!p2>
@@ -167,9 +167,9 @@ module {
     simulation.storage.decl 1 in 0 : i4 design
     simulation.storage.decl 2 in 0 : i2 design
     simulation.net.decl 0 in 0 : i4 design
-    simulation.driver.decl 0 in 0 drives 0 : i4 design {driven_low = 0 : i64, driven_width = 2 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : i4 design {driven_low = 3 : i64, driven_width = 1 : i64}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.driver.decl 0 in 0 drives 0 : i4 design <{driven_low = 0 : i64, driven_width = 2 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : i4 design <{driven_low = 3 : i64, driven_width = 1 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i2>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<i2>
       %d = simulation.context.storage %ctx[1] : !simulation.ref<i4>
@@ -182,7 +182,7 @@ module {
       %p3 = simulation.spawn @writer(%ctx, %a, %b) : !simulation.context, !simulation.ref<i2>, !simulation.ref<i2> -> !simulation.process
       simulation.return
     }
-    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -190,7 +190,7 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<i2>, i2
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -199,14 +199,14 @@ module {
       simulation.driver.drive %part = %piece : !simulation.driver<i1>, i1
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.net.read %in : !simulation.net<i4> -> i4
       simulation.ref.store %v to %out : i4, !simulation.ref<i4>
       simulation.suspend.change %in to ^body {schedule.procedural_event_wait} : !simulation.net<i4>
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %c = arith.constant 1 : i2
       simulation.ref.store %c to %a : i2, !simulation.ref<i2>
       simulation.ref.store %c to %b : i2, !simulation.ref<i2>
@@ -234,9 +234,9 @@ module {
     simulation.storage.decl 1 in 0 : i4 design
     simulation.storage.decl 2 in 0 : i2 design
     simulation.net.decl 0 in 0 : i4 design
-    simulation.driver.decl 0 in 0 drives 0 : i4 design {driven_low = 0 : i64, driven_width = 2 : i64}
-    simulation.driver.decl 1 in 0 drives 0 : i4 design {driven_low = 1 : i64, driven_width = 3 : i64}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.driver.decl 0 in 0 drives 0 : i4 design <{driven_low = 0 : i64, driven_width = 2 : i64}>
+    simulation.driver.decl 1 in 0 drives 0 : i4 design <{driven_low = 1 : i64, driven_width = 3 : i64}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i2>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<i2>
       %d = simulation.context.storage %ctx[1] : !simulation.ref<i4>
@@ -249,7 +249,7 @@ module {
       %p3 = simulation.spawn @writer(%ctx, %a, %b) : !simulation.context, !simulation.ref<i2>, !simulation.ref<i2> -> !simulation.process
       simulation.return
     }
-    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -257,7 +257,7 @@ module {
       simulation.driver.drive %part = %v : !simulation.driver<i2>, i2
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %drv: !simulation.driver<i4> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %src : !simulation.ref<i2> -> i2
@@ -266,14 +266,14 @@ module {
       simulation.driver.drive %part = %piece : !simulation.driver<i3>, i3
       simulation.suspend.change %src to ^body : !simulation.ref<i2>
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.net<i4> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.net.read %in : !simulation.net<i4> -> i4
       simulation.ref.store %v to %out : i4, !simulation.ref<i4>
       simulation.suspend.change %in to ^body {schedule.procedural_event_wait} : !simulation.net<i4>
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %c = arith.constant 1 : i2
       simulation.ref.store %c to %a : i2, !simulation.ref<i2>
       simulation.ref.store %c to %b : i2, !simulation.ref<i2>

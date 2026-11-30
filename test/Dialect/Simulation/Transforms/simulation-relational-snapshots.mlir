@@ -16,7 +16,7 @@ module {
     // CHECK: simulation.array.extract_dynamic %[[SNAPSHOT]]
     // CHECK: simulation.ref.store
     // CHECK: simulation.ref.load
-    simulation.func @equal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @equal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %b = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %snapshot = simulation.ref.load %a : !simulation.ref<!array> -> !array
@@ -29,7 +29,7 @@ module {
     }
     // A separate consumer prevents private-storage promotion. The equality
     // certificate above still shares preparation without sharing addresses.
-    simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %b = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %value = simulation.ref.load %b : !simulation.ref<!array> -> !array
       simulation.return %value : !array

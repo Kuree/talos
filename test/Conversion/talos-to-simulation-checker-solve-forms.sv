@@ -179,7 +179,7 @@ endmodule
 // CLOSURE: simulation.storage.decl 2 in {{.*}}"top.F1.B1.m"
 // CLOSURE: repeating_always_wait
 // CLOSURE: repeating_always_wait
-// CLOSURE: arith.constant {{.*}}-2 : i64
+// CLOSURE: arith.constant {simulation.rematerialized} 2 : i64
 // CLOSURE-NEXT: %[[CLEARED:[0-9]+]] = arith.andi
 // CLOSURE-NEXT: arith.constant {{.*}} 1 : i64
 // CLOSURE-NEXT: arith.ori %[[CLEARED]]

@@ -15,7 +15,7 @@ module attributes {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %child = simulation.spawn @child(%ctx) :
           !simulation.context -> !simulation.process
       %activation = simulation.control.enter 7
@@ -25,7 +25,7 @@ module attributes {
       cf.br ^resume
     ^resume:
       simulation.control.disable 7 activation %activation
-      simulation.control.disable 9 {hierarchical = true, outermost_scope}
+      simulation.control.disable 9 <{hierarchical = true, outermost_scope}>
       %escape = simulation.control.escape_pending
       %static = simulation.static.once 11
       %deferred = simulation.assert.deferred_once 13
@@ -39,7 +39,7 @@ module attributes {
     simulation.func @child(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       simulation.return
     }
   }

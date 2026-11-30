@@ -1181,7 +1181,7 @@ LogicalResult materializeNativePromotionWindows(ModuleOp module) {
         dependencies);
   }
   // Read below while resolving windows, removed at the end.
-  auto removeSlices = llvm::make_scope_exit([&] {
+  auto removeSlices = llvm::scope_exit([&] {
     if (dependencies)
       ::talos::schedule::remove<::talos::schedule::Field::EvalProofSlices>(
           dependencies);

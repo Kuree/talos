@@ -41,7 +41,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9930000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9930000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -49,7 +49,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9930001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9930001 : i64}> {
       %ok:5 = simulation.call @compute(%ctx) :
           (!simulation.context) -> (i1, i1, i1, i1, i1)
       %format = simulation.bytes.constant "%0d %0d %0d %0d %0d"
@@ -64,7 +64,7 @@ module attributes {
     simulation.func private @compute(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i1, i1, i1, i1, i1)
-        attributes {entry_kind = 8 : i32, code_unit_id = 9930002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9930002 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32

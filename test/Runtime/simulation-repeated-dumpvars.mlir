@@ -25,7 +25,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9971000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9971000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -33,7 +33,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9971001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9971001 : i64}> {
       %scale = arith.constant -9 : i32
       %levels = arith.constant 0 : i64
       %path = simulation.bytes.constant "dumpvars.vcd"

@@ -18,16 +18,20 @@ module {
         %condition: !simulation.net<!simulation.logic<4>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 0 : i64}) -> i1
-        attributes {
-          entry_kind = 14 : i32, code_unit_id = 9970001 : i64,
+        <{
+          entry_kind = 14 : i32, code_unit_id = 9970001 : i64
+        }> attributes {
           simulation.observer_result = 2 : i32,
           simulation.bindings = [
-            #simulation.argument_binding<path = "top.condition", argument = 1, kind = direct, copyOut = false>]}
+            #simulation.argument_binding<path = "top.condition", argument = 1, kind = direct, copyOut = false>]
+        }
         {
-      talos.sv.expression.named_value attributes {
-          node_id = 1 : i64, referenced_path = "top.condition",
-          referenced_symbol = @condition, semantic_type = !logic4,
-          talos.timing_path_condition_truth} {}
+      talos.sv.expression.named_value <{
+        node_id = 1 : i64, referenced_path = "top.condition",
+        referenced_symbol = @condition, semantic_type = !logic4
+      }> attributes {
+        talos.timing_path_condition_truth
+      } {}
       %dummy = arith.constant false
       simulation.return %dummy : i1
     }

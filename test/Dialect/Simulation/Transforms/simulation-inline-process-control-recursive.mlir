@@ -9,7 +9,7 @@ module {
     simulation.func private @recursive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       simulation.call @recursive(%ctx, %process) :
           (!simulation.context, !simulation.process) -> ()
       simulation.process.control suspend %process to ^continued
@@ -19,7 +19,7 @@ module {
 
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %current = simulation.process.current
       simulation.call @recursive(%ctx, %current) :
           (!simulation.context, !simulation.process) -> ()

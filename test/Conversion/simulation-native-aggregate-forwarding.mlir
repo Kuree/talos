@@ -30,7 +30,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 function hierarchy "update"
     simulation.code_unit.decl 3 in 0 function hierarchy "read_unproved"
     simulation.code_unit.decl 4 in 0 function hierarchy "overwrite"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.logic.constant 305419896 : i32, 65280 : i32 : !word
       %b = simulation.logic.constant 2309737967 : i32, 4026531840 : i32 : !word
       %c = simulation.logic.constant 4277009102 : i32, 11162880 : i32 : !word
@@ -71,7 +71,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %input: !array {simulation.capture_kind = 2 : i32},
       %a: !word {simulation.capture_kind = 2 : i32},
       %b: !word {simulation.capture_kind = 2 : i32},
-      %c: !word {simulation.capture_kind = 2 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+      %c: !word {simulation.capture_kind = 2 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = arith.constant -2 : i32
       cf.br ^head(%start, %input : i32, !array)
     ^head(%i: i32, %state: !array):
@@ -99,7 +99,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !array {simulation.capture_kind = 2 : i32},
       %index: !simulation.logic<65> {simulation.capture_kind = 2 : i32},
-      %replacement: !record {simulation.capture_kind = 2 : i32}) -> !record attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+      %replacement: !record {simulation.capture_kind = 2 : i32}) -> !record <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %updated = simulation.array.insert_dynamic %replacement into %input[%index] : (!array, !record, !simulation.logic<65>) -> !array
       %result = simulation.array.extract_dynamic %updated[%index] : (!array, !simulation.logic<65>) -> !record
       simulation.return %result : !record
@@ -109,7 +109,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %input: !array {simulation.capture_kind = 2 : i32},
       %index: !simulation.logic<65> {simulation.capture_kind = 2 : i32},
       %first: !record {simulation.capture_kind = 2 : i32},
-      %last: !record {simulation.capture_kind = 2 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+      %last: !record {simulation.capture_kind = 2 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %temporary = simulation.array.insert_dynamic %first into %input[%index] : (!array, !record, !simulation.logic<65>) -> !array
       %result = simulation.array.insert_dynamic %last into %temporary[%index] : (!array, !record, !simulation.logic<65>) -> !array
       simulation.return %result : !array

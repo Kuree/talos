@@ -28,7 +28,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9970000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9970000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -36,7 +36,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9970001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9970001 : i64}> {
       %path = simulation.bytes.constant "/dev/null"
       %mode = simulation.bytes.constant "w"
       %fd = simulation.file.open %ctx, %path, %mode :
@@ -88,7 +88,7 @@ module attributes {
           !simulation.logic<64>
       %formatted_time = simulation.string.output_format %ctx(
           %time_format, %time) radix = <decimal> flags = [32, 0]
-          {time_multiplier = 1 : i64, time_precision = -9 : i32} :
+          <{time_multiplier = 1 : i64, time_precision = -9 : i32}> :
           !simulation.bytes, !simulation.logic<64>
       %time_width = simulation.string.length %formatted_time :
           (!simulation.string) -> i64

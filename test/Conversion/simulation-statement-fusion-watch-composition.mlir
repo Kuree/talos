@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 6 in 0 always hierarchy "clock_x"
     simulation.code_unit.decl 7 in 0 initial hierarchy "check"
     simulation.code_unit.decl 100 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 100 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 100 : i64}> {
       %ci = simulation.spawn @clock_i(%ctx) : !simulation.context -> !simulation.process
       %cx = simulation.spawn @clock_x(%ctx) : !simulation.context -> !simulation.process
       %a = simulation.spawn @a(%ctx) : !simulation.context -> !simulation.process
@@ -63,7 +63,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %check = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %i = simulation.context.storage %ctx[0] : !ref
       %address = simulation.context.storage %ctx[1] : !ref
       %bank = simulation.context.storage %ctx[2] : !ref
@@ -77,7 +77,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %input to %address : i8, !ref
       simulation.suspend.any %i, %bank, %dead edges [0, 0, 0] to ^body : !ref, !ref, !ref
     }
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !ref
       %bank = simulation.context.storage %ctx[2] : !ref
       cf.br ^body
@@ -90,7 +90,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %next to %bank : i8, !ref
       simulation.suspend.change %address to ^body : !ref
     }
-    simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %x = simulation.context.storage %ctx[4] : !ref
       %left = simulation.context.storage %ctx[5] : !ref
       %right = simulation.context.storage %ctx[6] : !ref
@@ -104,7 +104,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %input to %left : i8, !ref
       simulation.suspend.any %x, %right, %dead edges [0, 0, 0] to ^body : !ref, !ref, !ref
     }
-    simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %left = simulation.context.storage %ctx[5] : !ref
       %right = simulation.context.storage %ctx[6] : !ref
       cf.br ^body
@@ -117,7 +117,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %next to %right : i8, !ref
       simulation.suspend.change %left to ^body : !ref
     }
-    simulation.func @clock_i(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @clock_i(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %input = simulation.context.storage %ctx[0] : !ref
       cf.br ^wait
     ^wait:
@@ -130,7 +130,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %next to %input : i8, !ref
       cf.br ^wait
     }
-    simulation.func @clock_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @clock_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       %input = simulation.context.storage %ctx[4] : !ref
       cf.br ^wait
     ^wait:
@@ -143,7 +143,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %next to %input : i8, !ref
       cf.br ^wait
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %a = simulation.context.storage %ctx[3] : !ref
       %c = simulation.context.storage %ctx[7] : !ref
       %zero = simulation.time.constant 0

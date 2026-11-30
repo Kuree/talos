@@ -47,7 +47,7 @@ void foldNativeSpawnInitializationScopes(ModuleOp module) {
       spawn = candidate;
     }
     if (!single || !spawn || spawn.getOperands().empty() ||
-        spawn.getOperands().front() != enter.getContext() ||
+        spawn.getOperands().front() != enter.getExecutionContext() ||
         native::has<native::InitializationScope>(spawn))
       continue;
     native::set<native::InitializationScope>(

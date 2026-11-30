@@ -27,7 +27,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       // expected-error @+1 {{references an unknown covergroup declaration}}
       %handle = simulation.covergroup.create %ctx from @missing
         payloads [] argument_count 0 formal_ids [] expression_ids []
@@ -48,7 +48,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       // expected-error @+1 {{result type must name the selected declaration}}
       %handle = simulation.covergroup.create %ctx from @selected
         payloads [] argument_count 0 formal_ids [] expression_ids []
@@ -67,7 +67,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       // expected-error @+2 {{references an unknown covergroup declaration}}
       %percentage, %covered, %total =
         simulation.covergroup.type_query %ctx from @missing item 0
@@ -88,7 +88,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@missing>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 1 : i8
       // expected-error @+1 {{handle type references an unknown covergroup declaration}}
       simulation.covergroup.sample %ctx, %handle values [%value] ids [1]
@@ -111,7 +111,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 1 : i8
       // expected-error @+1 {{requires one FunctionalExpression ID for each sample value; got 2 IDs and 1 values}}
       simulation.covergroup.sample %ctx, %handle values [%value] ids [1, 2]
@@ -134,7 +134,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 1 : i8
       // expected-error @+1 {{FunctionalExpression ID 0 must be a positive signed 64-bit value}}
       simulation.covergroup.sample %ctx, %handle values [%value] ids [0]
@@ -157,7 +157,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %first = arith.constant 1 : i8
       %second = arith.constant 2 : i8
       // expected-error @+1 {{FunctionalExpression IDs must be unique; ID 7 is repeated}}
@@ -182,7 +182,7 @@ module {
           {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
           {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %raw = arith.constant 1 : i64
       %value = arith.index_cast %raw : i64 to index
       // expected-error @+1 {{operand #2 must be variadic of signless integer}}
@@ -203,7 +203,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %control = arith.constant 3 : i32
       %metric = arith.constant 23 : i32
       %scope = arith.constant 11 : i32
@@ -225,7 +225,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %metric = arith.constant 22 : i32
       %scope = arith.constant 10 : i32
       // expected-error @+1 {{coverage scope ID must be nonzero}}
@@ -246,7 +246,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %control = arith.constant 3 : i32
       %metric = arith.constant 23 : i32
       %scope = arith.constant 11 : i32
@@ -279,7 +279,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %null = simulation.covergroup.null
         : !simulation.covergroup_handle<@left>
       // expected-error @+1 {{cannot cast between unrelated covergroup types}}
@@ -300,7 +300,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %handle = simulation.covergroup.null
         : !simulation.covergroup_handle<@cg>
       %value = arith.constant 1 : i64
@@ -322,7 +322,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %handle = simulation.covergroup.null
         : !simulation.covergroup_handle<@cg>
       %value = arith.constant 1 : i64
@@ -344,7 +344,7 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context
           {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %handle = simulation.covergroup.null
         : !simulation.covergroup_handle<@cg>
       %value = simulation.string.literal "bad"

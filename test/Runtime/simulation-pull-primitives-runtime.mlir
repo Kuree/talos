@@ -25,17 +25,17 @@ module attributes {
     simulation.net.decl 2 in 0 : !simulation.logic<1> design
     simulation.net.decl 3 in 0 : !simulation.logic<1> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
-        {strength0 = 5 : i32, strength1 = 5 : i32}
+        <{strength0 = 5 : i32, strength1 = 5 : i32}>
     simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<1> design
-        {strength0 = 5 : i32, strength1 = 5 : i32}
+        <{strength0 = 5 : i32, strength1 = 5 : i32}>
     simulation.driver.decl 2 in 0 drives 2 : !simulation.logic<1> design
-        {strength0 = 5 : i32, strength1 = 5 : i32}
+        <{strength0 = 5 : i32, strength1 = 5 : i32}>
     simulation.driver.decl 3 in 0 drives 2 : !simulation.logic<1> design
-        {strength0 = 5 : i32, strength1 = 5 : i32}
+        <{strength0 = 5 : i32, strength1 = 5 : i32}>
     simulation.driver.decl 4 in 0 drives 3 : !simulation.logic<1> design
-        {strength0 = 5 : i32, strength1 = 6 : i32}
+        <{strength0 = 5 : i32, strength1 = 6 : i32}>
     simulation.driver.decl 5 in 0 drives 3 : !simulation.logic<1> design
-        {strength0 = 3 : i32, strength1 = 5 : i32}
+        <{strength0 = 3 : i32, strength1 = 5 : i32}>
     simulation.code_unit.decl 9950000 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 9950001 in 0 continuous hierarchy "top.pullup"
     simulation.code_unit.decl 9950002 in 0 continuous hierarchy "top.pulldown"
@@ -43,8 +43,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9950000 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9950000 : i64}> attributes {simulation.lowered} {
       %d0 = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %d1 = simulation.context.driver %ctx[1] :
@@ -95,18 +94,19 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.driver<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9950001 : i64,
-                    schedule.primitive_name = "pullup",
-                    simulation.bindings = [
-                      #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+        <{entry_kind = 7 : i32, code_unit_id = 9950001 : i64}> attributes {
+          schedule.primitive_name = "pullup",
+          simulation.bindings = [
+                      #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 1 : i64,
-          semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{
             node_id = 2 : i64, referenced_path = "top.out",
-            referenced_symbol = @out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {
-            node_id = 3 : i64, semantic_type = !logic1} {}
+            referenced_symbol = @out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{
+            node_id = 3 : i64, semantic_type = !logic1}> {}
       }
       simulation.return
     }
@@ -115,18 +115,19 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.driver<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9950002 : i64,
-                    schedule.primitive_name = "pulldown",
-                    simulation.bindings = [
-                      #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+        <{entry_kind = 7 : i32, code_unit_id = 9950002 : i64}> attributes {
+          schedule.primitive_name = "pulldown",
+          simulation.bindings = [
+                      #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 4 : i64,
-          semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{
             node_id = 5 : i64, referenced_path = "top.out",
-            referenced_symbol = @out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {
-            node_id = 6 : i64, semantic_type = !logic1} {}
+            referenced_symbol = @out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{
+            node_id = 6 : i64, semantic_type = !logic1}> {}
       }
       simulation.return
     }
@@ -145,8 +146,7 @@ module attributes {
         %n3: !simulation.net<!simulation.logic<1>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9950003 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9950003 : i64}> attributes {simulation.lowered} {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:

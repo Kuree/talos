@@ -7,7 +7,7 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %value = simulation.logic.constant 0 : i1, 0 : i1 :
@@ -19,7 +19,7 @@ module {
       simulation.driver.drive_inertial_path %driver = %value active %mask
           masks[%mask, %mask, %mask] after[%delay, %delay, %delay]
           site 1 : 0 group 0 of 1 pulse_transitions %bad_transitions : i2
-          {pulse_error = 1 : i64, pulse_reject = 1 : i64} :
+          <{pulse_error = 1 : i64, pulse_reject = 1 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       simulation.return
@@ -36,7 +36,7 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %value = simulation.logic.constant 0 : i1, 0 : i1 :
@@ -47,7 +47,7 @@ module {
       simulation.driver.drive_inertial_path %driver = %value active %mask
           masks[%mask, %mask, %mask] after[%delay, %delay, %delay]
           site 3 : 0 group 0 of 1
-          {pulse_error = 1 : i64, pulse_reject = 1 : i64} :
+          <{pulse_error = 1 : i64, pulse_reject = 1 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       simulation.return
@@ -63,7 +63,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %reference = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %value = simulation.logic.constant 0 : i1, 0 : i1 :
@@ -76,7 +76,7 @@ module {
           active %mask masks[%mask, %mask, %mask]
           after[%delay, %delay, %delay] site 2 : 0 group 0 of 1
           nonblocking = false pulse_transitions %transitions : i12
-          {pulse_error = 2 : i64, pulse_reject = 3 : i64} :
+          <{pulse_error = 2 : i64, pulse_reject = 3 : i64}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       simulation.return

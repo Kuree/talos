@@ -9,277 +9,325 @@ module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu"
 } {
-  talos.sv.symbol.definition @top_def attributes {definition_kind = 0 : i32,
+  talos.sv.symbol.definition @top_def <{definition_kind = 0 : i32,
       hierarchical_name = "top", name = "top", node_id = 0 : i64
-  } {}
-  talos.sv.symbol.definition @iface_def attributes {definition_kind = 1 : i32,
+  }> {}
+  talos.sv.symbol.definition @iface_def <{definition_kind = 1 : i32,
       hierarchical_name = "iface", name = "iface", node_id = 35 : i64
-  } {}
-  talos.sv.symbol.definition @prog_def attributes {definition_kind = 2 : i32,
+  }> {}
+  talos.sv.symbol.definition @prog_def <{definition_kind = 2 : i32,
       hierarchical_name = "prog", name = "prog", node_id = 36 : i64
-  } {}
-  talos.sv.symbol.root @root attributes {hierarchical_name = "\\$root ",
-      name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.instance @top_i attributes {hierarchical_name = "top",
+  }> {}
+  talos.sv.symbol.root @root <{hierarchical_name = "\\$root ",
+      name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top_i <{hierarchical_name = "top",
         is_uninstantiated = false, name = "top", node_id = 2 : i64,
         referenced_path = "top", referenced_symbol = @top_def
-    } {
-      talos.sv.symbol.instance_body @top_b attributes {hierarchical_name = "top",
-          name = "top", node_id = 3 : i64,
-          time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
-        talos.sv.symbol.net @a attributes {hierarchical_name = "top.a",
+    }> {
+      talos.sv.symbol.instance_body @top_b <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> attributes {time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
+        talos.sv.symbol.net @a <{hierarchical_name = "top.a",
             is_implicit = false, name = "a", net_kind = 1 : i32,
             node_id = 4 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @b attributes {hierarchical_name = "top.b",
+        }> {}
+        talos.sv.symbol.net @b <{hierarchical_name = "top.b",
             is_implicit = false, name = "b", net_kind = 1 : i32,
             node_id = 5 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @c attributes {hierarchical_name = "top.c",
+        }> {}
+        talos.sv.symbol.net @c <{hierarchical_name = "top.c",
             is_implicit = false, name = "c", net_kind = 1 : i32,
             node_id = 31 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @d attributes {hierarchical_name = "top.d",
+        }> {}
+        talos.sv.symbol.net @d <{hierarchical_name = "top.d",
             is_implicit = false, name = "d", net_kind = 1 : i32,
             node_id = 32 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @source attributes {hierarchical_name = "top.source",
+        }> {}
+        talos.sv.symbol.net @source <{hierarchical_name = "top.source",
             is_implicit = false, name = "source", net_kind = 1 : i32,
             node_id = 60 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @direct_lhs attributes {hierarchical_name = "top.direct_lhs",
+        }> {}
+        talos.sv.symbol.net @direct_lhs <{hierarchical_name = "top.direct_lhs",
             is_implicit = false, name = "direct_lhs", net_kind = 1 : i32,
             node_id = 68 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.net @vector_lhs attributes {hierarchical_name = "top.vector_lhs",
+        }> {}
+        talos.sv.symbol.net @vector_lhs <{hierarchical_name = "top.vector_lhs",
             is_implicit = false, name = "vector_lhs", net_kind = 1 : i32,
             node_id = 62 : i64,
             semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
-        } {}
-        talos.sv.symbol.net @vector_rhs attributes {hierarchical_name = "top.vector_rhs",
+        }> {}
+        talos.sv.symbol.net @vector_rhs <{hierarchical_name = "top.vector_rhs",
             is_implicit = false, name = "vector_rhs", net_kind = 1 : i32,
             node_id = 63 : i64,
             semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
-        } {}
-        talos.sv.symbol.variable @variable_lhs attributes {
+        }> {}
+        talos.sv.symbol.variable @variable_lhs <{
             hierarchical_name = "top.variable_lhs", lifetime = 1 : i32,
             name = "variable_lhs", node_id = 69 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.variable @variable_rhs attributes {
+        }> {}
+        talos.sv.symbol.variable @variable_rhs <{
             hierarchical_name = "top.variable_rhs", lifetime = 1 : i32,
             name = "variable_rhs", node_id = 70 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.continuous_assign @direct_assign attributes {
-            hierarchical_name = "top", node_id = 6 : i64,
-            time_precision_fs = 1 : i64,
-            time_unit_fs = 1 : i64} {
-          talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-              is_signed = false, node_id = 7 : i64,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 8 : i64, referenced_path = "top.direct_lhs",
-                referenced_symbol = @root::@top_i::@top_b::@direct_lhs,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 61 : i64, referenced_path = "top.d",
-                referenced_symbol = @root::@top_i::@top_b::@d,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        }> {}
+        talos.sv.symbol.continuous_assign @direct_assign <{
+          hierarchical_name = "top", node_id = 6 : i64
+        }> attributes {
+          time_precision_fs = 1 : i64,
+          time_unit_fs = 1 : i64
+        } {
+          talos.sv.expression.assignment <{
+            assignment_kind = 0 : i32, node_id = 7 : i64,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {
+            talos.sv.expression.named_value <{
+              node_id = 8 : i64, referenced_path = "top.direct_lhs",
+              referenced_symbol = @root::@top_i::@top_b::@direct_lhs,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.named_value <{
+              node_id = 61 : i64, referenced_path = "top.d",
+              referenced_symbol = @root::@top_i::@top_b::@d,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
           }
         } loc("scope_owned.sv":10:3)
-        talos.sv.symbol.continuous_assign @vector_assign attributes {
-            hierarchical_name = "top", node_id = 64 : i64,
-            time_precision_fs = 1 : i64,
-            time_unit_fs = 1 : i64} {
-          talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-              is_signed = false, node_id = 65 : i64,
-              semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 66 : i64, referenced_path = "top.vector_lhs",
-                referenced_symbol = @root::@top_i::@top_b::@vector_lhs,
-                semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>} {}
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 67 : i64, referenced_path = "top.vector_rhs",
-                referenced_symbol = @root::@top_i::@top_b::@vector_rhs,
-                semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>} {}
+        talos.sv.symbol.continuous_assign @vector_assign <{
+          hierarchical_name = "top", node_id = 64 : i64
+        }> attributes {
+          time_precision_fs = 1 : i64,
+          time_unit_fs = 1 : i64
+        } {
+          talos.sv.expression.assignment <{
+            assignment_kind = 0 : i32, node_id = 65 : i64,
+            semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
+          }> attributes {is_signed = false} {
+            talos.sv.expression.named_value <{
+              node_id = 66 : i64, referenced_path = "top.vector_lhs",
+              referenced_symbol = @root::@top_i::@top_b::@vector_lhs,
+              semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.named_value <{
+              node_id = 67 : i64, referenced_path = "top.vector_rhs",
+              referenced_symbol = @root::@top_i::@top_b::@vector_rhs,
+              semantic_type = !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>
+            }> attributes {is_signed = false} {}
           }
         } loc("scope_owned.sv":12:3)
-        talos.sv.symbol.net_alias @direct_alias attributes {hierarchical_name = "top",
-            node_id = 10 : i64} {
-          talos.sv.expression.named_value attributes {is_signed = false,
-              node_id = 11 : i64, referenced_path = "top.a",
-              referenced_symbol = @root::@top_i::@top_b::@a,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-          talos.sv.expression.named_value attributes {is_signed = false,
-              node_id = 12 : i64, referenced_path = "top.b",
-              referenced_symbol = @root::@top_i::@top_b::@b,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-          talos.sv.expression.named_value attributes {is_signed = false,
-              node_id = 33 : i64, referenced_path = "top.c",
-              referenced_symbol = @root::@top_i::@top_b::@c,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-          talos.sv.expression.named_value attributes {is_signed = false,
-              node_id = 34 : i64, referenced_path = "top.d",
-              referenced_symbol = @root::@top_i::@top_b::@d,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        talos.sv.symbol.net_alias @direct_alias <{hierarchical_name = "top",
+            node_id = 10 : i64}> {
+          talos.sv.expression.named_value <{
+            node_id = 11 : i64, referenced_path = "top.a",
+            referenced_symbol = @root::@top_i::@top_b::@a,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {}
+          talos.sv.expression.named_value <{
+            node_id = 12 : i64, referenced_path = "top.b",
+            referenced_symbol = @root::@top_i::@top_b::@b,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {}
+          talos.sv.expression.named_value <{
+            node_id = 33 : i64, referenced_path = "top.c",
+            referenced_symbol = @root::@top_i::@top_b::@c,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {}
+          talos.sv.expression.named_value <{
+            node_id = 34 : i64, referenced_path = "top.d",
+            referenced_symbol = @root::@top_i::@top_b::@d,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {}
         } loc("scope_owned.sv":11:3)
-        talos.sv.symbol.generate_block @generated attributes {
+        talos.sv.symbol.generate_block @generated <{
             hierarchical_name = "top.g", node_id = 13 : i64
-        } {
-          talos.sv.symbol.net @ga attributes {hierarchical_name = "top.g.a",
+        }> {
+          talos.sv.symbol.net @ga <{hierarchical_name = "top.g.a",
               is_implicit = false, name = "a", net_kind = 1 : i32,
               node_id = 14 : i64,
               semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-          } {}
-          talos.sv.symbol.net @gb attributes {hierarchical_name = "top.g.b",
+          }> {}
+          talos.sv.symbol.net @gb <{hierarchical_name = "top.g.b",
               is_implicit = false, name = "b", net_kind = 1 : i32,
               node_id = 15 : i64,
               semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-          } {}
-          talos.sv.symbol.continuous_assign @generated_assign attributes {
-              hierarchical_name = "top.g", node_id = 16 : i64,
-              time_precision_fs = 1 : i64,
-              time_unit_fs = 1 : i64} {
-            talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-                is_signed = false, node_id = 17 : i64,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-              talos.sv.expression.named_value attributes {is_signed = false,
-                  node_id = 18 : i64, referenced_path = "top.g.a",
-                  referenced_symbol = @root::@top_i::@top_b::@generated::@ga,
-                  semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-              talos.sv.expression.integer_literal attributes {
-                  constant_value = "1'b0", is_signed = false,
-                  node_id = 19 : i64,
-                  semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+          }> {}
+          talos.sv.symbol.continuous_assign @generated_assign <{
+            hierarchical_name = "top.g", node_id = 16 : i64
+          }> attributes {
+            time_precision_fs = 1 : i64,
+            time_unit_fs = 1 : i64
+          } {
+            talos.sv.expression.assignment <{
+              assignment_kind = 0 : i32, node_id = 17 : i64,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {
+              talos.sv.expression.named_value <{
+                node_id = 18 : i64, referenced_path = "top.g.a",
+                referenced_symbol = @root::@top_i::@top_b::@generated::@ga,
+                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+              }> attributes {is_signed = false} {}
+              talos.sv.expression.integer_literal <{
+                constant_value = "1'b0",
+                node_id = 19 : i64,
+                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+              }> attributes {
+                is_signed = false
+              } {}
             }
           } loc("scope_owned.sv":20:5)
-          talos.sv.symbol.net_alias @generated_alias attributes {hierarchical_name = "top.g",
-              node_id = 20 : i64} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 21 : i64, referenced_path = "top.g.a",
-                referenced_symbol = @root::@top_i::@top_b::@generated::@ga,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 22 : i64, referenced_path = "top.g.b",
-                referenced_symbol = @root::@top_i::@top_b::@generated::@gb,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+          talos.sv.symbol.net_alias @generated_alias <{hierarchical_name = "top.g",
+              node_id = 20 : i64}> {
+            talos.sv.expression.named_value <{
+              node_id = 21 : i64, referenced_path = "top.g.a",
+              referenced_symbol = @root::@top_i::@top_b::@generated::@ga,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.named_value <{
+              node_id = 22 : i64, referenced_path = "top.g.b",
+              referenced_symbol = @root::@top_i::@top_b::@generated::@gb,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
           } loc("scope_owned.sv":21:5)
         }
-        talos.sv.symbol.continuous_assign @variable_assign attributes {
-            hierarchical_name = "top", node_id = 71 : i64,
-            time_precision_fs = 1 : i64,
-            time_unit_fs = 1 : i64} {
-          talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-              is_signed = false, node_id = 72 : i64,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 73 : i64, referenced_path = "top.variable_lhs",
-                referenced_symbol = @root::@top_i::@top_b::@variable_lhs,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 74 : i64, referenced_path = "top.variable_rhs",
-                referenced_symbol = @root::@top_i::@top_b::@variable_rhs,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        talos.sv.symbol.continuous_assign @variable_assign <{
+          hierarchical_name = "top", node_id = 71 : i64
+        }> attributes {
+          time_precision_fs = 1 : i64,
+          time_unit_fs = 1 : i64
+        } {
+          talos.sv.expression.assignment <{
+            assignment_kind = 0 : i32, node_id = 72 : i64,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {
+            talos.sv.expression.named_value <{
+              node_id = 73 : i64, referenced_path = "top.variable_lhs",
+              referenced_symbol = @root::@top_i::@top_b::@variable_lhs,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.named_value <{
+              node_id = 74 : i64, referenced_path = "top.variable_rhs",
+              referenced_symbol = @root::@top_i::@top_b::@variable_rhs,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
           }
         } loc("scope_owned.sv":13:3)
-        talos.sv.symbol.generate_block @uninstantiated attributes {
-            hierarchical_name = "top.dead", is_uninstantiated = true,
-            node_id = 23 : i64} {
-          talos.sv.symbol.continuous_assign @dead_assign attributes {
-              hierarchical_name = "top.dead", node_id = 24 : i64,
-              time_precision_fs = 1 : i64,
-              time_unit_fs = 1 : i64} {
-            talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-                is_signed = false, node_id = 25 : i64,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-              talos.sv.expression.named_value attributes {is_signed = false,
-                  node_id = 26 : i64, referenced_path = "top.a",
-                  referenced_symbol = @root::@top_i::@top_b::@a,
-                  semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-              talos.sv.expression.integer_literal attributes {
-                  constant_value = "1'b0", is_signed = false,
-                  node_id = 27 : i64,
-                  semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        talos.sv.symbol.generate_block @uninstantiated <{
+          hierarchical_name = "top.dead",
+          node_id = 23 : i64
+        }> attributes {
+          is_uninstantiated = true
+        } {
+          talos.sv.symbol.continuous_assign @dead_assign <{
+            hierarchical_name = "top.dead", node_id = 24 : i64
+          }> attributes {
+            time_precision_fs = 1 : i64,
+            time_unit_fs = 1 : i64
+          } {
+            talos.sv.expression.assignment <{
+              assignment_kind = 0 : i32, node_id = 25 : i64,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {
+              talos.sv.expression.named_value <{
+                node_id = 26 : i64, referenced_path = "top.a",
+                referenced_symbol = @root::@top_i::@top_b::@a,
+                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+              }> attributes {is_signed = false} {}
+              talos.sv.expression.integer_literal <{
+                constant_value = "1'b0",
+                node_id = 27 : i64,
+                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+              }> attributes {
+                is_signed = false
+              } {}
             }
           } loc("scope_owned.sv":30:5)
-          talos.sv.symbol.net_alias @dead_alias attributes {
+          talos.sv.symbol.net_alias @dead_alias <{
               hierarchical_name = "top.dead", node_id = 28 : i64
-          } {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 29 : i64, referenced_path = "top.a",
-                referenced_symbol = @root::@top_i::@top_b::@a,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 30 : i64, referenced_path = "top.b",
-                referenced_symbol = @root::@top_i::@top_b::@b,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+          }> {
+            talos.sv.expression.named_value <{
+              node_id = 29 : i64, referenced_path = "top.a",
+              referenced_symbol = @root::@top_i::@top_b::@a,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.named_value <{
+              node_id = 30 : i64, referenced_path = "top.b",
+              referenced_symbol = @root::@top_i::@top_b::@b,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
           } loc("scope_owned.sv":31:5)
         }
       }
     }
-    talos.sv.symbol.instance @iface_i attributes {hierarchical_name = "iface",
+    talos.sv.symbol.instance @iface_i <{hierarchical_name = "iface",
         is_uninstantiated = false, name = "iface", node_id = 37 : i64,
         referenced_path = "iface", referenced_symbol = @iface_def
-    } {
-      talos.sv.symbol.instance_body @iface_b attributes {hierarchical_name = "iface",
-          name = "iface", node_id = 38 : i64,
-          time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
-        talos.sv.symbol.net @iface_a attributes {hierarchical_name = "iface.a",
+    }> {
+      talos.sv.symbol.instance_body @iface_b <{hierarchical_name = "iface", name = "iface", node_id = 38 : i64}> attributes {time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
+        talos.sv.symbol.net @iface_a <{hierarchical_name = "iface.a",
             is_implicit = false, name = "a", net_kind = 1 : i32,
             node_id = 39 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.continuous_assign @iface_assign attributes {
-            hierarchical_name = "iface", node_id = 40 : i64,
-            time_precision_fs = 1 : i64,
-            time_unit_fs = 1 : i64} {
-          talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-              is_signed = false, node_id = 41 : i64,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 42 : i64, referenced_path = "iface.a",
-                referenced_symbol = @root::@iface_i::@iface_b::@iface_a,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1'b1", is_signed = false, node_id = 43 : i64,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        }> {}
+        talos.sv.symbol.continuous_assign @iface_assign <{
+          hierarchical_name = "iface", node_id = 40 : i64
+        }> attributes {
+          time_precision_fs = 1 : i64,
+          time_unit_fs = 1 : i64
+        } {
+          talos.sv.expression.assignment <{
+            assignment_kind = 0 : i32, node_id = 41 : i64,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {
+            talos.sv.expression.named_value <{
+              node_id = 42 : i64, referenced_path = "iface.a",
+              referenced_symbol = @root::@iface_i::@iface_b::@iface_a,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.integer_literal <{
+              constant_value = "1'b1", node_id = 43 : i64,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {
+              is_signed = false
+            } {}
           }
         } loc("scope_owned.sv":40:3)
       }
     }
-    talos.sv.symbol.instance @prog_i attributes {hierarchical_name = "prog",
+    talos.sv.symbol.instance @prog_i <{hierarchical_name = "prog",
         is_uninstantiated = false, name = "prog", node_id = 44 : i64,
         referenced_path = "prog", referenced_symbol = @prog_def
-    } {
-      talos.sv.symbol.instance_body @prog_b attributes {hierarchical_name = "prog",
-          name = "prog", node_id = 45 : i64,
-          time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
-        talos.sv.symbol.net @prog_a attributes {hierarchical_name = "prog.a",
+    }> {
+      talos.sv.symbol.instance_body @prog_b <{hierarchical_name = "prog", name = "prog", node_id = 45 : i64}> attributes {time_precision_fs = 1 : i64, time_unit_fs = 1 : i64} {
+        talos.sv.symbol.net @prog_a <{hierarchical_name = "prog.a",
             is_implicit = false, name = "a", net_kind = 1 : i32,
             node_id = 46 : i64,
             semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-        } {}
-        talos.sv.symbol.continuous_assign @prog_assign attributes {
-            hierarchical_name = "prog", node_id = 47 : i64,
-            time_precision_fs = 1 : i64,
-            time_unit_fs = 1 : i64} {
-          talos.sv.expression.assignment attributes {assignment_kind = 0 : i32,
-              is_signed = false, node_id = 48 : i64,
-              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-            talos.sv.expression.named_value attributes {is_signed = false,
-                node_id = 49 : i64, referenced_path = "prog.a",
-                referenced_symbol = @root::@prog_i::@prog_b::@prog_a,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1'b0", is_signed = false, node_id = 50 : i64,
-                semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {}
+        }> {}
+        talos.sv.symbol.continuous_assign @prog_assign <{
+          hierarchical_name = "prog", node_id = 47 : i64
+        }> attributes {
+          time_precision_fs = 1 : i64,
+          time_unit_fs = 1 : i64
+        } {
+          talos.sv.expression.assignment <{
+            assignment_kind = 0 : i32, node_id = 48 : i64,
+            semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+          }> attributes {is_signed = false} {
+            talos.sv.expression.named_value <{
+              node_id = 49 : i64, referenced_path = "prog.a",
+              referenced_symbol = @root::@prog_i::@prog_b::@prog_a,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {is_signed = false} {}
+            talos.sv.expression.integer_literal <{
+              constant_value = "1'b0", node_id = 50 : i64,
+              semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
+            }> attributes {
+              is_signed = false
+            } {}
           }
         } loc("scope_owned.sv":50:3)
       }

@@ -9,19 +9,19 @@ module attributes {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" {vpi_kind = 32 : i32}
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_typespec.decl @coverage_t id 0 in 1 owner @top
-        hierarchy "top.coverage_t" debug "coverage_t" {
+        hierarchy "top.coverage_t" debug "coverage_t" <{
       target_type = #simulation.vpi_type<kind = covergroup, isSigned = false,
           isFourState = false, symbol = @coverage_type, range = [],
           children = [], childNames = [], typedefAliases = [@coverage_t]>
-    }
+    }>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

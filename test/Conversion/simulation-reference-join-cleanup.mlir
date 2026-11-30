@@ -21,7 +21,7 @@ module {
         %initial: !array {simulation.capture_kind = 2 : i32},
         %index: i65 {simulation.capture_kind = 2 : i32},
         %out: !simulation.ref<!array> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %updated = simulation.array.insert_dynamic %value into %initial[%index] : (!array, i8, i65) -> !array
       simulation.ref.store %updated to %out : !array, !simulation.ref<!array>
       cf.cond_br %choose, ^write(%left : !simulation.ref<i8>), ^write(%right : !simulation.ref<i8>)

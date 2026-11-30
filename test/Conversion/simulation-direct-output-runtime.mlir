@@ -14,9 +14,9 @@
 // Ordinary stdout snapshots remain inside the clock-group evaluator. Prints
 // must not replay NBA effects or execute in dry-run promotion probes. Only
 // the deliberate reset/finish runtime work leaves the generated evaluator.
-// STATE: simulation.storage.decl 2 in 0 : i32 design {observability = 0 : i32, simulation.internal_state}
-// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
-// STATE: simulation.storage.decl 4 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 2 in 0 : i32 design <{observability = 0 : i32}> {simulation.internal_state}
+// STATE: simulation.storage.decl 3 in 0 : i64 design <{observability = 0 : i32}> {simulation.internal_state}
+// STATE: simulation.storage.decl 4 in 0 : i64 design <{observability = 0 : i32}> {simulation.internal_state}
 // STATE-LABEL: simulation.func @z_consumer
 // STATE-SAME: schedule.clocked_control
 // STATE: simulation.ref.store
@@ -107,7 +107,7 @@ module attributes {
     simulation.storage.decl 1 in 0 : !simulation.logic<1> design
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       simulation.ref.store %zero to %clock : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
@@ -121,12 +121,12 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -136,7 +136,7 @@ module attributes {
     simulation.func @z_consumer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %channel = arith.constant 1 : i32
       %startup = simulation.bytes.constant "startup"
       simulation.display %ctx to %channel(%startup) newline = true radix = <decimal> flags = [0] : !simulation.bytes
@@ -144,7 +144,7 @@ module attributes {
       cf.br ^first(%count : i64)
     ^first(%n: i64):
       simulation.suspend.edge posedge %clock to ^firstNext(%n : i64)
-          {schedule.procedural_event_wait, site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^firstNext(%previous: i64):
       %one = arith.constant 1 : i64
       %zeroCount = arith.constant 0 : i64
@@ -159,7 +159,7 @@ module attributes {
       cf.br ^second(%largeCount : i64)
     ^second(%m: i64):
       simulation.suspend.edge posedge %clock to ^secondNext(%m : i64)
-          {schedule.procedural_event_wait, site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 3>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^secondNext(%oldCount: i64):
       %step = arith.constant 1 : i64
       %end = arith.constant 0 : i64
@@ -178,22 +178,22 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %bit: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^tick
-          {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<1>>
     ^tick:
       %old = simulation.ref.load %bit : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
-      simulation.nba.enqueue %new to %bit {site = #schedule.nba_site<id = 0, commit = 0, storage = fixed_slot>} : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
+      simulation.nba.enqueue %new to %bit <{site = #schedule.nba_site<id = 0, commit = 0, storage = fixed_slot>}> : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
       %print = simulation.logic.is_true %old : !simulation.logic<1>
       cf.cond_br %print, ^report, ^wait
     ^report:
       %message = simulation.bytes.constant "tick %b"
       %unknown = simulation.logic.constant 9 : i4, 3 : i4 : !simulation.logic<4>
       %channel = arith.constant 1 : i32
-      simulation.display %ctx to %channel(%message, %unknown) newline = true radix = <decimal> flags = [0, 0] {scope = "clocked_control"} : !simulation.bytes, !simulation.logic<4>
+      simulation.display %ctx to %channel(%message, %unknown) newline = true radix = <decimal> flags = [0, 0] <{scope = "clocked_control"}> : !simulation.bytes, !simulation.logic<4>
       cf.br ^wait
     }
   }

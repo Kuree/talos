@@ -25,7 +25,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %value: f64 {simulation.capture_kind = 2 : i32},
         %index: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %default = simulation.aggregate.default : !choice
       %written = simulation.aggregate.insert %value into %default[1] :
           (!choice, f64) -> !choice

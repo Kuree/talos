@@ -57,20 +57,20 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %active = llvm.icmp "ne" %pending, %zero : i64
     llvm.cond_br %active, ^run, ^done
   ^run:
-    %a = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i256
+    %a = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i256
     llvm.store %a, %temporary : i256, !llvm.ptr
     %spilled = llvm.load %temporary : !llvm.ptr -> i256
-    schedule.state.store %spilled, @__talos_state_value[96] {alignment = 1 : i64} : i256
-    %b = schedule.state.load @__talos_state_value[24] {alignment = 1 : i64} : i256
-    schedule.state.store %b, @__talos_state_value[128] {alignment = 1 : i64} : i256
+    schedule.state.store %spilled, @__talos_state_value[96] <{alignment = 1 : i64}> : i256
+    %b = schedule.state.load @__talos_state_value[24] <{alignment = 1 : i64}> : i256
+    schedule.state.store %b, @__talos_state_value[128] <{alignment = 1 : i64}> : i256
     %first = llvm.mlir.constant(4660 : i16) : i16
-    schedule.state.store %first, @__talos_state_value[31] {alignment = 1 : i64} : i16
-    %c = schedule.state.load @__talos_state_value[48] {alignment = 1 : i64} : i256
-    schedule.state.store %c, @__talos_state_value[160] {alignment = 1 : i64} : i256
-    %d = schedule.state.load @__talos_state_value[24] {alignment = 1 : i64} : i256
-    schedule.state.store %d, @__talos_state_value[192] {alignment = 1 : i64} : i256
+    schedule.state.store %first, @__talos_state_value[31] <{alignment = 1 : i64}> : i16
+    %c = schedule.state.load @__talos_state_value[48] <{alignment = 1 : i64}> : i256
+    schedule.state.store %c, @__talos_state_value[160] <{alignment = 1 : i64}> : i256
+    %d = schedule.state.load @__talos_state_value[24] <{alignment = 1 : i64}> : i256
+    schedule.state.store %d, @__talos_state_value[192] <{alignment = 1 : i64}> : i256
     %second = llvm.mlir.constant(22136 : i16) : i16
-    schedule.state.store %second, @__talos_state_value[63] {alignment = 1 : i64} : i16
+    schedule.state.store %second, @__talos_state_value[63] <{alignment = 1 : i64}> : i16
     llvm.store %zero, %ready : i64, !llvm.ptr
     llvm.br ^done
   ^done:
@@ -83,11 +83,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.return
   }
   llvm.func @small_candidate(%enabled: i1) attributes {schedule.eval.ranked_members = array<i32: 2, 3>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @small} {
-    %old = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i256
+    %old = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i256
     llvm.cond_br %enabled, ^update, ^skip
   ^update:
     %low = llvm.trunc %old : i256 to i16
-    schedule.state.store %low, @__talos_state_unknown[31] {alignment = 1 : i64} : i16
+    schedule.state.store %low, @__talos_state_unknown[31] <{alignment = 1 : i64}> : i16
     llvm.return
   ^skip:
     llvm.return
@@ -100,12 +100,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %success = llvm.mlir.constant(0 : i32) : i32
     %failure = llvm.mlir.constant(1 : i32) : i32
     llvm.call @wide() : () -> ()
-    %inactive = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i1792
+    %inactive = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i1792
     %original = llvm.mlir.constant(185750099682818275762466243853848465303771267256400648794099644386384751099266945852025607259042000376346708302960382341542622282240563392030250863098433374278230859784691476502871328083896713299386689624077985018843170095686071015159794312495613220622237151342521931945428854235859898518695072783294591768292503347458274926145153688963508060802481722591427779154769477054539388349930617326317302981360259499716973138217626972932349817160452199440088989489369759896401352158928070805498465167175702772316618597912474700748156735503854820371 : i1792) : i1792
     %inactive_ok = llvm.icmp "eq" %inactive, %original : i1792
     llvm.store %one, %ready : i64, !llvm.ptr
     llvm.call @wide() : () -> ()
-    %updated = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i1792
+    %updated = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i1792
     %expected = llvm.mlir.constant(212017874894850449055828787716361163778334213415853169992499181030237336055259685705143227895319042056120876117256268375600239531766883067385467763990533204246902972541900110651468514353253034193774049560880697861824732843143646584801811608348002665999789639216571554555441626684334677876856269577055138970365955210409294401495647600182057563351275482770069105123174008494808559198162204822608154187590003057087544069616881271538019686934744023995008141620618044198457961704470304991603633049182410558965719816377587343374641179107420101651 : i1792) : i1792
     %value_ok = llvm.icmp "eq" %updated, %expected : i1792
     %pending = llvm.load %ready : !llvm.ptr -> i64
@@ -113,11 +113,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %disabled = llvm.mlir.constant(false) : i1
     %enabled = llvm.mlir.constant(true) : i1
     llvm.call @small(%disabled) : (i1) -> ()
-    %unmodified = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i512
+    %unmodified = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i512
     %original_mask = llvm.mlir.constant(8675640425256974593842016175309665141310177883912725126762304463584670842988765690871801016460937512034726496473608621140664277113612486435927655239201553 : i512) : i512
     %held_mask = llvm.icmp "eq" %unmodified, %original_mask : i512
     llvm.call @small(%enabled) : (i1) -> ()
-    %unknown = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i512
+    %unknown = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i512
     %expected_unknown = llvm.mlir.constant(8675640425256974593842016175309665141310177883912725126762304463584670842975498450397156646757171167768027927281608171178896429362029010443270983682175761 : i512) : i512
     %mask_ok = llvm.icmp "eq" %unknown, %expected_unknown : i512
     %fallback = llvm.load %slow : !llvm.ptr -> i32

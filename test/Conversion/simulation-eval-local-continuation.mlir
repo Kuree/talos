@@ -27,7 +27,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %initial = simulation.ref.load %input : !ref -> i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -47,7 +47,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %initial = simulation.ref.load %input : !ref -> i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^use(%local : !ref)
@@ -67,7 +67,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -84,7 +84,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -100,7 +100,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -116,7 +116,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -139,7 +139,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -161,7 +161,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -181,7 +181,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)
@@ -208,7 +208,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %output: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       %initial = arith.constant 0 : i128
       %local = simulation.ref.alloc %initial : i128 -> !ref
       cf.br ^body(%local : !ref)

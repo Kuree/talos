@@ -18,93 +18,93 @@ module {
     simulation.code_unit.decl 11 in 0 function hierarchy "guarded_zero"
     simulation.code_unit.decl 12 in 0 function hierarchy "MonoBase.touch"
 
-    simulation.class.decl @MonoBase id 1 {
+    simulation.class.decl @MonoBase id 1 <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @MonoLeft id 2 extends @MonoBase {
+    }>
+    simulation.class.decl @MonoLeft id 2 extends @MonoBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @MonoRight id 3 extends @MonoBase {
+    }>
+    simulation.class.decl @MonoRight id 3 extends @MonoBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyBase id 4 {
+    }>
+    simulation.class.decl @PolyBase id 4 <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyLeft id 5 extends @PolyBase {
+    }>
+    simulation.class.decl @PolyLeft id 5 extends @PolyBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyRight id 6 extends @PolyBase {
+    }>
+    simulation.class.decl @PolyRight id 6 extends @PolyBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @FinalClass id 7 {
+    }>
+    simulation.class.decl @FinalClass id 7 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @Worker id 8 {
+    }>
+    simulation.class.decl @Worker id 8 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @WorkerBase id 9 implements [@Worker] {
+    }>
+    simulation.class.decl @WorkerBase id 9 implements [@Worker] <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @WorkerLeft id 10 extends @WorkerBase {
+    }>
+    simulation.class.decl @WorkerLeft id 10 extends @WorkerBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @WorkerRight id 11 extends @WorkerBase {
+    }>
+    simulation.class.decl @WorkerRight id 11 extends @WorkerBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.class.method @MonoBase_eval of @MonoBase slot 0
         signature_id 41 implemented_by @mono_eval :
       (!simulation.context, !simulation.class_handle<@MonoBase>, i32) ->
-        (i64, i32) {
+        (i64, i32) <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyBase_eval of @PolyBase slot 0
         signature_id 51 :
-      (!simulation.context, !simulation.class_handle<@PolyBase>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@PolyBase>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyLeft_eval of @PolyLeft slot 0
         signature_id 51 implemented_by @poly_left :
-      (!simulation.context, !simulation.class_handle<@PolyLeft>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@PolyLeft>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyRight_eval of @PolyRight slot 0
         signature_id 51 implemented_by @poly_right :
-      (!simulation.context, !simulation.class_handle<@PolyRight>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@PolyRight>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @FinalClass_get of @FinalClass slot 0
         signature_id 61 implemented_by @final_get :
-      (!simulation.context, !simulation.class_handle<@FinalClass>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@FinalClass>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Worker_run of @Worker slot 4294967295
         signature_id 71 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@Worker>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@Worker>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @WorkerBase_run of @WorkerBase slot 0
         signature_id 71 implemented_by @worker_run :
-      (!simulation.context, !simulation.class_handle<@WorkerBase>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@WorkerBase>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @MonoBase_touch of @MonoBase slot 1
         signature_id 42 implemented_by @mono_touch :
-      (!simulation.context, !simulation.class_handle<@MonoBase>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@MonoBase>, i32) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       simulation.return
     }
     simulation.func private @mono_eval(
@@ -112,7 +112,7 @@ module {
         %this: !simulation.class_handle<@MonoBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 1 : i32}) -> (i64, i32)
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 7 : i64
       simulation.return %value, %input : i64, i32
     }
@@ -120,7 +120,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@PolyLeft>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 1 : i64
       simulation.return %value : i64
     }
@@ -128,7 +128,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@PolyRight>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 2 : i64
       simulation.return %value : i64
     }
@@ -136,7 +136,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@FinalClass>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 8 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 9 : i64
       simulation.return %value : i64
     }
@@ -144,7 +144,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@WorkerBase>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 10 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 11 : i64
       simulation.return %value : i64
     }
@@ -153,7 +153,7 @@ module {
         %this: !simulation.class_handle<@MonoBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 12 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 12 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
 
@@ -162,7 +162,7 @@ module {
         %receiver: !simulation.class_handle<@MonoBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 1 : i32}) -> (i64, i32)
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %result:2 = simulation.class.virtual_call
         %receiver[@MonoBase_eval] slot 0 signature_id 41(%input) :
         (!simulation.class_handle<@MonoBase>, i32) -> (i64, i32)
@@ -173,7 +173,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %receiver: !simulation.class_handle<@PolyBase>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %result = simulation.class.virtual_call
         %receiver[@PolyBase_eval] slot 0 signature_id 51() :
         (!simulation.class_handle<@PolyBase>) -> i64
@@ -184,7 +184,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %receiver: !simulation.class_handle<@FinalClass>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 7 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
       %result = simulation.class.virtual_call
         %receiver[@FinalClass_get] slot 0 signature_id 61() :
         (!simulation.class_handle<@FinalClass>) -> i64
@@ -195,7 +195,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %receiver: !simulation.class_handle<@Worker>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 9 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 8 : i32}> {
       %result = simulation.class.virtual_call
         %receiver[@Worker_run] slot 4294967295 signature_id 71() :
         (!simulation.class_handle<@Worker>) -> i64
@@ -207,7 +207,7 @@ module {
         %receiver: !simulation.class_handle<@MonoBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 11 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 8 : i32}> {
       simulation.class.virtual_call
         %receiver[@MonoBase_touch] slot 1 signature_id 42(%input) :
         (!simulation.class_handle<@MonoBase>, i32) -> ()

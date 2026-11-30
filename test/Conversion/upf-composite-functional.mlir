@@ -13,15 +13,15 @@ module {
   upf.supply @na names ["/top/NA"] writable = true
   upf.supply @nb names ["/top/NB"] writable = true
   // CHECK: upf.supply_set @p functions {{.*}}power = @ra
-  upf.supply_set @p functions #fa required ["power", "ground"] {owner = @P, materialized_functions = ["power", "ground", "nwell"]}
+  upf.supply_set @p functions #fa required ["power", "ground"] <{owner = @P, materialized_functions = ["power", "ground", "nwell"]}>
   // CHECK: upf.supply_set @q functions {{.*}}power = @rb
-  upf.supply_set @q functions #fb required ["power", "ground"] {owner = @Q, associated = [@alias], materialized_functions = ["power", "ground", "nwell"]}
-  upf.supply_set @alias functions #fb required ["power", "ground"] {associated = [@q], materialized_functions = ["power", "ground", "nwell"]}
-  upf.supply_set @c functions #fa required ["power", "ground"] {owner = @C}
-  upf.supply_set @outer functions #fa required ["power", "ground"] {owner = @Outer}
+  upf.supply_set @q functions #fb required ["power", "ground"] <{owner = @Q, associated = [@alias], materialized_functions = ["power", "ground", "nwell"]}>
+  upf.supply_set @alias functions #fb required ["power", "ground"] <{associated = [@q], materialized_functions = ["power", "ground", "nwell"]}>
+  upf.supply_set @c functions #fa required ["power", "ground"] <{owner = @C}>
+  upf.supply_set @outer functions #fa required ["power", "ground"] <{owner = @Outer}>
   upf.equivalent [@p, @alias] kind interchangeable
-  upf.domain @P elements [] power @ra on [] {primary = @p, ground = @g}
-  upf.domain @Q elements [] power @rb on [] {primary = @q, ground = @g, policies = [@q, @alias]}
+  upf.domain @P elements [] power @ra on [] <{primary = @p, ground = @g}>
+  upf.domain @Q elements [] power @rb on [] <{primary = @q, ground = @g, policies = [@q, @alias]}>
   // CHECK: upf.composite_domain @C subdomains [@P, @Q] primary @c
   upf.composite_domain @C subdomains [@P, @Q] primary @c
   // CHECK: upf.composite_domain @Outer subdomains [@C] primary @outer
@@ -31,7 +31,7 @@ module {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top.root"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

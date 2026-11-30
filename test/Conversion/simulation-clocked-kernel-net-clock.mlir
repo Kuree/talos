@@ -55,7 +55,7 @@ module attributes {
     simulation.code_unit.decl 7 in 0 always_ff hierarchy "neg_net"
     simulation.code_unit.decl 8 in 0 always_ff hierarchy "neg_var"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "pos_var"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %net0 = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %net1 = simulation.context.net %ctx[1] : !simulation.net<!bit>
@@ -74,7 +74,7 @@ module attributes {
       %s9 = simulation.spawn @pos_var(%ctx, %clk, %q5) : !simulation.context, !simulation.ref<i1>, !byteref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -86,7 +86,7 @@ module attributes {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -96,7 +96,7 @@ module attributes {
       simulation.driver.drive %driver = %logic : !simulation.driver<!bit>, !bit
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -106,7 +106,7 @@ module attributes {
       simulation.driver.drive %driver = %n : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func private @pos_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @pos_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -117,7 +117,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @inv_pos(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @inv_pos(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -128,7 +128,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @neg_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @neg_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 5 : i32, code_unit_id = 7 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -139,7 +139,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @neg_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @neg_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 8 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -150,7 +150,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @pos_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @pos_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 9 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -206,7 +206,7 @@ module attributes {
     simulation.code_unit.decl 7 in 0 always_ff hierarchy "neg_net"
     simulation.code_unit.decl 8 in 0 always_ff hierarchy "neg_var"
     simulation.code_unit.decl 9 in 0 always_ff hierarchy "pos_var"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %net0 = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %net1 = simulation.context.net %ctx[1] : !simulation.net<!bit>
@@ -225,7 +225,7 @@ module attributes {
       %s9 = simulation.spawn @pos_var(%ctx, %clk, %q5) : !simulation.context, !simulation.ref<i1>, !byteref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^toggle
@@ -235,7 +235,7 @@ module attributes {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       simulation.suspend.delay %five to ^toggle
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -245,7 +245,7 @@ module attributes {
       simulation.driver.drive %driver = %logic : !simulation.driver<!bit>, !bit
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -255,7 +255,7 @@ module attributes {
       simulation.driver.drive %driver = %n : !simulation.driver<!bit>, !bit
       simulation.suspend.change %net to ^copy : !simulation.net<!bit>
     }
-    simulation.func private @pos_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @pos_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -266,7 +266,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @inv_pos(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @inv_pos(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -277,7 +277,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @neg_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @neg_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 5 : i32, code_unit_id = 7 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -288,7 +288,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @neg_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @neg_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 5 : i32, code_unit_id = 8 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -299,7 +299,7 @@ module attributes {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @pos_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @pos_var(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 9 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:

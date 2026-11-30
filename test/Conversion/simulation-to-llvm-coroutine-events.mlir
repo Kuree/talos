@@ -14,15 +14,15 @@ module attributes {
     simulation.func @process(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %event = simulation.context.event %ctx[7] : !simulation.event
       %delay = simulation.time.constant 3
       simulation.event.trigger %event nonblocking = false
       simulation.event.trigger %event after %delay nonblocking = true
       // Compiler-private Clause 31 timers schedule/replace with a delay and
       // cancel without one; ordinary event triggers keep the existing ABI.
-      simulation.event.trigger %event after %delay nonblocking = true {replaceable}
-      simulation.event.trigger %event nonblocking = true {replaceable}
+      simulation.event.trigger %event after %delay nonblocking = true <{replaceable}>
+      simulation.event.trigger %event nonblocking = true <{replaceable}>
       %triggered = simulation.event.triggered %event
       %equal = simulation.event.equal %event, %event
       simulation.return

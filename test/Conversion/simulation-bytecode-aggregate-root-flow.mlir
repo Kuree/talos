@@ -13,13 +13,13 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
 
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %node = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Node>
       %object_arm = simulation.union.construct %node as 0 :

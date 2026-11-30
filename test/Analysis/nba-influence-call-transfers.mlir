@@ -32,14 +32,14 @@ module {
     simulation.storage.decl 2 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 2 in 0 task hierarchy "writer"
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !ref
       %value = simulation.ref.load %source : !ref -> i1
       simulation.task.call @writer(%ctx, %value) arguments 2 to ^done : !simulation.context, i1
     ^done:
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 2 : i64}> {
       %guard = simulation.context.storage %ctx[1] : !ref
       simulation.ref.store %value to %guard : i1, !ref
       simulation.return
@@ -58,13 +58,13 @@ module {
     simulation.storage.decl 2 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 2 in 0 fork hierarchy "writer"
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !ref
       %value = simulation.ref.load %source : !ref -> i1
       %child = simulation.spawn @writer(%ctx, %value) : !simulation.context, i1 -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 2 : i64}> {
       %guard = simulation.context.storage %ctx[1] : !ref
       simulation.ref.store %value to %guard : i1, !ref
       simulation.return
@@ -84,7 +84,7 @@ module {
     simulation.storage.decl 2 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 2 in 0 task hierarchy "reader"
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %guard = simulation.context.storage %ctx[1] : !ref
       %zero = arith.constant false
       %private = simulation.ref.alloc %zero : i1 -> !ref
@@ -94,7 +94,7 @@ module {
       simulation.ref.store %value to %guard : i1, !ref
       simulation.return
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dst: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %dst: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 2 : i64}> {
       %source = simulation.context.storage %ctx[0] : !ref
       %value = simulation.ref.load %source : !ref -> i1
       simulation.ref.store %value to %dst : i1, !ref
@@ -115,19 +115,19 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 2 in 0 task hierarchy "outer"
     simulation.code_unit.decl 3 in 0 task hierarchy "inner"
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !ref
       %guard = simulation.context.storage %ctx[1] : !ref
       simulation.task.call @outer(%ctx, %source, %guard) arguments 3 to ^done : !simulation.context, !ref, !ref
     ^done:
       simulation.return
     }
-    simulation.func private @outer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !ref {simulation.capture_kind = 1 : i32}, %guard: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @outer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !ref {simulation.capture_kind = 1 : i32}, %guard: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 2 : i64}> {
       simulation.task.call @inner(%ctx, %source, %guard) arguments 3 to ^done : !simulation.context, !ref, !ref
     ^done:
       simulation.return
     }
-    simulation.func private @inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !ref {simulation.capture_kind = 1 : i32}, %guard: !ref {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @inner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !ref {simulation.capture_kind = 1 : i32}, %guard: !ref {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %source : !ref -> i1
       simulation.ref.store %value to %guard : i1, !ref
       simulation.return

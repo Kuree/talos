@@ -7,6 +7,6 @@ module {
 
 // -----
 module {
-  simulation.code_unit.decl 1 in 0 port_input hierarchy "top.child.$port_connection_0" {internal, simulation.computed_port_input}
-  simulation.code_unit.decl 2 in 0 port_initialize hierarchy "top.child.$port_connection_1" {internal, simulation.computed_port_input}
+  simulation.code_unit.decl 1 in 0 port_input hierarchy "top.child.$port_connection_0" <{internal}> {simulation.computed_port_input}
+  simulation.code_unit.decl 2 in 0 port_initialize hierarchy "top.child.$port_connection_1" <{internal}> {simulation.computed_port_input}
 }

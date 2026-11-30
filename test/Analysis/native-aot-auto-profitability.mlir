@@ -36,7 +36,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %native = simulation.spawn @native(%ctx) :
           !simulation.context -> !simulation.process
       %spawner = simulation.spawn @spawner(%ctx) :
@@ -46,7 +46,7 @@ module attributes {
 
     simulation.func @native(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.addi %c0, %c1 : i32
@@ -57,7 +57,7 @@ module attributes {
 
     simulation.func @spawner(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %dynamic = simulation.spawn @dynamic(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -65,7 +65,7 @@ module attributes {
 
     simulation.func @dynamic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }

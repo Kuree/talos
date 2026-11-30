@@ -13,7 +13,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %parent = simulation.spawn @parent(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -21,7 +21,7 @@ module attributes {
 
     simulation.func @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %child = simulation.spawn @child(%ctx) :
           !simulation.context -> !simulation.process
       simulation.suspend.await %child to ^after_child
@@ -35,7 +35,7 @@ module attributes {
 
     simulation.func @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }

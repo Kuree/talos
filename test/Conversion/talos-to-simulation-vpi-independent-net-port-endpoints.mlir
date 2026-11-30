@@ -5,31 +5,31 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"
 } {
-  talos.sv.symbol.definition @s0.wired_parent attributes {definition_kind = 0 : i32, hierarchical_name = "wired_parent", name = "wired_parent", node_id = 0 : i64} {
+  talos.sv.symbol.definition @s0.wired_parent <{definition_kind = 0 : i32, hierarchical_name = "wired_parent", name = "wired_parent", node_id = 0 : i64}> {
   }
-  talos.sv.symbol.definition @s1.wired_child attributes {definition_kind = 0 : i32, hierarchical_name = "wired_child", name = "wired_child", node_id = 1 : i64} {
+  talos.sv.symbol.definition @s1.wired_child <{definition_kind = 0 : i32, hierarchical_name = "wired_child", name = "wired_child", node_id = 1 : i64}> {
   }
-  talos.sv.symbol.root @s2.$root attributes {hierarchical_name = "\\$root ", name = "$root", node_id = 2 : i64} {
-    talos.sv.symbol.compilation_unit @s3 attributes {hierarchical_name = "$unit", node_id = 3 : i64} {
+  talos.sv.symbol.root @s2.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 2 : i64}> {
+    talos.sv.symbol.compilation_unit @s3 <{hierarchical_name = "$unit", node_id = 3 : i64}> {
     }
-    talos.sv.symbol.instance @s4.wired_parent attributes {hierarchical_name = "wired_parent", is_uninstantiated = false, name = "wired_parent", node_id = 4 : i64, referenced_path = "wired_parent", referenced_symbol = @s0.wired_parent} {
-      talos.sv.symbol.instance_body @s5.wired_parent attributes {hierarchical_name = "wired_parent", name = "wired_parent", node_id = 5 : i64} {
-        talos.sv.symbol.net @s6.value attributes {hierarchical_name = "wired_parent.value", is_implicit = false, name = "value", net_kind = 2 : i32, node_id = 6 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+    talos.sv.symbol.instance @s4.wired_parent <{hierarchical_name = "wired_parent", is_uninstantiated = false, name = "wired_parent", node_id = 4 : i64, referenced_path = "wired_parent", referenced_symbol = @s0.wired_parent}> {
+      talos.sv.symbol.instance_body @s5.wired_parent <{hierarchical_name = "wired_parent", name = "wired_parent", node_id = 5 : i64}> {
+        talos.sv.symbol.net @s6.value <{hierarchical_name = "wired_parent.value", is_implicit = false, name = "value", net_kind = 2 : i32, node_id = 6 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
         }
-        talos.sv.symbol.instance @s7.child attributes {hierarchical_name = "wired_parent.child", is_uninstantiated = false, name = "child", node_id = 7 : i64, referenced_path = "wired_child", referenced_symbol = @s1.wired_child} {
-          talos.sv.port.connection attributes {actual_is_constant = false, direction = 1 : i32, formal_name = "value", formal_ordinal = 0 : i64, formal_path = "wired_parent.child.value", formal_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s7.child::@s8.wired_child::@s9.value, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "wired_parent.child.value", internal_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s7.child::@s8.wired_child::@s10.value, is_ansi = true, is_net = true, node_id = 8 : i64, provenance = 0 : i32} {
+        talos.sv.symbol.instance @s7.child <{hierarchical_name = "wired_parent.child", is_uninstantiated = false, name = "child", node_id = 7 : i64, referenced_path = "wired_child", referenced_symbol = @s1.wired_child}> {
+          talos.sv.port.connection <{actual_is_constant = false, direction = 1 : i32, formal_name = "value", formal_ordinal = 0 : i64, formal_path = "wired_parent.child.value", formal_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s7.child::@s8.wired_child::@s9.value, formal_type = !talos.integral<1, false, true, 0 : 0, logic>, internal_path = "wired_parent.child.value", internal_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s7.child::@s8.wired_child::@s10.value, is_ansi = true, is_net = true, node_id = 8 : i64, provenance = 0 : i32}> {
           } {
-            talos.sv.expression.assignment attributes {assignment_kind = 0 : i32, node_id = 9 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
-              talos.sv.expression.named_value attributes {node_id = 10 : i64, referenced_path = "wired_parent.value", referenced_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s6.value, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+            talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 9 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
+              talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "wired_parent.value", referenced_symbol = @s2.$root::@s4.wired_parent::@s5.wired_parent::@s6.value, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
               }
-              talos.sv.expression.empty_argument attributes {node_id = 11 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+              talos.sv.expression.empty_argument <{node_id = 11 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
               }
             }
           }
-          talos.sv.symbol.instance_body @s8.wired_child attributes {hierarchical_name = "wired_parent.child", name = "wired_child", node_id = 12 : i64} {
-            talos.sv.symbol.port @s9.value attributes {direction = 1 : i32, hierarchical_name = "wired_parent.child.value", name = "value", node_id = 13 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+          talos.sv.symbol.instance_body @s8.wired_child <{hierarchical_name = "wired_parent.child", name = "wired_child", node_id = 12 : i64}> {
+            talos.sv.symbol.port @s9.value <{direction = 1 : i32, hierarchical_name = "wired_parent.child.value", name = "value", node_id = 13 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
             }
-            talos.sv.symbol.net @s10.value attributes {hierarchical_name = "wired_parent.child.value", is_implicit = false, name = "value", net_kind = 7 : i32, node_id = 14 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>} {
+            talos.sv.symbol.net @s10.value <{hierarchical_name = "wired_parent.child.value", is_implicit = false, name = "value", net_kind = 7 : i32, node_id = 14 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {
             }
           }
         }

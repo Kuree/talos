@@ -41,7 +41,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.storage.decl 2 in 0 : !simulation.logic<8> design
     simulation.storage.decl 3 in 0 : !simulation.logic<8> design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %s = simulation.context.storage %ctx[1] : !byte
       %d = simulation.context.storage %ctx[2] : !byte
@@ -55,11 +55,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %r = simulation.spawn @reader(%ctx, %d, %n) : !simulation.context, !byte, !byte -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !clk -> i1
       %true = arith.constant true
@@ -67,19 +67,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %new to %clk : i1, !clk
       cf.br ^wait
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %s: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %d: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %s: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %d: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {schedule.procedural_event_wait, schedule.repeating_always_wait, site = #schedule.continuation<id = 2>} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait, schedule.repeating_always_wait} : !clk
     ^body:
       %v = simulation.ref.load %s : !byte -> !simulation.logic<8>
       simulation.ref.store %v to %d {schedule.eval.nba_equivalent_store} : !simulation.logic<8>, !byte
       cf.br ^wait
     }
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %n: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %n: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %d to ^body {site = #schedule.continuation<id = 3>} : !byte
+      simulation.suspend.change %d to ^body <{site = #schedule.continuation<id = 3>}> : !byte
     ^body:
       %v = simulation.ref.load %d : !byte -> !simulation.logic<8>
       simulation.ref.store %v to %n : !simulation.logic<8>, !byte

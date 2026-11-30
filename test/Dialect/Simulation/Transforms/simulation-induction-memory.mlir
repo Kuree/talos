@@ -16,7 +16,7 @@ module {
     // CHECK: arith.addi
     // CHECK: simulation.ref.store
     // CHECK: simulation.ref.load
-    simulation.func @increasing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @increasing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -43,7 +43,7 @@ module {
     // CHECK: simulation.ref.store
     // CHECK-NOT: simulation.ref.load
     // CHECK: arith.subi
-    simulation.func @decreasing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @decreasing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %three = arith.constant 3 : i32
       %zero = arith.constant 0 : i32
@@ -67,7 +67,7 @@ module {
     // CHECK-LABEL: simulation.func @modular
     // CHECK: simulation.ref.store
     // CHECK: simulation.ref.load
-    simulation.func @modular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @modular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %initial = arith.constant -2 : i32
       %zero = arith.constant 0 : i32

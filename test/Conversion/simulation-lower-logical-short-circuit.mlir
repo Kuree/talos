@@ -70,8 +70,10 @@ module {
         %or_result: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 4 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 9100001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.lhs", argument = 1,
                 kind = direct, copyOut = false>,
@@ -83,64 +85,63 @@ module {
                 kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.or_result", argument = 5,
                 kind = direct, copyOut = false>
-          ],
-          code_unit_id = 9100001 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
             node_id = 2 : i64, assignment_kind = 0 : i32,
-            semantic_type = !logic1} {
-          talos.sv.expression.named_value attributes {
+            semantic_type = !logic1}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.result",
-              referenced_symbol = @result, semantic_type = !logic1} {
+              referenced_symbol = @result, semantic_type = !logic1}> {
           }
-          talos.sv.expression.binary_op attributes {
+          talos.sv.expression.binary_op <{
               node_id = 4 : i64, operator_kind = 19 : i32,
-              semantic_type = !logic1} {
-            talos.sv.expression.named_value attributes {
+              semantic_type = !logic1}> {
+            talos.sv.expression.named_value <{
                 node_id = 5 : i64, referenced_path = "top.lhs",
-                referenced_symbol = @lhs, semantic_type = !logic1} {
+                referenced_symbol = @lhs, semantic_type = !logic1}> {
             }
-            talos.sv.expression.assignment attributes {
+            talos.sv.expression.assignment <{
                 node_id = 6 : i64, assignment_kind = 0 : i32,
-                semantic_type = !logic1} {
-              talos.sv.expression.named_value attributes {
+                semantic_type = !logic1}> {
+              talos.sv.expression.named_value <{
                   node_id = 7 : i64, referenced_path = "top.rhs",
-                  referenced_symbol = @rhs, semantic_type = !logic1} {
+                  referenced_symbol = @rhs, semantic_type = !logic1}> {
               }
-              talos.sv.expression.integer_literal attributes {
+              talos.sv.expression.integer_literal <{
                   node_id = 8 : i64, constant_value = "1'b1",
-                  semantic_type = !logic1} {
+                  semantic_type = !logic1}> {
               }
             }
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 9 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 9 : i64}> {
+        talos.sv.expression.assignment <{
             node_id = 10 : i64, assignment_kind = 0 : i32,
-            semantic_type = !logic1} {
-          talos.sv.expression.named_value attributes {
+            semantic_type = !logic1}> {
+          talos.sv.expression.named_value <{
               node_id = 11 : i64, referenced_path = "top.or_result",
-              referenced_symbol = @or_result, semantic_type = !logic1} {
+              referenced_symbol = @or_result, semantic_type = !logic1}> {
           }
-          talos.sv.expression.binary_op attributes {
+          talos.sv.expression.binary_op <{
               node_id = 12 : i64, operator_kind = 20 : i32,
-              semantic_type = !logic1} {
-            talos.sv.expression.named_value attributes {
+              semantic_type = !logic1}> {
+            talos.sv.expression.named_value <{
                 node_id = 13 : i64, referenced_path = "top.vector",
-                referenced_symbol = @vector, semantic_type = !logic4} {
+                referenced_symbol = @vector, semantic_type = !logic4}> {
             }
-            talos.sv.expression.assignment attributes {
+            talos.sv.expression.assignment <{
                 node_id = 14 : i64, assignment_kind = 0 : i32,
-                semantic_type = !logic1} {
-              talos.sv.expression.named_value attributes {
+                semantic_type = !logic1}> {
+              talos.sv.expression.named_value <{
                   node_id = 15 : i64, referenced_path = "top.rhs",
-                  referenced_symbol = @rhs, semantic_type = !logic1} {
+                  referenced_symbol = @rhs, semantic_type = !logic1}> {
               }
-              talos.sv.expression.integer_literal attributes {
+              talos.sv.expression.integer_literal <{
                   node_id = 16 : i64, constant_value = "1'b0",
-                  semantic_type = !logic1} {
+                  semantic_type = !logic1}> {
               }
             }
           }

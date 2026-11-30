@@ -37,7 +37,7 @@ module {
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 3 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 3 : i32}> {
       cf.br ^outer
     ^outer:
       simulation.task.call @outer(%ctx, %out) arguments 2 to ^quiet
@@ -70,7 +70,7 @@ module {
     simulation.func @comb(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 8 : i64, entry_kind = 4 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 4 : i32}> {
       simulation.task.call @inner(%ctx, %out) arguments 2 to ^done
           : !simulation.context, !simulation.ref<i8>
     ^done:
@@ -80,11 +80,12 @@ module {
     simulation.func private @outer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %o: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32,
-                    dpi.export, dpi.c_identifier = "outer",
-                    dpi.scope_id = 0 : i64, dpi.export_id = 1 : i32,
-                    dpi.logical_inputs = 0 : i32, dpi.abi_signature = [],
-                    dpi.aggregate_layouts = []} {
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> attributes {
+          dpi.export, dpi.c_identifier = "outer",
+          dpi.scope_id = 0 : i64, dpi.export_id = 1 : i32,
+          dpi.logical_inputs = 0 : i32, dpi.abi_signature = [],
+          dpi.aggregate_layouts = []
+        } {
       simulation.task.call @inner(%ctx, %o) arguments 2 to ^done
           : !simulation.context, !simulation.ref<i8>
     ^done:
@@ -94,7 +95,7 @@ module {
     simulation.func private @inner(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %o: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> {
       simulation.call @helper(%ctx) : (!simulation.context) -> ()
       %ended = simulation.termination.requested %ctx
       cf.cond_br %ended, ^end, ^store
@@ -108,7 +109,7 @@ module {
 
     simulation.func private @helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 8 : i32}> {
       %verbosity = arith.constant 1 : i32
       simulation.finish %ctx, %verbosity
       simulation.return
@@ -117,7 +118,7 @@ module {
     simulation.func private @quiet(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %o: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 10 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 12 : i32}> {
       %two = arith.constant 2 : i8
       simulation.ref.store %two to %o : i8, !simulation.ref<i8>
       simulation.return
@@ -125,7 +126,7 @@ module {
 
     simulation.func private @waits(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:
@@ -134,7 +135,7 @@ module {
 
     simulation.func private @unscoped(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 12 : i32}> {
       %stdout = arith.constant -2147483647 : i32
       %format = simulation.bytes.constant "%m"
       simulation.display %ctx to %stdout(%format) newline = true radix = <decimal> flags = [0] : !simulation.bytes
@@ -143,7 +144,7 @@ module {
 
     simulation.func private @calls_unscoped(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 12 : i32}> {
       simulation.task.call @unscoped(%ctx) arguments 1 to ^done
           : !simulation.context
     ^done:
@@ -152,7 +153,7 @@ module {
 
     simulation.func private @finishes(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 12 : i32}> {
       %verbosity = arith.constant 1 : i32
       simulation.finish %ctx, %verbosity
       simulation.return
@@ -160,7 +161,7 @@ module {
 
     simulation.func private @fails(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 11 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 12 : i32}> {
       %verbosity = arith.constant 1 : i32
       simulation.fatal %ctx, %verbosity
       simulation.return
@@ -168,7 +169,7 @@ module {
 
     simulation.func private @stops(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 13 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 13 : i64, entry_kind = 12 : i32}> {
       %verbosity = arith.constant 1 : i32
       simulation.stop %ctx, %verbosity
       simulation.return
@@ -176,7 +177,7 @@ module {
 
     simulation.func private @exits(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 12 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 12 : i64, entry_kind = 12 : i32}> {
       simulation.program.exit %ctx
       simulation.return
     }

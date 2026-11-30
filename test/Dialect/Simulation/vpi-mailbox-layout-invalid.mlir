@@ -5,10 +5,10 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{message_type requires a canonical builtin mailbox typespec}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::semaphore" debug "semaphore" {
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::semaphore" debug "semaphore" <{
       origin = 4 : i32, message_type = i32,
       target_type = #simulation.vpi_type<kind = semaphore, isSigned = false,
-          isFourState = false, range = [], children = [], childNames = []>}
+          isFourState = false, range = [], children = [], childNames = []>}>
   }
 }
 
@@ -19,12 +19,12 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{message_type requires a canonical builtin mailbox typespec}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::box_t" debug "box_t" {
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::box_t" debug "box_t" <{
       origin = 0 : i32, message_type = i32,
       target_type = #simulation.vpi_type<kind = mailbox, isSigned = false,
           isFourState = false, range = [], children = [
             #simulation.vpi_type<kind = int, isSigned = true, isFourState = false,
-                range = [31, 0], children = [], childNames = []>], childNames = []>}
+                range = [31, 0], children = [], childNames = []>], childNames = []>}>
   }
 }
 
@@ -35,12 +35,12 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{does not normalize to executable type 'i64'}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" {
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" <{
       origin = 4 : i32, message_type = i64,
       target_type = #simulation.vpi_type<kind = mailbox, isSigned = false,
           isFourState = false, range = [], children = [
             #simulation.vpi_type<kind = int, isSigned = true, isFourState = false,
-                range = [31, 0], children = [], childNames = []>], childNames = []>}
+                range = [31, 0], children = [], childNames = []>], childNames = []>}>
   }
 }
 
@@ -51,11 +51,11 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     // expected-error @+1 {{does not normalize to executable type 'i8'}}
-    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" {
+    simulation.vpi_typespec.decl @type id 0 in 0 owner @std hierarchy "std::mailbox" debug "mailbox" <{
       origin = 4 : i32, message_type = i8,
       target_type = #simulation.vpi_type<kind = mailbox, isSigned = false,
           isFourState = false, range = [], children = [
             #simulation.vpi_type<kind = logic, isSigned = false, isFourState = true,
-                range = [7, 0], children = [], childNames = []>], childNames = []>}
+                range = [7, 0], children = [], childNames = []>], childNames = []>}>
   }
 }

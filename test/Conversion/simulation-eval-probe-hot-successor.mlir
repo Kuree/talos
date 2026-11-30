@@ -27,7 +27,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.code_unit.decl 4 in 0 function hierarchy "temporary_helper"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %data = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<16>>
       %c = simulation.spawn @clock(%ctx, %clock) : !simulation.context, !simulation.ref<i1> -> !simulation.process
@@ -37,7 +37,7 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -53,7 +53,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %data: !simulation.ref<!simulation.logic<16>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^body : !simulation.ref<i1>
@@ -85,7 +85,7 @@ module attributes {
       cf.br ^wait
     }
     simulation.func private @temporary_helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<16>
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %default = simulation.logic.constant 0 : i16, 0 : i16 : !simulation.logic<16>
       %local = simulation.ref.alloc %default : !simulation.logic<16> -> !simulation.ref<!simulation.logic<16>>
       %value = simulation.ref.load %local : !simulation.ref<!simulation.logic<16>> -> !simulation.logic<16>

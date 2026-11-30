@@ -18,30 +18,30 @@ module for_loop_inventory;
 endmodule
 
 // Expression initializers are children of the for-loop node.
-// SLANG: slang.statement.for_loop attributes {
+// SLANG: slang.statement.for_loop <{
 // SLANG-SAME: has_condition = true
 // SLANG-SAME: initializer_count = 2 : i64
 // SLANG-SAME: step_count = 2 : i64
-// SLANG: slang.statement.for_loop attributes {
+// SLANG: slang.statement.for_loop <{
 // SLANG-SAME: has_condition = false
 // SLANG-SAME: initializer_count = 0 : i64
 // SLANG-SAME: step_count = 0 : i64
 // Loop-variable declarations are explicit preceding statements; only the
 // condition and steps belong to this node's expression inventory.
-// SLANG: slang.statement.for_loop attributes {
+// SLANG: slang.statement.for_loop <{
 // SLANG-SAME: has_condition = true
 // SLANG-SAME: initializer_count = 0 : i64
 // SLANG-SAME: step_count = 2 : i64
 
-// TALOS: talos.sv.statement.for_loop attributes {
+// TALOS: talos.sv.statement.for_loop <{
 // TALOS-SAME: has_condition = true
 // TALOS-SAME: initializer_count = 2 : i64
 // TALOS-SAME: step_count = 2 : i64
-// TALOS: talos.sv.statement.for_loop attributes {
+// TALOS: talos.sv.statement.for_loop <{
 // TALOS-SAME: has_condition = false
 // TALOS-SAME: initializer_count = 0 : i64
 // TALOS-SAME: step_count = 0 : i64
-// TALOS: talos.sv.statement.for_loop attributes {
+// TALOS: talos.sv.statement.for_loop <{
 // TALOS-SAME: has_condition = true
 // TALOS-SAME: initializer_count = 0 : i64
 // TALOS-SAME: step_count = 2 : i64

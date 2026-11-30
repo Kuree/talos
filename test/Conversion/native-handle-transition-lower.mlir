@@ -51,8 +51,8 @@ module {
   // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_signal_transition(%[[CONTEXT]], %[[HANDLE]], %[[WIDTH]], %[[OLD]], %[[NONE]], %[[NEW]], %[[NO_NEW_UNKNOWN]]) : (!llvm.ptr, i64, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> (){{$}}
   // CHECK-NEXT: llvm.return
   llvm.func @publish(%context: !llvm.ptr, %handle: i64, %old: !llvm.ptr, %old_unknown: !llvm.ptr, %new: !llvm.ptr, %new_unknown: !llvm.ptr) {
-    schedule.transition.handle_bytes %context, %handle from %old unknown %old_unknown to %new unknown %new_unknown nba_equivalent {source_owner = #schedule.source_owner<codeUnit = 3 : i64, continuation = 1 : i64>, width = 72 : i64}
-    schedule.transition.handle_bytes %context, %handle from %old to %new {width = 130 : i64}
+    schedule.transition.handle_bytes %context, %handle from %old unknown %old_unknown to %new unknown %new_unknown nba_equivalent <{source_owner = #schedule.source_owner<codeUnit = 3 : i64, continuation = 1 : i64>, width = 72 : i64}>
+    schedule.transition.handle_bytes %context, %handle from %old to %new <{width = 130 : i64}>
     llvm.return
   }
 
@@ -98,7 +98,7 @@ module {
   // PROJECTED: llvm.call @talos_rt_v1_scheduler_wide_transition_projected(%[[CONTEXT]], %[[ACTOR]], %[[HANDLE]], %[[WIDTH]], %{{.*}}) : (!llvm.ptr, i32, i64, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> (){{$}}
   // PROJECTED-NEXT: llvm.intr.lifetime.end
   llvm.func @publish_values(%context: !llvm.ptr, %handle: i64, %old: i72, %old_unknown: i72, %new: i72) {
-    schedule.transition.handle %context, %handle from %old unknown %old_unknown to %new nba_equivalent {source_owner = #schedule.source_owner<codeUnit = 3 : i64, continuation = 1 : i64>} : i72
+    schedule.transition.handle %context, %handle from %old unknown %old_unknown to %new nba_equivalent <{source_owner = #schedule.source_owner<codeUnit = 3 : i64, continuation = 1 : i64>}> : i72
     llvm.return
   }
   // Textual marker attributes carry no layout proof. A positive static

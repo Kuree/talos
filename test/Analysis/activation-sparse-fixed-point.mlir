@@ -18,7 +18,7 @@ module {
     // CHECK: values valid=1
     // CHECK: value-input s0[0,257) s1[0,16){{$}}
     // CHECK: output s2[0,1) s0[0,257) s1[0,16){{$}}
-    simulation.func @rotate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @rotate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<257>>
       %count = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>

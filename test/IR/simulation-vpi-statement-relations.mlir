@@ -14,7 +14,7 @@ module {
     simulation.statement.decl 120 in 1 scope 0 type 15 parent 100 loc("test.sv":4:3)
     simulation.statement.decl 121 in 1 scope 0 type 3 parent 120 loc("test.sv":4:8)
     simulation.statement.decl 122 in 1 scope 0 type 3 parent 120 loc("test.sv":4:12)
-    simulation.statement.decl 130 in 1 scope 0 type 675 parent 100 {is_scope} loc("test.sv":5:3)
+    simulation.statement.decl 130 in 1 scope 0 type 675 parent 100 <{is_scope}> loc("test.sv":5:3)
 
     simulation.statement_site.decl 1000 on 100 phase 0
     simulation.statement_site.decl 1100 on 110 phase 0
@@ -53,7 +53,7 @@ module {
   simulation.design @anchor_source {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 0 ordinal 0
-        hierarchy "top" debug "top" {backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}
+        hierarchy "top" debug "top" <{backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>}>
     simulation.vpi_object.anchor @generated id 1 type 134 in 0 parent @top
         ordinal 0 hierarchy "top.g" debug "g"
     simulation.statement.decl 1 scope 0 type 8

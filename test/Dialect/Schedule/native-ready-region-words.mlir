@@ -19,10 +19,10 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     %seen = schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = false}>
       %word = schedule.ready.word.load @__talos_aot_model_ingress_v1[0]
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = true}>
       schedule.ready.yield %word : i64
     } : i64
     llvm.return %seen : i64
@@ -37,9 +37,9 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = false}>
       schedule.ready.word.store %bits, @__talos_eval_nba_held_wakes_v1[0]
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return
@@ -57,9 +57,9 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = false}>
       schedule.mask.store %bits, @__talos_eval_promotion_pending_mask_v1[0]
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return
@@ -77,9 +77,9 @@ module {
     %two = arith.constant 2 : i64
     %mask = llvm.mlir.addressof @__talos_eval_promotion_pending_mask_v1 : !llvm.ptr
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 64 : i64, consume = false}>
       llvm.store %bits, %mask : i64, !llvm.ptr
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return

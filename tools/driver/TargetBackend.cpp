@@ -87,6 +87,7 @@
 #include "llvm/Transforms/Coroutines/CoroCleanup.h"
 #include "llvm/Transforms/Coroutines/CoroEarly.h"
 #include "llvm/Transforms/Coroutines/CoroSplit.h"
+#include "llvm/Transforms/Utils/AssignGUID.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <chrono>
@@ -623,7 +624,7 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     seed.push_back('\0');
     seed.append(originalName);
     std::string base = (Twine("__talos_partition_") +
-                        utohexstr(xxHash64(seed)) + "_" + originalName)
+                        utohexstr(xxh3_64bits(StringRef(seed))) + "_" + originalName)
                            .str();
     std::string name = base;
     for (unsigned collision = 0; module.getNamedValue(name); ++collision)
@@ -1119,9 +1120,18 @@ LogicalResult optimizeLLVMModule(llvm::Module &module,
   passes.run(module, moduleAnalyses);
   // Keep scalar sharing and vectorization across updates, then bound the
   // native register allocator's view without introducing spilled SSA outputs.
-  if (optLevel >= 3 && targetMachine.getTargetTriple().isAArch64())
+  if (optLevel >= 3 && targetMachine.getTargetTriple().isAArch64()) {
     moduleAnalyses.invalidate(
         module, ClockedKernelOutliningPass().run(module, moduleAnalyses));
+    // Large clocked evaluators traverse the same guard chain on every edge.
+    // Keep their entry on a cache-line boundary without padding small helpers.
+    for (llvm::Function &function : module)
+      if (function.hasFnAttribute(kClockedKernelFnAttr) &&
+          function.hasFnAttribute(kEvalBodyFnAttr) &&
+          function.getInstructionCount() >= 256 &&
+          function.getAlign().valueOrOne() < Align(64))
+        function.setAlignment(Align(64));
+  }
   if (verifyModule(module, &errs())) {
     errs() << "talos: error: invalid LLVM IR after native optimization\n";
     return failure();
@@ -1290,6 +1300,7 @@ LogicalResult writeBitcode(llvm::Module &module, StringRef path) {
            << "': " << error.message() << '\n';
     return failure();
   }
+  AssignGUIDPass::runOnModule(module);
   ProfileSummaryInfo profileSummary(module);
   ModuleSummaryIndex index =
       buildModuleSummaryIndex(module, nullptr, &profileSummary);

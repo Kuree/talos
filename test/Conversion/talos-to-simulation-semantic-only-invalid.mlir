@@ -6,20 +6,20 @@
 // checker instance (Clause 17) is executable.
 
 module {
-  talos.sv.symbol.root @root attributes {hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.compilation_unit @unit attributes {hierarchical_name = "$unit", node_id = 2 : i64} {
-      talos.sv.symbol.checker @checker attributes {hierarchical_name = "check", name = "check", node_id = 3 : i64, port_count = 0 : i64, port_paths = [], port_symbols = []} {
+  talos.sv.symbol.root @root <{hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.compilation_unit @unit <{hierarchical_name = "$unit", node_id = 2 : i64}> {
+      talos.sv.symbol.checker @checker <{hierarchical_name = "check", name = "check", node_id = 3 : i64, port_count = 0 : i64, port_paths = [], port_symbols = []}> {
       }
     }
-    talos.sv.symbol.instance_body @body attributes {hierarchical_name = "top", name = "top", node_id = 4 : i64} {
-      talos.sv.symbol.checker_instance @checker_instance attributes {connection_actual_kinds = array<i64>, connection_attribute_counts = array<i64>, connection_count = 0 : i64, connection_formal_paths = [], connection_formal_symbols = [], connection_has_actual = array<i64>, connection_has_output_initial = array<i64>, hierarchical_name = "top.c", is_procedural = false, name = "c", node_id = 5 : i64, referenced_checker_path = "check", referenced_checker_symbol = @root::@unit::@checker} {
+    talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 4 : i64}> {
+      talos.sv.symbol.checker_instance @checker_instance <{connection_actual_kinds = array<i64>, connection_attribute_counts = array<i64>, connection_count = 0 : i64, connection_formal_paths = [], connection_formal_symbols = [], connection_has_actual = array<i64>, connection_has_output_initial = array<i64>, hierarchical_name = "top.c", is_procedural = false, name = "c", node_id = 5 : i64, referenced_checker_path = "check", referenced_checker_symbol = @root::@unit::@checker}> {
       }
-      talos.sv.symbol.specify_block @specify attributes {hierarchical_name = "top", node_id = 6 : i64} {
-        talos.sv.symbol.timing_path @path attributes {hierarchical_name = "top", node_id = 7 : i64} {
+      talos.sv.symbol.specify_block @specify <{hierarchical_name = "top", node_id = 6 : i64}> {
+        talos.sv.symbol.timing_path @path <{hierarchical_name = "top", node_id = 7 : i64}> {
         }
-        talos.sv.symbol.pulse_style @pulse attributes {hierarchical_name = "top", node_id = 8 : i64} {
+        talos.sv.symbol.pulse_style @pulse <{hierarchical_name = "top", node_id = 8 : i64}> {
         }
-        talos.sv.symbol.system_timing_check @timing_check attributes {hierarchical_name = "top", node_id = 9 : i64} {
+        talos.sv.symbol.system_timing_check @timing_check <{hierarchical_name = "top", node_id = 9 : i64}> {
         }
       }
     }

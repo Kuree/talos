@@ -6,9 +6,9 @@
 
 // Two same-edge counted phases are internal control, not external disturbance.
 // Cold startup must run once; the second phase exceeds the bootstrap budget.
-// STATE: simulation.storage.decl 1 in 0 : i32 design {observability = 0 : i32, simulation.internal_state}
-// STATE: simulation.storage.decl 2 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
-// STATE: simulation.storage.decl 3 in 0 : i64 design {observability = 0 : i32, simulation.internal_state}
+// STATE: simulation.storage.decl 1 in 0 : i32 design <{observability = 0 : i32}> {simulation.internal_state}
+// STATE: simulation.storage.decl 2 in 0 : i64 design <{observability = 0 : i32}> {simulation.internal_state}
+// STATE: simulation.storage.decl 3 in 0 : i64 design <{observability = 0 : i32}> {simulation.internal_state}
 // STATE-LABEL: simulation.func @consumer
 // STATE-SAME: schedule.clocked_control
 // STATE: simulation.ref.store
@@ -29,7 +29,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "clocked_control.consumer"
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       simulation.ref.store %zero to %clock : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
@@ -40,12 +40,12 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -55,7 +55,7 @@ module attributes {
     simulation.func @consumer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %channel = arith.constant 1 : i32
       %startup = simulation.bytes.constant "startup"
       simulation.display %ctx to %channel(%startup) newline = true radix = <decimal> flags = [0] : !simulation.bytes
@@ -63,7 +63,7 @@ module attributes {
       cf.br ^first(%count : i64)
     ^first(%n: i64):
       simulation.suspend.edge posedge %clock to ^firstNext(%n : i64)
-          {schedule.procedural_event_wait, site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^firstNext(%previous: i64):
       %one = arith.constant 1 : i64
       %zeroCount = arith.constant 0 : i64
@@ -78,7 +78,7 @@ module attributes {
       cf.br ^second(%largeCount : i64)
     ^second(%m: i64):
       simulation.suspend.edge posedge %clock to ^secondNext(%m : i64)
-          {schedule.procedural_event_wait, site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 3>}> {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^secondNext(%oldCount: i64):
       %step = arith.constant 1 : i64
       %end = arith.constant 0 : i64

@@ -54,7 +54,7 @@ module {
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "side_a"
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "side_b"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @source(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 3 : i32, test.clock_storage = 0 : i64, test.clock_half_period = 5 : i64} {
+    simulation.func @source(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 3 : i32}> attributes {test.clock_storage = 0 : i64, test.clock_half_period = 5 : i64} {
       %clock = simulation.context.storage %ctx[0] : !ref
       cf.br ^tick
     ^tick:
@@ -65,7 +65,7 @@ module {
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^tick
     }
-    simulation.func @port(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 2 : i64, entry_kind = 9 : i32} {
+    simulation.func @port(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 9 : i32}> {
       %clock = simulation.context.storage %ctx[0] : !ref
       %driver = simulation.context.driver %ctx[0] : !driver
       cf.br ^copy
@@ -75,7 +75,7 @@ module {
       simulation.driver.drive %driver = %logic : !driver, !bit
       simulation.suspend.change %clock to ^copy : !ref
     }
-    simulation.func @invert(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 3 : i64, entry_kind = 7 : i32} {
+    simulation.func @invert(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[0] : !net
       %driver = simulation.context.driver %ctx[1] : !driver
       cf.br ^copy
@@ -85,7 +85,7 @@ module {
       simulation.driver.drive %driver = %n : !driver, !bit
       simulation.suspend.change %net to ^copy : !net
     }
-    simulation.func @boundary(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 4 : i64, entry_kind = 3 : i32} {
+    simulation.func @boundary(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 4 : i64, entry_kind = 3 : i32}> {
       %net = simulation.context.net %ctx[1] : !net
       %driver = simulation.context.driver %ctx[2] : !driver
       cf.br ^copy
@@ -94,7 +94,7 @@ module {
       simulation.driver.drive %driver = %v : !driver, !bit
       simulation.suspend.change %net to ^copy : !net
     }
-    simulation.func @invert_again(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 5 : i64, entry_kind = 7 : i32} {
+    simulation.func @invert_again(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 5 : i64, entry_kind = 7 : i32}> {
       %net = simulation.context.net %ctx[2] : !net
       %driver = simulation.context.driver %ctx[3] : !driver
       cf.br ^copy
@@ -104,7 +104,7 @@ module {
       simulation.driver.drive %driver = %n : !driver, !bit
       simulation.suspend.change %net to ^copy : !net
     }
-    simulation.func @edge(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 6 : i64, entry_kind = 3 : i32} {
+    simulation.func @edge(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 6 : i64, entry_kind = 3 : i32}> {
       %clock = simulation.context.net %ctx[3] : !net
       %out = simulation.context.storage %ctx[1] : !ref
       cf.br ^wait
@@ -115,7 +115,7 @@ module {
       simulation.ref.store %one to %out : i1, !ref
       cf.br ^wait
     }
-    simulation.func @side_a(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 7 : i64, entry_kind = 4 : i32} {
+    simulation.func @side_a(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 7 : i64, entry_kind = 4 : i32}> {
       %in = simulation.context.storage %ctx[2] : !word
       %out = simulation.context.storage %ctx[3] : !word
       cf.br ^body
@@ -126,7 +126,7 @@ module {
       simulation.ref.store %n to %out : i8, !word
       simulation.suspend.change %in to ^body : !word
     }
-    simulation.func @side_b(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 8 : i64, entry_kind = 4 : i32} {
+    simulation.func @side_b(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 8 : i64, entry_kind = 4 : i32}> {
       %in = simulation.context.storage %ctx[3] : !word
       %out = simulation.context.storage %ctx[4] : !word
       cf.br ^body
@@ -137,7 +137,7 @@ module {
       simulation.ref.store %n to %out : i8, !word
       simulation.suspend.change %in to ^body : !word
     }
-    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 9 : i64, entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 9 : i64, entry_kind = 0 : i32}> {
       %a = simulation.spawn @source(%ctx) : !ctx -> !simulation.process
       %b = simulation.spawn @port(%ctx) : !ctx -> !simulation.process
       %c = simulation.spawn @invert(%ctx) : !ctx -> !simulation.process

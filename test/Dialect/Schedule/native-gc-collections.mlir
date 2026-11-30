@@ -12,7 +12,7 @@ module {
   // THIN-LABEL: llvm.func @loop(
   // THIN-SAME: %[[CTX:.*]]: !llvm.ptr, %[[RISE0:.*]]: i1, %[[FALL0:.*]]: i1, %[[RISE1:.*]]: i1, %[[FALL1:.*]]: i1)
   // THIN-NOT: schedule.gc.collect
-  // THIN: %[[KEPT:.*]] = schedule.gc.collect %[[CTX]] if %[[RISE1]] {period = 6 : i64, periodic_clock = 1 : i32, posedge} : !llvm.ptr
+  // THIN: %[[KEPT:.*]] = schedule.gc.collect %[[CTX]] if %[[RISE1]] <{period = 6 : i64, periodic_clock = 1 : i32, posedge}> : !llvm.ptr
   // THIN-NEXT: %[[OK:.*]] = arith.cmpi eq, %[[KEPT]], %{{.*}} : i32
   // THIN-NEXT: cf.cond_br %[[OK]], ^[[AFTER:bb[0-9]+]], ^[[FAIL:bb[0-9]+]](%[[KEPT]] : i32)
   // THIN-NOT: schedule.gc.collect
@@ -33,19 +33,19 @@ module {
   // LOWER-NOT: schedule.gc.collect
   llvm.func @loop(%ctx: !llvm.ptr, %rise0: i1, %fall0: i1, %rise1: i1, %fall1: i1) -> i32 {
     %ok = arith.constant 0 : i32
-    %s0 = schedule.gc.collect %ctx if %rise0 {periodic_clock = 0 : i32, period = 10 : i64, posedge} : !llvm.ptr
+    %s0 = schedule.gc.collect %ctx if %rise0 <{periodic_clock = 0 : i32, period = 10 : i64, posedge}> : !llvm.ptr
     %c0 = arith.cmpi eq, %s0, %ok : i32
     cf.cond_br %c0, ^fall0, ^fail(%s0 : i32)
   ^fall0:
-    %s1 = schedule.gc.collect %ctx if %fall0 {periodic_clock = 0 : i32, period = 10 : i64} : !llvm.ptr
+    %s1 = schedule.gc.collect %ctx if %fall0 <{periodic_clock = 0 : i32, period = 10 : i64}> : !llvm.ptr
     %c1 = arith.cmpi eq, %s1, %ok : i32
     cf.cond_br %c1, ^rise1, ^fail(%s1 : i32)
   ^rise1:
-    %s2 = schedule.gc.collect %ctx if %rise1 {periodic_clock = 1 : i32, period = 6 : i64, posedge} : !llvm.ptr
+    %s2 = schedule.gc.collect %ctx if %rise1 <{periodic_clock = 1 : i32, period = 6 : i64, posedge}> : !llvm.ptr
     %c2 = arith.cmpi eq, %s2, %ok : i32
     cf.cond_br %c2, ^fall1, ^fail(%s2 : i32)
   ^fall1:
-    %s3 = schedule.gc.collect %ctx if %fall1 {periodic_clock = 1 : i32, period = 6 : i64} : !llvm.ptr
+    %s3 = schedule.gc.collect %ctx if %fall1 <{periodic_clock = 1 : i32, period = 6 : i64}> : !llvm.ptr
     %c3 = arith.cmpi eq, %s3, %ok : i32
     cf.cond_br %c3, ^slot, ^fail(%s3 : i32)
   ^slot:

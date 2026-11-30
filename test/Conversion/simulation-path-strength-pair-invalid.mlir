@@ -8,7 +8,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<2> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %high = simulation.context.driver %ctx[1] :
@@ -42,7 +42,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<2> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %high = simulation.context.driver %ctx[1] :
@@ -79,7 +79,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<1> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[1] :
@@ -92,7 +92,7 @@ module {
       simulation.driver.drive_inertial_path_strength_pair
           %low = %value, %high = %value transition %value active %mask
           masks [%mask, %mask, %mask] after [%delay, %delay, %delay]
-          site 4 : 0 group 0 of 1 {pulse_reject = 1 : i64} :
+          site 4 : 0 group 0 of 1 <{pulse_reject = 1 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>,
           !simulation.driver<!simulation.logic<1>>,
@@ -112,7 +112,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<1> design
     simulation.func @one_defaulted(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[1] :
@@ -126,9 +126,9 @@ module {
       simulation.driver.drive_inertial_path_strength_pair
           %low = %value, %high = %value transition %value active %mask
           masks [%mask, %mask, %mask] after [%delay, %delay, %delay]
-          site 5 : 0 group 0 of 1 pulse_transitions %pulse_masks : i12 {
+          site 5 : 0 group 0 of 1 pulse_transitions %pulse_masks : i12 <{
             pulse_reject = 1 : i64
-          } : !simulation.driver<!simulation.logic<1>>,
+          }> : !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>,
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, !simulation.logic<1>, i1
@@ -137,7 +137,7 @@ module {
 
     simulation.func @error_below_reject(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[1] :
@@ -151,9 +151,9 @@ module {
       simulation.driver.drive_inertial_path_strength_pair
           %low = %value, %high = %value transition %value active %mask
           masks [%mask, %mask, %mask] after [%delay, %delay, %delay]
-          site 6 : 0 group 0 of 1 pulse_transitions %pulse_masks : i12 {
+          site 6 : 0 group 0 of 1 pulse_transitions %pulse_masks : i12 <{
             pulse_error = 1 : i64, pulse_reject = 2 : i64
-          } : !simulation.driver<!simulation.logic<1>>,
+          }> : !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>,
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, !simulation.logic<1>, i1
@@ -172,7 +172,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<1> design
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[1] :

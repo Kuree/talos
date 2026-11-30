@@ -27,7 +27,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !array {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32}) -> !array
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %old = simulation.ref.load %source : !simulation.ref<!array> -> !array
       cf.cond_br %condition, ^left, ^join
@@ -54,7 +54,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %input: !array {simulation.capture_kind = 2 : i32},
         %replacement: !array {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32}) -> !array
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %source = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %old = simulation.ref.load %source : !simulation.ref<!array> -> !array
       cf.cond_br %condition, ^write, ^join

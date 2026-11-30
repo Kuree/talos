@@ -48,7 +48,7 @@ module {
     simulation.func @read_nibble(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %formal: !simulation.ref<!simulation.logic<16>> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<4> attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        -> !simulation.logic<4> <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %slice = simulation.ref.extract %formal from 4 : !simulation.ref<!simulation.logic<16>> -> !simulation.ref<!simulation.logic<4>>
       %value = simulation.ref.load %slice : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       simulation.return %value : !simulation.logic<4>
@@ -70,7 +70,7 @@ module {
         %wide: !simulation.ref<!simulation.logic<16>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %result: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %index: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %value = simulation.call @read_nibble(%ctx, %wide) : (!simulation.context, !simulation.ref<!simulation.logic<16>>) -> !simulation.logic<4>
       %dynamic = simulation.ref.dyn_extract %wide from %index : (!simulation.ref<!simulation.logic<16>>, i8) -> !simulation.ref<!simulation.logic<4>>
       simulation.ref.store %value to %dynamic : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
@@ -109,7 +109,7 @@ module {
 
     simulation.func private @observer_primary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 14 : i32, code_unit_id = 9000012 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 14 : i32, code_unit_id = 9000012 : i64}> {
       %watched = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %value = simulation.ref.load %watched : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.return %value : !simulation.logic<8>
@@ -118,7 +118,7 @@ module {
     simulation.func private @observer_condition_effect(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 2 : i32})
-        -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000013 : i64} {
+        -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000013 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.ref.store %one to %target : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       %true = arith.constant true
@@ -136,7 +136,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %watched: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %target: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000014 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000014 : i64}> {
       %primary = simulation.observer.bind @observer_primary values(%watched : !simulation.ref<!simulation.logic<8>>) captures 0 : !simulation.observer<!simulation.logic<8>>
       %condition = simulation.observer.bind @observer_condition_effect values(%target : !simulation.ref<!simulation.logic<1>>) captures 1 : !simulation.observer<i1>
       %initial = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
@@ -151,7 +151,7 @@ module {
     simulation.func @unbounded_nba(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %result: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       cf.br ^loop
     ^loop:
@@ -164,7 +164,7 @@ module {
     // Division by a known zero is not proof of a two-state result.
     simulation.func @unknown_div(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %quotient = simulation.logic.binary udiv %one, %zero : !simulation.logic<8>
@@ -175,19 +175,19 @@ module {
     // process callers therefore require an explicit conflict edge.
     simulation.func @recursive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       simulation.call @recursive(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func @caller_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000006 : i64}> {
       simulation.call @recursive(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func @caller_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       simulation.call @recursive(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -197,7 +197,7 @@ module {
     // the same concrete event provenance as its defining context.event op.
     simulation.func @event_threaded(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000008 : i64}> {
       %event = simulation.context.event %ctx[0] : !simulation.event
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
@@ -212,7 +212,7 @@ module {
     simulation.func @backward_cfg(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %result: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000009 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000009 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       cf.br ^high
     ^low:
@@ -230,7 +230,7 @@ module {
     simulation.func @z_clocked_nba(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %result: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 5 : i32, code_unit_id = 9000010 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 9000010 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       cf.br ^clock
     ^clock:
@@ -246,7 +246,7 @@ module {
     simulation.func @z_repeated_delayed_nba(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %result: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000011 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000011 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %delay = simulation.time.constant 100
       %tick = simulation.time.constant 1
@@ -265,7 +265,7 @@ module {
     simulation.func @z_sampled_reader(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %bit: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000015 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000015 : i64}> {
       %sampled = simulation.assert.sampled_read %ctx from %bit : (!simulation.context, !simulation.ref<!simulation.logic<1>>) -> !simulation.logic<1>
       simulation.return
     }

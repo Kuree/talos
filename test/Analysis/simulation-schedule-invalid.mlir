@@ -5,7 +5,7 @@
 // CHECK: error: 'simulation.func' op compute-graph fragment block is out of range
 
 module {
-  simulation.design @schedule_invalid attributes {
+  simulation.design @schedule_invalid <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1,
       nodes = [
@@ -23,12 +23,12 @@ module {
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>
       ]>
-  } {
+  }> {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.scope.decl 0
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

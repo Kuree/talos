@@ -11,12 +11,12 @@ module attributes {
     simulation.func private @external_logic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<129> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<129> attributes {entry_kind = 8 : i32}
+        -> !simulation.logic<129> <{entry_kind = 8 : i32}>
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<129> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<129> attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        -> !simulation.logic<129> <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %result = simulation.call @external_logic(%ctx, %value)
           : (!simulation.context, !simulation.logic<129>)
           -> !simulation.logic<129>

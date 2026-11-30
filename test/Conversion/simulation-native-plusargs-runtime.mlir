@@ -39,7 +39,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "resumed"
     simulation.code_unit.decl 4 in 0 initial hierarchy "scalar"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.spawn @initial(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @resumed(%ctx) : !simulation.context -> !simulation.process
       %dst = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
@@ -49,7 +49,7 @@ module attributes {
     simulation.func @scalar(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %scope = simulation.control.enter 42
       %bits = simulation.logic.constant 5 : i4, 0 : i4 : !simulation.logic<4>
       %value = simulation.packed.unflatten %bits : (!simulation.logic<4>) -> !simulation.packed_array<3 : 0 x !simulation.logic<1>>
@@ -64,10 +64,10 @@ module attributes {
       simulation.return
     }
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %prefix = simulation.string.literal "n="
       %tail, %found = simulation.plusarg.value %ctx, %prefix : (!simulation.context, !simulation.string) -> (!simulation.string, i32)
-      %parsed = simulation.plusarg.parse_logic %tail {radix = #simulation.radix<decimal>} : (!simulation.string) -> !simulation.logic<32>
+      %parsed = simulation.plusarg.parse_logic %tail <{radix = #simulation.radix<decimal>}> : (!simulation.string) -> !simulation.logic<32>
       %zero = arith.constant 0 : i32
       %matched = arith.cmpi ne, %found, %zero : i32
       %default = simulation.logic.constant 99 : i32, 0 : i32 : !simulation.logic<32>
@@ -78,13 +78,13 @@ module attributes {
       simulation.return
     }
     simulation.func @resumed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:
       %prefix = simulation.string.literal "n="
       %tail, %found = simulation.plusarg.value %ctx, %prefix : (!simulation.context, !simulation.string) -> (!simulation.string, i32)
-      %parsed = simulation.plusarg.parse_logic %tail {radix = #simulation.radix<decimal>} : (!simulation.string) -> !simulation.logic<32>
+      %parsed = simulation.plusarg.parse_logic %tail <{radix = #simulation.radix<decimal>}> : (!simulation.string) -> !simulation.logic<32>
       %zero = arith.constant 0 : i32
       %matched = arith.cmpi ne, %found, %zero : i32
       %default = simulation.logic.constant 99 : i32, 0 : i32 : !simulation.logic<32>

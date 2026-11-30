@@ -11,7 +11,7 @@ module {
     simulation.scope.decl 0
   }
 
-  simulation.design @off attributes {
+  simulation.design @off <{
     compute_graph = #schedule.graph<
       version = 1, vpi = off, workers = 1, nodes = [], edges = [],
       regions = [
@@ -20,11 +20,11 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 
-  simulation.design @read attributes {
+  simulation.design @read <{
     compute_graph = #schedule.graph<
       version = 1, vpi = read, workers = 1, nodes = [], edges = [],
       regions = [
@@ -33,11 +33,11 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 
-  simulation.design @full attributes {
+  simulation.design @full <{
     compute_graph = #schedule.graph<
       version = 1, vpi = full, workers = 1, nodes = [], edges = [],
       regions = [
@@ -46,7 +46,7 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 }

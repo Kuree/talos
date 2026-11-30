@@ -23,29 +23,29 @@ module attributes {
 } {
   simulation.design @dispatch {
     simulation.scope.decl 0
-    simulation.class.decl @C7 id 8 extends @C6 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C6 id 7 extends @C5 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C5 id 6 extends @C4 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C4 id 5 extends @C3 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C3 id 4 extends @C2 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C2 id 3 extends @C1 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C1 id 2 extends @C0 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @C0 id 1 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.method @C0_low of @C0 slot 0 signature_id 17 implemented_by @C0_low_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @C0_high of @C0 slot 5 signature_id 17 implemented_by @C0_high_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @C0_other of @C0 slot 1048576 signature_id 4611686018427387905 implemented_by @C0_other_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
+    simulation.class.decl @C7 id 8 extends @C6 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C6 id 7 extends @C5 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C5 id 6 extends @C4 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C4 id 5 extends @C3 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C3 id 4 extends @C2 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C2 id 3 extends @C1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C1 id 2 extends @C0 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @C0 id 1 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.method @C0_low of @C0 slot 0 signature_id 17 implemented_by @C0_low_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @C0_high of @C0 slot 5 signature_id 17 implemented_by @C0_high_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @C0_other of @C0 slot 1048576 signature_id 4611686018427387905 implemented_by @C0_other_impl : (!simulation.context, !simulation.class_handle<@C0>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
     simulation.code_unit.decl 1 in 0 function hierarchy "C0_low"
-    simulation.func private @C0_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    simulation.func private @C0_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
     simulation.code_unit.decl 2 in 0 function hierarchy "C0_high"
-    simulation.func private @C0_high_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+    simulation.func private @C0_high_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
     simulation.code_unit.decl 3 in 0 function hierarchy "C0_other"
-    simulation.func private @C0_other_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+    simulation.func private @C0_other_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@C0> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
@@ -80,37 +80,37 @@ module attributes {
 } {
   simulation.design @dispatch {
     simulation.scope.decl 0
-    simulation.class.decl @Unrelated id 8 {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Override id 7 extends @Base {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Child id 6 extends @Base {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Base id 5 implements [@IJoin] {is_abstract = true, is_final = false, is_interface = false}
-    simulation.class.decl @IJoin id 4 implements [@ILeft, @IRight] {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.decl @IRight id 3 implements [@IRoot] {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.decl @ILeft id 2 implements [@IRoot] {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.decl @IRoot id 1 {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.method @IRoot_low of @IRoot slot 4294967295 signature_id 17 interface_ordinal 0 : (!simulation.context, !simulation.class_handle<@IRoot>) -> i64 {is_final = false, is_pure = true, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @IRoot_other of @IRoot slot 4294967295 signature_id 23 interface_ordinal 1 : (!simulation.context, !simulation.class_handle<@IRoot>) -> i64 {is_final = false, is_pure = true, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @Base_low of @Base slot 0 signature_id 17 implemented_by @Base_low_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @Base_high of @Base slot 5 signature_id 17 implemented_by @Base_high_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @Base_other of @Base slot 1 signature_id 23 implemented_by @Base_other_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
-    simulation.class.method @Override_low of @Override slot 0 signature_id 17 implemented_by @Override_low_impl : (!simulation.context, !simulation.class_handle<@Override>) -> i64 {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}
+    simulation.class.decl @Unrelated id 8 <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Override id 7 extends @Base <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Child id 6 extends @Base <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Base id 5 implements [@IJoin] <{is_abstract = true, is_final = false, is_interface = false}>
+    simulation.class.decl @IJoin id 4 implements [@ILeft, @IRight] <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.decl @IRight id 3 implements [@IRoot] <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.decl @ILeft id 2 implements [@IRoot] <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.decl @IRoot id 1 <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.method @IRoot_low of @IRoot slot 4294967295 signature_id 17 interface_ordinal 0 : (!simulation.context, !simulation.class_handle<@IRoot>) -> i64 <{is_final = false, is_pure = true, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @IRoot_other of @IRoot slot 4294967295 signature_id 23 interface_ordinal 1 : (!simulation.context, !simulation.class_handle<@IRoot>) -> i64 <{is_final = false, is_pure = true, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Base_low of @Base slot 0 signature_id 17 implemented_by @Base_low_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Base_high of @Base slot 5 signature_id 17 implemented_by @Base_high_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Base_other of @Base slot 1 signature_id 23 implemented_by @Base_other_impl : (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @Override_low of @Override slot 0 signature_id 17 implemented_by @Override_low_impl : (!simulation.context, !simulation.class_handle<@Override>) -> i64 <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
     simulation.code_unit.decl 3 in 0 function hierarchy "Base_low"
-    simulation.func private @Base_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+    simulation.func private @Base_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
     simulation.code_unit.decl 4 in 0 function hierarchy "Base_high"
-    simulation.func private @Base_high_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+    simulation.func private @Base_high_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
     simulation.code_unit.decl 5 in 0 function hierarchy "Base_other"
-    simulation.func private @Base_other_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+    simulation.func private @Base_other_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }
     simulation.code_unit.decl 6 in 0 function hierarchy "Override_low"
-    simulation.func private @Override_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Override> {simulation.capture_kind = 1 : i32}) -> i64 attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+    simulation.func private @Override_low_impl(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Override> {simulation.capture_kind = 1 : i32}) -> i64 <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %v = arith.constant 1 : i64
       simulation.return %v : i64
     }

@@ -23,7 +23,7 @@ module {
   // CHECK-NEXT: schedule.ready.word.store %[[MARKED]], @__talos_aot_model_ingress_v1[64]
   // CHECK-NEXT: llvm.return
   llvm.func @add(%bits: i64) {
-    schedule.ready.update @__talos_aot_model_ingress_v1[63], %bits {capacity = 4096 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[63], %bits <{capacity = 4096 : i64, consume = false}>
     llvm.return
   }
   // CHECK-LABEL: llvm.func @consume(
@@ -35,7 +35,7 @@ module {
   // CHECK-NEXT: schedule.ready.word.store %[[LEFT]], @__talos_aot_model_ingress_v1[63]
   // CHECK-NEXT: llvm.return
   llvm.func @consume(%bits: i64) {
-    schedule.ready.update @__talos_aot_model_ingress_v1[63], %bits {capacity = 4096 : i64, consume = true}
+    schedule.ready.update @__talos_aot_model_ingress_v1[63], %bits <{capacity = 4096 : i64, consume = true}>
     llvm.return
   }
   // A commit writes its leaf once, then marks bit 0 of dirty word 64 when its
@@ -58,7 +58,7 @@ module {
   // CHECK-NEXT: schedule.ready.word.store %[[MARKED]], @__talos_aot_model_ingress_v1[64]
   // CHECK-NEXT: llvm.return
   llvm.func @commit(%remove: i64, %add: i64) {
-    schedule.ready.commit @__talos_aot_model_ingress_v1[0], %remove, %add {capacity = 4096 : i64}
+    schedule.ready.commit @__talos_aot_model_ingress_v1[0], %remove, %add <{capacity = 4096 : i64}>
     llvm.return
   }
   // Leaf 4095 marks bit 63 of dirty word 4096 + 4095 / 64 = 4159, and leaf
@@ -84,15 +84,15 @@ module {
   // CHECK-NEXT: schedule.ready.word.store %[[MARKED2]], @__talos_aot_model_ingress_v1[4160]
   // CHECK-NEXT: llvm.return
   llvm.func @two_levels(%bits: i64) {
-    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %bits {capacity = 262144 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[4095], %bits <{capacity = 262144 : i64, consume = false}>
     llvm.return
   }
   // A read is a load of its leaf, which keeps its activation entry.
   // CHECK-LABEL: llvm.func @read()
-  // CHECK-NEXT: %[[LEAF:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[5] {activation_entry = 7 : i32}
+  // CHECK-NEXT: %[[LEAF:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[5] <{activation_entry = 7 : i32}>
   // CHECK-NEXT: llvm.return %[[LEAF]] : i64
   llvm.func @read() -> i64 {
-    %pending = schedule.ready.read @__talos_aot_model_ingress_v1[5] {capacity = 4096 : i64, schedule.eval.activation_entry = 7 : i32}
+    %pending = schedule.ready.read @__talos_aot_model_ingress_v1[5] <{capacity = 4096 : i64}> {schedule.eval.activation_entry = 7 : i32}
     llvm.return %pending : i64
   }
 }

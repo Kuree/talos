@@ -20,11 +20,11 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.code_unit.decl 44 in 1 initial hierarchy "top.initial"
     simulation.code_unit.decl 45 in 1 function hierarchy "top.inspect"
     simulation.vpi_call.decl @call id 20 in 44 scope 1 type 19 name "inspect" callee 45
-    simulation.vpi_local.decl @value id 1 in 45 scope 1 ordinal 0 hierarchy "top.inspect.value" debug "value" : i32 {vpi_type = #word}
-    simulation.vpi_local.decl @flags id 2 in 45 scope 1 ordinal 1 hierarchy "top.inspect.flags" debug "flags" : !simulation.logic<9> {vpi_type = #flags}
-    simulation.vpi_local.decl @lock id 3 in 45 scope 1 ordinal 2 hierarchy "top.inspect.lock" debug "lock" : !simulation.semaphore {vpi_type = #semaphore}
-    simulation.vpi_local.decl @tagged id 4 in 45 scope 1 ordinal 3 hierarchy "top.inspect.tagged" debug "tagged" : !small_tagged {vpi_type = #small_tagged}
-    simulation.func @entry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 44 : i64} {
+    simulation.vpi_local.decl @value id 1 in 45 scope 1 ordinal 0 hierarchy "top.inspect.value" debug "value" : i32 <{vpi_type = #word}>
+    simulation.vpi_local.decl @flags id 2 in 45 scope 1 ordinal 1 hierarchy "top.inspect.flags" debug "flags" : !simulation.logic<9> <{vpi_type = #flags}>
+    simulation.vpi_local.decl @lock id 3 in 45 scope 1 ordinal 2 hierarchy "top.inspect.lock" debug "lock" : !simulation.semaphore <{vpi_type = #semaphore}>
+    simulation.vpi_local.decl @tagged id 4 in 45 scope 1 ordinal 3 hierarchy "top.inspect.tagged" debug "tagged" : !small_tagged <{vpi_type = #small_tagged}>
+    simulation.func @entry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 44 : i64}> {
       simulation.return
     }
   }

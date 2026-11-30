@@ -28,7 +28,7 @@
 !l1 = !simulation.logic<1>
 !l16 = !simulation.logic<16>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-simulation.design @addresses attributes {schedule.nba.transient_observable = array<i64>, schedule.nba.private_influence = array<i64: 1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 22, 23, 25, 26, 28, 29, 31, 32>, compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1, nodes = [], edges = [], regions = [#schedule.region<kind = active, groups = []>, #schedule.region<kind = nba, groups = []>, #schedule.region<kind = observed, groups = []>, #schedule.region<kind = reactive, groups = []>, #schedule.region<kind = postponed, groups = []>]>} {
+simulation.design @addresses <{compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1, nodes = [], edges = [], regions = [#schedule.region<kind = active, groups = []>, #schedule.region<kind = nba, groups = []>, #schedule.region<kind = observed, groups = []>, #schedule.region<kind = reactive, groups = []>, #schedule.region<kind = postponed, groups = []>]>}> attributes {schedule.nba.transient_observable = array<i64>, schedule.nba.private_influence = array<i64: 1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 22, 23, 25, 26, 28, 29, 31, 32>} {
 simulation.scope.decl 0
 simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
 simulation.storage.decl 0 in 0 : !array3 design
@@ -75,7 +75,7 @@ simulation.storage.decl 30 in 0 : !l16 design
 simulation.storage.decl 31 in 0 : !l16 design
 simulation.storage.decl 32 in 0 : !l16 design
 simulation.code_unit.decl 23 in 0 function hierarchy "word_ordered_writes"
-simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
   %r0_0 = simulation.context.storage %ctx[0] : !simulation.ref<!array3>
   %c0_0 = simulation.logic.constant 38563 : i16, 28869 : i16 : !l16
   %v0_0 = simulation.packed.unflatten %c0_0 : (!l16) -> !array3
@@ -290,7 +290,7 @@ simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i
   simulation.display %ctx to %ch10(%fmt10, %ok10_1) newline = true radix = <decimal> flags = [0,0] : !simulation.bytes, i1
   simulation.return
 }
-simulation.func @word_ascending_source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array3> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !simulation.ref<!array2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.raw_captures} {
+simulation.func @word_ascending_source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array3> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !simulation.ref<!array2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 8 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -309,7 +309,7 @@ simulation.func @word_ascending_source(%ctx: !simulation.context {simulation.cap
 ^exit:
   simulation.return
 }
-simulation.func @word_ascending_destination(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %dst: !simulation.ref<!array3> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.raw_captures} {
+simulation.func @word_ascending_destination(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array2> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %dst: !simulation.ref<!array3> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 8 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -328,7 +328,7 @@ simulation.func @word_ascending_destination(%ctx: !simulation.context {simulatio
 ^exit:
   simulation.return
 }
-simulation.func @word_negative_bounds(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array0> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %dst: !simulation.ref<!array0> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64, schedule.eval.raw_captures} {
+simulation.func @word_negative_bounds(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array0> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %dst: !simulation.ref<!array0> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant -16 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -347,7 +347,7 @@ simulation.func @word_negative_bounds(%ctx: !simulation.context {simulation.capt
 ^exit:
   simulation.return
 }
-simulation.func @word_descending_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64, schedule.eval.raw_captures} {
+simulation.func @word_descending_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 15 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -366,7 +366,7 @@ simulation.func @word_descending_loop(%ctx: !simulation.context {simulation.capt
 ^exit:
   simulation.return
 }
-simulation.func @word_reverse_source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 14 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64, schedule.eval.raw_captures} {
+simulation.func @word_reverse_source(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 14 : i64}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -387,7 +387,7 @@ simulation.func @word_reverse_source(%ctx: !simulation.context {simulation.captu
 ^exit:
   simulation.return
 }
-simulation.func @word_reverse_destination(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 15 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 17 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64, schedule.eval.raw_captures} {
+simulation.func @word_reverse_destination(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 15 : i64}, %dst: !simulation.ref<!array1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 17 : i64}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -408,7 +408,7 @@ simulation.func @word_reverse_destination(%ctx: !simulation.context {simulation.
 ^exit:
   simulation.return
 }
-simulation.func @word_packed_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 18 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 20 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64, schedule.eval.raw_captures} {
+simulation.func @word_packed_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 18 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 20 : i64}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> attributes {schedule.eval.raw_captures} {
   %snapshot = simulation.ref.load %src : !simulation.ref<!l16> -> !l16
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
@@ -427,7 +427,7 @@ simulation.func @word_packed_value(%ctx: !simulation.context {simulation.capture
 ^exit:
   simulation.return
 }
-simulation.func @word_reversed_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 21 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 23 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64, schedule.eval.raw_captures} {
+simulation.func @word_reversed_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 21 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 23 : i64}) <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> attributes {schedule.eval.raw_captures} {
   %snapshot = simulation.ref.load %src : !simulation.ref<!l16> -> !l16
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
@@ -448,7 +448,7 @@ simulation.func @word_reversed_value(%ctx: !simulation.context {simulation.captu
 ^exit:
   simulation.return
 }
-simulation.func @word_integer_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 24 : i64}, %dst: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 26 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 19 : i64, schedule.eval.raw_captures} {
+simulation.func @word_integer_value(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 24 : i64}, %dst: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 26 : i64}) <{entry_kind = 8 : i32, code_unit_id = 19 : i64}> attributes {schedule.eval.raw_captures} {
   %snapshot = simulation.ref.load %src : !simulation.ref<i16> -> i16
   %array = simulation.packed.unflatten %snapshot : (i16) -> !simulation.packed_array<15 : 0 x i1>
   %start = arith.constant 0 : i32
@@ -470,7 +470,7 @@ simulation.func @word_integer_value(%ctx: !simulation.context {simulation.captur
 ^exit:
   simulation.return
 }
-simulation.func @word_in_place(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 27 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 29 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64, schedule.eval.raw_captures} {
+simulation.func @word_in_place(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 27 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 29 : i64}) <{entry_kind = 8 : i32, code_unit_id = 21 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):
@@ -489,7 +489,7 @@ simulation.func @word_in_place(%ctx: !simulation.context {simulation.capture_kin
 ^exit:
   simulation.return
 }
-simulation.func @word_ordered_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 30 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 32 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 23 : i64, schedule.eval.raw_captures} {
+simulation.func @word_ordered_writes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 30 : i64}, %dst: !simulation.ref<!l16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 32 : i64}) <{entry_kind = 8 : i32, code_unit_id = 23 : i64}> attributes {schedule.eval.raw_captures} {
   %start = arith.constant 0 : i32
   cf.br ^head(%start : i32)
 ^head(%i: i32):

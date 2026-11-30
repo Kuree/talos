@@ -38,7 +38,7 @@ module {
     simulation.storage.decl 4 in 0 : i1 design
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %disable = simulation.context.storage %ctx[0] : !r
       %state = simulation.context.storage %ctx[1] : !r
       %cancel = simulation.spawn @cancel(%ctx, %disable, %state) : !simulation.context, !r, !r -> !simulation.process
@@ -57,7 +57,7 @@ module {
 
     simulation.func private @disabled(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %disable: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 7 : i64}> {
       %value = simulation.ref.load %disable : !r -> i1
       simulation.return %value : i1
     }
@@ -68,7 +68,7 @@ module {
     simulation.func @cancel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %disable: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %state: !r {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant false
       cf.br ^wait(%zero : i1)
     ^wait(%previous: i1):
@@ -81,7 +81,7 @@ module {
 
     // A second target waits on storage 3.
     simulation.func @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %watched = simulation.context.storage %ctx[3] : !r
       cf.br ^wait
     ^wait:
@@ -96,7 +96,7 @@ module {
     // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2,
     simulation.func @aquery(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !r
       %pending = simulation.process.event_pending %target
       simulation.ref.store %pending to %epoch : i1, !r
@@ -106,7 +106,7 @@ module {
     // The target reads storage 4 only through a call, so the querier sees it
     // only after the target's summary is complete.
     simulation.func @zwait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9 : i64}> {
       %watched = simulation.context.storage %ctx[1] : !r
       cf.br ^wait
     ^wait:
@@ -114,7 +114,7 @@ module {
       simulation.suspend.change %watched to ^wait : !r
     }
     simulation.func @zread(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %source = simulation.context.storage %ctx[4] : !r
       %value = simulation.ref.load %source : !r -> i1
       simulation.return %value : i1
@@ -130,7 +130,7 @@ module {
     // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2,
     simulation.func @revoke(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !r
       %pending = simulation.process.event_pending %target
       simulation.ref.store %pending to %epoch : i1, !r
@@ -144,7 +144,7 @@ module {
     simulation.func @local(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %disable: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %state: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !r
       %target = simulation.spawn @cancel(%ctx, %disable, %state) : !simulation.context, !r, !r -> !simulation.process
       %pending = simulation.process.event_pending %target
@@ -155,7 +155,7 @@ module {
     // CHECK-LABEL: simulation.func @self
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = unknown
     simulation.func @self(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !r
       %target = simulation.process.current
       %pending = simulation.process.event_pending %target
@@ -168,7 +168,7 @@ module {
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = unknown
     simulation.func @mixed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !r
       %pending = simulation.process.event_pending %target
       simulation.ref.store %pending to %epoch : i1, !r

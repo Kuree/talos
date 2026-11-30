@@ -14,7 +14,7 @@ module attributes {
 
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %packed = arith.constant 1107312896 : i32
       %string = simulation.string.from_packed %packed :
         (i32) -> !simulation.string

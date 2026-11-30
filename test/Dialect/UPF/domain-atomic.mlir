@@ -12,14 +12,14 @@ module {
   // CHECK-SAME: atomic = true
   // CHECK-SAME: extent = #upf.extent<included = ["top.a.b", "top.a.b.hole.back"], excluded = ["top.a.b.hole"]>
   upf.domain @Atomic elements ["top.a.b", "top.a.b.hole.back"] power @rail on []
-      {atomic = true, excluded_elements = ["top.a.b.hole"]}
+      <{atomic = true, excluded_elements = ["top.a.b.hole"]}>
   // CHECK: upf.domain @Hole elements ["top.a.b.hole"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a.b.hole"], excluded = ["top.a.b.hole.back"]>
   upf.domain @Hole elements ["top.a.b.hole"] power @rail on []
-      {atomic = true, excluded_elements = ["top.a.b.hole.back"]}
+      <{atomic = true, excluded_elements = ["top.a.b.hole.back"]}>
   // CHECK: upf.domain @Empty elements ["top.a"]
   // CHECK-SAME: atomic = true
   // CHECK-SAME: extent = #upf.extent<included = [], excluded = []>
   upf.domain @Empty elements ["top.a"] power @rail on []
-      {atomic = true, excluded_elements = ["top.a"]}
+      <{atomic = true, excluded_elements = ["top.a"]}>
 }

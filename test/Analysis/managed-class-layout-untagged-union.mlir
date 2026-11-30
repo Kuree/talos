@@ -10,15 +10,15 @@ module attributes {
 } {
   simulation.design @classes {
     simulation.scope.decl 0
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Holder id 2 {
+    }>
+    simulation.class.decl @Holder id 2 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @Holder_value of @Holder at 0 : !untagged {
+    }>
+    simulation.class.field @Holder_value of @Holder at 0 : !untagged <{
       is_static = false, is_weak = false
-    }
+    }>
   }
 }
 

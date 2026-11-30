@@ -10,7 +10,7 @@ module attributes {
   // fragments of one process.  Its own write precedes the terminal wait and
   // cannot activate it, but a write from another process must retain its
   // sensitivity edge.
-  // CHECK-LABEL: simulation.design @startup_wildcard_wait attributes {compute_graph = #schedule.graph<
+  // CHECK-LABEL: simulation.design @startup_wildcard_wait <{compute_graph = #schedule.graph<
   // CHECK-SAME: #schedule.fragment<id = [[PRODUCER:[0-9]+]], function = @producer, block = 0
   // CHECK-SAME: #schedule.fragment<id = [[WAIT:[0-9]+]], function = @wildcard, block = 1
   // CHECK-SAME: effect = watch
@@ -38,7 +38,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %state = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %wildcard = simulation.spawn @wildcard(%ctx, %state) :
@@ -55,7 +55,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %state to ^done
@@ -74,7 +74,7 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.ref.store %one to %state : !simulation.logic<1>,
           !simulation.ref<!simulation.logic<1>>

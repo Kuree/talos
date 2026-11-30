@@ -17,7 +17,7 @@ module {
     // CHECK-LABEL: function dominating
     // CHECK: definition 0 lifetime-once=1
     // CHECK: read 0 prefix=1 must=0,
-    simulation.func @dominating(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    simulation.func @dominating(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %one = arith.constant 1 : i32
       simulation.ref.store %one to %ref : i32, !simulation.ref<i32>
@@ -33,7 +33,7 @@ module {
     // CHECK-LABEL: function conditional
     // CHECK: definition 0 lifetime-once=1
     // CHECK: read 0 prefix=1 must={{$}}
-    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+    simulation.func @conditional(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %one = arith.constant 1 : i32
       cf.cond_br %choose, ^store, ^join
@@ -48,7 +48,7 @@ module {
     // CHECK-LABEL: function zero_delay
     // CHECK: definition 0 lifetime-once=1 activation-once=1
     // CHECK: read 0 prefix=0 must={{$}}
-    simulation.func @zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+    simulation.func @zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %one = arith.constant 1 : i32
       simulation.ref.store %one to %ref : i32, !simulation.ref<i32>
@@ -61,7 +61,7 @@ module {
     // CHECK-LABEL: function repeated
     // CHECK: definition 0 lifetime-once=0 activation-once=1
     // CHECK: read 0 prefix=0 must=0,
-    simulation.func @repeated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 4 : i64, entry_kind = 3 : i32} {
+    simulation.func @repeated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 4 : i64, entry_kind = 3 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %one = arith.constant 1 : i32
       %delay = simulation.time.constant 1
@@ -76,7 +76,7 @@ module {
     // A loop that does not suspend repeats the store on one activation.
     // CHECK-LABEL: function unsuspended_loop
     // CHECK: definition 0 lifetime-once=0 activation-once=0
-    simulation.func @unsuspended_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %again: i1 {simulation.capture_kind = 2 : i32}) attributes {code_unit_id = 5 : i64, entry_kind = 3 : i32} {
+    simulation.func @unsuspended_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %again: i1 {simulation.capture_kind = 2 : i32}) <{code_unit_id = 5 : i64, entry_kind = 3 : i32}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %one = arith.constant 1 : i32
       %delay = simulation.time.constant 1

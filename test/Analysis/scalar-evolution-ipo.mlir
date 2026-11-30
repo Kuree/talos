@@ -10,7 +10,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !array design
     simulation.code_unit.decl 1 in 0 function hierarchy "caller"
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}, %memory: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64, test.escape = @escaped_index} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}, %memory: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {test.escape = @escaped_index} {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %three = arith.constant 3 : i8
       %four = arith.constant 4 : i8
@@ -42,7 +42,7 @@ module {
     // CHECK: ipo-opaque-known-result umin=0 umax=0
 
     simulation.code_unit.decl 2 in 0 function hierarchy "private_index"
-    simulation.func private @private_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @private_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %a = simulation.ref.array_element %root[%index] {test.scoped = "ipo-arguments"} : (!simulation.ref<!array>, i8) -> !simulation.ref<i8>
       simulation.return
@@ -50,7 +50,7 @@ module {
     // CHECK: ipo-arguments umin=0 umax=7
 
     simulation.code_unit.decl 3 in 0 function hierarchy "public_index"
-    simulation.func @public_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @public_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %a = simulation.ref.array_element %root[%index] {test.scoped = "public-entry"} : (!simulation.ref<!array>, i8) -> !simulation.ref<i8>
       simulation.return
@@ -58,7 +58,7 @@ module {
     // CHECK: public-entry umin=0 umax=255
 
     simulation.code_unit.decl 4 in 0 function hierarchy "affine"
-    simulation.func private @affine(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @affine(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %four = arith.constant 4 : i8
       %three = arith.constant 3 : i8
       %scaled = arith.muli %index, %four : i8
@@ -67,7 +67,7 @@ module {
     }
 
     simulation.code_unit.decl 5 in 0 function hierarchy "recurrences"
-    simulation.func @recurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @recurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = arith.constant 0 : i8
       %one = arith.constant 1 : i8
@@ -92,7 +92,7 @@ module {
     // CHECK: recurrence-relation umin=1 umax=1
 
     simulation.code_unit.decl 6 in 0 function hierarchy "path_ranges"
-    simulation.func @path_ranges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @path_ranges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %mask = arith.constant 15 : i8
       %eight = arith.constant 8 : i8
@@ -110,7 +110,7 @@ module {
     // CHECK: false-edge umin=8 umax=15
 
     simulation.code_unit.decl 7 in 0 function hierarchy "four_state"
-    simulation.func @four_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unknown: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @four_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unknown: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %difference = simulation.logic.binary sub %unknown, %unknown : !simulation.logic<8>
       %a = simulation.ref.array_element %root[%difference] {test.scoped = "xz-cancellation"} : (!simulation.ref<!array>, !simulation.logic<8>) -> !simulation.ref<i8>
@@ -119,7 +119,7 @@ module {
     // CHECK: xz-cancellation unknown
 
     simulation.code_unit.decl 8 in 0 function hierarchy "escaped_index"
-    simulation.func private @escaped_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @escaped_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %a = simulation.ref.array_element %root[%index] {test.scoped = "escaping-entry"} : (!simulation.ref<!array>, i8) -> !simulation.ref<i8>
       simulation.return
@@ -127,7 +127,7 @@ module {
     // CHECK: escaping-entry umin=0 umax=255
 
     simulation.code_unit.decl 9 in 0 function hierarchy "logic_recurrences"
-    simulation.func @logic_recurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @logic_recurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
@@ -151,7 +151,7 @@ module {
     // Runtime entries can be invoked without a simulation.call, even when
     // their symbols are private. Direct callers cannot constrain captures.
     simulation.code_unit.decl 10 in 0 observer hierarchy "runtime_index"
-    simulation.func private @runtime_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 14 : i32, code_unit_id = 10 : i64} {
+    simulation.func private @runtime_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 14 : i32, code_unit_id = 10 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %a = simulation.ref.array_element %root[%index] {test.scoped = "runtime-entry"} : (!simulation.ref<!array>, i8) -> !simulation.ref<i8>
       simulation.return %index : i8
@@ -159,7 +159,7 @@ module {
     // CHECK: runtime-entry umin=0 umax=255
 
     simulation.code_unit.decl 11 in 0 function hierarchy "two_results"
-    simulation.func private @two_results(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func private @two_results(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}) -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %four = arith.constant 4 : i8
       %three = arith.constant 3 : i8
       %scaled = arith.muli %seed, %four : i8
@@ -168,7 +168,7 @@ module {
     }
 
     simulation.code_unit.decl 12 in 0 function hierarchy "memory_result"
-    simulation.func private @memory_result(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %memory: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func private @memory_result(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %memory: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %read = simulation.ref.load %memory : !simulation.ref<i8> -> i8
       %known = simulation.logic.from_bits %read : i8 -> !simulation.logic<8>
       simulation.return %known : !simulation.logic<8>

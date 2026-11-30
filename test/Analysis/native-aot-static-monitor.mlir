@@ -15,11 +15,11 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "initial"
-    simulation.code_unit.decl 3 in 0 fork hierarchy "monitor" {internal}
+    simulation.code_unit.decl 3 in 0 fork hierarchy "monitor" <{internal}>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %state = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %process = simulation.spawn @initial(%ctx, %state) :
@@ -33,7 +33,7 @@ module {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %monitor = simulation.spawn @monitor(%ctx, %state) :
           !simulation.context, !simulation.ref<!simulation.logic<1>> ->
           !simulation.process
@@ -46,9 +46,10 @@ module {
         %state: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64,
-                    home_region = 16 : i32, domain = 0 : i32, internal,
-                    simulation.persistent_monitor} {
+        <{
+          entry_kind = 13 : i32, code_unit_id = 3 : i64,
+          home_region = 16 : i32, domain = 0 : i32, internal
+        }> attributes {simulation.persistent_monitor} {
       cf.br ^dispatch
     ^dispatch:
       %current = simulation.monitor.current

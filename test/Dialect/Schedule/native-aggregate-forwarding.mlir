@@ -16,7 +16,7 @@ module {
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %array: !packed {simulation.capture_kind = 2 : i32},
       %index: i1 {simulation.capture_kind = 2 : i32},
-      %value: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 8 : i32} {
+      %value: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 8 : i32}> {
     %extended = arith.extui %index : i1 to i65
     %updated = simulation.array.insert_dynamic %value into %array[%extended] : (!packed, i8, i65) -> !packed
     %read = simulation.array.extract_dynamic %updated[%extended] : (!packed, i65) -> i8
@@ -31,7 +31,7 @@ module {
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %array: !packed {simulation.capture_kind = 2 : i32},
       %index: i65 {simulation.capture_kind = 2 : i32},
-      %value: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 8 : i32} {
+      %value: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 8 : i32}> {
     %updated = simulation.array.insert_dynamic %value into %array[%index] : (!packed, i8, i65) -> !packed
     %read = simulation.array.extract_dynamic %updated[%index] : (!packed, i65) -> i8
     simulation.return %read : i8
@@ -45,7 +45,7 @@ module {
   simulation.func @identity(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %array: !packed {simulation.capture_kind = 2 : i32},
-      %index: !simulation.logic<65> {simulation.capture_kind = 2 : i32}) -> !packed attributes {entry_kind = 8 : i32} {
+      %index: !simulation.logic<65> {simulation.capture_kind = 2 : i32}) -> !packed <{entry_kind = 8 : i32}> {
     %read = simulation.array.extract_dynamic %array[%index] : (!packed, !simulation.logic<65>) -> i8
     %updated = simulation.array.insert_dynamic %read into %array[%index] : (!packed, i8, !simulation.logic<65>) -> !packed
     simulation.return %updated : !packed

@@ -9,20 +9,20 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.process"
 
-    simulation.class.decl @Base id 1 {
+    simulation.class.decl @Base id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Derived id 2 extends @Base {
+    }>
+    simulation.class.decl @Derived id 2 extends @Base <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.field @Base_value of @Base at 0 : i64 {
+    }>
+    simulation.class.field @Base_value of @Base at 0 : i64 <{
       is_static = false, is_weak = false
-    }
+    }>
 
     simulation.func @process(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Derived>
       %base = simulation.class.cast %object :

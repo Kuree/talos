@@ -3514,7 +3514,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   Operation *automatonProperty = nullptr;
   Operation *automatonStub = nullptr;
   std::unique_ptr<Block> automatonHolder;
-  auto restoreAutomatonProperty = llvm::make_scope_exit([&] {
+  auto restoreAutomatonProperty = llvm::scope_exit([&] {
     if (!automatonProperty)
       return;
     automatonProperty->moveBefore(automatonStub);

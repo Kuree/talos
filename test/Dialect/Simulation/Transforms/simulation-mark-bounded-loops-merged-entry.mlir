@@ -14,7 +14,7 @@ module {
     // CHECK-LABEL: simulation.func @merged
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : i32) {schedule.bounded_loop_latch}
-    simulation.func @merged(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @merged(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %en = simulation.ref.load %flag : !simulation.ref<i1> -> i1
       cf.cond_br %en, ^then, ^head(%zero : i32)
@@ -37,7 +37,7 @@ module {
     // CHECK-LABEL: simulation.func @different
     // CHECK-NOT: bounded_loop
     // CHECK: simulation.return
-    simulation.func @different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %en = simulation.ref.load %flag : !simulation.ref<i1> -> i1
       cf.cond_br %en, ^then, ^head(%zero : i32)
@@ -62,7 +62,7 @@ module {
     // CHECK-LABEL: simulation.func @parallel_entries
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}}, %{{.*}} : i32, i32) {schedule.bounded_loop_latch}
-    simulation.func @parallel_entries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @parallel_entries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %en = simulation.ref.load %flag : !simulation.ref<i1> -> i1
@@ -84,7 +84,7 @@ module {
     // CHECK-LABEL: simulation.func @parallel_different
     // CHECK-NOT: bounded_loop
     // CHECK: simulation.return
-    simulation.func @parallel_different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @parallel_different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %en = simulation.ref.load %flag : !simulation.ref<i1> -> i1

@@ -34,7 +34,7 @@ module {
     // CHECK: ^[[LATCH]]:
     // CHECK-NEXT: cf.br ^bb1(%[[NEXT]] : i32) {schedule.bounded_loop_latch}
     // CHECK: cf.br ^bb3(%{{.*}} : i32) {schedule.bounded_loop_latch}
-    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 81 : i32
@@ -63,7 +63,7 @@ module {
     // CHECK: cf.br ^bb3(%{{.*}} : i32) {schedule.bounded_loop_latch}
     // CHECK-NOT: bounded_loop
     // CHECK: simulation.return
-    simulation.func @reloaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @reloaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 81 : i32
@@ -94,7 +94,7 @@ module {
     // CHECK-NEXT: 7: ^bb4
     // CHECK: ^bb3:
     // CHECK-NEXT: cf.br ^bb1(%{{.*}}, %{{.*}} : i32, i32) {schedule.bounded_loop_latch}
-    simulation.func @switch_case(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selref: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @switch_case(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selref: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %two = arith.constant 2 : i32
@@ -121,7 +121,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^bb2, ^bb3 {schedule.bounded_loop_header}
     // CHECK-NEXT: ^bb2:
     // CHECK-NEXT: cf.br ^bb1(%{{.*}} : i32) {schedule.bounded_loop_latch}
-    simulation.func @self_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @self_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 8 : i32
@@ -140,7 +140,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^bb4, ^bb3{{$}}
     // CHECK-NEXT: ^bb3:
     // CHECK-NEXT: cf.br ^bb1(%{{.*}} : i32) {schedule.bounded_loop_latch}
-    simulation.func @early_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %stopref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @early_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %stopref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 8 : i32
@@ -171,7 +171,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^bb8, ^bb1(%{{.*}} : i8){{$}}
     // CHECK-NOT: bounded_loop
     // CHECK: simulation.return
-    simulation.func @nested_envelope(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @nested_envelope(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %cref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %c0 = arith.constant 0 : i8
       %c1 = arith.constant 1 : i8
       %c2 = arith.constant 2 : i8

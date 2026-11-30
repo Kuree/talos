@@ -18,9 +18,7 @@ permissions:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CMAKE_BUILD_PARALLEL_LEVEL: 4
-  # This SDK image also supplies wasm's ordinary runtime libraries and tools.
-  # Preserve the published image name and its OBELISK_LLVM_WASM_* interface.
-  WASM_IMAGE: ghcr.io/kuree/obelisk-llvm-wasm32:latest@sha256:7e679d82f15d0455379891c22ee43da20224951a3d36db3204d0b4d6ad493d9c
+  WASM_IMAGE: talos-llvm-wasm32:ci
 
 jobs:
   version:
@@ -154,19 +152,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # The LLVM SDK omits split-file; use the newest packaged test tools.
-          llvm_tools=$(apt-cache --names-only search '^llvm-[0-9]+-tools$' \
-                       | cut -d' ' -f1 | sort -V | tail -1)
-          test -n "$llvm_tools"
           sudo apt-get install -y --no-install-recommends ninja-build cmake ccache \
-            python3-pip python3-venv "$llvm_tools"
+            python3-pip python3-venv libxml2-dev libzstd-dev zlib1g-dev
           # Permit a user install with the runner's externally managed Python.
           python3 -m pip install --user --break-system-packages lit
-          # An unversioned name avoids lit.cfg.py's fixed version fallback list.
-          mkdir -p "$HOME/.local/bin"
-          ln -sf "/usr/lib/${llvm_tools%-tools}/bin/split-file" \
-                 "$HOME/.local/bin/split-file"
-          "$HOME/.local/bin/split-file" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # The Windows image provides CMake/Python/MSVC; the SDK provides split-file.
@@ -181,13 +170,9 @@ jobs:
       - name: Install build and test tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ccache zstd
+          brew install ccache
           python3 -m venv "$RUNNER_TEMP/talos-venv"
           "$RUNNER_TEMP/talos-venv/bin/python" -m pip install lit delocate
-          # The runner's existing LLVM supplies split-file, omitted by our SDK.
-          ln -s "$(brew --prefix llvm@18)/bin/split-file" \
-            "$RUNNER_TEMP/talos-venv/bin/split-file"
-          "$RUNNER_TEMP/talos-venv/bin/split-file" --version
           echo "$RUNNER_TEMP/talos-venv/bin" >> "$GITHUB_PATH"
 
       # Keep the same Python for the native configure and wheel packaging.
@@ -209,15 +194,6 @@ jobs:
           key: ccache-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: ccache-${{ matrix.ccache }}-
 
-      # The macOS LLVM SDK contains bitcode, so ccache cannot reuse its links.
-      - name: Restore host ThinLTO cache
-        if: runner.os == 'macOS'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/lto.cache
-          key: host-lto-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
-          restore-keys: host-lto-${{ matrix.ccache }}-
-
       - name: Prepare compiler cache
         run: |
           ccache --max-size=2G
@@ -235,14 +211,10 @@ jobs:
         run: |
           host_args=()
           if [ "$RUNNER_OS" = macOS ]; then
-            # Find only the zstd keg: Homebrew's shared include directory also
-            # holds packages such as fmt that would shadow the bundled ones.
             host_args=(
-              "-Dzstd_ROOT=$(brew --prefix zstd)"
               -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
               -DCMAKE_OSX_ARCHITECTURES=arm64
-              -DLLVM_PARALLEL_LINK_JOBS=1
-              -DTALOS_HOST_LTO_CACHE_POLICY=cache_size_bytes=2147483648:prune_interval=0s)
+              -DLLVM_PARALLEL_LINK_JOBS=1)
           fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -254,6 +226,22 @@ jobs:
             -DTALOS_ENABLE_REAL_UVM_TESTS=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      # The official Linux SDK omits split-file. Build the release's utility
+      # against the same LLVM support library that the compiler uses.
+      - name: Build matching LLVM split-file (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bin=$(sed -n 's/^TALOS_LLVM_TOOLS_DIR:INTERNAL=//p' build/CMakeCache.txt)
+          version=$("$bin/llvm-config" --version)
+          src="$RUNNER_TEMP/split-file.cpp"
+          curl -fsSL --retry 3 -o "$src" \
+            "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$version/llvm/utils/split-file/split-file.cpp"
+          echo "3a142af4aedff159947d53f8d2fb0c0793a478f005336b8119bae217a610d39c  $src" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          "$bin/clang++" "$src" $("$bin/llvm-config" --cxxflags --ldflags --libs support --system-libs) \
+            -o "$HOME/.local/bin/split-file"
+          "$HOME/.local/bin/split-file" --version
 
       - name: Build
         id: build
@@ -396,13 +384,6 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
 
-      - name: Save host ThinLTO cache
-        if: always() && runner.os == 'macOS' && github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
-        uses: actions/cache/save@v4
-        with:
-          path: build/lto.cache
-          key: host-lto-${{ matrix.ccache }}-${{ github.sha }}-${{ github.run_attempt }}
-
   publish-dev-wheels:
     name: Publish rolling development binaries
     needs: build-and-test
@@ -493,8 +474,19 @@ jobs:
           name: talos-generated-files
           path: build-host-generated
 
-      - name: Pull wasm32 SDK image
-        run: docker pull "$WASM_IMAGE"
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build matching wasm32 SDK image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          file: docker/Dockerfile.llvm-wasm
+          target: toolchain
+          tags: ${{ env.WASM_IMAGE }}
+          build-args: JOBS=${{ env.CMAKE_BUILD_PARALLEL_LEVEL }}
+          load: true
+          cache-from: type=gha,scope=llvm-wasm-sdk
+          cache-to: type=gha,scope=llvm-wasm-sdk,mode=min
 
       - name: Restore compiler cache
         uses: actions/cache/restore@v4

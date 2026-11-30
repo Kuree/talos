@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 133 in 0 fork hierarchy "t.cancel" {test.priority}
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 2 in 0 : i32 design {test.replicate = 129 : i64, test.replicate_stride = {id = 1 : i64}}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %false = arith.constant false
       simulation.ref.store %false to %clk : i1, !clk
@@ -65,11 +65,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %p = simulation.spawn @cancel(%ctx, %clk) {test.priority} : !simulation.context, !clk -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !clk -> i1
       %true = arith.constant true
@@ -77,10 +77,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %new to %clk : i1, !clk
       cf.br ^wait
     }
-    simulation.func @"counter#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64, test.replicate_stride = {simulation.descriptor_id = 1 : i64}}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64, test.replicate = 129 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+    simulation.func @"counter#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %n: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64, test.replicate_stride = {simulation.descriptor_id = 1 : i64}}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> attributes {test.replicate = 129 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {schedule.procedural_event_wait, schedule.repeating_always_wait, site = #schedule.continuation<id = 2>} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait, schedule.repeating_always_wait} : !clk
     ^body:
       %old = simulation.ref.load %n : !int -> i32
       %one = arith.constant 1 : i32
@@ -94,10 +94,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.finish %ctx, %status
       cf.br ^wait
     }
-    simulation.func @"aaa"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @"aaa"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {schedule.procedural_event_wait, schedule.repeating_always_wait, site = #schedule.continuation<id = 3>, test.deferred} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 3>}> {schedule.procedural_event_wait, schedule.repeating_always_wait, test.deferred} : !clk
     ^body:
       %old = simulation.ref.load %q : !int -> i32
       %one = arith.constant 1 : i32
@@ -105,8 +105,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %new to %q : (i32, !int) -> ()
       cf.br ^wait
     }
-    simulation.func private @cancel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 13 : i32, code_unit_id = 133 : i64, home_region = 10 : i32, internal, schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume, test.priority} {
-      simulation.suspend.edge posedge %clk to ^resume {site = #schedule.continuation<id = 3>} : !clk
+    simulation.func private @cancel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 13 : i32, code_unit_id = 133 : i64, home_region = 10 : i32, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume, test.priority} {
+      simulation.suspend.edge posedge %clk to ^resume <{site = #schedule.continuation<id = 3>}> : !clk
     ^resume:
       simulation.return
     }

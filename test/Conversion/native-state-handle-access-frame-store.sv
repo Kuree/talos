@@ -38,7 +38,7 @@ module top;
 endmodule
 
 // TYPED-LABEL: IR Dump After PrepareNativeFragmentsPass
-// TYPED: schedule.state.frame_store %{{.*}}, %{{.*}} to %{{.*}} four_state continuous {state_bits = {{[0-9]+}} : i64} : i4, i4
+// TYPED: schedule.state.frame_store %{{.*}}, %{{.*}} to %{{.*}} four_state continuous <{state_bits = {{[0-9]+}} : i64}> : i4, i4
 // TYPED-NOT: llvm.call @talos_rt_v1_native_frame_store
 
 // CALL-NOT: schedule.state.frame_store

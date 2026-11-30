@@ -3,7 +3,7 @@
 
 // IEEE 1800-2023 22.4: a quoted relative `include searches the compiler's
 // current working directory, not only the including file's directory.
-// CHECK: slang.symbol.parameter @{{.*}}V attributes {constant_value = "7"
+// CHECK: slang.symbol.parameter @{{.*}}V <{constant_value = "7"
 
 //--- src/top.sv
 `include "header.svh"

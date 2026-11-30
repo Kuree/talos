@@ -19,7 +19,7 @@ module {
     // CHECK-NOT: logic.shift
     // CHECK-NOT: logic.compare
     // CHECK: simulation.return %[[X]], %[[X]], %[[Z]], %[[V]], %[[B]], %[[ZERO]], %[[TRUE]]
-    simulation.func @disjoint(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %b: i8 {simulation.capture_kind = 2 : i32}, %r: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %rb: i4 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, i4, !simulation.logic<8>, i8, !simulation.logic<8>, !simulation.logic<1>) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @disjoint(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %b: i8 {simulation.capture_kind = 2 : i32}, %r: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %rb: i4 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, i4, !simulation.logic<8>, i8, !simulation.logic<8>, !simulation.logic<1>) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %high = arith.constant 8 : i128
       %low = arith.constant -4 : i128
       %huge = arith.constant 18446744073709551616 : i128
@@ -41,7 +41,7 @@ module {
     // CHECK: %[[HIGH:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<4> -> !simulation.logic<2>
     // CHECK: %[[CAT:.*]] = simulation.logic.concat %[[HIGH]], %{{.*}}, %[[LOW]] : (!simulation.logic<2>, !simulation.logic<4>, !simulation.logic<2>) -> !simulation.logic<8>
     // CHECK: simulation.return %[[CAT]]
-    simulation.func @cross_concat(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %c: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @cross_concat(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %c: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %cat = simulation.logic.concat %a, %b, %c : (!simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<12>
       %slice = simulation.logic.extract %cat from 2 : !simulation.logic<12> -> !simulation.logic<8>
       simulation.return %slice : !simulation.logic<8>
@@ -60,7 +60,7 @@ module {
     // CHECK-DAG: simulation.logic.compare wild_eq
     // CHECK-NOT: dyn_extract
     // CHECK-NOT: dyn_insert
-    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %r: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<8>, !simulation.logic<8>, !simulation.logic<1>) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %r: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<8>, !simulation.logic<8>, !simulation.logic<1>) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %low = arith.constant -1 : i32
       %high = arith.constant 8 : i32
       %mask = simulation.logic.constant 85 : i8, -1 : i8 : !simulation.logic<8>

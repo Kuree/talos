@@ -15,7 +15,7 @@ module {
     // CHECK: %[[LOW:.*]] = simulation.logic.extract %[[SEL]] from 0
     // CHECK: %[[MID:.*]] = simulation.logic.extract %[[SEL]] from 8
     // CHECK: simulation.return %[[LOW]], %[[MID]]
-    simulation.func @select_with_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: i1 {simulation.capture_kind = 2 : i32}, %bits: i80 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<16>, !simulation.logic<16>) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @select_with_x(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: i1 {simulation.capture_kind = 2 : i32}, %bits: i80 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<16>, !simulation.logic<16>) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.logic.from_bits %bits : i80 -> !simulation.logic<80>
       %x = simulation.logic.constant 0 : i80, -1 : i80 : !simulation.logic<80>
       %sel = arith.select %c, %value, %x : !simulation.logic<80>
@@ -27,7 +27,7 @@ module {
     // CHECK-LABEL: simulation.func @known_slice
     // CHECK: %[[C:.*]] = simulation.logic.constant 3 : i4, 0 : i4
     // CHECK: simulation.return %[[C]]
-    simulation.func @known_slice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %bits: i4 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<4> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @known_slice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %bits: i4 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<4> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %mask = arith.constant 3 : i4
       %low = arith.andi %bits, %mask : i4
       %high = arith.constant 48 : i8

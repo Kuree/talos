@@ -47,12 +47,12 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
-          {site = #schedule.continuation<id = 5>}
+          <{site = #schedule.continuation<id = 5>}>
     ^resume:
       simulation.ref.store %value to %state :
           !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -64,12 +64,12 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
-          {site = #schedule.continuation<id = 9>}
+          <{site = #schedule.continuation<id = 9>}>
     ^resume:
       simulation.ref.store %value to %state :
           !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -81,12 +81,12 @@ module attributes {
         %state: !simulation.ref<!simulation.logic<8>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %state :
           !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %delay = simulation.time.constant 2
       simulation.suspend.delay %delay to ^resume
-          {site = #schedule.continuation<id = 7>}
+          <{site = #schedule.continuation<id = 7>}>
     ^resume:
       simulation.ref.store %value to %state :
           !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>

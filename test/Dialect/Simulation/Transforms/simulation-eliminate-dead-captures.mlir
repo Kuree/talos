@@ -51,8 +51,8 @@ module {
         %live: i32 {simulation.capture_kind = 1 : i32, test.provenance = "keep"},
         %live_storage: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.logic<8>, simulation.descriptor_low = 0 : i64})
         -> (i32 {test.result = "keep"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 42 : i64,
-                    simulation.bindings = [
+        <{entry_kind = 8 : i32, code_unit_id = 42 : i64}> attributes {
+          simulation.bindings = [
                       #simulation.argument_binding<path = "formal", argument = 1, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "value", argument = 2, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "storage", argument = 3, kind = direct, copyOut = false>,
@@ -61,7 +61,8 @@ module {
                       #simulation.argument_binding<path = "live", argument = 6, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "live_storage", argument = 7, kind = direct, copyOut = false>,
                       #simulation.local_binding<path = "local", type = i32, automatic = false, patternVariable = false, isReturn = false>],
-                    test.function = "keep"} {
+          test.function = "keep"
+        } {
       %stored = simulation.logic.constant 1 : i8, 0 : i8
           : !simulation.logic<8>
       simulation.ref.store %stored to %live_storage
@@ -77,7 +78,7 @@ module {
     simulation.func private @cycle_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %forwarded: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 43 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 43 : i64}> {
       %result = simulation.call @cycle_b(%ctx, %forwarded)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -89,7 +90,7 @@ module {
     simulation.func private @cycle_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %forwarded: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 44 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 44 : i64}> {
       %result = simulation.call @cycle_a(%ctx, %forwarded)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -103,7 +104,7 @@ module {
     simulation.func private @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %storage: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 45 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 45 : i64}> {
       simulation.return
     }
 
@@ -115,7 +116,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %output_initial: i32 {simulation.capture_kind = 1 : i32})
         -> (i32 {test.copy_out = true})
-        attributes {entry_kind = 8 : i32, code_unit_id = 46 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 46 : i64}> {
       %constant = arith.constant 7 : i32
       simulation.return %constant : i32
     }
@@ -127,7 +128,7 @@ module {
     simulation.func @public_entry(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 47 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 47 : i64}> {
       simulation.return
     }
 
@@ -136,7 +137,7 @@ module {
     simulation.func nested @nested_entry(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 48 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 48 : i64}> {
       simulation.return
     }
 
@@ -145,14 +146,14 @@ module {
     simulation.func private @external_entry(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32}
+        <{entry_kind = 8 : i32}>
 
     // CHECK-LABEL: simulation.func private @address_taken(
     // CHECK-SAME: i32 {simulation.capture_kind = 1 : i32})
     simulation.func private @address_taken(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 49 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 49 : i64}> {
       simulation.return
     }
 
@@ -161,8 +162,7 @@ module {
     simulation.func private @unknown_metadata(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %unused: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 50 : i64,
-                    simulation.timing_check_coordinator} {
+        <{entry_kind = 8 : i32, code_unit_id = 50 : i64}> attributes {simulation.timing_check_coordinator} {
       simulation.return
     }
 
@@ -174,7 +174,7 @@ module {
     simulation.func @copy_out_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 51 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 51 : i64}> {
       %result = simulation.call @copy_out(%ctx, %initial)
           : (!simulation.context, i32) -> i32
       simulation.return %result : i32
@@ -192,7 +192,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %locally_live: i32 {simulation.capture_kind = 1 : i32},
         %forwarded: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 52 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 52 : i64}> {
       %nested = simulation.call @live_mid(%ctx, %forwarded)
           : (!simulation.context, i32) -> i32
       %sum = arith.addi %locally_live, %nested : i32
@@ -206,7 +206,7 @@ module {
     simulation.func private @live_mid(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %forwarded: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 53 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 53 : i64}> {
       %nested = simulation.call @live_sink(%ctx, %forwarded)
           : (!simulation.context, i32) -> i32
       simulation.return %nested : i32
@@ -218,7 +218,7 @@ module {
     simulation.func private @live_sink(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %consumed: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 54 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 54 : i64}> {
       simulation.return %consumed : i32
     }
 
@@ -233,7 +233,7 @@ module {
         %unused: i32 {simulation.capture_kind = 1 : i32},
         %storage: !simulation.ref<i32> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 55 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 55 : i64}> {
       simulation.ref.store %value to %storage : i32, !simulation.ref<i32>
       simulation.return
     }
@@ -245,7 +245,7 @@ module {
         %forwarded_dead: i32 {simulation.capture_kind = 1 : i32},
         %storage: !simulation.ref<i32> {simulation.capture_kind = 1 : i32},
         %live: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 56 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 56 : i64}> {
       simulation.task.call @task_sink(
           %ctx, %forwarded_dead, %storage, %live, %live)
           arguments 4 to ^done : !simulation.context, i32,
@@ -260,20 +260,22 @@ module {
     // CHECK-NOT: simulation.context.driver
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %zero = "arith.constant"() {test.address = @address_taken,
                                    value = 0 : i32} : () -> i32
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
-      // CHECK: simulation.call @target(%arg0, %c0_i32, %{{.*}}) {arg_attrs = [{test.actual = "ctx"}, {test.actual = "live"}, {test.actual = "live_storage"}], res_attrs = [{test.call_result = "keep"}], test.call = "keep"}
+      // CHECK: simulation.call @target(%arg0, %c0_i32, %{{.*}}) <{arg_attrs = [{test.actual = "ctx"}, {test.actual = "live"}, {test.actual = "live_storage"}], res_attrs = [{test.call_result = "keep"}]}> {test.call = "keep"}
       %result = simulation.call @target(%ctx, %zero, %zero, %storage, %net, %driver, %zero, %storage)
-          {arg_attrs = [{test.actual = "ctx"}, {test.actual = "formal"},
+          <{
+            arg_attrs = [{test.actual = "ctx"}, {test.actual = "formal"},
                         {test.actual = "value"}, {test.actual = "storage"},
                         {test.actual = "net"}, {test.actual = "driver"},
                         {test.actual = "live"},
                         {test.actual = "live_storage"}],
-           res_attrs = [{test.call_result = "keep"}], test.call = "keep"}
+            res_attrs = [{test.call_result = "keep"}]
+          }> {test.call = "keep"}
           : (!simulation.context, i32, i32,
              !simulation.ref<!simulation.logic<8>>,
              !simulation.net<!simulation.logic<8>>,
@@ -282,9 +284,9 @@ module {
       // CHECK: simulation.call @copy_out(%arg0) : (!simulation.context) -> i32
       %copy = simulation.call @copy_out(%ctx, %zero)
           : (!simulation.context, i32) -> i32
-      // CHECK: simulation.spawn @process(%arg0) {arg_attrs = [{test.spawn = "ctx"}]}
+      // CHECK: simulation.spawn @process(%arg0) <{arg_attrs = [{test.spawn = "ctx"}]}>
       %child = simulation.spawn @process(%ctx, %storage)
-          {arg_attrs = [{test.spawn = "ctx"}, {test.spawn = "dead"}]}
+          <{arg_attrs = [{test.spawn = "ctx"}, {test.spawn = "dead"}]}>
           : !simulation.context, !simulation.ref<!simulation.logic<8>> -> !simulation.process
       // CHECK: simulation.call @live_forwarder(%arg0, %c0_i32, %c0_i32)
       %forwarded = simulation.call @live_forwarder(%ctx, %zero, %zero)

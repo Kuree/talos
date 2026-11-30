@@ -111,7 +111,7 @@
 // stale queued success cannot execute.
 // CHECK-LABEL: simulation.func private @unit_8.$concurrent_cancel.
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store

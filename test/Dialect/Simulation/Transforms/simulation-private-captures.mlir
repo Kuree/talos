@@ -25,7 +25,7 @@ module {
     // READ: simulation.suspend.delay
     // READ: simulation.ref.store
     // READ: simulation.ref.store
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %input: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %root: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %input: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %mask = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %a = simulation.logic.binary xor %input, %mask : !simulation.logic<8>
       simulation.ref.store %input to %root : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -40,7 +40,7 @@ module {
       simulation.ref.store %c to %root : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.return
     }
-    simulation.func @spawn(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 2 : i64} {
+    simulation.func @spawn(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.logic.constant 0 : i8, 255 : i8 : !simulation.logic<8>
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %process = simulation.spawn @writer(%ctx, %root, %input) : !simulation.context, !simulation.ref<!simulation.logic<8>>, !simulation.logic<8> -> !simulation.process

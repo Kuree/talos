@@ -39,7 +39,7 @@ module attributes {
     simulation.storage.decl 3 in 0 : !simulation.logic<8> design
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk0 = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %clock0 = simulation.spawn @clock0(%ctx, %clk0) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
       %clk1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
@@ -56,13 +56,13 @@ module attributes {
     simulation.func @clock0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -73,13 +73,13 @@ module attributes {
     simulation.func @clock1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 2>,
-           timing = #schedule.timing_site<id = 1, kind = calendar>}
+          <{site = #schedule.continuation<id = 2>,
+           timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -92,11 +92,11 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %source: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
         %target: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64, schedule.eval.body = @body0, schedule.native.region_body} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.body = @body0, schedule.native.region_body} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^sample
-          {site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!simulation.logic<1>>
     ^sample:
       %crossing = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.nba.enqueue %crossing to %target : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
@@ -108,42 +108,44 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %source: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %target: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64, schedule.eval.body = @body1, schedule.native.region_body} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.body = @body1, schedule.native.region_body} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clock to ^sample
-          {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<1>>
+          <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<1>>
     ^sample:
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.nba.enqueue %value to %target : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       cf.br ^wait
     }
 
-    simulation.code_unit.decl 6 in 0 function hierarchy "body0" {internal}
+    simulation.code_unit.decl 6 in 0 function hierarchy "body0" <{internal}>
     simulation.func private @body0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %source: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
         %target: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64,
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> attributes {
           schedule.eval.borrowed_captures, schedule.eval.raw_captures,
           schedule.eval.continuation = 9 : i32,
-          schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 4 : i64, continuation = 9 : i32>]} {
+          schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 4 : i64, continuation = 9 : i32>]
+        } {
       %crossing = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.nba.enqueue %crossing to %target : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       simulation.return
     }
 
-    simulation.code_unit.decl 7 in 0 function hierarchy "body1" {internal}
+    simulation.code_unit.decl 7 in 0 function hierarchy "body1" <{internal}>
     simulation.func private @body1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %source: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %target: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64,
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> attributes {
           schedule.eval.borrowed_captures, schedule.eval.raw_captures,
           schedule.eval.continuation = 12 : i32,
-          schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 5 : i64, continuation = 12 : i32>]} {
+          schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 5 : i64, continuation = 12 : i32>]
+        } {
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.nba.enqueue %value to %target : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>) -> ()
       simulation.return

@@ -44,7 +44,7 @@ endmodule
 // CHECK-NEXT: %[[OVERLAPS:[0-9]+]] = arith.andi %[[VALID]], %[[IN_ROOT]] : i1
 // CHECK-NEXT: %[[SAFE_DEFAULT:[0-9]+]] = llvm.mlir.constant(0 : i64) : i64
 // CHECK-NEXT: %[[SAFE:[0-9]+]] = arith.select %[[OVERLAPS]], %[[OFFSET]], %[[SAFE_DEFAULT]] : i64
-// CHECK: schedule.state.load @__talos_state_value[%{{[0-9]+}}] {alignment = 1 : i64} : i72
+// CHECK: schedule.state.load @__talos_state_value[%{{[0-9]+}}] <{alignment = 1 : i64}> : i72
 // CHECK: %[[ALIGNED:[0-9]+]] = arith.shrui %{{[0-9]+}}, %[[HIGH_SHIFT:[0-9]+]] : i65
 // CHECK-NEXT: %[[ALL:[^ ]+]] = arith.constant -1 : i65
 // CHECK-NEXT: %[[MASK_LOW:[0-9]+]] = arith.shli %[[ALL]], %{{[0-9]+}} : i65
@@ -59,7 +59,7 @@ endmodule
 // CHECK: arith.addi %[[ELEMENT]], %[[FIELD]] : i64
 // CHECK: %[[UNKNOWN_IN_ROOT:[0-9]+]] = arith.andi %{{[0-9]+}}, %{{[0-9]+}} : i1
 // CHECK-NEXT: %[[UNKNOWN_OVERLAPS:[0-9]+]] = arith.andi %[[VALID]], %[[UNKNOWN_IN_ROOT]] : i1
-// CHECK: schedule.state.load @__talos_state_unknown[%{{[0-9]+}}] {alignment = 1 : i64} : i72
+// CHECK: schedule.state.load @__talos_state_unknown[%{{[0-9]+}}] <{alignment = 1 : i64}> : i72
 // CHECK: %[[UNKNOWN_MASK:[0-9]+]] = arith.select %[[UNKNOWN_OVERLAPS]], %{{[0-9]+}}, %{{[^ ]+}} : i65
 // CHECK-NEXT: %[[UNKNOWN_FALLBACK:[^ ]+]] = arith.constant -1 : i65
 // CHECK-NEXT: arith.andi %{{[0-9]+}}, %[[UNKNOWN_MASK]] : i65
@@ -73,7 +73,7 @@ endmodule
 // CHECK-NEXT: %[[TWO_STATE_VALID:[0-9]+]] = arith.andi %{{[0-9]+}}, %[[TWO_STATE_NOT_INVALID]] : i1
 // CHECK-NEXT: %[[TWO_STATE_STRIDE:[^ ]+]] = arith.constant 128 : i64
 // CHECK-NEXT: %[[TWO_STATE_ELEMENT:[0-9]+]] = arith.muli %{{[0-9]+}}, %[[TWO_STATE_STRIDE]] : i64
-// CHECK: schedule.state.load @__talos_state_value[%{{[0-9]+}}] {alignment = 1 : i64} : i72
+// CHECK: schedule.state.load @__talos_state_value[%{{[0-9]+}}] <{alignment = 1 : i64}> : i72
 // The unknown plane's selection, after the value plane's:
 // CHECK: arith.addi %[[TWO_STATE_ELEMENT]], %{{[^ ]+}} : i64
 // CHECK: %[[TWO_STATE_IN_ROOT:[0-9]+]] = arith.andi %{{[0-9]+}}, %{{[0-9]+}} : i1

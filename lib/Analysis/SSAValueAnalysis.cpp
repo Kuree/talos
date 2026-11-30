@@ -163,7 +163,7 @@ RegionValueDependencyAnalysis::RegionValueDependencyAnalysis(
     };
     collect(op);
     for (RegionBranchPoint point : branch.getAllRegionBranchPoints())
-      if (auto *term = point.getTerminatorPredecessorOrNull())
+      if (auto term = point.getTerminatorPredecessorOrNull())
         collect(term);
     controls[op].assign(predicates.begin(), predicates.end());
     for (Value result : op->getResults())

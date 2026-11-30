@@ -22,16 +22,18 @@
 !array = !simulation.unpacked_array<0 : 1 x !simulation.logic<8>>
 !bit = !simulation.logic<1>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-  simulation.design @nested attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 1>,
+  simulation.design @nested <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 1>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "nested"
@@ -39,7 +41,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 4 in 0 function hierarchy "unsigned_nested"
     simulation.storage.decl 0 in 0 : !array design
     simulation.storage.decl 1 in 0 : !word design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!word>
       %a = simulation.logic.constant 85 : i8, 12 : i8 : !word
@@ -66,7 +68,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @nested(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
-      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.eval.raw_captures} {
+      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -110,7 +112,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @nested_conditional(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
-      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.raw_captures} {
+      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -162,7 +164,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @unsigned_nested(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %src: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
-      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.raw_captures} {
+      %dst: !simulation.ref<!word> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):

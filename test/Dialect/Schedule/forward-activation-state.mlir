@@ -18,14 +18,14 @@
 !r8 = !simulation.ref<i8>
 !r16 = !simulation.ref<i16>
 module attributes {native.optimization_level = 3 : i32} {
-  simulation.design @forward attributes {
+  simulation.design @forward <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !l8 design
     simulation.net.decl 1 in 0 : !l8 design
@@ -35,11 +35,11 @@ module attributes {native.optimization_level = 3 : i32} {
     simulation.storage.decl 0 in 0 : i8 design
     simulation.storage.decl 1 in 0 : i8 design
     simulation.storage.decl 2 in 0 : i16 design
-    simulation.driver.decl 0 in 0 drives 0 : !l8 design {driven_low = 0 : i64, driven_width = 4 : i64, simulation.contribution_mirrors_net}
-    simulation.driver.decl 1 in 0 drives 0 : !l8 design {driven_low = 4 : i64, driven_width = 4 : i64, simulation.contribution_mirrors_net}
+    simulation.driver.decl 0 in 0 drives 0 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
+    simulation.driver.decl 1 in 0 drives 0 : !l8 design <{driven_low = 4 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
     simulation.driver.decl 2 in 0 drives 1 : !l8 design
     simulation.driver.decl 3 in 0 drives 1 : !l8 design
-    simulation.driver.decl 4 in 0 drives 2 : !pa design {driven_low = 4 : i64, driven_width = 4 : i64, simulation.contribution_mirrors_net}
+    simulation.driver.decl 4 in 0 drives 2 : !pa design <{driven_low = 4 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
     // Marked as a mirror only to show that connection alone keeps the net
     // unknown.
     simulation.driver.decl 5 in 0 drives 3 : !l4 design {simulation.contribution_mirrors_net}
@@ -72,7 +72,7 @@ module attributes {native.optimization_level = 3 : i32} {
                             %lo: !l4 {simulation.capture_kind = 2 : i32},
                             %hi: !l4 {simulation.capture_kind = 2 : i32})
         -> (!l4, !l8, !l8)
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !d8
       %d0lo = simulation.driver.extract %d0 from 0 : !d8 -> !d4
       simulation.driver.drive %d0lo = %lo : !d4, !l4
@@ -95,7 +95,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.return %[[V]]
     simulation.func @subelement(%ctx: !c {simulation.capture_kind = 0 : i32},
                                 %v: !l4 {simulation.capture_kind = 2 : i32})
-        -> !l4 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        -> !l4 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %d4 = simulation.context.driver %ctx[4] : !dpa
       %d4hi = simulation.driver.subelement %d4[[1]] : !dpa -> !d4
       simulation.driver.drive %d4hi = %v : !d4, !l4
@@ -113,7 +113,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.net.read
     simulation.func @resolved(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %v: !l8 {simulation.capture_kind = 2 : i32})
-        -> (!l8, !l8) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        -> (!l8, !l8) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %n1 = simulation.context.net %ctx[1] : !n8
       %before = simulation.net.read %n1 : !n8 -> !l8
       %d2 = simulation.context.driver %ctx[2] : !d8
@@ -133,7 +133,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.return %[[X]], %[[RELOAD]]
     simulation.func @variable(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %x: i8 {simulation.capture_kind = 2 : i32})
-        -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %r = simulation.context.storage %ctx[0] : !r8
       simulation.ref.store %x to %r : i8, !r8
       %first = simulation.ref.load %r : !r8 -> i8
@@ -142,7 +142,7 @@ module attributes {native.optimization_level = 3 : i32} {
       simulation.return %first, %second : i8, i8
     }
     simulation.func @callee(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
 
@@ -157,18 +157,18 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.return %[[Y]], %[[AFTER]]
     simulation.func @dpi(%ctx: !c {simulation.capture_kind = 0 : i32},
                          %y: i8 {simulation.capture_kind = 2 : i32})
-        -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %r = simulation.context.storage %ctx[0] : !r8
       simulation.ref.store %y to %r : i8, !r8
-      %s0 = simulation.dpi.call "plain" id 1 scope 0 context %ctx : !c() {
+      %s0 = simulation.dpi.call "plain" id 1 scope 0 context %ctx : !c() <{
           abi_signature = [], is_context = false, is_pure = false,
           is_task = false, source_column = 1 : i32, source_file = "t.sv",
-          source_line = 1 : i32} : () -> !runtime.status
+          source_line = 1 : i32}> : () -> !runtime.status
       %first = simulation.ref.load %r : !r8 -> i8
-      %s1 = simulation.dpi.call "context" id 2 scope 0 context %ctx : !c() {
+      %s1 = simulation.dpi.call "context" id 2 scope 0 context %ctx : !c() <{
           abi_signature = [], is_context = true, is_pure = false,
           is_task = false, source_column = 1 : i32, source_file = "t.sv",
-          source_line = 2 : i32} : () -> !runtime.status
+          source_line = 2 : i32}> : () -> !runtime.status
       %second = simulation.ref.load %r : !r8 -> i8
       simulation.return %first, %second : i8, i8
     }
@@ -182,7 +182,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: simulation.net.read
     simulation.func @connected(%ctx: !c {simulation.capture_kind = 0 : i32},
                                %v: !l4 {simulation.capture_kind = 2 : i32})
-        -> (!l4, !l4, !l4) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        -> (!l4, !l4, !l4) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %n4 = simulation.context.net %ctx[4] : !n4
       %before = simulation.net.read %n4 : !n4 -> !l4
       %d5 = simulation.context.driver %ctx[5] : !d4
@@ -203,7 +203,7 @@ module attributes {native.optimization_level = 3 : i32} {
                           %x: i8 {simulation.capture_kind = 2 : i32},
                           %y: i8 {simulation.capture_kind = 2 : i32},
                           %c: i1 {simulation.capture_kind = 2 : i32})
-        -> (i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        -> (i8, i8) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !r8
       %r1 = simulation.context.storage %ctx[1] : !r8
       simulation.ref.store %x to %r0 : i8, !r8
@@ -228,7 +228,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: simulation.return %[[DL]]
     simulation.func @dead_edge(%ctx: !c {simulation.capture_kind = 0 : i32},
                                %x: i8 {simulation.capture_kind = 2 : i32})
-        -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        -> i8 <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %r = simulation.context.storage %ctx[0] : !r8
       %false = arith.constant false
       cf.cond_br %false, ^dead, ^live
@@ -257,7 +257,7 @@ module attributes {native.optimization_level = 3 : i32} {
     simulation.func @integer(%ctx: !c {simulation.capture_kind = 0 : i32},
                              %lo: i8 {simulation.capture_kind = 2 : i32},
                              %hi: i8 {simulation.capture_kind = 2 : i32})
-        -> i16 attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+        -> i16 <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %r = simulation.context.storage %ctx[2] : !r16
       %rlo = simulation.ref.extract %r from 0 : !r16 -> !r8
       %rhi = simulation.ref.extract %r from 8 : !r16 -> !r8
@@ -275,7 +275,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: simulation.net.read
     simulation.func @process(%ctx: !c {simulation.capture_kind = 0 : i32},
                              %v: !l4 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !d8
       %d0lo = simulation.driver.extract %d0 from 0 : !d8 -> !d4
       %n0 = simulation.context.net %ctx[0] : !n8
@@ -301,20 +301,20 @@ module attributes {native.optimization_level = 3 : i32} {
 // CHECK-NEXT: simulation.ref.load
 !c = !simulation.context
 module attributes {native.optimization_level = 3 : i32} {
-  simulation.design @writable attributes {
+  simulation.design @writable <{
     compute_graph = #schedule.graph<version = 1, vpi = full, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @variable(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %x: i8 {simulation.capture_kind = 2 : i32})
-        -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %x to %r : i8, !simulation.ref<i8>
       %y = simulation.ref.load %r : !simulation.ref<i8> -> i8
@@ -333,20 +333,20 @@ module attributes {native.optimization_level = 3 : i32} {
 // CHECK-NEXT: simulation.ref.load
 !c = !simulation.context
 module attributes {native.optimization_level = 3 : i32} {
-  simulation.design @released attributes {
+  simulation.design @released <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @variable(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %x: i8 {simulation.capture_kind = 2 : i32})
-        -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %x to %r : i8, !simulation.ref<i8>
       %y = simulation.ref.load %r : !simulation.ref<i8> -> i8
@@ -367,14 +367,14 @@ module attributes {native.optimization_level = 3 : i32} {
 !c = !simulation.context
 !l1 = !simulation.logic<1>
 module attributes {native.optimization_level = 3 : i32} {
-  simulation.design @switched attributes {
+  simulation.design @switched <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !l1 design
     simulation.net.decl 1 in 0 : !l1 design
@@ -383,7 +383,7 @@ module attributes {native.optimization_level = 3 : i32} {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @switched(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %v: !l1 {simulation.capture_kind = 2 : i32})
-        -> (!l1, !l1) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        -> (!l1, !l1) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %n1 = simulation.context.net %ctx[1] : !simulation.net<!l1>
       %b = simulation.net.read %n1 : !simulation.net<!l1> -> !l1
       %d0 = simulation.context.driver %ctx[0] : !simulation.driver<!l1>
@@ -402,20 +402,20 @@ module attributes {native.optimization_level = 3 : i32} {
 // CHECK-NEXT: simulation.ref.load
 !c = !simulation.context
 module attributes {native.optimization_level = 0 : i32} {
-  simulation.design @unoptimized attributes {
+  simulation.design @unoptimized <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @variable(%ctx: !c {simulation.capture_kind = 0 : i32},
                               %x: i8 {simulation.capture_kind = 2 : i32})
-        -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       simulation.ref.store %x to %r : i8, !simulation.ref<i8>
       %y = simulation.ref.load %r : !simulation.ref<i8> -> i8

@@ -29,24 +29,25 @@ module {
         %source: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9914001 : i64,
-                    schedule.primitive_name = "buf",
-                    simulation.propagation_delays = array<i64: 2, 3, 4>,
-                    simulation.bindings = [
+        <{entry_kind = 7 : i32, code_unit_id = 9914001 : i64}> attributes {
+          schedule.primitive_name = "buf",
+          simulation.propagation_delays = array<i64: 2, 3, 4>,
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.positive", argument = 1, kind = lvalue_only, copyOut = false>,
-                      #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+                      #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 1 : i64,
-          semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{
             node_id = 2 : i64, referenced_path = "top.positive",
-            referenced_symbol = @positive_out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {
-            node_id = 3 : i64, semantic_type = !logic1} {}
+            referenced_symbol = @positive_out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{
+            node_id = 3 : i64, semantic_type = !logic1}> {}
       }
-      talos.sv.expression.named_value attributes {
+      talos.sv.expression.named_value <{
           node_id = 4 : i64, referenced_path = "top.source",
-          referenced_symbol = @source, semantic_type = !logic1} {}
+          referenced_symbol = @source, semantic_type = !logic1}> {}
       simulation.return
     }
 
@@ -58,24 +59,25 @@ module {
         %source: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9914002 : i64,
-                    schedule.primitive_name = "not",
-                    simulation.propagation_delays = array<i64: 5, 6, 7>,
-                    simulation.bindings = [
+        <{entry_kind = 7 : i32, code_unit_id = 9914002 : i64}> attributes {
+          schedule.primitive_name = "not",
+          simulation.propagation_delays = array<i64: 5, 6, 7>,
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.negative", argument = 1, kind = lvalue_only, copyOut = false>,
-                      #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+                      #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 11 : i64,
-          semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{
             node_id = 12 : i64, referenced_path = "top.negative",
-            referenced_symbol = @negative_out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {
-            node_id = 13 : i64, semantic_type = !logic1} {}
+            referenced_symbol = @negative_out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{
+            node_id = 13 : i64, semantic_type = !logic1}> {}
       }
-      talos.sv.expression.named_value attributes {
+      talos.sv.expression.named_value <{
           node_id = 14 : i64, referenced_path = "top.source",
-          referenced_symbol = @source, semantic_type = !logic1} {}
+          referenced_symbol = @source, semantic_type = !logic1}> {}
       simulation.return
     }
   }

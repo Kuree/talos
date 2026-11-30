@@ -61,43 +61,43 @@ module attributes {
     simulation.scope.decl 2 parent 1 hierarchy "top.first" vpi_kind 601
     simulation.scope.decl 3 parent 1 hierarchy "top.second" vpi_kind 601
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_object.anchor @first id 1 type 601 in 2 parent @top ordinal 0
-        hierarchy "top.first" debug "first" {
+        hierarchy "top.first" debug "first" <{
       backing = #simulation.vpi_backing<kind = scope, id = 2 : i64>
-    }
+    }>
     simulation.vpi_object.anchor @second id 2 type 601 in 3 parent @top ordinal 1
-        hierarchy "top.second" debug "second" {
+        hierarchy "top.second" debug "second" <{
       backing = #simulation.vpi_backing<kind = scope, id = 3 : i64>
-    }
+    }>
     simulation.vpi_object.anchor @first_port id 3 type 606 in 2 parent @first
         ordinal 0 hierarchy "top.first.\\m.dot " debug "m.dot"
     simulation.vpi_object.anchor @second_port id 4 type 606 in 3 parent @second
         ordinal 0 hierarchy "top.second.\\m.dot " debug "m.dot"
     simulation.vpi_typespec.decl @bus_type id 2 in 1 owner @top
-        hierarchy "@bus" debug "bus" {origin = 1 : i32, target_type = #plain}
+        hierarchy "@bus" debug "bus" <{origin = 1 : i32, target_type = #plain}>
     simulation.vpi_typespec.decl @port_type id 0 in 1 owner @top
-        hierarchy "@bus" debug "bus.m.dot" {origin = 1 : i32, target_type = #port}
-    simulation.class.decl @node id 1 {
-      is_abstract = false, is_final = false, is_interface = false}
+        hierarchy "@bus" debug "bus.m.dot" <{origin = 1 : i32, target_type = #port}>
+    simulation.class.decl @node id 1 <{
+      is_abstract = false, is_final = false, is_interface = false}>
     simulation.vpi_object.anchor @definition id 5 type 652 in 1 parent @top
-        ordinal 2 hierarchy "top.Node" debug "Node" {
-      backing = #simulation.vpi_backing<kind = class, symbol = @node>}
+        ordinal 2 hierarchy "top.Node" debug "Node" <{
+      backing = #simulation.vpi_backing<kind = class, symbol = @node>}>
     simulation.vpi_typespec.decl @canonical id 1 in 1 owner @definition
-        hierarchy "top.Node$type" debug "Node" {origin = 3 : i32, target_type = #node}
-    simulation.storage.decl 0 in 1 : !wide design hierarchy "top.wide" {vpi_type = #wide}
-    simulation.storage.decl 1 in 1 : !strings design hierarchy "top.strings" {vpi_type = #strings}
-    simulation.storage.decl 2 in 1 : !records design hierarchy "top.records" {vpi_type = #records}
-    simulation.storage.decl 3 in 1 : !wildcard design hierarchy "top.wildcard" {vpi_type = #wildcard}
-    simulation.storage.decl 4 in 1 : !nested design hierarchy "top.nested" {vpi_type = #nested}
-    simulation.storage.decl 5 in 1 : !classes design hierarchy "top.classes" {vpi_type = #classes}
-    simulation.storage.decl 6 in 1 : !processes design hierarchy "top.processes" {vpi_type = #processes}
-    simulation.storage.decl 7 in 1 : !dynamic design hierarchy "top.dynamic" {vpi_type = #dynamic}
+        hierarchy "top.Node$type" debug "Node" <{origin = 3 : i32, target_type = #node}>
+    simulation.storage.decl 0 in 1 : !wide design hierarchy "top.wide" <{vpi_type = #wide}>
+    simulation.storage.decl 1 in 1 : !strings design hierarchy "top.strings" <{vpi_type = #strings}>
+    simulation.storage.decl 2 in 1 : !records design hierarchy "top.records" <{vpi_type = #records}>
+    simulation.storage.decl 3 in 1 : !wildcard design hierarchy "top.wildcard" <{vpi_type = #wildcard}>
+    simulation.storage.decl 4 in 1 : !nested design hierarchy "top.nested" <{vpi_type = #nested}>
+    simulation.storage.decl 5 in 1 : !classes design hierarchy "top.classes" <{vpi_type = #classes}>
+    simulation.storage.decl 6 in 1 : !processes design hierarchy "top.processes" <{vpi_type = #processes}>
+    simulation.storage.decl 7 in 1 : !dynamic design hierarchy "top.dynamic" <{vpi_type = #dynamic}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

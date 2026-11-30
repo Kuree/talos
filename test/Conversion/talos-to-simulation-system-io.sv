@@ -8,9 +8,9 @@
 // CHECK-DAG: %[[READ_MODE:.*]] = simulation.bytes.constant "rb"
 // CHECK-DAG: simulation.bytes.constant "value="
 // CHECK-DAG: %[[ALL_FILES:.*]] = arith.constant 0 : i32
-// CHECK: simulation.display {{.*}} to %[[STDOUT]](%[[FORMAT]], {{.*}}) newline = true radix = <decimal> flags = [0, 0] {library_cell = "work.system_io", scope = "system_io", time_multiplier = 1000 : i64, time_precision = -12 : i32}
-// CHECK: simulation.display {{.*}} newline = true radix = <decimal> flags = [0, 2, 0] {library_cell = "work.system_io", scope = "system_io", time_multiplier = 1000 : i64, time_precision = -12 : i32}
-// CHECK: simulation.display {{.*}} newline = true radix = <decimal> flags = [0, 1] {library_cell = "work.system_io", scope = "system_io.named", time_multiplier = 1000 : i64, time_precision = -12 : i32}
+// CHECK: simulation.display {{.*}} to %[[STDOUT]](%[[FORMAT]], {{.*}}) newline = true radix = <decimal> flags = [0, 0] <{library_cell = "work.system_io", scope = "system_io", time_multiplier = 1000 : i64, time_precision = -12 : i32}>
+// CHECK: simulation.display {{.*}} newline = true radix = <decimal> flags = [0, 2, 0] <{library_cell = "work.system_io", scope = "system_io", time_multiplier = 1000 : i64, time_precision = -12 : i32}>
+// CHECK: simulation.display {{.*}} newline = true radix = <decimal> flags = [0, 1] <{library_cell = "work.system_io", scope = "system_io.named", time_multiplier = 1000 : i64, time_precision = -12 : i32}>
 // CHECK: simulation.display {{.*}} newline = true radix = <binary>
 // CHECK: simulation.display {{.*}} newline = true radix = <octal>
 // CHECK: simulation.display {{.*}} newline = true radix = <hex>

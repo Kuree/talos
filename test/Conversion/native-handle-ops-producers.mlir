@@ -39,7 +39,7 @@ module attributes {
         %input: !simulation.ref<!simulation.logic<4>>
             {simulation.capture_kind = 1 : i32},
         %low: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %view = simulation.ref.dyn_extract %input from %low :
           (!simulation.ref<!simulation.logic<4>>, i64) ->
           !simulation.ref<!simulation.logic<2>>
@@ -65,7 +65,7 @@ module attributes {
         %input: !simulation.ref<!simulation.logic<4>>
             {simulation.capture_kind = 1 : i32},
         %low: !simulation.logic<64> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %view = simulation.ref.dyn_extract %input from %low :
           (!simulation.ref<!simulation.logic<4>>, !simulation.logic<64>) ->
           !simulation.ref<!simulation.logic<2>>
@@ -90,7 +90,7 @@ module attributes {
     simulation.func @proved(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %low: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %state = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<8>>
       %three = arith.constant 3 : i64
@@ -128,7 +128,7 @@ module attributes {
         %array: !simulation.ref<!simulation.unpacked_array<0 : 3 x !simulation.logic<8>>>
             {simulation.capture_kind = 1 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %element = simulation.ref.array_element %array[%index] :
           (!simulation.ref<!simulation.unpacked_array<0 : 3 x !simulation.logic<8>>>, i64) ->
           !simulation.ref<!simulation.logic<8>>

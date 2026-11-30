@@ -30,15 +30,14 @@ module {
     simulation.func private @callee(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64,
-                    symbol_anchor = @noncall_known} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> attributes {symbol_anchor = @noncall_known} {
       %bits = arith.constant 5 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %called = simulation.call @callee(%ctx, %known) : (!simulation.context, !simulation.logic<8>) -> !simulation.logic<8>
@@ -53,7 +52,7 @@ module {
     simulation.func @public_known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000014 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000014 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
@@ -61,7 +60,7 @@ module {
     simulation.func nested @nested_known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000015 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000015 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
@@ -69,14 +68,14 @@ module {
     simulation.func private @noncall_known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000016 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000016 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
 
     simulation.func @external_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %bits = arith.constant 1 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %external = simulation.call @external_fn(%ctx, %known) : (!simulation.context, !simulation.logic<8>) -> !simulation.logic<8>
@@ -86,11 +85,11 @@ module {
     simulation.func private @external_fn(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32}
+        -> !simulation.logic<8> <{entry_kind = 8 : i32}>
 
     simulation.func @joiner(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %condition = arith.constant true
       %known = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
@@ -103,7 +102,7 @@ module {
     simulation.func private @loop(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       cf.br ^header(%value : !simulation.logic<8>)
     ^header(%current: !simulation.logic<8>):
       %next = simulation.logic.unary bit_not %current : (!simulation.logic<8>) -> !simulation.logic<8>
@@ -115,7 +114,7 @@ module {
 
     simulation.func @mixed_continuation(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000006 : i64}> {
       %condition = arith.constant true
       %known = simulation.logic.constant 6 : i8, 0 : i8 : !simulation.logic<8>
       cf.cond_br %condition, ^suspend, ^ordinary
@@ -130,7 +129,7 @@ module {
 
     simulation.func @nested_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       %bits = arith.constant 4 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %direct = simulation.call @nested_target(%ctx, %known) : (!simulation.context, !simulation.logic<8>) -> !simulation.logic<8>
@@ -145,7 +144,7 @@ module {
     simulation.func private @nested_target(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
@@ -153,7 +152,7 @@ module {
     simulation.func private @recursive_a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000009 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000009 : i64}> {
       %from_b = simulation.call @recursive_b(%ctx, %value) : (!simulation.context, !simulation.logic<8>) -> !simulation.logic<8>
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %known = simulation.logic.binary and %from_b, %zero : !simulation.logic<8>
@@ -163,7 +162,7 @@ module {
     simulation.func private @recursive_b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000010 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000010 : i64}> {
       %from_a = simulation.call @recursive_a(%ctx, %value) : (!simulation.context, !simulation.logic<8>) -> !simulation.logic<8>
       simulation.return %from_a : !simulation.logic<8>
     }
@@ -171,14 +170,14 @@ module {
     simulation.func private @task_sink(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 9000017 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 9000017 : i64}> {
       %resized = simulation.logic.resize %value signed = false : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return
     }
 
     simulation.func @task_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000018 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000018 : i64}> {
       %bits = arith.constant 12 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       simulation.task.call @task_sink(%ctx, %known, %known) arguments 2 to ^done : !simulation.context, !simulation.logic<8>, !simulation.logic<8>
@@ -188,7 +187,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %bits = arith.constant 9 : i8
       %known = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
@@ -200,21 +199,21 @@ module {
     simulation.func @unbound(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-        -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000011 : i64} {
+        -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000011 : i64}> {
       simulation.return %value : !simulation.logic<8>
     }
 
     simulation.func private @unknown_worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000012 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000012 : i64}> {
       simulation.return
     }
 
     simulation.func private @worker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000013 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000013 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume(%value : !simulation.logic<8>)
     ^resume(%continued: !simulation.logic<8>):

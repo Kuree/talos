@@ -15,8 +15,9 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %process_ref: !simulation.ref<!simulation.process>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {
-          code_unit_id = 1 : i64, entry_kind = 14 : i32,
+        <{
+          code_unit_id = 1 : i64, entry_kind = 14 : i32
+        }> attributes {
           schedule.observer_four_state = false,
           schedule.observer_width = 1 : i32
         } {
@@ -39,7 +40,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %process_ref: !simulation.ref<!simulation.process>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %observer = simulation.observer.bind @evaluate values(
           %process_ref, %process_ref, %ref, %net, %event :
           !simulation.ref<!simulation.process>,

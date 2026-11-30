@@ -25,7 +25,7 @@ module {
     // CHECK: inputs valid=1
     // CHECK-NEXT: value-input s0[0,8) s1[0,8) s2[0,1) s3[0,8){{$}}
     // CHECK: must-write s3[0,8) s4[0,8) s5[0,8){{$}}
-    simulation.func @select_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @select_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %initial = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[2] : !simulation.ref<i1>

@@ -29,7 +29,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9961000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9961000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -37,7 +37,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9961001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9961001 : i64}> {
       %zero32 = simulation.logic.constant 0 : i32, 0 : i32 :
           !simulation.logic<32>
       %one32 = simulation.logic.constant 1 : i32, 0 : i32 :
@@ -64,49 +64,49 @@ module attributes {
 
       %u0, %u1, %undefined = simulation.stochastic_queue
           %ctx, %unknown32, %one32, %zero32
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %bad_type0, %bad_type1, %bad_type = simulation.stochastic_queue
           %ctx, %one32, %three32, %two32
-          {action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %bad_length0, %bad_length1, %bad_length =
           simulation.stochastic_queue %ctx, %one32, %one32, %zero32
-          {action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %init0, %init1, %initialized = simulation.stochastic_queue
           %ctx, %one32, %one32, %two32
-          {action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %dup0, %dup1, %duplicate = simulation.stochastic_queue
           %ctx, %one32, %one32, %two32
-          {action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %invalid_stat, %invalid_stat1, %invalid_stat_status =
           simulation.stochastic_queue %ctx, %one32, %seven32, %zero32
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %no_mean0, %no_mean1, %no_mean = simulation.stochastic_queue
           %ctx, %one32, %two32, %zero32
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %empty0, %empty1, %empty = simulation.stochastic_queue
           %ctx, %one32, %zero32, %zero32
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -141,13 +141,13 @@ module attributes {
           !simulation.logic<32>
       %add10, %add11, %add1 = simulation.stochastic_queue
           %ctx, %one32, %job_a, %info_a
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %not_full_value, %not_full1, %not_full = simulation.stochastic_queue
           %ctx, %one32, %zero32, %zero32
-          {action = #simulation.stochastic_queue_action<full>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<full>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -181,37 +181,37 @@ module attributes {
       %stdout_5 = arith.constant 1 : i32
       %add20, %add21, %add2 = simulation.stochastic_queue
           %ctx, %one32_5, %job_b_5, %info_b_5
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %full_value, %full1, %full = simulation.stochastic_queue
           %ctx, %one32_5, %zero32_5, %zero32_5
-          {action = #simulation.stochastic_queue_action<full>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<full>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %add_full0, %add_full1, %add_full = simulation.stochastic_queue
           %ctx, %one32_5, %zero32_5, %zero32_5
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %length, %length1, %length_status = simulation.stochastic_queue
           %ctx, %one32_5, %one32_5, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %mean, %mean1, %mean_status = simulation.stochastic_queue
           %ctx, %one32_5, %two32_5, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %maximum, %maximum1, %maximum_status = simulation.stochastic_queue
           %ctx, %one32_5, %three32_5, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -223,19 +223,19 @@ module attributes {
           !simulation.logic<32>
       %short0, %short1, %short_status = simulation.stochastic_queue
           %ctx, %one32_5, %four32, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %longest, %longest1, %longest_status = simulation.stochastic_queue
           %ctx, %one32_5, %five32, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %average, %average1, %average_status = simulation.stochastic_queue
           %ctx, %one32_5, %six32, %zero32_5
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -306,25 +306,25 @@ module attributes {
       %stdout_8 = arith.constant 1 : i32
       %removed_a, %removed_info_a, %remove_a_status =
           simulation.stochastic_queue %ctx, %one32_8, %zero32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %shortest, %shortest1, %shortest_status = simulation.stochastic_queue
           %ctx, %one32_8, %four32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %longest8, %longest81, %longest8_status = simulation.stochastic_queue
           %ctx, %one32_8, %five32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %average8, %average81, %average8_status = simulation.stochastic_queue
           %ctx, %one32_8, %six32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<exam>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -336,25 +336,25 @@ module attributes {
           !simulation.logic<32>
       %add_c0, %add_c1, %add_c_status = simulation.stochastic_queue
           %ctx, %one32_8, %job_c, %info_c
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %removed_b, %removed_info_b, %remove_b_status =
           simulation.stochastic_queue %ctx, %one32_8, %zero32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %removed_c, %removed_info_c, %remove_c_status =
           simulation.stochastic_queue %ctx, %one32_8, %zero32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %removed_empty, %removed_empty1, %removed_empty_status =
           simulation.stochastic_queue %ctx, %one32_8, %zero32_8, %zero32_8
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -423,13 +423,13 @@ module attributes {
 
       %lifo_init0, %lifo_init1, %lifo_init = simulation.stochastic_queue
           %ctx, %two32_8, %two32_8, %two32_8
-          {action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<initialize>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %lifo_add_a0, %lifo_add_a1, %lifo_add_a = simulation.stochastic_queue
           %ctx, %two32_8, %job_a_8, %info_a_8
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
@@ -452,19 +452,19 @@ module attributes {
       %stdout_9 = arith.constant 1 : i32
       %lifo_add_b0, %lifo_add_b1, %lifo_add_b = simulation.stochastic_queue
           %ctx, %two32_9, %job_b_9, %info_b_9
-          {action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<add>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %lifo_b, %lifo_info_b, %lifo_remove_b = simulation.stochastic_queue
           %ctx, %two32_9, %zero32_9, %zero32_9
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)
       %lifo_a, %lifo_info_a, %lifo_remove_a = simulation.stochastic_queue
           %ctx, %two32_9, %zero32_9, %zero32_9
-          {action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64} :
+          <{action = #simulation.stochastic_queue_action<remove>, unit_scale = 2 : i64}> :
           (!simulation.context, !simulation.logic<32>,
            !simulation.logic<32>, !simulation.logic<32>) ->
           (!simulation.logic<64>, !simulation.logic<64>, i32)

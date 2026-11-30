@@ -37,19 +37,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %second = llvm.mlir.constant(2 : i64) : i64
     %value = llvm.mlir.constant(7 : i8) : i8
 
-    %a = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 64 : i64, schedule.eval.activation_entry = 0 : i32}
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %first {capacity = 64 : i64, consume = true}
-    %old = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %old, @__talos_state_value[1] {alignment = 1 : i64} : i8
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %second {capacity = 64 : i64, consume = false}
+    %a = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 64 : i64}> {schedule.eval.activation_entry = 0 : i32}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %first <{capacity = 64 : i64, consume = true}>
+    %old = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %old, @__talos_state_value[1] <{alignment = 1 : i64}> : i8
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %second <{capacity = 64 : i64, consume = false}>
 
-    %b = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 64 : i64, schedule.eval.activation_entry = 1 : i32}
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %second {capacity = 64 : i64, consume = true}
-    %before = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %b = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 64 : i64}> {schedule.eval.activation_entry = 1 : i32}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %second <{capacity = 64 : i64, consume = true}>
+    %before = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %changed = llvm.icmp "ne" %before, %value : i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %backward = llvm.select %changed, %first, %zero : i1, i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %backward {capacity = 64 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %backward <{capacity = 64 : i64, consume = false}>
     llvm.return
   }
 
@@ -68,7 +68,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.call @feedback() : () -> ()
     %done = schedule.ready.word.load @__talos_aot_model_ingress_v1[0]
     %quiet = llvm.icmp "eq" %done, %zero : i64
-    %result = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i8
+    %result = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i8
     %correct = llvm.icmp "eq" %result, %value : i8
     %fallback = llvm.load %slow : !llvm.ptr -> i32
     %native = llvm.icmp "eq" %fallback, %zero32 : i32

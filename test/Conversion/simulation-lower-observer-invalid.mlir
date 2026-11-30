@@ -14,16 +14,17 @@ module {
     simulation.func private @evaluate(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.logic<8>
-        attributes {
+        <{
           entry_kind = 14 : i32,
-          code_unit_id = 1 : i64,
+          code_unit_id = 1 : i64
+        }> attributes {
           simulation.observer_result = 99 : i32,
           schedule.observer_width = 8 : i32,
           schedule.observer_four_state = true
         } {
-      talos.sv.expression.integer_literal attributes {
+      talos.sv.expression.integer_literal <{
           node_id = 1 : i64, constant_value = "8'h5a",
-          semantic_type = !logic8} {
+          semantic_type = !logic8}> {
       }
       %placeholder = simulation.logic.constant 0 : i8, 0 : i8
           : !simulation.logic<8>

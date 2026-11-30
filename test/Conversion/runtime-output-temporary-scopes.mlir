@@ -18,14 +18,14 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8"} {
     %newline = llvm.mlir.constant(true) : i1
     %fd = runtime.file_descriptor.from_bits %one
     %arg = runtime.argument.packed %value, %unknown
-        {is_signed = false} : (i13, i13) -> !runtime.arg
+        <{is_signed = false}> : (i13, i13) -> !runtime.arg
     %args = runtime.argument.array(%arg)
-    %env = runtime.format.environment {
+    %env = runtime.format.environment <{
       scope = "top", library_cell = "work.top", time_width = 0 : i32,
       time_suffix = "", time_multiplier = 1 : i64
-    }
+    }>
     %status = runtime.display %ctx, %fd, %newline, %args, %env
-        {default_radix = #runtime.radix<binary>, schedule.eval.direct_output} :
+        <{default_radix = #runtime.radix<binary>}> {schedule.eval.direct_output} :
         (!runtime.context, !runtime.fd, i1, !runtime.args, !runtime.format_env)
         -> !runtime.status
     return

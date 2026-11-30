@@ -31,8 +31,8 @@ module top;
   end
 endmodule
 
-// BODY: simulation.storage.decl [[SUSPENDED:[0-9]+]] in {{[0-9]+}} : i1 design {observability = 0 : i32, simulation.internal_state}
-// BODY-NEXT: simulation.storage.decl [[SAVED:[0-9]+]] in {{[0-9]+}} : !simulation.logic<4> design {observability = 0 : i32, simulation.internal_state}
+// BODY: simulation.storage.decl [[SUSPENDED:[0-9]+]] in {{[0-9]+}} : i1 design <{observability = 0 : i32}> {simulation.internal_state}
+// BODY-NEXT: simulation.storage.decl [[SAVED:[0-9]+]] in {{[0-9]+}} : !simulation.logic<4> design <{observability = 0 : i32}> {simulation.internal_state}
 // BODY: simulation.func private @{{unit_[0-9]+}}(
 // BODY-SAME: schedule.eval.body = @[[FIRST:[A-Za-z0-9_.]+]], schedule.eval.handoff_bodies = [@[[NEXT:[A-Za-z0-9_.]+]]]
 // BODY: simulation.suspend.delay {{.*}}schedule.active_preemption_rearm, schedule.eval.handoff_body = @[[NEXT]]

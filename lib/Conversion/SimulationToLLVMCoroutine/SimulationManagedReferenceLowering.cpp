@@ -83,11 +83,11 @@ public:
   matchAndRewrite(sim::SimVPIFrameBindOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto id = native::get<native::VpiLocalId>(op);
-    if (!id || adaptor.getContext().size() != 1 ||
+    if (!id || adaptor.getExecutionContext().size() != 1 ||
         adaptor.getReference().size() != 1)
       return rewriter.notifyMatchFailure(
           op, "missing verified local declaration ID");
-    Value context = adaptor.getContext().front();
+    Value context = adaptor.getExecutionContext().front();
     Value status =
         LLVM::CallOp::create(
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},

@@ -22,31 +22,28 @@
 // CHECK: simulation.random.soft_constraint %[[TEMPLATE_GT]] block 0 priority 0
 // CHECK: simulation.random.soft_constraint %{{.*}} block 0 priority 1
 // CHECK: simulation.func private @unit_1({{.*}}%[[LIMIT_ARG:arg[0-9]+]]: !simulation.ref<i32>
-// CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_rand_mode]
-// CHECK: %[[OLD_MODE:.*]] = simulation.managed.load
+// CHECK: %[[RAND_REF:.*]] = simulation.class.field_ref {{.*}}[@{{.*}}__talos_rand_mode]
+// CHECK: %[[OLD_MODE:.*]] = simulation.managed.load %[[RAND_REF]]
 // CHECK: %[[DISABLED_MODE:.*]] = arith.ori %[[OLD_MODE]], %{{c1_i64.*}} : i64
 // CHECK: simulation.managed.store %[[DISABLED_MODE]]
-// CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_rand_mode]
-// CHECK: %[[MODE:.*]] = simulation.managed.load
+// CHECK: %[[MODE:.*]] = simulation.managed.load %[[RAND_REF]]
 // CHECK: %[[PROPERTY_MODE:.*]] = arith.andi %[[MODE]], %{{c1_i64.*}} : i64
 // CHECK: %[[MODE_ENABLED:.*]] = arith.cmpi eq, %[[PROPERTY_MODE]], %{{c0_i64.*}} : i64
 // CHECK: arith.extui %[[MODE_ENABLED]] : i1 to i32
 // CHECK: simulation.ref.store {{.*}} to %[[LIMIT_ARG]]
 // CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_rand_mode]
 // CHECK: simulation.managed.store %{{c0_i64.*}}
-// CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
-// CHECK: simulation.managed.store %{{c-1_i64.*}}
-// CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
-// CHECK: %[[BLOCK_MODES:.*]] = simulation.managed.load
+// CHECK: %[[BLOCK_REF:.*]] = simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
+// CHECK: simulation.managed.store %{{c-1_i64.*}} to %[[BLOCK_REF]]
+// CHECK: %[[BLOCK_MODES:.*]] = simulation.managed.load %[[BLOCK_REF]]
 // CHECK: %[[BLOCK_MODE:.*]] = arith.andi %[[BLOCK_MODES]], %{{c1_i64.*}} : i64
 // CHECK: %[[BLOCK_ENABLED:.*]] = arith.cmpi eq, %[[BLOCK_MODE]], %{{c0_i64.*}} : i64
 // CHECK: arith.extui %[[BLOCK_ENABLED]] : i1 to i32
 // CHECK: simulation.ref.store {{.*}} to %[[LIMIT_ARG]]
-// CHECK: simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
-// CHECK: %[[OLD_BLOCK_MODES:.*]] = simulation.managed.load
+// CHECK: %[[LIVE_BLOCK_MODE_REF:.*]] = simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
+// CHECK: %[[OLD_BLOCK_MODES:.*]] = simulation.managed.load %[[LIVE_BLOCK_MODE_REF]]
 // CHECK: %[[ENABLED_BLOCK_MODES:.*]] = arith.andi %[[OLD_BLOCK_MODES]], %{{c-2_i64.*}} : i64
 // CHECK: simulation.managed.store %[[ENABLED_BLOCK_MODES]]
-// CHECK: %[[LIVE_BLOCK_MODE_REF:.*]] = simulation.class.field_ref {{.*}}[@{{.*}}__talos_constraint_mode]
 // CHECK: %[[LIVE_BLOCK_MODES:.*]] = simulation.managed.load %[[LIVE_BLOCK_MODE_REF]]
 // CHECK: %[[RELEVANT_MODE:.*]] = arith.andi
 // CHECK-DAG: %[[ALL_PROPERTIES_ENABLED:.*]] = arith.cmpi eq, %[[RELEVANT_MODE]], %{{c0_i64.*}} : i64

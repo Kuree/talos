@@ -29,7 +29,7 @@ simulation.design @accepted_captures {
   simulation.code_unit.decl 5 in 0 fork hierarchy "worker"
   simulation.code_unit.decl 6 in 0 function hierarchy "initialize_clock"
   simulation.code_unit.decl 7 in 0 port_input hierarchy "clock_port"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %clk = simulation.context.storage %ctx[0] : !r
     %q0 = simulation.context.storage %ctx[1] : !r
     %pin = simulation.context.storage %ctx[2] : !r
@@ -42,7 +42,7 @@ simulation.design @accepted_captures {
     %p3 = simulation.spawn @relay(%ctx, %clk, %counter) : !simulation.context, !r, !r -> !simulation.process
     simulation.return
   }
-  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
     %d = simulation.time.constant 5
     simulation.suspend.delay %d to ^toggle
   ^toggle:
@@ -51,7 +51,7 @@ simulation.design @accepted_captures {
     simulation.ref.store %n to %clk : !b, !r
     simulation.suspend.delay %d to ^toggle
   }
-  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.edge posedge %clk to ^body : !r
@@ -61,26 +61,26 @@ simulation.design @accepted_captures {
     simulation.nba.enqueue %next to %q : (!b, !r) -> ()
     cf.br ^wait
   }
-  simulation.func private @relay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @relay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64}> {
     %w = simulation.spawn @worker(%ctx, %clk, %counter) : !simulation.context, !r, !r -> !simulation.process
     simulation.return
   }
-  simulation.func private @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) attributes {entry_kind = 13 : i32, code_unit_id = 5 : i64, home_region = 10 : i32} {
+  simulation.func private @worker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) <{entry_kind = 13 : i32, code_unit_id = 5 : i64, home_region = 10 : i32}> {
     %zero = simulation.logic.constant false, false : !b
     cf.br ^wait
   ^wait:
-    simulation.suspend.edge posedge %clk to ^body {resume_region = 10 : i32} : !r
+    simulation.suspend.edge posedge %clk to ^body <{resume_region = 10 : i32}> : !r
   ^body:
     simulation.ref.store %zero to %counter : !b, !r
     cf.br ^wait
   }
-  simulation.func private @initialize_clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+  simulation.func private @initialize_clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
     %clk = simulation.context.storage %ctx[0] : !r
     %zero = simulation.logic.constant false, false : !b
     simulation.ref.store %zero to %clk : !b, !r
     simulation.return
   }
-  simulation.func private @clock_port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 7 : i64} {
+  simulation.func private @clock_port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 9 : i32, code_unit_id = 7 : i64}> {
     cf.br ^copy
   ^copy:
     %v = simulation.ref.load %src : !r -> !b
@@ -113,7 +113,7 @@ simulation.design @retained_captures {
   simulation.code_unit.decl 4 in 0 fork hierarchy "shared"
   simulation.code_unit.decl 5 in 0 fork hierarchy "opaque"
   simulation.code_unit.decl 6 in 0 fork hierarchy "loop"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64, test.opaque_entry = @opaque} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> attributes {test.opaque_entry = @opaque} {
     %clk = simulation.context.storage %ctx[0] : !r
     %q0 = simulation.context.storage %ctx[1] : !r
     %zero = simulation.logic.constant false, false : !b
@@ -126,7 +126,7 @@ simulation.design @retained_captures {
     %p6 = simulation.spawn @loop(%ctx, %clk, %counter) : !simulation.context, !r, !r -> !simulation.process
     simulation.return
   }
-  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
     %d = simulation.time.constant 5
     simulation.suspend.delay %d to ^toggle
   ^toggle:
@@ -135,7 +135,7 @@ simulation.design @retained_captures {
     simulation.ref.store %n to %clk : !b, !r
     simulation.suspend.delay %d to ^toggle
   }
-  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.edge posedge %clk to ^body : !r
@@ -145,29 +145,29 @@ simulation.design @retained_captures {
     simulation.nba.enqueue %next to %q : (!b, !r) -> ()
     cf.br ^wait
   }
-  simulation.func private @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 10 : i32} {
+  simulation.func private @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 10 : i32}> {
     %zero = simulation.logic.constant false, false : !b
     cf.br ^wait
   ^wait:
-    simulation.suspend.edge posedge %clk to ^body {resume_region = 10 : i32} : !r
+    simulation.suspend.edge posedge %clk to ^body <{resume_region = 10 : i32}> : !r
   ^body:
     simulation.ref.store %zero to %counter : !b, !r
     cf.br ^wait
   }
-  simulation.func private @opaque(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) attributes {entry_kind = 13 : i32, code_unit_id = 5 : i64, home_region = 10 : i32} {
+  simulation.func private @opaque(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) <{entry_kind = 13 : i32, code_unit_id = 5 : i64, home_region = 10 : i32}> {
     %zero = simulation.logic.constant false, false : !b
     cf.br ^wait
   ^wait:
-    simulation.suspend.edge posedge %clk to ^body {resume_region = 10 : i32} : !r
+    simulation.suspend.edge posedge %clk to ^body <{resume_region = 10 : i32}> : !r
   ^body:
     simulation.ref.store %zero to %counter : !b, !r
     cf.br ^wait
   }
-  simulation.func private @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) attributes {entry_kind = 13 : i32, code_unit_id = 6 : i64, home_region = 10 : i32} {
+  simulation.func private @loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %counter: !r {simulation.capture_kind = 1 : i32, simulation.automatic_reference_capture}) <{entry_kind = 13 : i32, code_unit_id = 6 : i64, home_region = 10 : i32}> {
     %zero = simulation.logic.constant false, false : !b
     cf.br ^wait
   ^wait:
-    simulation.suspend.edge posedge %clk to ^body {resume_region = 10 : i32} : !r
+    simulation.suspend.edge posedge %clk to ^body <{resume_region = 10 : i32}> : !r
   ^body:
     simulation.ref.store %zero to %counter : !b, !r
     %next = simulation.spawn @loop(%ctx, %clk, %counter) : !simulation.context, !r, !r -> !simulation.process

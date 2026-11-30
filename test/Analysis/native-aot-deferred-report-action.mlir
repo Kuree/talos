@@ -19,11 +19,11 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "comb"
     simulation.code_unit.decl 3 in 0 fork hierarchy "report"
     simulation.code_unit.decl 4 in 0 fork hierarchy "action"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %p = simulation.spawn @comb(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @comb(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 2 : i64, entry_kind = 4 : i32} {
+    simulation.func private @comb(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 4 : i32}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -39,7 +39,7 @@ module {
       %reporter = simulation.spawn @report(%ctx, %ticket, %armed) : !simulation.context, i64, i32 -> !simulation.process
       simulation.suspend.change %in to ^body : !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {code_unit_id = 3 : i64, entry_kind = 13 : i32, home_region = 8 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{code_unit_id = 3 : i64, entry_kind = 13 : i32, home_region = 8 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -52,10 +52,10 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @action(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 4 : i64, entry_kind = 13 : i32, home_region = 10 : i32} {
+    simulation.func private @action(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 4 : i64, entry_kind = 13 : i32, home_region = 10 : i32}> {
       %text = simulation.bytes.constant "deferred report"
       %stdout = arith.constant -2147483647 : i32
-      simulation.display %ctx to %stdout(%text) newline = true radix = <decimal> flags = [0] {scope = "action"} : !simulation.bytes
+      simulation.display %ctx to %stdout(%text) newline = true radix = <decimal> flags = [0] <{scope = "action"}> : !simulation.bytes
       simulation.return
     }
   }

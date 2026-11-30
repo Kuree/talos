@@ -60,7 +60,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 6 in 0 always hierarchy "ordered.edge"
     simulation.code_unit.decl 7 in 0 initial hierarchy "ordered.check"
     simulation.code_unit.decl 8 in 0 initial hierarchy "ordered.peek"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %src = simulation.context.storage %ctx[1] : !ref
       %kick = simulation.context.storage %ctx[2] : !ref
@@ -82,30 +82,30 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %g = simulation.spawn @peek(%ctx, %clk, %data, %seen) : !simulation.context, !ref, !wref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !ref -> !bit
       %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
       simulation.ref.store %new to %clk : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @forward(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @forward(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clk to ^copy {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.change %clk to ^copy <{site = #schedule.continuation<id = 2>}> : !ref
     ^copy:
       %value = simulation.ref.load %clk : !ref -> !bit
       simulation.ref.store %value to %src : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^write {site = #schedule.continuation<id = 3>} : !ref
+      simulation.suspend.change %src to ^write <{site = #schedule.continuation<id = 3>}> : !ref
     ^write:
       %value = simulation.ref.load %src : !ref -> !bit
       %target = simulation.ref.extract %data from 0 : !wref -> !ref
@@ -113,19 +113,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %value to %kick : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func @reset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.any %kick edges [1] to ^reset {site = #schedule.continuation<id = 4>} : !ref
+      simulation.suspend.any %kick edges [1] to ^reset <{site = #schedule.continuation<id = 4>}> : !ref
     ^reset:
       %zero = simulation.logic.constant false, false : !bit
       simulation.ref.store %zero to %src : !bit, !ref
       cf.br ^wait
     }
-    simulation.func @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.any %data edges [1] to ^edge {site = #schedule.continuation<id = 5>} : !wref
+      simulation.suspend.any %data edges [1] to ^edge <{site = #schedule.continuation<id = 5>}> : !wref
     ^edge:
       %one = simulation.logic.constant true, false : !bit
       simulation.ref.store %one to %seen : !bit, !ref
@@ -133,11 +133,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     }
     // The edge wakes an ordinary testbench process that resumes again at
     // #0. It must still see pre-NBA storage and the unwoken edge observer.
-    simulation.func @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
-      simulation.suspend.edge posedge %clk to ^active {site = #schedule.continuation<id = 7>} : !ref
+    simulation.func @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
+      simulation.suspend.edge posedge %clk to ^active <{site = #schedule.continuation<id = 7>}> : !ref
     ^active:
       %zero = simulation.time.constant 0
-      simulation.suspend.delay %zero to ^inactive {site = #schedule.continuation<id = 8>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %zero to ^inactive <{site = #schedule.continuation<id = 8>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^inactive:
       %lo = simulation.ref.extract %data from 0 : !wref -> !ref
       %value = simulation.ref.load %lo : !ref -> !bit
@@ -147,9 +147,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.display %ctx to %fd(%fmt, %value, %edge) newline = true radix = <binary> flags = [0, 0, 0] : !simulation.bytes, !bit, !bit
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 3
-      simulation.suspend.delay %delay to ^check {site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^check <{site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^check:
       %value = simulation.ref.load %data : !wref -> !wide
       %edge = simulation.ref.load %seen : !ref -> !bit

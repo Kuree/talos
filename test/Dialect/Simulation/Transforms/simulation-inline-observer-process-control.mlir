@@ -23,7 +23,7 @@ module {
     simulation.func @condition(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64} {
+        -> i1 <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> {
       %killed = simulation.call @die(%ctx, %target) : (!simulation.context, !simulation.process) -> i1
       %same = simulation.call @pure(%ctx, %killed) : (!simulation.context, i1) -> i1
       simulation.return %same : i1
@@ -32,7 +32,7 @@ module {
     simulation.func private @die(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        -> i1 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.process.control kill %target to ^after
     ^after:
       %true = arith.constant true
@@ -42,7 +42,7 @@ module {
     simulation.func private @pure(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i1 {simulation.capture_kind = 1 : i32})
-        -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        -> i1 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.return %value : i1
     }
   }

@@ -51,7 +51,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "driver"
     simulation.code_unit.decl 5 in 0 task hierarchy "tick"
     simulation.code_unit.decl 6 in 0 always hierarchy "consumer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clockref
       %a = simulation.context.storage %ctx[1] : !ref
       %b = simulation.context.storage %ctx[2] : !ref
@@ -70,7 +70,7 @@ module attributes {
       %driver = simulation.spawn @driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clockref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %published: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clockref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %published: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %condition = arith.constant true
       %one = arith.constant 1 : i32
       cf.br ^wait(%one : i32)
@@ -82,7 +82,7 @@ module attributes {
       simulation.nba.enqueue %carry to %out : (i32, !ref) -> ()
       cf.br ^wait(%carry : i32)
     }
-    simulation.func private @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clockref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clockref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %condition = arith.constant true
       %two = arith.constant 2 : i32
       %one = arith.constant 1 : i32
@@ -95,7 +95,7 @@ module attributes {
       simulation.nba.enqueue %carry to %out : (i32, !ref) -> ()
       cf.br ^wait(%state : i32)
     }
-    simulation.func private @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^first
     ^first:
@@ -107,7 +107,7 @@ module attributes {
       simulation.finish %ctx, %zero
       simulation.return
     }
-    simulation.func private @tick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @tick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 5 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clockref
       %a = simulation.context.storage %ctx[1] : !ref
       %b = simulation.context.storage %ctx[2] : !ref
@@ -137,7 +137,7 @@ module attributes {
     }
     // The first member wakes this outside actor. Its NBA in turn wakes it
     // again, requiring another Active/NBA iteration in the same time slot.
-    simulation.func private @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %published: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %published: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       %one = arith.constant 1 : i32
       %three = arith.constant 3 : i32
       cf.br ^wait

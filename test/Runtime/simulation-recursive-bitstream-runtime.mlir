@@ -36,7 +36,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9920000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9920000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -44,7 +44,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9920001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9920001 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %two = arith.constant 2 : i64
@@ -56,20 +56,20 @@ module attributes {
           !simulation.logic<8>
       %d = simulation.logic.constant 120 : i8, 0 : i8 :
           !simulation.logic<8>
-      %left = simulation.container.create %two {
+      %left = simulation.container.create %two <{
         type_id = 9920002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
-      %right = simulation.container.create %two {
+      }> : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
+      %right = simulation.container.create %two <{
         type_id = 9920002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
+      }> : (i64) -> !simulation.dynamic_array<!simulation.logic<8>>
       simulation.container.write %left, %zero, %a :
           (!simulation.dynamic_array<!simulation.logic<8>>, i64,
            !simulation.logic<8>) -> ()
@@ -82,13 +82,13 @@ module attributes {
       simulation.container.write %right, %one, %d :
           (!simulation.dynamic_array<!simulation.logic<8>>, i64,
            !simulation.logic<8>) -> ()
-      %source = simulation.container.create %two {
+      %source = simulation.container.create %two <{
         type_id = 9920003 : i64, element_kind = #simulation.element_kind<container_handle>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 1 : i64, bit_width = 0 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<
+      }> : (i64) -> !simulation.dynamic_array<
           !simulation.dynamic_array<!simulation.logic<8>>>
       simulation.container.write %source, %zero, %left :
           (!simulation.dynamic_array<!simulation.dynamic_array<
@@ -99,12 +99,12 @@ module attributes {
               !simulation.logic<8>>>, i64,
            !simulation.dynamic_array<!simulation.logic<8>>) -> ()
       %packed, %matched, %watch =
-          simulation.recursive.export_bitstream %source {
+          simulation.recursive.export_bitstream %source <{
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 1, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<!simulation.dynamic_array<
               !simulation.logic<8>>>) ->
               (!simulation.logic<32>, i1, !simulation.managed_watch)
       %expected = simulation.logic.constant 305419896 : i32, 0 : i32 :
@@ -122,35 +122,35 @@ module attributes {
               !simulation.logic<8>>>, i64,
            !simulation.dynamic_array<!simulation.logic<8>>) -> ()
       %bits, %bits_matched, %bits_watch =
-          simulation.recursive.export_bitstream %source {
+          simulation.recursive.export_bitstream %source <{
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 1, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<!simulation.dynamic_array<
               !simulation.logic<8>>>) ->
               (i32, i1, !simulation.managed_watch)
       %bits_expected = arith.constant 305459320 : i32
       %xz_ok = arith.cmpi eq, %bits, %bits_expected : i32
 
       %short, %short_matched, %short_watch =
-          simulation.recursive.export_bitstream %source {
+          simulation.recursive.export_bitstream %source <{
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 1, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<!simulation.dynamic_array<
               !simulation.logic<8>>>) ->
               (i24, i1, !simulation.managed_watch)
       %false = arith.constant false
       %mismatch_ok = arith.cmpi eq, %short_matched, %false : i1
-      %queue = simulation.container.create %zero {
+      %queue = simulation.container.create %zero <{
         type_id = 9920004 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<queue>, bound = -1 : i64
-      } : (i64) -> !simulation.queue<i8, 0>
+      }> : (i64) -> !simulation.queue<i8, 0>
       %q0 = arith.constant 17 : i8
       %q1 = arith.constant 34 : i8
       simulation.container.write %queue, %zero, %q0 :
@@ -159,10 +159,10 @@ module attributes {
           (!simulation.queue<i8, 0>, i64, i8) -> ()
       %string = simulation.string.literal "AB"
       %string_packed, %string_matched, %string_watch =
-          simulation.recursive.export_bitstream %string {
+          simulation.recursive.export_bitstream %string <{
             plan = array<i64: 5407724112, 1, 64, 0,
                 4, 0, 0, 0, 64, 0>
-          } : (!simulation.string) ->
+          }> : (!simulation.string) ->
               (i16, i1, !simulation.managed_watch)
       %string_expected = arith.constant 16706 : i16
       %string_order_ok = arith.cmpi eq, %string_packed, %string_expected : i16
@@ -174,24 +174,24 @@ module attributes {
       %record = simulation.aggregate.construct %queue, %string, %tail :
           (!simulation.queue<i8, 0>, !simulation.string, !tail) -> !record
       %record_packed, %record_matched, %record_watch =
-          simulation.recursive.export_bitstream %record {
+          simulation.recursive.export_bitstream %record <{
             plan = array<i64: 5407724112, 5, 192, 0,
                 4294967299, 0, 2, 0, 8, 0,
                 1, 0, 8, 0, 0, 8,
                 4, 64, 0, 0, 64, 0,
                 4294967298, 128, 2, 8, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!record) -> (i48, i1, !simulation.managed_watch)
+          }> : (!record) -> (i48, i1, !simulation.managed_watch)
       %record_expected = arith.constant 18838821417796 : i48
       %record_order_ok = arith.cmpi eq, %record_packed, %record_expected : i48
       %record_ok = arith.andi %record_order_ok, %record_matched : i1
-      %assoc = simulation.assoc.create {
+      %assoc = simulation.assoc.create <{
         type_id = 9920005 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
         alignment = 1 : i64, bit_width = 8 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         key_kind = #simulation.assoc_key_kind<unsigned>, key_width = 32 : i64
-      } : () -> !simulation.assoc_array<i32, i8, false, false>
+      }> : () -> !simulation.assoc_array<i32, i8, false, false>
       %negative = arith.constant -1 : i32
       %key_zero = arith.constant 0 : i32
       %key_two = arith.constant 2 : i32
@@ -204,25 +204,25 @@ module attributes {
           (!simulation.assoc_array<i32, i8, false, false>, i32, i8) -> ()
       simulation.assoc.write %assoc, %key_zero, %bb :
           (!simulation.assoc_array<i32, i8, false, false>, i32, i8) -> ()
-      %assoc_source = simulation.container.create %one {
+      %assoc_source = simulation.container.create %one <{
         type_id = 9920006 : i64, element_kind = #simulation.element_kind<container_handle>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 1 : i64, bit_width = 0 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<
+      }> : (i64) -> !simulation.dynamic_array<
           !simulation.assoc_array<i32, i8, false, false>>
       simulation.container.write %assoc_source, %zero, %assoc :
           (!simulation.dynamic_array<
               !simulation.assoc_array<i32, i8, false, false>>, i64,
            !simulation.assoc_array<i32, i8, false, false>) -> ()
       %assoc_packed, %assoc_matched, %assoc_watch =
-          simulation.recursive.export_bitstream %assoc_source {
+          simulation.recursive.export_bitstream %assoc_source <{
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 3, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<
               !simulation.assoc_array<i32, i8, false, false>>) ->
               (i24, i1, !simulation.managed_watch)
       %assoc_expected = arith.constant 12307626 : i24
@@ -252,27 +252,27 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.dynamic_array<!simulation.dynamic_array<
             !simulation.logic<8>>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9920007 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9920007 : i64}> {
       %before, %matched0, %watch =
-          simulation.recursive.export_bitstream %source {
+          simulation.recursive.export_bitstream %source <{
             observe,
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 1, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<!simulation.dynamic_array<
               !simulation.logic<8>>>) ->
               (i32, i1, !simulation.managed_watch)
       simulation.suspend.any %watch edges [0] to ^wake :
           !simulation.managed_watch
     ^wake:
       %after, %matched1, %unused =
-          simulation.recursive.export_bitstream %source {
+          simulation.recursive.export_bitstream %source <{
             plan = array<i64: 5407724112, 3, 64, 0,
                 8589934595, 0, 1, 0, 64, 0,
                 4294967299, 0, 1, 0, 8, 0,
                 1, 0, 8, 0, 0, 8>
-          } : (!simulation.dynamic_array<!simulation.dynamic_array<
+          }> : (!simulation.dynamic_array<!simulation.dynamic_array<
               !simulation.logic<8>>>) ->
               (i32, i1, !simulation.managed_watch)
       %expected = arith.constant 313192568 : i32
@@ -290,7 +290,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.dynamic_array<!simulation.dynamic_array<
             !simulation.logic<8>>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9920008 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9920008 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^write
     ^write:

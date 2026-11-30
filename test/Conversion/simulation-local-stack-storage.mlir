@@ -58,7 +58,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %input: !array {simulation.capture_kind = 2 : i32},
       %index: i64 {simulation.capture_kind = 2 : i32},
       %value: i7 {simulation.capture_kind = 2 : i32}) -> !array
-      attributes {entry_kind = 8 : i32, code_unit_id = 9000991 : i64} {
+      <{entry_kind = 8 : i32, code_unit_id = 9000991 : i64}> {
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %element = simulation.ref.array_element %local[%index] : (!simulation.ref<!array>, i64) -> !simulation.ref<!record>
       %field = simulation.ref.subelement %element[[1]] : !simulation.ref<!record> -> !simulation.ref<i7>
@@ -70,7 +70,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !record {simulation.capture_kind = 2 : i32},
       %value: i7 {simulation.capture_kind = 2 : i32}) -> !record
-      attributes {entry_kind = 8 : i32, code_unit_id = 9000992 : i64} {
+      <{entry_kind = 8 : i32, code_unit_id = 9000992 : i64}> {
       %local = simulation.ref.alloc %input : !record -> !simulation.ref<!record>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!record> -> !simulation.ref<i7>
       simulation.ref.store %value to %field : i7, !simulation.ref<i7>
@@ -81,7 +81,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !array {simulation.capture_kind = 2 : i32},
       %value: i7 {simulation.capture_kind = 2 : i32}) -> !array
-      attributes {entry_kind = 8 : i32, code_unit_id = 9000993 : i64} {
+      <{entry_kind = 8 : i32, code_unit_id = 9000993 : i64}> {
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
@@ -102,7 +102,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.func @copy_slot(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !array {simulation.capture_kind = 2 : i32}) -> !array
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000994 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000994 : i64}> {
       %source = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %snapshot = simulation.ref.load %source : !simulation.ref<!array> -> !array
       %destination = simulation.ref.alloc %snapshot : !array -> !simulation.ref<!array>
@@ -114,7 +114,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !array {simulation.capture_kind = 2 : i32},
       %output: !simulation.ref<!array> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000995 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000995 : i64}> {
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       cf.br ^copy(%local : !simulation.ref<!array>)
     ^copy(%alias: !simulation.ref<!array>):

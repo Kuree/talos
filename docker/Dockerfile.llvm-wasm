@@ -1,4 +1,4 @@
-# LLVM + MLIR + LLD 22.1.6 built for wasm, for the in-browser Talos compiler.
+# LLVM + MLIR + LLD 23.1.6 built for wasm, for the in-browser Talos compiler.
 #
 # This SDK is unconditionally wasm32: no Safari release implements the
 # Memory64 proposal, and the surrounding compiler/runtime build now has one
@@ -30,38 +30,37 @@
 ARG EMSDK_VERSION=6.0.6
 FROM emscripten/emsdk:${EMSDK_VERSION} AS builder
 
-ARG LLVM_VERSION=22.1.6
-ARG LLVM_SRC_SHA256=6e0b376a1f6d9873e7dfb09ae6e04b9c7024400f01733fa4c29be69d5c138bc2
-# Same official x86-64 archive CMakeLists.txt pins, reused verbatim.
-ARG LLVM_NATIVE_SHA256=c5ac8ef89ca39d30cb32e9b83772f995dd891c685ebc188d593c943a64d5f8b5
+ARG LLVM_VERSION=23.1.6
+ARG LLVM_SRC_SHA256=d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da
+ARG TARGETARCH
 ARG BUILD_TYPE=MinSizeRel
 ARG JOBS=16
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      cmake ninja-build python3 xz-utils curl ca-certificates \
+      cmake ninja-build python3 xz-utils zstd curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 #-----------------------------------------------------------------------------
-# LLVM #1 of 2: the native x86-64 distribution, at /opt/llvm-native.
-#
-# A cross build needs host-executable tools, and those can never be the wasm
-# build's own binaries. This is the official release archive Talos already
-# pins, so it arrives prebuilt and carries clang++, llvm-ar and llvm-ranlib --
-# the tools cmake/TargetNativeSupport.cmake requires -- with no build cost.
-# It also makes the image able to produce a normal native Talos.
+# The build host runs these generators. Extract only the tools and Clang
+# resources we need from its matching release archive to bound CI disk usage.
 #-----------------------------------------------------------------------------
 WORKDIR /src
-RUN curl -fsSL -o llvm-native.tar.xz \
-      "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz" \
- && echo "${LLVM_NATIVE_SHA256}  llvm-native.tar.xz" | sha256sum -c - \
+RUN case "${TARGETARCH}" in \
+      amd64) arch=X64; sha=59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a ;; \
+      arm64) arch=ARM64; sha=be9ce7840a8f5273cb22305cc6227f737f05735d84df889dad0e123660902698 ;; \
+      *) exit 1 ;; \
+    esac \
+ && release="LLVM-${LLVM_VERSION}-Linux-${arch}" \
+ && curl -fsSL --retry 3 -o native.tar.zst \
+      "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${release}.tar.zst" \
+ && echo "${sha}  native.tar.zst" | sha256sum -c - \
  && mkdir -p /opt/llvm-native \
- && tar -xf llvm-native.tar.xz -C /opt/llvm-native --strip-components=1 \
- && rm llvm-native.tar.xz \
- && test -x /opt/llvm-native/bin/clang++ \
- && test -x /opt/llvm-native/bin/llvm-ar \
- && test -x /opt/llvm-native/bin/llvm-ranlib
+ && tar -I 'zstd --long=30' -xf native.tar.zst -C /opt/llvm-native --strip-components=1 \
+      "${release}"/bin/{llvm-tblgen,llvm-config,mlir-tblgen,mlir-src-sharder,mlir-pdll,mlir-linalg-ods-yaml-gen,mlir-irdl-to-cpp} \
+      "${release}/bin/clang-${LLVM_VERSION%%.*}" "${release}/lib/clang/${LLVM_VERSION%%.*}" \
+ && rm native.tar.zst
 
 #-----------------------------------------------------------------------------
 # Matching source, checksum-pinned like every other Talos dependency.
@@ -72,33 +71,6 @@ RUN curl -fsSL -o llvm.tar.xz \
  && mkdir -p llvm-project \
  && tar -xf llvm.tar.xz -C llvm-project --strip-components=1 \
  && rm llvm.tar.xz
-
-#-----------------------------------------------------------------------------
-# Fill the one gap in the official archive.
-#
-# Cross-compiling LLVM drives host-executable generators. The release ships
-# llvm-tblgen and mlir-tblgen but NOT llvm-min-tblgen, so build the generator
-# set from this exact source and fold it into the native distribution. Same
-# version throughout, so nothing is mixed across releases.
-#-----------------------------------------------------------------------------
-RUN cmake -G Ninja -S /src/llvm-project/llvm -B /build/native \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DLLVM_ENABLE_PROJECTS="mlir" \
-      -DLLVM_TARGETS_TO_BUILD="WebAssembly" \
-      -DLLVM_ENABLE_ASSERTIONS=OFF \
-      -DLLVM_INCLUDE_TESTS=OFF \
-      -DLLVM_INCLUDE_EXAMPLES=OFF \
-      -DLLVM_INCLUDE_BENCHMARKS=OFF \
-      -DLLVM_ENABLE_ZLIB=OFF \
-      -DLLVM_ENABLE_ZSTD=OFF \
-      -DLLVM_ENABLE_LIBXML2=OFF \
-      -DLLVM_ENABLE_TERMINFO=OFF \
- && cmake --build /build/native -j"${JOBS}" --target \
-      llvm-min-tblgen llvm-tblgen mlir-tblgen mlir-pdll mlir-linalg-ods-yaml-gen \
- && for t in llvm-min-tblgen llvm-tblgen mlir-tblgen mlir-pdll mlir-linalg-ods-yaml-gen; do \
-      cp "/build/native/bin/$t" /opt/llvm-native/bin/; \
-    done \
- && rm -rf /build/native
 
 #-----------------------------------------------------------------------------
 # LLVM #2 of 2: the wasm32 cross build, at /opt/llvm-wasm32.
@@ -123,6 +95,7 @@ RUN source /emsdk/emsdk_env.sh \
       -DCMAKE_EXE_LINKER_FLAGS="${WASM_FLAGS}" \
       \
       -DLLVM_NATIVE_TOOL_DIR=/opt/llvm-native/bin \
+      -DLLVM_TABLEGEN=/opt/llvm-native/bin/llvm-tblgen \
       -DLLVM_HOST_TRIPLE=wasm32-unknown-emscripten \
       -DLLVM_DEFAULT_TARGET_TRIPLE=wasm32-unknown-emscripten \
       \
@@ -138,7 +111,6 @@ RUN source /emsdk/emsdk_env.sh \
       -DLLVM_ENABLE_ZSTD=OFF \
       -DLLVM_ENABLE_LIBXML2=OFF \
       -DLLVM_ENABLE_LIBEDIT=OFF \
-      -DLLVM_ENABLE_TERMINFO=OFF \
       -DLLVM_ENABLE_LIBPFM=OFF \
       -DLLVM_ENABLE_PIC=OFF \
       \
@@ -170,20 +142,19 @@ RUN source /emsdk/emsdk_env.sh \
 # which is exactly what a cross build needs to run, so carrying them here keeps
 # the SDK drop-in compatible with the existing prebuilt-archive path.
 #-----------------------------------------------------------------------------
-# Copy an explicit list, never a wildcard: /opt/llvm-native is the full
-# official distribution (172 binaries, 8.9 GB -- mlir-opt alone is 412 MB).
+# Package the release generators used by LLVM and MLIR cross builds.
 # Clang remains available as part of the general SDK, but Talos's target
 # runtime is compiled to ordinary wasm objects by Emscripten so its exception
 # ABI matches Emscripten's libc++ and libunwind archives.
-RUN for tool in llvm-tblgen mlir-tblgen llvm-min-tblgen mlir-pdll \
+RUN for tool in llvm-tblgen mlir-tblgen mlir-src-sharder mlir-irdl-to-cpp mlir-pdll \
                 mlir-linalg-ods-yaml-gen; do \
       cp "/opt/llvm-native/bin/$tool" /opt/llvm-wasm32/bin/; \
     done \
- && cp /opt/llvm-native/bin/clang-22 /opt/llvm-wasm32/bin/ \
- && ln -s clang-22 /opt/llvm-wasm32/bin/clang \
+ && cp "/opt/llvm-native/bin/clang-${LLVM_VERSION%%.*}" /opt/llvm-wasm32/bin/ \
+ && ln -s "clang-${LLVM_VERSION%%.*}" /opt/llvm-wasm32/bin/clang \
  && ln -s clang /opt/llvm-wasm32/bin/clang++ \
  && mkdir -p /opt/llvm-wasm32/lib/clang \
- && cp -a /opt/llvm-native/lib/clang/22 /opt/llvm-wasm32/lib/clang/ \
+ && cp -a "/opt/llvm-native/lib/clang/${LLVM_VERSION%%.*}" /opt/llvm-wasm32/lib/clang/ \
  && test -x /opt/llvm-wasm32/bin/llvm-tblgen \
  && test -x /opt/llvm-wasm32/bin/mlir-tblgen \
  && test -x /opt/llvm-wasm32/bin/clang++ \
@@ -219,10 +190,8 @@ COPY --from=builder /out/ /
 #-----------------------------------------------------------------------------
 # Default target: the reusable build image.
 #
-# Deliberately NOT `FROM builder`. That stage carries the 8.9 GB native LLVM
-# archive and the LLVM source and build trees, none of which are needed to
-# build Talos for wasm -- only the SDK is. Starting again from emsdk keeps
-# the published image to roughly emsdk plus 74 MB.
+# Start again from emsdk so the runnable image contains only the packaged
+# SDK and build tools. The LLVM source and build trees stay in the builder.
 #
 # The SDK is carried as the tarball rather than an extracted tree because
 # CMakeLists.txt always downloads and extracts TALOS_LLVM_PREBUILT_URL. A

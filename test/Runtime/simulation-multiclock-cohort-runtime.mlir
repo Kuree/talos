@@ -34,7 +34,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9980000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9980000 : i64}> {
       %a = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %b = simulation.context.storage %ctx[1] :
@@ -67,15 +67,16 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %gate: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9980001 : i64,
-                    domain = 0 : i32, home_region = 8 : i32,
-                    simulation.multiclock_sequence_coordinator} {
+        <{
+          entry_kind = 3 : i32, code_unit_id = 9980001 : i64,
+          domain = 0 : i32, home_region = 8 : i32
+        }> attributes {simulation.multiclock_sequence_coordinator} {
       %state = arith.constant 0 : i64
       cf.br ^wait(%state : i64)
     ^wait(%wait_state: i64):
       simulation.suspend.clock_set %a, %b, %wait_state conditions 0
           edges [1, 1] indices [-1, -1] site 9980003 to ^resume
-          {resume_region = 8 : i32} :
+          <{resume_region = 8 : i32}> :
           !simulation.ref<!simulation.logic<1>>,
           !simulation.ref<!simulation.logic<1>>, i64
     ^resume(%next: i64):
@@ -132,7 +133,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %gate: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9980002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9980002 : i64}> {
       %false = simulation.logic.constant false, false :
           !simulation.logic<1>
       %true = simulation.logic.constant true, false :

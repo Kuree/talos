@@ -36,21 +36,21 @@ module attributes {
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
     simulation.vpi_typespec.decl @ref id 0 in 0 owner @std
-        hierarchy "std::semaphore" debug "semaphore" {
-      origin = 4 : i32, target_type = #ref}
+        hierarchy "std::semaphore" debug "semaphore" <{
+      origin = 4 : i32, target_type = #ref}>
     simulation.vpi_typespec.decl @records id 1 in 0 owner @std
-        hierarchy "std::record$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #record_mailbox, message_type = !record}
+        hierarchy "std::record$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #record_mailbox, message_type = !record}>
     simulation.vpi_typespec.decl @unions id 2 in 0 owner @std
-        hierarchy "std::union$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}
-    simulation.storage.decl 0 in 1 : !simulation.mailbox<!record> design hierarchy "top.records" {
-      vpi_type = #record_mailbox}
-    simulation.storage.decl 1 in 1 : !simulation.mailbox<!union> design hierarchy "top.unions" {
-      vpi_type = #union_mailbox}
+        hierarchy "std::union$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}>
+    simulation.storage.decl 0 in 1 : !simulation.mailbox<!record> design hierarchy "top.records" <{
+      vpi_type = #record_mailbox}>
+    simulation.storage.decl 1 in 1 : !simulation.mailbox<!union> design hierarchy "top.unions" <{
+      vpi_type = #union_mailbox}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

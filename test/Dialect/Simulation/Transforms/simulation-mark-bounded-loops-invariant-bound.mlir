@@ -22,7 +22,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : i32) {schedule.bounded_loop_latch}
     simulation.func @argument(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       cf.br ^head(%zero : i32)
@@ -41,7 +41,7 @@ module {
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
     simulation.func @loaded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        -> i32 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %bound = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -62,7 +62,7 @@ module {
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
     simulation.func @carried(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %start: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        %start: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       cf.br ^head(%zero, %start : i32, i32)
@@ -80,7 +80,7 @@ module {
     // CHECK-NOT: schedule.bounded_loop_
     // CHECK: simulation.return
     simulation.func @stride(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %two = arith.constant 2 : i32
       cf.br ^head(%zero : i32)
@@ -99,7 +99,7 @@ module {
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : i32) {schedule.bounded_loop_latch}
     simulation.func @decreasing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        %c: !cfg {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %start = arith.constant 100 : i32
       %one = arith.constant 1 : i32
       cf.br ^head(%start : i32)

@@ -19,7 +19,7 @@
 // EXTRACT: simulation.nba.enqueue
 // EXTRACT: simulation.ref.store
 // EXTRACT: simulation.ref.store
-// EXTRACT: simulation.storage.decl 9 in 0 : i1 design {observability = 0 : i32, simulation.internal_state}
+// EXTRACT: simulation.storage.decl 9 in 0 : i1 design <{observability = 0 : i32}> {simulation.internal_state}
 // EXTRACT-LABEL: simulation.func private @__talos_periodic_tick_
 // EXTRACT: simulation.time.constant 8
 // EXTRACT: simulation.suspend.delay
@@ -59,7 +59,7 @@ module attributes {
     simulation.storage.decl 1 in 0 : !simulation.logic<1> design
     simulation.storage.decl 2 in 0 : !simulation.logic<32> design
     simulation.storage.decl 3 in 0 : !simulation.logic<32> design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %c = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %x = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<32>>
@@ -78,7 +78,7 @@ module attributes {
       %sp = simulation.spawn @slow_sample(%ctx, %slow, %sx, %ss) : !simulation.context, !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<32>>, !simulation.ref<!simulation.logic<32>> -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %arg3: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %arg4: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 1 : i32, home_region = 2 : i32, simulation.hierarchical_name = "TestMain.clkgen"} {
+    simulation.func private @clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %arg3: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %arg4: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 1 : i32, home_region = 2 : i32}> attributes {simulation.hierarchical_name = "TestMain.clkgen"} {
       %0 = simulation.logic.constant true, false : !simulation.logic<1>
       %1 = simulation.logic.constant 1 : i32, 0 : i32 : !simulation.logic<32>
       %2 = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
@@ -90,12 +90,12 @@ module attributes {
       cf.br ^bb1
     ^bb1:  // 3 preds: ^bb0, ^bb3, ^bb4
       %5 = simulation.time.constant 8 {simulation.rematerialized}
-      simulation.suspend.delay %5 to ^bb2 {site = #schedule.continuation<id = 9361>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %5 to ^bb2 <{site = #schedule.continuation<id = 9361>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %6 = simulation.logic.constant false, false {simulation.rematerialized} : !simulation.logic<1>
       simulation.nba.enqueue %6 to %arg2 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
       %7 = simulation.time.constant 8 {simulation.rematerialized}
-      simulation.suspend.delay %7 to ^bb3 {site = #schedule.continuation<id = 9362>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %7 to ^bb3 <{site = #schedule.continuation<id = 9362>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^bb3:  // pred: ^bb2
       %8 = simulation.logic.constant true, false {simulation.rematerialized} : !simulation.logic<1>
       simulation.nba.enqueue %8 to %arg2 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
@@ -119,7 +119,7 @@ module attributes {
         %c: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %x: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %y: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
-        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %d0 = simulation.time.constant 9
       simulation.suspend.delay %d0 to ^show0
     ^show0:
@@ -177,7 +177,7 @@ module attributes {
     simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %c: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %x: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
-        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !simulation.ref<!simulation.logic<1>>
@@ -186,7 +186,7 @@ module attributes {
       simulation.nba.enqueue %value to %s : (!simulation.logic<32>, !simulation.ref<!simulation.logic<32>>) -> ()
       cf.br ^wait
     }
-    simulation.func private @slow_clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %arg3: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %arg4: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {code_unit_id = 5 : i64, domain = 0 : i32, entry_kind = 1 : i32, home_region = 2 : i32, simulation.hierarchical_name = "slow_clock"} {
+    simulation.func private @slow_clock(%arg0: !simulation.context {simulation.capture_kind = 0 : i32}, %arg1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %arg2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}, %arg3: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %arg4: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{code_unit_id = 5 : i64, domain = 0 : i32, entry_kind = 1 : i32, home_region = 2 : i32}> attributes {simulation.hierarchical_name = "slow_clock"} {
       %0 = simulation.logic.constant true, false : !simulation.logic<1>
       %1 = simulation.logic.constant 1 : i32, 0 : i32 : !simulation.logic<32>
       %2 = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
@@ -198,12 +198,12 @@ module attributes {
       cf.br ^bb1
     ^bb1:  // 3 preds: ^bb0, ^bb3, ^bb4
       %5 = simulation.time.constant 5 {simulation.rematerialized}
-      simulation.suspend.delay %5 to ^bb2 {site = #schedule.continuation<id = 9361>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %5 to ^bb2 <{site = #schedule.continuation<id = 9361>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^bb2:  // pred: ^bb1
       %6 = simulation.logic.constant false, false {simulation.rematerialized} : !simulation.logic<1>
       simulation.nba.enqueue %6 to %arg2 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
       %7 = simulation.time.constant 5 {simulation.rematerialized}
-      simulation.suspend.delay %7 to ^bb3 {site = #schedule.continuation<id = 9362>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %7 to ^bb3 <{site = #schedule.continuation<id = 9362>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^bb3:  // pred: ^bb2
       %8 = simulation.logic.constant true, false {simulation.rematerialized} : !simulation.logic<1>
       simulation.nba.enqueue %8 to %arg2 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
@@ -226,7 +226,7 @@ module attributes {
     simulation.func @slow_sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %c: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64},
         %x: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64},
-        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+        %s: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !simulation.ref<!simulation.logic<1>>

@@ -4,7 +4,7 @@ module {
   upf.supply @rail names ["/top/VDD"] writable = true
   upf.supply @switched names ["/top/SW"] writable = false
   // CHECK: upf.domain @PD elements ["top.dut"] power @switched on
-  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] {input = @rail,
+  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] <{input = @rail,
     isolation_control = "top.iso", isolation_high = false, clamp = 1 : i64
-  }
+  }>
 }

@@ -22,16 +22,16 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   upf.partial_on_translation = #upf.partial_on_translation<full_on>
 } {
-  upf.supply @partial_input names ["/top/PARTIAL"] writable = true {initial_value = 3200002 : i64}
-  upf.supply @undetermined_input names ["/top/UNDET"] writable = true {initial_value = 3 : i64}
+  upf.supply @partial_input names ["/top/PARTIAL"] writable = true <{initial_value = 3200002 : i64}>
+  upf.supply @undetermined_input names ["/top/UNDET"] writable = true <{initial_value = 3 : i64}>
   upf.supply @out0 names ["/top/OUT0"] writable = false
-  upf.domain @D0 elements ["top.d0"] power @out0 on [#main] {input = @partial_input, partial = [#partial]}
+  upf.domain @D0 elements ["top.d0"] power @out0 on [#main] <{input = @partial_input, partial = [#partial]}>
   upf.supply @out1 names ["/top/OUT1"] writable = false
-  upf.domain @D1 elements ["top.d1"] power @out1 on [] {input = @partial_input, partial = [#partial]}
+  upf.domain @D1 elements ["top.d1"] power @out1 on [] <{input = @partial_input, partial = [#partial]}>
   upf.supply @out2 names ["/top/OUT2"] writable = false
-  upf.domain @D2 elements ["top.d2"] power @out2 on [#main] {input = @undetermined_input, partial = [#partial]}
+  upf.domain @D2 elements ["top.d2"] power @out2 on [#main] <{input = @undetermined_input, partial = [#partial]}>
   upf.supply @out3 names ["/top/OUT3"] writable = false
-  upf.domain @D3 elements ["top.d3"] power @out3 on [] {input = @undetermined_input, partial = [#partial]}
+  upf.domain @D3 elements ["top.d3"] power @out3 on [] <{input = @undetermined_input, partial = [#partial]}>
   simulation.design @input_states {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "top.root"
@@ -48,7 +48,7 @@ module attributes {
     simulation.code_unit.decl 4 in 4 continuous hierarchy "top.d3.driver"
     simulation.storage.decl 3 in 4 : i1 design hierarchy "top.d3.q"
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.never_changes"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %zero = arith.constant false
       %q0 = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       simulation.ref.store %zero to %q0 : i1, !simulation.ref<i1>
@@ -86,7 +86,7 @@ module attributes {
       simulation.finish %ctx, %verbosity
       simulation.return
     }
-    simulation.func @driver0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @driver0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %wait = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       cf.br ^loop
@@ -95,7 +95,7 @@ module attributes {
       simulation.ref.store %one to %q : i1, !simulation.ref<i1>
       simulation.suspend.change %wait to ^loop : !simulation.ref<i1>
     }
-    simulation.func @driver1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func @driver1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %q = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %wait = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       cf.br ^loop
@@ -104,7 +104,7 @@ module attributes {
       simulation.ref.store %one to %q : i1, !simulation.ref<i1>
       simulation.suspend.change %wait to ^loop : !simulation.ref<i1>
     }
-    simulation.func @driver2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func @driver2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       %q = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %wait = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       cf.br ^loop
@@ -113,7 +113,7 @@ module attributes {
       simulation.ref.store %one to %q : i1, !simulation.ref<i1>
       simulation.suspend.change %wait to ^loop : !simulation.ref<i1>
     }
-    simulation.func @driver3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func @driver3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %q = simulation.context.storage %ctx[3] : !simulation.ref<i1>
       %wait = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       cf.br ^loop

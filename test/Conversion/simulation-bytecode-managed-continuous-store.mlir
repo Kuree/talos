@@ -17,9 +17,9 @@ module attributes {
         %value: !simulation.ref<!simulation.dynamic_array<i32>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %size = arith.constant 2 : i64
-      %array = simulation.container.create %size {
+      %array = simulation.container.create %size <{
         alignment = 4 : i64,
         bit_width = 32 : i64,
         bound = 0 : i64,
@@ -30,7 +30,7 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 4 : i64
-      } : (i64) -> !simulation.dynamic_array<i32>
+      }> : (i64) -> !simulation.dynamic_array<i32>
       simulation.ref.store %array to %value {
         simulation.continuous_store
       } : !simulation.dynamic_array<i32>,

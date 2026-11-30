@@ -25,7 +25,7 @@ module attributes {native.two_state, llvm.data_layout = "e-m:e-p:64:64-i64:64-n8
     simulation.code_unit.decl 3 in 0 continuous hierarchy "step1"
     simulation.code_unit.decl 4 in 0 continuous hierarchy "link#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.code_unit.decl 6 in 0 initial hierarchy "check"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %s1 = simulation.context.storage %ctx[1] : !vref
       %zero = arith.constant false
@@ -38,11 +38,11 @@ module attributes {native.two_state, llvm.data_layout = "e-m:e-p:64:64-i64:64-n8
       %c = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !ref -> i1
       %one = arith.constant true
@@ -51,10 +51,10 @@ module attributes {native.two_state, llvm.data_layout = "e-m:e-p:64:64-i64:64-n8
       cf.br ^wait
     }
 
-    simulation.func @step1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func @step1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^wait:
-      simulation.suspend.change %input to ^body {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.change %input to ^body <{site = #schedule.continuation<id = 2>}> : !ref
     ^body:
       %v = simulation.ref.load %input : !ref -> i1
       %wide = arith.extui %v : i1 to i8
@@ -70,7 +70,7 @@ module attributes {native.two_state, llvm.data_layout = "e-m:e-p:64:64-i64:64-n8
       simulation.ref.store %next to %output : i8, !vref
       cf.br ^wait
     }
-    simulation.func @"link#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64, simulation.descriptor_id = 1 : i64}} {
+    simulation.func @"link#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64, simulation.descriptor_id = 1 : i64}} {
       cf.br ^body
     ^wait:
       simulation.suspend.change %input to ^body : !vref
@@ -81,7 +81,7 @@ module attributes {native.two_state, llvm.data_layout = "e-m:e-p:64:64-i64:64-n8
       simulation.ref.store %next to %output : i8, !vref
       cf.br ^wait
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %output = simulation.context.storage %ctx[3] : !vref
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^first

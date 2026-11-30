@@ -33,7 +33,7 @@ module {
   // CHECK-NEXT: llvm.store %[[BITS]], %[[PENDING]] {alignment = 8 : i64} : i64, !llvm.ptr
   llvm.func @certify(!llvm.ptr)
   llvm.func @words(%word: i64, %bits: i64, %c: i1) -> i64 {
-    %first = schedule.mask.load @__talos_eval_promotion_pending_mask_v1[0] {owner = 3 : i32}
+    %first = schedule.mask.load @__talos_eval_promotion_pending_mask_v1[0] <{owner = 3 : i32}>
     %second = schedule.mask.load @__talos_eval_promotion_pending_mask_v1[1]
     llvm.cond_br %c, ^dynamic, ^done
   ^dynamic:

@@ -24,7 +24,7 @@ module {
     // CHECK: simulation.ref.store %arg2 to %[[FIELD]]
     // CHECK: %[[WHOLE:.*]] = simulation.ref.load %[[LOCAL]]
     // CHECK-NEXT: simulation.return %[[WHOLE]]
-    simulation.func @mixed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> !array attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @mixed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> !array <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.borrowed_captures} {
       %local = simulation.ref.alloc %incoming : !array -> !simulation.ref<!array>
       %field = simulation.ref.subelement %local[[3]] : !simulation.ref<!array> -> !simulation.ref<i32>
       simulation.ref.store %value to %field : i32, !simulation.ref<i32>
@@ -38,7 +38,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK-NOT: simulation.aggregate.
     // CHECK: simulation.return %arg1
-    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !inner {simulation.capture_kind = 1 : i32}) -> !inner attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @nested(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !inner {simulation.capture_kind = 1 : i32}) -> !inner <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !nested
       %local = simulation.ref.alloc %initial : !nested -> !simulation.ref<!nested>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!nested> -> !simulation.ref<!inner>
@@ -53,14 +53,14 @@ module {
     // CHECK: simulation.call @consume(%arg0, %[[FIELD]])
     // CHECK: simulation.ref.load %[[FIELD]]
     // CHECK: simulation.return
-    simulation.func @escaped(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @escaped(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.borrowed_captures} {
       %local = simulation.ref.alloc %incoming : !array -> !simulation.ref<!array>
       %field = simulation.ref.subelement %local[[3]] : !simulation.ref<!array> -> !simulation.ref<i32>
       simulation.call @consume(%ctx, %field) : (!simulation.context, !simulation.ref<i32>) -> ()
       %value = simulation.ref.load %field : !simulation.ref<i32> -> i32
       simulation.return %value : i32
     }
-    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %field: !simulation.ref<i32> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %field: !simulation.ref<i32> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %one = arith.constant 1 : i32
       simulation.ref.store %one to %field : i32, !simulation.ref<i32>
       simulation.return
@@ -74,7 +74,7 @@ module {
     // CHECK: cf.cond_br
     // CHECK: simulation.ref.load
     // CHECK: simulation.return
-    simulation.func @reference_choice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @reference_choice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %incoming: !array {simulation.capture_kind = 1 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.borrowed_captures} {
       %local = simulation.ref.alloc %incoming : !array -> !simulation.ref<!array>
       %a = simulation.ref.subelement %local[[0]] : !simulation.ref<!array> -> !simulation.ref<i32>
       %b = simulation.ref.subelement %local[[1]] : !simulation.ref<!array> -> !simulation.ref<i32>
@@ -101,7 +101,7 @@ module {
     // CHECK: %[[ELEMENT:.*]] = simulation.ref.array_element %[[CHILD]][%arg1]
     // CHECK: %[[VALUE:.*]] = simulation.ref.load %[[ELEMENT]]
     // CHECK: simulation.return %[[VALUE]]
-    simulation.func @dynamic_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @dynamic_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !nested
       %local = simulation.ref.alloc %initial : !nested -> !simulation.ref<!nested>
       %child = simulation.ref.subelement %local[[1]] : !simulation.ref<!nested> -> !simulation.ref<!inner>

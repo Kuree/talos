@@ -23,7 +23,7 @@ module attributes {
     simulation.func @drive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive %driver = %one : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.return

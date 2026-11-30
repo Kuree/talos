@@ -38,7 +38,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32},
         %value: !simulation.logic<7> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %destination = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %other = simulation.context.storage %ctx[2] : !simulation.ref<!array>
@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
     simulation.func @copy_state(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %source = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %destination = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %value = simulation.ref.load %source : !simulation.ref<!array> -> !array

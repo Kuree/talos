@@ -27,7 +27,7 @@ module {
     simulation.storage.decl 7 in 0 : !l8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %half = simulation.context.storage %ctx[0] : !r16
       %copy = simulation.context.storage %ctx[1] : !r16
       %literal = simulation.context.storage %ctx[2] : !r16
@@ -88,13 +88,13 @@ module {
     simulation.func @set(%ctx: !c {simulation.capture_kind = 0 : i32},
                          %r: !r16 {simulation.capture_kind = 1 : i32},
                          %v: !l8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %low = simulation.ref.extract %r from 0 : !r16 -> !r8
       simulation.ref.store %v to %low : !l8, !r8
       simulation.return
     }
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %parts = simulation.context.storage %ctx[0] : !r16
       %slot = simulation.context.storage %ctx[1] : !r16
       %formal = simulation.context.storage %ctx[2] : !r16
@@ -151,7 +151,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32},
                           %r: !r8 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %v = simulation.logic.constant 1 : i8, 0 : i8 : !l8
       simulation.ref.store %v to %r : !l8, !r8
       simulation.return
@@ -189,7 +189,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.init"
     simulation.code_unit.decl 2 in 0 always_ff hierarchy "top.step"
     simulation.func @init(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %reg = simulation.context.storage %ctx[0] : !r16
       %held = simulation.context.storage %ctx[1] : !r16
       %zero = simulation.logic.constant 0 : i16, 0 : i16 : !l16
@@ -198,7 +198,7 @@ module {
       simulation.return
     }
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 5 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 2 : i64}> {
       %reg = simulation.context.storage %ctx[0] : !r16
       %held = simulation.context.storage %ctx[1] : !r16
       %pipe = simulation.context.storage %ctx[2] : !ra
@@ -261,7 +261,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.init"
     simulation.code_unit.decl 2 in 0 always_ff hierarchy "top.step"
     simulation.func @init(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %memory = simulation.context.storage %ctx[8] : !ra
       %regs = simulation.context.storage %ctx[9] : !ra
       %z = simulation.logic.constant 0 : i8, 0 : i8 : !l8
@@ -271,7 +271,7 @@ module {
       simulation.return
     }
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 5 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 2 : i64}> {
       %src = simulation.context.storage %ctx[0] : !r8
       %xored = simulation.context.storage %ctx[1] : !r8
       %anded = simulation.context.storage %ctx[2] : !r8
@@ -346,7 +346,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.init"
     simulation.code_unit.decl 2 in 0 always_ff hierarchy "top.step"
     simulation.func @init(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %looped = simulation.context.storage %ctx[1] : !ru
       %unrolled = simulation.context.storage %ctx[2] : !ru
       %z = simulation.logic.constant 0 : i4, 0 : i4 : !l4
@@ -356,7 +356,7 @@ module {
       simulation.return
     }
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 5 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 2 : i64}> {
       %packed = simulation.context.storage %ctx[0] : !rp
       %looped = simulation.context.storage %ctx[1] : !ru
       %unrolled = simulation.context.storage %ctx[2] : !ru
@@ -425,7 +425,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.init"
     simulation.code_unit.decl 2 in 0 always_ff hierarchy "top.step"
     simulation.func @init(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %regs = simulation.context.storage %ctx[1] : !ru
       %z = simulation.logic.constant 0 : i4, 0 : i4 : !l4
       %zeros = simulation.aggregate.splat %z : (!l4) -> !u
@@ -433,7 +433,7 @@ module {
       simulation.return
     }
     simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 5 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 2 : i64}> {
       %next = simulation.context.storage %ctx[0] : !ru
       %regs = simulation.context.storage %ctx[1] : !ru
       %k = simulation.logic.constant 5 : i4, 0 : i4 : !l4
@@ -473,7 +473,7 @@ module {
     simulation.storage.decl 1 in 0 : !u design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "top.comb"
     simulation.func @comb(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %full = simulation.context.storage %ctx[0] : !ru
       %partial = simulation.context.storage %ctx[1] : !ru
       %z = simulation.logic.constant 0 : i4, 0 : i4 : !l4

@@ -12,20 +12,20 @@ module {
     // CHECK: cf.br ^[[LOOP:.*]]
     // CHECK: ^[[LOOP]]:
     // CHECK: cf.br ^[[LOOP]]
-    simulation.func private @spin(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func private @spin(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       cf.br ^loop
     ^loop:
       cf.br ^loop
     }
     // CHECK-LABEL: simulation.func private @wrapper
     // CHECK: simulation.call @spin
-    simulation.func private @wrapper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @wrapper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.call @spin(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     // CHECK-LABEL: simulation.func @caller
     // CHECK: simulation.call @wrapper
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.call @wrapper(%ctx) : (!simulation.context) -> ()
       simulation.return
     }

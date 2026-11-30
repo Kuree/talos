@@ -15,12 +15,12 @@ module attributes {schedule.native_scheduler = 3 : i32, native.closed_executable
     simulation.code_unit.decl 5 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 6 in 0 initial hierarchy "check"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 5 : i64}> {
       %p = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %index = arith.constant 24 : i32
       simulation.call @write3(%ctx, %index) : (!simulation.context, i32) -> ()
       simulation.call @write17(%ctx, %index) : (!simulation.context, i32) -> ()
@@ -31,7 +31,7 @@ module attributes {schedule.native_scheduler = 3 : i32, native.closed_executable
     simulation.code_unit.decl 1 in 0 function hierarchy "write3"
     simulation.func @write3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<3>>>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<3>>>, i32) -> !simulation.ref<!simulation.logic<3>>
       %value = simulation.logic.constant 5 : i3, 6 : i3 : !simulation.logic<3>
@@ -41,7 +41,7 @@ module attributes {schedule.native_scheduler = 3 : i32, native.closed_executable
     simulation.code_unit.decl 2 in 0 function hierarchy "write17"
     simulation.func @write17(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<17>>>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<17>>>, i32) -> !simulation.ref<!simulation.logic<17>>
       %value = simulation.logic.constant 5 : i17, 6 : i17 : !simulation.logic<17>
@@ -51,7 +51,7 @@ module attributes {schedule.native_scheduler = 3 : i32, native.closed_executable
     simulation.code_unit.decl 3 in 0 function hierarchy "write33"
     simulation.func @write33(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<33>>>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<33>>>, i32) -> !simulation.ref<!simulation.logic<33>>
       %value = simulation.logic.constant 5 : i33, 6 : i33 : !simulation.logic<33>
@@ -61,7 +61,7 @@ module attributes {schedule.native_scheduler = 3 : i32, native.closed_executable
     simulation.code_unit.decl 4 in 0 function hierarchy "write57"
     simulation.func @write57(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i32 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<57>>>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!simulation.unpacked_array<0 : 24 x !simulation.logic<57>>>, i32) -> !simulation.ref<!simulation.logic<57>>
       %value = simulation.logic.constant 5 : i57, 6 : i57 : !simulation.logic<57>

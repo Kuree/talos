@@ -96,41 +96,41 @@ module attributes {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @std id 0 type 600 in 0 ordinal 0 hierarchy "std" debug "std"
-    simulation.vpi_typespec.decl @array id 0 in 0 owner @std hierarchy "std::array$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #array_mailbox, message_type = !array}
-    simulation.storage.decl 0 in 1 : !simulation.mailbox<!array> design hierarchy "top.array" {
-      vpi_type = #array_mailbox}
-    simulation.vpi_typespec.decl @queue id 1 in 0 owner @std hierarchy "std::queue$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #queue_mailbox, message_type = !queue}
-    simulation.storage.decl 1 in 1 : !simulation.mailbox<!queue> design hierarchy "top.queue" {
-      vpi_type = #queue_mailbox}
-    simulation.vpi_typespec.decl @assoc id 2 in 0 owner @std hierarchy "std::assoc$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #assoc_mailbox, message_type = !assoc}
-    simulation.storage.decl 2 in 1 : !simulation.mailbox<!assoc> design hierarchy "top.assoc" {
-      vpi_type = #assoc_mailbox}
-    simulation.vpi_typespec.decl @aggregate_keys id 3 in 0 owner @std hierarchy "std::aggregate_keys$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #aggregate_keys_mailbox, message_type = !aggregate_keys}
-    simulation.storage.decl 3 in 1 : !simulation.mailbox<!aggregate_keys> design hierarchy "top.aggregate_keys" {
-      vpi_type = #aggregate_keys_mailbox}
-    simulation.vpi_typespec.decl @tagged id 4 in 0 owner @std hierarchy "std::tagged$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #tagged_mailbox, message_type = !tagged}
-    simulation.storage.decl 4 in 1 : !simulation.mailbox<!tagged> design hierarchy "top.tagged" {
-      vpi_type = #tagged_mailbox}
-    simulation.vpi_typespec.decl @union id 5 in 0 owner @std hierarchy "std::union$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}
-    simulation.storage.decl 5 in 1 : !simulation.mailbox<!union> design hierarchy "top.union" {
-      vpi_type = #union_mailbox}
-    simulation.vpi_typespec.decl @enum id 6 in 0 owner @std hierarchy "std::enum$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #enum_mailbox, message_type = i8}
-    simulation.storage.decl 6 in 1 : !simulation.mailbox<i8> design hierarchy "top.enum" {
-      vpi_type = #enum_mailbox}
-    simulation.vpi_typespec.decl @small_tagged id 7 in 0 owner @std hierarchy "std::small_tagged$mailbox" debug "mailbox" {
-      origin = 4 : i32, target_type = #small_tagged_mailbox, message_type = !small_tagged}
-    simulation.storage.decl 7 in 1 : !simulation.mailbox<!small_tagged> design hierarchy "top.small_tagged" {
-      vpi_type = #small_tagged_mailbox}
+    simulation.vpi_typespec.decl @array id 0 in 0 owner @std hierarchy "std::array$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #array_mailbox, message_type = !array}>
+    simulation.storage.decl 0 in 1 : !simulation.mailbox<!array> design hierarchy "top.array" <{
+      vpi_type = #array_mailbox}>
+    simulation.vpi_typespec.decl @queue id 1 in 0 owner @std hierarchy "std::queue$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #queue_mailbox, message_type = !queue}>
+    simulation.storage.decl 1 in 1 : !simulation.mailbox<!queue> design hierarchy "top.queue" <{
+      vpi_type = #queue_mailbox}>
+    simulation.vpi_typespec.decl @assoc id 2 in 0 owner @std hierarchy "std::assoc$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #assoc_mailbox, message_type = !assoc}>
+    simulation.storage.decl 2 in 1 : !simulation.mailbox<!assoc> design hierarchy "top.assoc" <{
+      vpi_type = #assoc_mailbox}>
+    simulation.vpi_typespec.decl @aggregate_keys id 3 in 0 owner @std hierarchy "std::aggregate_keys$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #aggregate_keys_mailbox, message_type = !aggregate_keys}>
+    simulation.storage.decl 3 in 1 : !simulation.mailbox<!aggregate_keys> design hierarchy "top.aggregate_keys" <{
+      vpi_type = #aggregate_keys_mailbox}>
+    simulation.vpi_typespec.decl @tagged id 4 in 0 owner @std hierarchy "std::tagged$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #tagged_mailbox, message_type = !tagged}>
+    simulation.storage.decl 4 in 1 : !simulation.mailbox<!tagged> design hierarchy "top.tagged" <{
+      vpi_type = #tagged_mailbox}>
+    simulation.vpi_typespec.decl @union id 5 in 0 owner @std hierarchy "std::union$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #union_mailbox, message_type = !union}>
+    simulation.storage.decl 5 in 1 : !simulation.mailbox<!union> design hierarchy "top.union" <{
+      vpi_type = #union_mailbox}>
+    simulation.vpi_typespec.decl @enum id 6 in 0 owner @std hierarchy "std::enum$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #enum_mailbox, message_type = i8}>
+    simulation.storage.decl 6 in 1 : !simulation.mailbox<i8> design hierarchy "top.enum" <{
+      vpi_type = #enum_mailbox}>
+    simulation.vpi_typespec.decl @small_tagged id 7 in 0 owner @std hierarchy "std::small_tagged$mailbox" debug "mailbox" <{
+      origin = 4 : i32, target_type = #small_tagged_mailbox, message_type = !small_tagged}>
+    simulation.storage.decl 7 in 1 : !simulation.mailbox<!small_tagged> design hierarchy "top.small_tagged" <{
+      vpi_type = #small_tagged_mailbox}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

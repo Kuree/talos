@@ -14,11 +14,11 @@ simulation.design @nine_owners {
   simulation.storage.decl 0 in 0 : !b design
   simulation.storage.decl 1 in 0 : !b design {test.replicate = 9 : i64, test.replicate_stride = {id = 1 : i64}}
   simulation.code_unit.decl 1 in 0 always_comb hierarchy "a#" {test.replicate = 9 : i64, test.replicate_stride = {id = 1 : i64}}
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @"a#"(%ctx) {test.replicate = 9 : i64} : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @"a#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, test.replicate = 9 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+  simulation.func @"a#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {test.replicate = 9 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
     %x = simulation.context.storage %ctx[0] : !r
     %saved = simulation.context.storage %ctx[1] {test.replicate_stride = {id = 1 : i64}} : !r
     %zero = simulation.logic.constant false, false : !b

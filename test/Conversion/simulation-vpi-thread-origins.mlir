@@ -14,14 +14,14 @@ module attributes {
     simulation.code_unit.decl 60 in 1 function hierarchy "top.fn"
     simulation.code_unit.decl 70 in 2 initial hierarchy "top.other.initial"
     simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
-      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>}>
     simulation.vpi_object.anchor @event id 1 type 34 in 1 parent @module ordinal 0
         hierarchy "top.ready" debug "ready"
     simulation.vpi_event_binding @event id 7
     simulation.code_unit.decl 98 in 1 fork hierarchy "top.$unbound"
     simulation.code_unit.decl 99 in 1 fork hierarchy "top.$fork"
-    simulation.statement.decl 100 in 10 scope 1 type 33 name "body" {is_scope}
+    simulation.statement.decl 100 in 10 scope 1 type 33 name "body" <{is_scope}>
     simulation.statement_site.decl 1000 on 100 phase 0
     simulation.statement.decl 150 in 10 scope 1 type 38 parent 100
     simulation.statement.decl 200 in 10 scope 1 type 38 parent 100
@@ -36,20 +36,20 @@ module attributes {
     simulation.vpi_thread_origin_binding 99 origin 200
     simulation.vpi_thread_origin_binding 10 origin 100
     simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
       %bound = simulation.spawn @branch(%ctx) : !simulation.context -> !simulation.process
       %unbound = simulation.spawn @unbound(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func private @branch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 99 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 99 : i64}> {
       %event = simulation.context.event %ctx[7] : !simulation.event
       simulation.suspend.event %event to ^resumed
     ^resumed:
       simulation.return
     }
     simulation.func private @unbound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 98 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 98 : i64}> {
       %event = simulation.context.event %ctx[7] : !simulation.event
       simulation.suspend.event %event to ^resumed
     ^resumed:

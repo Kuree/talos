@@ -27,7 +27,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always_ff hierarchy "guarded"
     simulation.code_unit.decl 4 in 0 always_ff hierarchy "inverted"
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "mixed"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %d = simulation.context.storage %ctx[1] : !vref
       %q = simulation.context.storage %ctx[2] : !vref
@@ -42,11 +42,11 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 2
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !ref -> i1
       %one = arith.constant true
@@ -59,10 +59,10 @@ module attributes {
         %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %d: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %q: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {site = #schedule.continuation<id = 2>} : !ref
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 2>}> : !ref
     ^body:
       %v = simulation.ref.load %d : !vref -> i8
       simulation.ref.store %v to %q : i8, !vref
@@ -76,10 +76,10 @@ module attributes {
         %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %d: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %q: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {site = #schedule.continuation<id = 3>} : !ref
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 3>}> : !ref
     ^body:
       %v = simulation.ref.load %d : !vref -> i8
       simulation.ref.store %v to %q : i8, !vref
@@ -93,10 +93,10 @@ module attributes {
         %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %d: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %q: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {site = #schedule.continuation<id = 4>} : !ref
+      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 4>}> : !ref
     ^body:
       %v = simulation.ref.load %d : !vref -> i8
       simulation.ref.store %v to %q : i8, !vref

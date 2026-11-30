@@ -21,7 +21,7 @@ module {
     // CHECK-NOT: simulation.termination.requested
     // CHECK-NOT: simulation.return
     // CHECK: simulation.suspend.change
-    simulation.func @comb(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %next: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @comb(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %flag: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %next: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %out: !simulation.ref<!array> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %start = arith.constant 0 : i32
       %limit = arith.constant 2 : i32
       %step = arith.constant 1 : i32
@@ -53,7 +53,7 @@ module {
     ^resume:
       cf.br ^loop(%start : i32)
     }
-    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!array>
       %copy = simulation.context.storage %ctx[3] : !simulation.ref<!array>
       cf.br ^body
@@ -62,7 +62,7 @@ module {
       simulation.ref.store %value to %copy : !array, !simulation.ref<!array>
       simulation.suspend.change %out to ^body : !simulation.ref<!array>
     }
-    simulation.func private @pick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %f: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<1> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @pick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %f: !simulation.logic<1> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<1> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %n = simulation.logic.unary logical_not %f : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.return %n : !simulation.logic<1>
     }

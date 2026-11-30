@@ -12,7 +12,7 @@ module {
     simulation.code_unit.decl 9000008 in 0 function hierarchy "test.folding.conditional_merge.9000008"
     simulation.code_unit.decl 9000009 in 0 function hierarchy "test.folding.dynamic_insert_constants.9000009"
     simulation.scope.decl 0
-    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<4>, i4, i1) attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<4>, i4, i1) <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %x = simulation.logic.constant 10 : i4, 4 : i4 : !simulation.logic<4>
       %y = simulation.logic.constant 3 : i4, 0 : i4 : !simulation.logic<4>
       %add = simulation.logic.binary add %x, %y : !simulation.logic<4>
@@ -21,7 +21,7 @@ module {
       simulation.return %add, %bits, %truth : !simulation.logic<4>, i4, i1
     }
 
-    simulation.func @dynamic_insert_constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>, !simulation.logic<8>, i8, i8) attributes {entry_kind = 8 : i32, code_unit_id = 9000009 : i64} {
+    simulation.func @dynamic_insert_constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>, !simulation.logic<8>, i8, i8) <{entry_kind = 8 : i32, code_unit_id = 9000009 : i64}> {
       %base = simulation.logic.constant 165 : i8, 16 : i8 : !simulation.logic<8>
       %replacement = simulation.logic.constant 6 : i3, 2 : i3 : !simulation.logic<3>
       %negative = arith.constant -1 : i4
@@ -38,7 +38,7 @@ module {
       simulation.return %partial_low, %partial_high, %unchanged_unknown, %bits_partial, %bits_unchanged : !simulation.logic<8>, !simulation.logic<8>, !simulation.logic<8>, i8, i8
     }
 
-    simulation.func @controlling_bitwise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>) attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @controlling_bitwise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>) <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %ones = simulation.logic.constant -1 : i4, 0 : i4 : !simulation.logic<4>
       %and_zero = simulation.logic.binary and %value, %zero : !simulation.logic<4>
@@ -48,21 +48,21 @@ module {
       simulation.return %and_zero, %or_ones, %and_ones, %or_zero : !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>
     }
 
-    simulation.func @resize_chains(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<12>, !simulation.logic<32>) attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+    simulation.func @resize_chains(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<12>, !simulation.logic<32>) <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %wide = simulation.logic.resize %value signed = true : !simulation.logic<8> -> !simulation.logic<16>
       %collapsed = simulation.logic.resize %wide signed = false : !simulation.logic<16> -> !simulation.logic<12>
       %preserved = simulation.logic.resize %wide signed = false : !simulation.logic<16> -> !simulation.logic<32>
       simulation.return %collapsed, %preserved : !simulation.logic<12>, !simulation.logic<32>
     }
 
-    simulation.func @operand_order(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<1>) attributes {entry_kind = 8 : i32, code_unit_id = 9000004 : i64} {
+    simulation.func @operand_order(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<4> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<4>, !simulation.logic<1>) <{entry_kind = 8 : i32, code_unit_id = 9000004 : i64}> {
       %one = simulation.logic.constant 1 : i4, 0 : i4 : !simulation.logic<4>
       %sum = simulation.logic.binary add %one, %value : !simulation.logic<4>
       %less = simulation.logic.compare ult %one, %value : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<1>
       simulation.return %sum, %less : !simulation.logic<4>, !simulation.logic<1>
     }
 
-    simulation.func @structural(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %base: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %r4: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %r8: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<8>, !simulation.logic<4>, !simulation.logic<8>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<2>, !simulation.logic<16>, !simulation.logic<16>) attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+    simulation.func @structural(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %b: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %base: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %r4: !simulation.logic<4> {simulation.capture_kind = 2 : i32}, %r8: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<8>, !simulation.logic<4>, !simulation.logic<8>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<2>, !simulation.logic<16>, !simulation.logic<16>) <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %repeated = simulation.logic.concat %a, %a : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<8>
       %repeat_slice = simulation.logic.extract %repeated from 4 : !simulation.logic<8> -> !simulation.logic<4>
       %concat = simulation.logic.concat %a, %b : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<8>
@@ -80,7 +80,7 @@ module {
       simulation.return %repeated, %repeat_slice, %adjacent, %concat_low, %disjoint, %inside, %shadowed, %dynamic_known : !simulation.logic<8>, !simulation.logic<4>, !simulation.logic<8>, !simulation.logic<4>, !simulation.logic<4>, !simulation.logic<2>, !simulation.logic<16>, !simulation.logic<16>
     }
 
-    simulation.func @matching_fold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<1>, !simulation.logic<1>, !simulation.logic<1>, i1, i1, i1, i1) attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+    simulation.func @matching_fold(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<1>, !simulation.logic<1>, !simulation.logic<1>, i1, i1, i1, i1) <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %zero = simulation.logic.constant 0 : i1, 0 : i1 : !simulation.logic<1>
       %one = simulation.logic.constant 1 : i1, 0 : i1 : !simulation.logic<1>
       %x = simulation.logic.constant 0 : i1, 1 : i1 : !simulation.logic<1>
@@ -95,7 +95,7 @@ module {
       simulation.return %wild_mask, %wild_unknown, %wild_ne, %casez_z, %casez_x, %casez_exact_x, %casex : !simulation.logic<1>, !simulation.logic<1>, !simulation.logic<1>, i1, i1, i1, i1
     }
 
-    simulation.func @pure_inquiries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i32, i32, i32, i32) attributes {entry_kind = 8 : i32, code_unit_id = 9000007 : i64} {
+    simulation.func @pure_inquiries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i32, i32, i32, i32) <{entry_kind = 8 : i32, code_unit_id = 9000007 : i64}> {
       %mixed = simulation.logic.constant 1477 : i12, 780 : i12 : !simulation.logic<12>
       %zero = simulation.logic.constant 0 : i1, 0 : i1 : !simulation.logic<1>
       %one = simulation.logic.constant 1 : i1, 0 : i1 : !simulation.logic<1>
@@ -108,7 +108,7 @@ module {
       simulation.return %count_zero, %count_all, %clog2, %clog2_zero : i32, i32, i32, i32
     }
 
-    simulation.func @conditional_merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>) attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+    simulation.func @conditional_merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<4>, !simulation.logic<4>, !simulation.logic<4>) <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %zero = simulation.logic.constant 0 : i1, 0 : i1 : !simulation.logic<1>
       %x = simulation.logic.constant 0 : i1, 1 : i1 : !simulation.logic<1>
       %left = simulation.logic.constant 11 : i4, 1 : i4 : !simulation.logic<4>

@@ -9,7 +9,7 @@ module {
       -> (!simulation.logic<24>, i32, i64)
       attributes {simulation.hierarchical_name = "top.readmem_token_results"} {
     %data, %kind, %address =
-        simulation.file.readmem_token %ctx, %fd_bits {radix = #simulation.radix<binary>} :
+        simulation.file.readmem_token %ctx, %fd_bits <{radix = #simulation.radix<binary>}> :
         (!simulation.context, i32) -> (!simulation.logic<24>, i32, i64)
     return %data, %kind, %address : !simulation.logic<24>, i32, i64
   }

@@ -49,7 +49,7 @@ module {
   simulation.func @simulation_boundary(
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %arg: !simulation.logic<8> {simulation.capture_kind = 1 : i32})
-      attributes {entry_kind = 8 : i32} {
+      <{entry_kind = 8 : i32}> {
     simulation.return
   }
 }

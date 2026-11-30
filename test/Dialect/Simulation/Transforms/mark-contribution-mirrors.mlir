@@ -22,20 +22,20 @@
 // A stale mark is replaced.
 // CHECK-LABEL: simulation.design @mirrors
 // CHECK:      simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design {simulation.contribution_mirrors_net}
-// CHECK-NEXT: simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design {driven_low = 0 : i64, driven_width = 4 : i64, simulation.contribution_mirrors_net}
-// CHECK-NEXT: simulation.driver.decl 2 in 0 drives 1 : !simulation.logic<8> design {driven_low = 4 : i64, driven_width = 4 : i64, simulation.contribution_mirrors_net}
-// CHECK-NEXT: simulation.driver.decl 3 in 0 drives 2 : !simulation.logic<8> design {driven_low = 2 : i64, driven_width = 1 : i64, simulation.contribution_mirrors_net}
-// CHECK-NEXT: simulation.driver.decl 4 in 0 drives 3 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 5 in 0 drives 3 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 6 in 0 drives 4 : !simulation.logic<8> design {strength0 = 5 : i32, strength1 = 5 : i32}
-// CHECK-NEXT: simulation.driver.decl 7 in 0 drives 5 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 8 in 0 drives 6 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 9 in 0 drives 7 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 10 in 0 drives 8 : !simulation.logic<8> design {driven_low = 0 : i64, driven_width = 4 : i64}
-// CHECK-NEXT: simulation.driver.decl 11 in 0 drives 9 : !simulation.logic<8> design {driven_low = 0 : i64, driven_width = 4 : i64}
-// CHECK-NEXT: simulation.driver.decl 12 in 0 drives 9 : !simulation.logic<8> design {driven_low = 4 : i64, driven_width = 4 : i64}
-// CHECK-NEXT: simulation.driver.decl 13 in 0 drives 10 : !simulation.logic<8> design{{$}}
-// CHECK-NEXT: simulation.driver.decl 14 in 0 drives 11 : !simulation.logic<8> design{{$}}
+// CHECK-NEXT: simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 2 in 0 drives 1 : !simulation.logic<8> design <{driven_low = 4 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 3 in 0 drives 2 : !simulation.logic<8> design <{driven_low = 2 : i64, driven_width = 1 : i64}> {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 4 in 0 drives 3 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 5 in 0 drives 3 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 6 in 0 drives 4 : !simulation.logic<8> design <{strength0 = 5 : i32, strength1 = 5 : i32}>
+// CHECK-NEXT: simulation.driver.decl 7 in 0 drives 5 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 8 in 0 drives 6 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 9 in 0 drives 7 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 10 in 0 drives 8 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+// CHECK-NEXT: simulation.driver.decl 11 in 0 drives 9 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+// CHECK-NEXT: simulation.driver.decl 12 in 0 drives 9 : !simulation.logic<8> design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+// CHECK-NEXT: simulation.driver.decl 13 in 0 drives 10 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 14 in 0 drives 11 : !simulation.logic<8> design{{ *$}}
 
 !c = !simulation.context
 !l4 = !simulation.logic<4>
@@ -60,18 +60,18 @@ module {
     simulation.net.decl 10 in 0 : !l8 design
     simulation.net.decl 11 in 0 : !l8 design
     simulation.driver.decl 0 in 0 drives 0 : !l8 design
-    simulation.driver.decl 1 in 0 drives 1 : !l8 design {driven_low = 0 : i64, driven_width = 4 : i64}
-    simulation.driver.decl 2 in 0 drives 1 : !l8 design {driven_low = 4 : i64, driven_width = 4 : i64}
-    simulation.driver.decl 3 in 0 drives 2 : !l8 design {driven_low = 2 : i64, driven_width = 1 : i64}
+    simulation.driver.decl 1 in 0 drives 1 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 2 in 0 drives 1 : !l8 design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 3 in 0 drives 2 : !l8 design <{driven_low = 2 : i64, driven_width = 1 : i64}>
     simulation.driver.decl 4 in 0 drives 3 : !l8 design {simulation.contribution_mirrors_net}
     simulation.driver.decl 5 in 0 drives 3 : !l8 design
-    simulation.driver.decl 6 in 0 drives 4 : !l8 design {strength0 = 5 : i32, strength1 = 5 : i32}
+    simulation.driver.decl 6 in 0 drives 4 : !l8 design <{strength0 = 5 : i32, strength1 = 5 : i32}>
     simulation.driver.decl 7 in 0 drives 5 : !l8 design
     simulation.driver.decl 8 in 0 drives 6 : !l8 design
     simulation.driver.decl 9 in 0 drives 7 : !l8 design
-    simulation.driver.decl 10 in 0 drives 8 : !l8 design {driven_low = 0 : i64, driven_width = 4 : i64}
-    simulation.driver.decl 11 in 0 drives 9 : !l8 design {driven_low = 0 : i64, driven_width = 4 : i64}
-    simulation.driver.decl 12 in 0 drives 9 : !l8 design {driven_low = 4 : i64, driven_width = 4 : i64}
+    simulation.driver.decl 10 in 0 drives 8 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 11 in 0 drives 9 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 12 in 0 drives 9 : !l8 design <{driven_low = 4 : i64, driven_width = 4 : i64}>
     simulation.driver.decl 13 in 0 drives 10 : !l8 design
     simulation.driver.decl 14 in 0 drives 11 : !l8 design
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
@@ -81,7 +81,7 @@ module {
                            %v4: !l4 {simulation.capture_kind = 2 : i32},
                            %v1: !l1 {simulation.capture_kind = 2 : i32},
                            %i: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !d8
       simulation.driver.drive %d0 = %v8 : !d8, !l8
       %d1 = simulation.context.driver %ctx[1] : !d8
@@ -123,7 +123,7 @@ module {
       simulation.return
     }
     simulation.func @watch(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %d13 = simulation.context.driver %ctx[13] : !d8
       cf.br ^body
     ^body:
@@ -153,7 +153,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32},
                            %v8: !l8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !d8
       simulation.driver.drive %d0 = %v8 : !d8, !l8
       %d1 = simulation.context.driver %ctx[1] : !d8
@@ -186,7 +186,7 @@ module {
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32},
                            %v8: !l8 {simulation.capture_kind = 2 : i32},
                            %c: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !d8
       %d1 = simulation.context.driver %ctx[1] : !d8
       cf.cond_br %c, ^bb1(%d0 : !d8), ^bb1(%d1 : !d8)

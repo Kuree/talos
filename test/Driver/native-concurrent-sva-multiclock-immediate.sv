@@ -12,6 +12,6 @@ module native_concurrent_sva_multiclock_immediate;
 endmodule
 
 // CHECK: talos.sv.assertion.clocking
-// CHECK: talos.sv.assertion.sequence_concat attributes
+// CHECK: talos.sv.assertion.sequence_concat <{
 // CHECK-SAME: delays = [{is_unbounded = false, max = 0 : i64, min = 0 : i64}, {is_unbounded = false, max = 1 : i64, min = 1 : i64
 // CHECK: talos.sv.assertion.clocking

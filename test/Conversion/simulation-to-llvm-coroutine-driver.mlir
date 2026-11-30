@@ -32,43 +32,45 @@ module attributes {
         !simulation.logic<65536> design
     simulation.net.decl 2 in 0 : !simulation.logic<1> design
     simulation.driver.decl 2 in 0 drives 2 :
-        !simulation.logic<1> design {
-      strength1 = 0 : i32,
-      simulation.strength_group = 1 : i64,
-      simulation.strength_bank = 0 : i32
-    }
+        !simulation.logic<1> design <{
+          strength1 = 0 : i32
+        }> {
+          simulation.strength_group = 1 : i64,
+          simulation.strength_bank = 0 : i32
+        }
     simulation.driver.decl 3 in 0 drives 2 :
-        !simulation.logic<1> design {
-      strength0 = 0 : i32,
-      simulation.strength_group = 1 : i64,
-      simulation.strength_bank = 1 : i32
-    }
-    simulation.net.decl 3 in 0 : !simulation.logic<1> design {
+        !simulation.logic<1> design <{
+          strength0 = 0 : i32
+        }> {
+          simulation.strength_group = 1 : i64,
+          simulation.strength_bank = 1 : i32
+        }
+    simulation.net.decl 3 in 0 : !simulation.logic<1> design <{
       propagation_delays = array<i64: 7, 11, 13>
-    }
+    }>
     simulation.driver.decl 4 in 0 drives 3 :
         !simulation.logic<1> design
-    simulation.net.decl 4 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 4 in 0 : !simulation.logic<1> design <{
       resolution_kind = 3 : i32
-    }
+    }>
     simulation.driver.decl 5 in 0 drives 4 :
         !simulation.logic<1> design
     simulation.driver.decl 6 in 0 drives 4 :
         !simulation.logic<1> design
-    simulation.net.decl 5 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 5 in 0 : !simulation.logic<1> design <{
       resolution_kind = 5 : i32
-    }
+    }>
     simulation.driver.decl 7 in 0 drives 5 :
         !simulation.logic<1> design {resolution_kind = 5 : i32}
-    simulation.net.decl 6 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 6 in 0 : !simulation.logic<1> design <{
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.driver.decl 8 in 0 drives 6 :
         !simulation.logic<1> design {resolution_kind = 9 : i32}
-    simulation.net.decl 7 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 7 in 0 : !simulation.logic<1> design <{
       propagation_delays = array<i64: 7, 11, -1>,
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.driver.decl 9 in 0 drives 7 :
         !simulation.logic<1> design {resolution_kind = 9 : i32}
     simulation.net.decl 8 in 0 : f64 design {
@@ -78,7 +80,7 @@ module attributes {
 
     simulation.func @drive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %value = simulation.logic.constant 1 : i2, 0 : i2 :
@@ -91,7 +93,7 @@ module attributes {
 
     simulation.func @drive_changed(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %value = simulation.logic.constant 1 : i2, 0 : i2 :
@@ -106,7 +108,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<65536>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %driver = simulation.context.driver %ctx[1] :
           !simulation.driver<!simulation.logic<65536>>
       simulation.driver.drive %driver = %value :
@@ -117,13 +119,13 @@ module attributes {
 
     simulation.func @drive_nba(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %value = simulation.logic.constant 2 : i2, 0 : i2 :
           !simulation.logic<2>
       simulation.nba.enqueue %value to %driver
-          {clocking_output = 42 : i64} :
+          <{clocking_output = 42 : i64}> :
           (!simulation.logic<2>,
            !simulation.driver<!simulation.logic<2>>) -> ()
       simulation.return
@@ -131,7 +133,7 @@ module attributes {
 
     simulation.func @drive_strength(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %driver = simulation.context.driver %ctx[2] :
           !simulation.driver<!simulation.logic<1>>
       %z = simulation.logic.constant 1 : i1, 1 : i1 :
@@ -153,7 +155,7 @@ module attributes {
     simulation.func @drive_inertial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: !simulation.logic<3> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %selected = simulation.driver.dyn_extract %driver from %index :
@@ -167,7 +169,7 @@ module attributes {
       %turnoff = simulation.time.constant 13
       simulation.driver.drive_inertial %selected = %value
           after[%rise, %fall, %turnoff] site 6 : 4 vector = true
-          {defer_resolution = true} :
+          <{defer_resolution = true}> :
           !simulation.driver<!simulation.logic<2>>,
           !simulation.logic<2>
       simulation.return
@@ -175,7 +177,7 @@ module attributes {
 
     simulation.func @drive_inertial_path(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<2>>
       %value = simulation.logic.constant 1 : i2, 0 : i2 :
@@ -190,7 +192,7 @@ module attributes {
       simulation.driver.drive_inertial_path %driver = %value
           active %active masks [%rise_mask, %fall_mask, %turnoff_mask]
           after [%rise, %fall, %turnoff] site 14 : 2 group 0 of 1
-          {defer_resolution = true} :
+          <{defer_resolution = true}> :
           !simulation.driver<!simulation.logic<2>>,
           !simulation.logic<2>, i2
       simulation.return
@@ -200,7 +202,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %lhs: !simulation.logic<2> {simulation.capture_kind = 2 : i32},
         %rhs: !simulation.logic<2> {simulation.capture_kind = 2 : i32})
-        -> i2 attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+        -> i2 <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       %mask = simulation.logic.case_difference_mask %lhs, %rhs :
           (!simulation.logic<2>, !simulation.logic<2>) -> i2
       simulation.return %mask : i2
@@ -208,7 +210,7 @@ module attributes {
 
     simulation.func @drive_inertial_strength_pair(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %low = simulation.context.driver %ctx[2] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[3] :
@@ -234,7 +236,7 @@ module attributes {
     // to mature atomically after per-path transition-delay arbitration.
     simulation.func @drive_inertial_path_strength_pair(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 16 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
       %low = simulation.context.driver %ctx[2] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[3] :
@@ -263,7 +265,7 @@ module attributes {
     // error limits to compose with the same atomic strength-pair update.
     simulation.func @drive_inertial_path_strength_pair_pulse(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
       %low = simulation.context.driver %ctx[2] :
           !simulation.driver<!simulation.logic<1>>
       %high = simulation.context.driver %ctx[3] :
@@ -282,12 +284,12 @@ module attributes {
           %low = %z, %high = %one transition %one active %active
           masks [%rise_mask, %fall_mask, %turnoff_mask]
           after [%rise, %fall, %turnoff] site 17 : 0 group 0 of 1
-          pulse_transitions %pulse_masks : i12 {
+          pulse_transitions %pulse_masks : i12 <{
             pulse_error = 5 : i64,
             pulse_on_detect = true,
             pulse_reject = 3 : i64,
             pulse_show_cancelled = true
-          } : !simulation.driver<!simulation.logic<1>>,
+          }> : !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>,
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, !simulation.logic<1>, i1
@@ -296,7 +298,7 @@ module attributes {
 
     simulation.func @drive_delayed_net(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %driver = simulation.context.driver %ctx[4] :
           !simulation.driver<!simulation.logic<1>>
       %one = simulation.logic.constant 1 : i1, 0 : i1 :
@@ -309,7 +311,7 @@ module attributes {
 
     simulation.func @drive_wand(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %driver = simulation.context.driver %ctx[5] :
           !simulation.driver<!simulation.logic<1>>
       %zero = simulation.logic.constant 0 : i1, 0 : i1 :
@@ -323,7 +325,7 @@ module attributes {
     simulation.func @drive_tri0(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<1> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %driver = simulation.context.driver %ctx[7] :
           !simulation.driver<!simulation.logic<1>>
       simulation.driver.drive %driver = %value :
@@ -334,7 +336,7 @@ module attributes {
 
     simulation.func @drive_trireg(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %driver = simulation.context.driver %ctx[8] :
           !simulation.driver<!simulation.logic<1>>
       %z = simulation.logic.constant 1 : i1, 1 : i1 :
@@ -347,7 +349,7 @@ module attributes {
 
     simulation.func @drive_delayed_trireg(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %driver = simulation.context.driver %ctx[9] :
           !simulation.driver<!simulation.logic<1>>
       %one = simulation.logic.constant 1 : i1, 0 : i1 :
@@ -363,13 +365,13 @@ module attributes {
     simulation.func @drive_inertial_real(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: f64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %driver = simulation.context.driver %ctx[10] :
           !simulation.driver<f64>
       %delay = simulation.time.constant 7
       simulation.driver.drive_inertial %driver = %value
           after[%delay, %delay, %delay] site 13 : 0 vector = true
-          {defer_resolution = true, simulation.user_net_raw_drive} :
+          <{defer_resolution = true}> {simulation.user_net_raw_drive} :
           !simulation.driver<f64>, f64
       simulation.return
     }

@@ -11,7 +11,7 @@ module {
     simulation.func @direct(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %local = simulation.ref.alloc %initial :
           i64 -> !simulation.ref<i64>
       simulation.return
@@ -19,7 +19,7 @@ module {
 
     simulation.code_unit.decl 5 in 0 function hierarchy "reference_lifetimes.observe"
     simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %reference: !simulation.ref<i64> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %value = simulation.ref.load %reference : !simulation.ref<i64> -> i64
       simulation.return
     }
@@ -28,7 +28,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32},
         %repeat: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       cf.br ^allocate
     ^allocate:
       %local = simulation.ref.alloc %initial :
@@ -50,7 +50,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.ref.alloc %initial : i64 -> !simulation.ref<i64>
       %b = simulation.ref.alloc %initial : i64 -> !simulation.ref<i64>
       simulation.call @observe(%ctx, %a) : (!simulation.context, !simulation.ref<i64>) -> ()
@@ -68,7 +68,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32},
         %use_reference: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %local = simulation.ref.alloc %initial :
           i64 -> !simulation.ref<i64>
       simulation.call @observe(%ctx, %local) : (!simulation.context, !simulation.ref<i64>) -> ()
@@ -87,7 +87,7 @@ module {
     simulation.func @observe_alias(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %reference: !simulation.argument_ref<i64> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %value = simulation.argument_ref.load %reference : !simulation.argument_ref<i64> -> i64
       simulation.return
     }
@@ -98,7 +98,7 @@ module {
     simulation.func @argument_alias(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %local = simulation.ref.alloc %initial : i64 -> !simulation.ref<i64>
       %alias = simulation.argument_ref.from_ref %local : !simulation.ref<i64> -> !simulation.argument_ref<i64>
       simulation.call @observe_alias(%ctx, %alias) : (!simulation.context, !simulation.argument_ref<i64>) -> ()
@@ -118,7 +118,7 @@ module {
     simulation.func @fill(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 8 : i64}> {
       %value = arith.constant 7 : i64
       simulation.ref.store %value to %out : i64, !simulation.ref<i64>
       simulation.return
@@ -126,7 +126,7 @@ module {
     simulation.func @task_argument(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9 : i64}> {
       %formal = simulation.ref.alloc %initial : i64 -> !simulation.ref<i64>
       simulation.task.call @fill(%ctx, %formal) arguments 2 to ^returned : !simulation.context, !simulation.ref<i64>
     ^returned:

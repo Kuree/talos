@@ -34,12 +34,12 @@ module {
     simulation.storage.decl 4 in 0 : !simulation.logic<1> design
     simulation.storage.decl 5 in 0 : !simulation.logic<1> design
 
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {observability = 0 : i32, resolution_kind = 7 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {observability = 0 : i32, resolution_kind = 8 : i32}
-    simulation.net.decl 2 in 0 : !simulation.logic<1> design {observability = 0 : i32, resolution_kind = 5 : i32}
-    simulation.net.decl 3 in 0 : !simulation.logic<1> design {observability = 0 : i32, resolution_kind = 9 : i32}
-    simulation.net.decl 4 in 0 : !simulation.logic<1> design {observability = 0 : i32}
-    simulation.net.decl 5 in 0 : !simulation.logic<1> design {observability = 0 : i32, resolution_kind = 3 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{observability = 0 : i32, resolution_kind = 7 : i32}>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{observability = 0 : i32, resolution_kind = 8 : i32}>
+    simulation.net.decl 2 in 0 : !simulation.logic<1> design <{observability = 0 : i32, resolution_kind = 5 : i32}>
+    simulation.net.decl 3 in 0 : !simulation.logic<1> design <{observability = 0 : i32, resolution_kind = 9 : i32}>
+    simulation.net.decl 4 in 0 : !simulation.logic<1> design <{observability = 0 : i32}>
+    simulation.net.decl 5 in 0 : !simulation.logic<1> design <{observability = 0 : i32, resolution_kind = 3 : i32}>
 
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
     simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<1> design
@@ -50,7 +50,7 @@ module {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %supply0 = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
       %supply1 = simulation.context.net %ctx[1] : !simulation.net<!simulation.logic<1>>
       %tri0 = simulation.context.net %ctx[2] : !simulation.net<!simulation.logic<1>>
@@ -93,7 +93,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -105,7 +105,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -118,7 +118,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -132,7 +132,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -147,7 +147,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 4 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000005 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -162,7 +162,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 5 : i64},
         %out: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000006 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.ref.store %value to %out : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
       simulation.return
@@ -178,12 +178,12 @@ module {
   simulation.design @dynamic_override {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {observability = 0 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{observability = 0 : i32}>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
 
     simulation.func @dynamic_override_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<1>>
       %out = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>

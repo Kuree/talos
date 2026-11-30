@@ -16,7 +16,7 @@ module {
     // CHECK-LABEL: simulation.func @truth
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : !simulation.logic<4>) {schedule.bounded_loop_latch}
-    simulation.func @truth(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.func @truth(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %init = simulation.logic.constant 5 : i4, 0 : i4 : !simulation.logic<4>
       cf.br ^head(%init : !simulation.logic<4>)
     ^head(%i: !simulation.logic<4>):
@@ -34,7 +34,7 @@ module {
     // CHECK-LABEL: simulation.func @case_ne
     // CHECK: cf.cond_br %{{.*}}, ^{{.*}}, ^{{.*}} {schedule.bounded_loop_header}
     // CHECK: cf.br ^{{.*}}(%{{.*}} : !simulation.logic<4>) {schedule.bounded_loop_latch}
-    simulation.func @case_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @case_ne(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %init = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       cf.br ^head(%init : !simulation.logic<4>)
     ^head(%i: !simulation.logic<4>):
@@ -56,7 +56,7 @@ module {
     // CHECK-LABEL: simulation.func @unknown_bound
     // CHECK-NOT: schedule.bounded_loop_header
     // CHECK: simulation.return
-    simulation.func @unknown_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unknown_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %init = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       cf.br ^head(%init : !simulation.logic<4>)
     ^head(%i: !simulation.logic<4>):

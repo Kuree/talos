@@ -13,12 +13,12 @@ module {
     simulation.storage.decl 2 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "consumer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @consumer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %backedge = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -32,7 +32,7 @@ module {
       simulation.ref.store %extracted to %out : i4, !simulation.ref<i4>
       simulation.suspend.any %input, %backedge edges [0, 0] to ^body : !simulation.ref<i4>, !simulation.ref<i8>
     }
-    simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[1] : !simulation.ref<i4>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^body

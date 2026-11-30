@@ -8,31 +8,33 @@ module attributes {
 } {
   simulation.design @strength_banks {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{
       resolution_kind = 2 : i32
-    }
+    }>
     simulation.driver.decl 0 in 0 drives 0 :
-        !simulation.logic<1> design {
-      driven_low = 0 : i64,
-      driven_width = 1 : i64,
-      strength0 = 6 : i32,
-      strength1 = 0 : i32,
-      simulation.strength_group = 7 : i64,
-      simulation.strength_bank = 0 : i32
-    }
+        !simulation.logic<1> design <{
+          driven_low = 0 : i64,
+          driven_width = 1 : i64,
+          strength0 = 6 : i32,
+          strength1 = 0 : i32
+        }> {
+          simulation.strength_group = 7 : i64,
+          simulation.strength_bank = 0 : i32
+        }
     simulation.driver.decl 1 in 0 drives 0 :
-        !simulation.logic<1> design {
-      driven_low = 0 : i64,
-      driven_width = 1 : i64,
-      strength0 = 0 : i32,
-      strength1 = 6 : i32,
-      simulation.strength_group = 7 : i64,
-      simulation.strength_bank = 1 : i32
-    }
+        !simulation.logic<1> design <{
+          driven_low = 0 : i64,
+          driven_width = 1 : i64,
+          strength0 = 0 : i32,
+          strength1 = 6 : i32
+        }> {
+          simulation.strength_group = 7 : i64,
+          simulation.strength_bank = 1 : i32
+        }
     simulation.code_unit.decl 1 in 0 initial hierarchy "process" debug "process"
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %low = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %z = simulation.logic.constant true, true : !simulation.logic<1>

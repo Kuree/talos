@@ -25,7 +25,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9950000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9950000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -33,17 +33,17 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9950001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9950001 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %value = arith.constant 42 : i64
-      %array = simulation.container.create %one {
+      %array = simulation.container.create %one <{
         type_id = 9950002 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<signed>, value_size = 8 : i64,
         alignment = 8 : i64, bit_width = 64 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i64>
+      }> : (i64) -> !simulation.dynamic_array<i64>
       %storage = simulation.ref.alloc %array :
           !simulation.dynamic_array<i64> ->
           !simulation.ref<!simulation.dynamic_array<i64>>

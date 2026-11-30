@@ -20,18 +20,18 @@ module attributes {
   simulation.design @array_net_force_runtime {
     simulation.scope.decl 0 hierarchy "top"
     simulation.net.decl 0 in 0 : !simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>> design hierarchy "top.n"
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>> design {
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>> design <{
       driven_low = 0 : i64, driven_width = 2 : i64
-    }
-    simulation.driver.decl 1 in 0 drives 0 : !simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>> design {
+    }>
+    simulation.driver.decl 1 in 0 drives 0 : !simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>> design <{
       driven_low = 2 : i64, driven_width = 2 : i64
-    }
+    }>
     simulation.code_unit.decl 9983000 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 9983001 in 0 initial hierarchy "top.check"
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9983000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9983000 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>>
       %d2 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>>
       %d1 = simulation.context.driver %ctx[1] : !simulation.driver<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>>
@@ -48,7 +48,7 @@ module attributes {
         %net: !simulation.net<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64},
         %d2: !simulation.driver<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %d1: !simulation.driver<!simulation.unpacked_array<2 : 1 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9983001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9983001 : i64}> {
       %zero_bits = simulation.logic.constant 0 : i2, 0 : i2 : !simulation.logic<2>
       %one_bits = simulation.logic.constant 1 : i2, 0 : i2 : !simulation.logic<2>
       %two_bits = simulation.logic.constant 2 : i2, 0 : i2 : !simulation.logic<2>

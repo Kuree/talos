@@ -24,8 +24,8 @@ zbqhyr cebgrpgrq_ubbx;
 raqzbqhyr
 `pragma protect end_protected
 
-// SLANG: slang.symbol.definition @{{[^ ]+}} attributes {{.*}}name = "protected_hook"
-// TALOS: talos.sv.symbol.definition @{{[^ ]+}} attributes {{.*}}name = "protected_hook"
+// SLANG: slang.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_hook"
+// TALOS: talos.sv.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_hook"
 // TALOS-NOT: data_block
 // TALOS-NOT: cebgrpgrq_ubbx
 // OUTPUT: PROTECT_OK

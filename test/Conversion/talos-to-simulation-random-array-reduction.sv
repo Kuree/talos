@@ -35,39 +35,39 @@ endmodule
 
 // In declared order, in the element's own width, so that the sum can wrap.
 // CHECK-LABEL: referenced_path = "top.f"
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 0 : i32{{.*}}semantic_type = !talos.ranged_packed_array<3 : 0
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 0 : i32{{.*}}semantic_type = !talos.ranged_packed_array<3 : 0
 // CHECK: talos.sv.expression.element_select
 // CHECK: referenced_path = "Fixed::a"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "2"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "2"
 // CHECK: talos.sv.expression.element_select
 // CHECK: referenced_path = "Fixed::a"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "1"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "5"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "1"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "5"
 
 // item is the element and item.index its index.
 // CHECK-LABEL: referenced_path = "top.w"
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 2 : i32
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 0 : i32
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 2 : i32
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 0 : i32
 // CHECK: referenced_path = "With::a"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "0"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "0"
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 0 : i32
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "0"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "0"
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 0 : i32
 // CHECK: referenced_path = "With::a"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "1"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "1"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "6"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "1"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "1"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "6"
 
 // An element at or beyond size() contributes the operator's identity, not a
 // requirement that the element exists.
 // CHECK-LABEL: referenced_path = "top.d"
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 5 : i32
-// CHECK: talos.sv.expression.conditional_op attributes {condition_count = 1
-// CHECK: talos.sv.expression.binary_op attributes {{{.*}}operator_kind = 16 : i32
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "0"
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 5 : i32
+// CHECK: talos.sv.expression.conditional_op <{condition_count = 1
+// CHECK: talos.sv.expression.binary_op <{{{.*}}operator_kind = 16 : i32
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "0"
 // CHECK: callee_name = "size"
 // CHECK: talos.sv.expression.element_select
 // CHECK: referenced_path = "Dynamic::d"
-// CHECK: talos.sv.expression.integer_literal attributes {constant_value = "255"
+// CHECK: talos.sv.expression.integer_literal <{constant_value = "255"
 
 // A container the call does not randomize stays a captured value.
 // CHECK-LABEL: referenced_path = "top.s"

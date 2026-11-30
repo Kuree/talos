@@ -13,19 +13,19 @@ module {
         time_multiplier = 1000 time_precision = -12
     simulation.display %ctx to %fd_bits(%text, %value) newline = true
         radix = <hex> flags = [0, 2, 1]
-        {library_cell = "work.io", scope = "top.io.named",
-         time_multiplier = 1000 : i64}
+        <{library_cell = "work.io", scope = "top.io.named",
+         time_multiplier = 1000 : i64}>
         : !simulation.bytes, !simulation.logic<13>
         loc("source.sv":12:7)
     %formatted = simulation.string.output_format %ctx(%text, %value)
         radix = <octal> flags = [0, 1]
-        {library_cell = "work.io", scope = "top.io.named",
-         time_multiplier = 1000 : i64} : !simulation.bytes,
+        <{library_cell = "work.io", scope = "top.io.named",
+         time_multiplier = 1000 : i64}> : !simulation.bytes,
         !simulation.logic<13>
     %designated = simulation.string.output_format %ctx(%text, %value)
         radix = <octal> flags = [32, 1]
-        {library_cell = "work.io", scope = "top.io.named",
-         time_multiplier = 1000 : i64} : !simulation.bytes,
+        <{library_cell = "work.io", scope = "top.io.named",
+         time_multiplier = 1000 : i64}> : !simulation.bytes,
         !simulation.logic<13>
     %mcd = simulation.file.open_mcd %ctx, %text :
         (!simulation.context, !simulation.bytes) -> i32
@@ -44,7 +44,7 @@ module {
     %data, %read_count = simulation.file.read_packed %ctx, %fd_bits :
         (!simulation.context, i32) -> (i13, i32)
     %token_data, %token_kind, %token_address =
-        simulation.file.readmem_token %ctx, %fd_bits {radix = #simulation.radix<hex>} :
+        simulation.file.readmem_token %ctx, %fd_bits <{radix = #simulation.radix<hex>}> :
         (!simulation.context, i32) -> (!simulation.logic<13>, i32, i64)
     %eof = simulation.file.eof %ctx, %fd_bits :
         (!simulation.context, i32) -> i32
@@ -108,16 +108,16 @@ module {
 // CHECK: runtime.time.scan_scale {{.*}}, %[[TIME_INPUT]], %[[TIME_MULTIPLIER]], %[[TIME_PRECISION]]
 // CHECK: simulation.context.runtime
 // CHECK: runtime.file_descriptor.from_bits
-// CHECK: runtime.argument.bytes %[[TEXT]] {is_format_string = true}
+// CHECK: runtime.argument.bytes %[[TEXT]] <{is_format_string = true}>
 // CHECK: runtime.argument.empty
-// CHECK: runtime.argument.packed %{{.*}}, %{{.*}} {is_signed = true}
+// CHECK: runtime.argument.packed %{{.*}}, %{{.*}} <{is_signed = true}>
 // CHECK: runtime.argument.array
-// CHECK: runtime.format.environment {library_cell = "work.io", scope = "top.io.named", time_multiplier = 1000 : i64}
+// CHECK: runtime.format.environment <{library_cell = "work.io", scope = "top.io.named", time_multiplier = 1000 : i64}>
 // CHECK: runtime.display
 // CHECK: simulation.status.check
-// CHECK: runtime.argument.bytes %[[TEXT]] {is_format_string = true}
-// CHECK: runtime.argument.packed %{{.*}}, %{{.*}} {is_signed = true}
-// CHECK: runtime.format.environment {library_cell = "work.io", scope = "top.io.named", time_multiplier = 1000 : i64}
+// CHECK: runtime.argument.bytes %[[TEXT]] <{is_format_string = true}>
+// CHECK: runtime.argument.packed %{{.*}}, %{{.*}} <{is_signed = true}>
+// CHECK: runtime.format.environment <{library_cell = "work.io", scope = "top.io.named", time_multiplier = 1000 : i64}>
 // CHECK: %[[FORMAT_STATUS:.*]], %[[FORMATTED:.*]] = runtime.string_output_format
 // CHECK-NEXT: simulation.status.check %[[FORMAT_STATUS]]
 // CHECK: runtime.argument.bytes %[[TEXT]] {{.*}}designated_format = true
@@ -148,7 +148,7 @@ module {
 // CHECK: %[[LINE_LIMIT:.*]] = arith.constant 1 : i64
 // CHECK: %[[LINE_STATUS:.*]], %[[LINE:.*]] = runtime.file.getline {{.*}}, %[[LINE_LIMIT]]
 // CHECK: %[[LINE_SIZE:.*]] = runtime.bytes.size %[[LINE]]
-// CHECK: runtime.bytes.to_packed {{.*}} {high_alignment = false}
+// CHECK: runtime.bytes.to_packed {{.*}} <{high_alignment = false}>
 // CHECK: runtime.buffer.release %[[LINE]]
 // CHECK: %[[LINE_COUNT:.*]] = arith.trunci %[[LINE_SIZE]] : i64 to i32
 // CHECK: %[[LINE_FAILURE:.*]] = arith.constant 0 : i32
@@ -156,7 +156,7 @@ module {
 // CHECK: arith.select %[[LINE_OK]], %[[LINE_COUNT]], %[[LINE_FAILURE]] : i32
 // CHECK: runtime.bytes.scratch 2
 // CHECK: %[[READ_STATUS:.*]], %[[READ_COUNT:.*]] = runtime.file.read
-// CHECK: runtime.bytes.to_packed {{.*}} {high_alignment = true}
+// CHECK: runtime.bytes.to_packed {{.*}} <{high_alignment = true}>
 // CHECK: %[[READ_COUNT_I32:.*]] = arith.trunci %[[READ_COUNT]] : i64 to i32
 // CHECK: %[[READ_FAILURE:.*]] = arith.constant 0 : i32
 // CHECK: %[[READ_OK:.*]] = runtime.status.is %[[READ_STATUS]], <ok>
@@ -208,7 +208,7 @@ module {
 
 // CHECK-LABEL: func.func @aggregate_io(
 // CHECK-SAME: %{{.*}}: i80, %{{.*}}: i80) -> (i80, i80)
-// CHECK: runtime.argument.packed {{.*}}, {{.*}} {is_signed = false}
+// CHECK: runtime.argument.packed {{.*}}, {{.*}} <{is_signed = false}>
 // CHECK: runtime.display
 // CHECK: runtime.file.read
 // CHECK-NOT: simulation.packed.

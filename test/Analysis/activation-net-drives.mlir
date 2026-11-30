@@ -25,7 +25,7 @@ module {
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
     // CHECK-NEXT: publication read:s0[0,8) write:s4611686018427387904[0,8)
     // CHECK-NEXT: publication read:s0[0,8) write:s1[0,8)
-    simulation.func @isolated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @isolated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -48,7 +48,7 @@ module {
     simulation.driver.decl 1 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 continuous hierarchy "two_drivers"
     // CHECK-LABEL: regions @two_drivers valid=0 reason=memory effects
-    simulation.func @two_drivers(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @two_drivers(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -64,13 +64,13 @@ module {
   }
   simulation.design @delayed {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<8> design {propagation_delays = array<i64: 1, 1, 1>}
+    simulation.net.decl 0 in 0 : !simulation.logic<8> design <{propagation_delays = array<i64: 1, 1, 1>}>
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 continuous hierarchy "delayed"
     // CHECK-LABEL: regions @delayed valid=0 reason=memory effects
-    simulation.func @delayed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @delayed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -89,10 +89,10 @@ module {
     simulation.net.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design {strength0 = 3 : i32, strength1 = 3 : i32}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design <{strength0 = 3 : i32, strength1 = 3 : i32}>
     simulation.code_unit.decl 1 in 0 continuous hierarchy "weak"
     // CHECK-LABEL: regions @weak valid=0 reason=memory effects
-    simulation.func @weak(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @weak(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -108,13 +108,13 @@ module {
   }
   simulation.design @wired_and {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<8> design {resolution_kind = 3 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<8> design <{resolution_kind = 3 : i32}>
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 continuous hierarchy "wired_and"
     // CHECK-LABEL: regions @wired_and valid=0 reason=memory effects
-    simulation.func @wired_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @wired_and(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -130,13 +130,13 @@ module {
   }
   simulation.design @explicit_zero_delay {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<8> design {propagation_delays = array<i64: 0, 0, 0>}
+    simulation.net.decl 0 in 0 : !simulation.logic<8> design <{propagation_delays = array<i64: 0, 0, 0>}>
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 continuous hierarchy "explicit_zero_delay"
     // CHECK-LABEL: regions @explicit_zero_delay valid=0 reason=memory effects
-    simulation.func @explicit_zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @explicit_zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -166,7 +166,7 @@ module {
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
     // CHECK-NEXT: publication read:s0[0,8) write:s4611686018427387904[0,8)
     // CHECK-NEXT: publication read:s0[0,8) write:s4611686018427387905[0,8)
-    simulation.func @connected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @connected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -189,10 +189,10 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
-    simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design {driven_low = 6 : i64, driven_width = 2 : i64}
+    simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design <{driven_low = 6 : i64, driven_width = 2 : i64}>
     simulation.code_unit.decl 1 in 0 continuous hierarchy "connected_competing"
     // CHECK-LABEL: regions @connected_competing valid=0 reason=memory effects
-    simulation.func @connected_competing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @connected_competing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -228,7 +228,7 @@ module {
     // CHECK-NEXT: publication read:s0[6,7) write:s4611686018427387905[1,2)
     // CHECK-NEXT: publication read:s0[5,6) write:s4611686018427387905[2,3)
     // CHECK-NEXT: publication read:s0[4,5) write:s4611686018427387905[3,4)
-    simulation.func @connected_reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @connected_reversed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -252,7 +252,7 @@ module {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 continuous hierarchy "pass_switch"
     // CHECK-LABEL: regions @pass_switch valid=0 reason=memory effects
-    simulation.func @pass_switch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @pass_switch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
@@ -271,10 +271,10 @@ module {
     simulation.net.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design {driven_low = 0 : i64, driven_width = 4 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
     simulation.code_unit.decl 1 in 0 continuous hierarchy "partial_driver"
     // CHECK-LABEL: regions @partial_driver valid=0 reason=memory effects
-    simulation.func @partial_driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+    simulation.func @partial_driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<8>>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<8>>
       %in = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>

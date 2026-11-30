@@ -8,13 +8,13 @@ module {
 
     simulation.func private @empty(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
 
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 3 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 3 : i32}> {
       cf.br ^call
     ^call:
       simulation.task.call @empty(%ctx) arguments 1 to ^done

@@ -9,15 +9,15 @@ module attributes {
     simulation.code_unit.decl 1 in 0 function hierarchy "trireg_delay_layout.empty"
     // Port-collapse normalization gives the declared wire alias the same
     // effective trireg delay triple.
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{
       propagation_delays = array<i64: 7, 11, -1>
-    }
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {
+    }>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{
       propagation_delays = array<i64: 7, 11, -1>,
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = true
-    simulation.func @empty(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+    simulation.func @empty(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
   }

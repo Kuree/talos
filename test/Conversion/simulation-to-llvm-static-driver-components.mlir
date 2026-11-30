@@ -30,13 +30,13 @@ module attributes {
 
     simulation.net.decl 3 in 0 : !simulation.logic<512> design
     simulation.driver.decl 2 in 0 drives 3 :
-        !simulation.logic<512> design {
+        !simulation.logic<512> design <{
       driven_low = 400 : i64, driven_width = 5 : i64
-    }
+    }>
 
     simulation.func @drive_scalar(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<512>>
       %bit = simulation.driver.extract %root from 100 :
@@ -52,7 +52,7 @@ module attributes {
 
     simulation.func @drive_multi(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<512>>
       %part = simulation.driver.extract %root from 200 :
@@ -68,7 +68,7 @@ module attributes {
 
     simulation.func @drive_alias(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<512>>
       %bit = simulation.driver.extract %root from 301 :
@@ -85,7 +85,7 @@ module attributes {
     simulation.func @drive_dynamic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.driver %ctx[1] :
           !simulation.driver<!simulation.logic<8>>
       %bit = simulation.driver.dyn_extract %root from %index :
@@ -103,7 +103,7 @@ module attributes {
     // only affect that declared range on its destination net.
     simulation.func @drive_declared_range(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %driver = simulation.context.driver %ctx[2] :
           !simulation.driver<!simulation.logic<512>>
       %ones = simulation.logic.constant -1 : i512, 0 : i512 :

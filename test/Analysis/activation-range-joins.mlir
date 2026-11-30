@@ -17,7 +17,7 @@ module {
     simulation.storage.decl 1 in 0 : i16 design
     simulation.storage.decl 2 in 0 : i16 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "join_ranges"
-    simulation.func @join_ranges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @join_ranges(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %condition = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %word = simulation.context.storage %ctx[1] : !simulation.ref<i16>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<i16>

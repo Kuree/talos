@@ -7,16 +7,16 @@
 
 // Frame analysis and its cached consumer run consecutively on one function.
 // The publication pass diagnoses a missing cache instead of recomputing it.
-// CHECK: IR Dump After {{.*}}PrepareNativeFunctionFramePass (prepare-native-function-frame)
+// CHECK: IR Dump After {{.*}}PrepareNativeFunctionFramePass: prepare-native-function-frame
 // CHECK-NEXT: simulation.func private @identity
-// CHECK: IR Dump After {{.*}}PublishNativeFunctionFramePass (publish-native-function-frame)
+// CHECK: IR Dump After {{.*}}PublishNativeFunctionFramePass: publish-native-function-frame
 // CHECK-NEXT: simulation.func private @identity
-// CHECK: IR Dump After {{.*}}PrepareNativeProcessFramesPass (prepare-native-process-frames)
-// CHECK: IR Dump After TalosSimInstrumentManagedRootsPass (talos-sim-instrument-managed-roots)
+// CHECK: IR Dump After {{.*}}PrepareNativeProcessFramesPass: prepare-native-process-frames
+// CHECK: IR Dump After TalosSimInstrumentManagedRootsPass: talos-sim-instrument-managed-roots
 // CHECK-NEXT: simulation.func private @identity
-// CHECK: IR Dump After {{.*}}ConvertNativeFunctionBodyPass (convert-native-function-body-to-llvm)
+// CHECK: IR Dump After {{.*}}ConvertNativeFunctionBodyPass: convert-native-function-body-to-llvm
 // CHECK-NEXT: llvm.func
-// CHECK: IR Dump After {{.*}}PublishNativeFunctionProofsPass (publish-native-function-proofs)
+// CHECK: IR Dump After {{.*}}PublishNativeFunctionProofsPass: publish-native-function-proofs
 // CHECK-NEXT: llvm.func
-// CHECK: IR Dump After {{.*}}NativeFunctionFinalizationPass (talos-native-finalize-function)
+// CHECK: IR Dump After {{.*}}NativeFunctionFinalizationPass: talos-native-finalize-function
 // CHECK-NEXT: llvm.func

@@ -35,7 +35,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %data = simulation.context.storage %ctx[1] :
@@ -57,13 +57,13 @@ module attributes {
         %clock: !simulation.ref<!simulation.logic<1>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^toggle
-          {site = #schedule.continuation<id = 1>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 1>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock :
           !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -85,11 +85,11 @@ module attributes {
         %index: !simulation.ref<!simulation.logic<64>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clock to ^resume
-          {site = #schedule.continuation<id = 2>} :
+          <{site = #schedule.continuation<id = 2>}> :
           !simulation.ref<!simulation.logic<1>>
     ^resume:
       %low = simulation.ref.load %index :
@@ -135,14 +135,14 @@ module attributes {
 // capture, which keeps the eval transaction from localizing the root. The
 // commit reads the root's write mask only where the root is staged.
 // TYPED-LABEL: llvm.func @update.__talos_eval_body_0(
-// TYPED: %[[ROOTS:.*]] = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] {canonical_capture, root = 0 : i32}
+// TYPED: %[[ROOTS:.*]] = schedule.nba.index.load @__talos_aot_nba_dirty_roots_v1[0] <{canonical_capture, root = 0 : i32}>
 // TYPED-NEXT: %[[MARKED:.*]] = llvm.or %[[ROOTS]], %{{.*}} : i64
-// TYPED-NEXT: schedule.nba.index.store %[[MARKED]], @__talos_aot_nba_dirty_roots_v1[0] {canonical_capture, root = 0 : i32}
-// TYPED: %[[PAGE:.*]] = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] {canonical_capture, root = 0 : i32}
+// TYPED-NEXT: schedule.nba.index.store %[[MARKED]], @__talos_aot_nba_dirty_roots_v1[0] <{canonical_capture, root = 0 : i32}>
+// TYPED: %[[PAGE:.*]] = schedule.nba.index.load @__talos_aot_nba_dirty_summary_v1[0] <{canonical_capture, root = 0 : i32}>
 // TYPED-NEXT: %[[PAGE_MARKED:.*]] = llvm.or %[[PAGE]], %{{.*}} : i64
-// TYPED-NEXT: schedule.nba.index.store %[[PAGE_MARKED]], @__talos_aot_nba_dirty_summary_v1[0] {canonical_capture, root = 0 : i32}
+// TYPED-NEXT: schedule.nba.index.store %[[PAGE_MARKED]], @__talos_aot_nba_dirty_summary_v1[0] <{canonical_capture, root = 0 : i32}>
 // TYPED-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
-// TYPED: schedule.nba.acc.load %{{.*}}[write_mask] {alignment = 8 : i64, at_commit} : i64
+// TYPED: schedule.nba.acc.load %{{.*}}[write_mask] <{alignment = 8 : i64, at_commit}> : i64
 // TYPED-LABEL: llvm.func internal @__talos_aot_static_nba_commit_two_state_v1(
 
 // The NBA barrier consumes only the dirty bit of a root it commits. Another

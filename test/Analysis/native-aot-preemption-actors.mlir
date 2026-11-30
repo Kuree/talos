@@ -11,15 +11,14 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "actor"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.time.constant 0
-      simulation.suspend.delay %zero to ^done {resume_region = 2 : i32,
-          schedule.active_preemption_after = ["missing"]}
+      simulation.suspend.delay %zero to ^done <{resume_region = 2 : i32}> {schedule.active_preemption_after = ["missing"]}
     ^done:
       simulation.return
     }
@@ -44,29 +43,27 @@ module {
     simulation.code_unit.decl 3 in 0 initial hierarchy "early"
     simulation.code_unit.decl 4 in 0 initial hierarchy "late"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.spawn @actor(%ctx) : !simulation.context -> !simulation.process
       simulation.spawn @early(%ctx) : !simulation.context -> !simulation.process
       simulation.spawn @late(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @actor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.time.constant 0
-      simulation.suspend.delay %zero to ^second {resume_region = 2 : i32,
-          schedule.active_preemption_after = ["missing", @early]}
+      simulation.suspend.delay %zero to ^second <{resume_region = 2 : i32}> {schedule.active_preemption_after = ["missing", @early]}
     ^second:
-      simulation.suspend.delay %zero to ^done {resume_region = 2 : i32,
-          schedule.active_preemption_after = [@late]}
+      simulation.suspend.delay %zero to ^done <{resume_region = 2 : i32}> {schedule.active_preemption_after = [@late]}
     ^done:
       simulation.return
     }
     simulation.func @early(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
     simulation.func @late(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }
@@ -87,20 +84,19 @@ module {
     simulation.code_unit.decl 2 in 0 initial hierarchy "peer"
     simulation.code_unit.decl 3 in 0 initial hierarchy "actor#" {test.replicate = 130 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.spawn @peer(%ctx) : !simulation.context -> !simulation.process
       simulation.spawn @"actor#"(%ctx) {test.replicate = 130 : i64} : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @peer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
     simulation.func @"actor#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64, test.replicate = 130 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> attributes {test.replicate = 130 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
       %zero = simulation.time.constant 0
-      simulation.suspend.delay %zero to ^done {resume_region = 2 : i32,
-          schedule.active_preemption_after = [@peer]}
+      simulation.suspend.delay %zero to ^done <{resume_region = 2 : i32}> {schedule.active_preemption_after = [@peer]}
     ^done:
       simulation.return
     }

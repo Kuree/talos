@@ -120,84 +120,84 @@ module attributes {
     simulation.scope.decl 5 parent 0 hierarchy "top.values" vpi_kind 32
         definition @values_def specialization @values_spec
     simulation.vpi_object.anchor @top_d id 0 type 32 in 1 ordinal 0
-        hierarchy "top.d" debug "d" {
+        hierarchy "top.d" debug "d" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.vpi_typespec.decl @iface_t id 0 in 1 owner @top_d
-        hierarchy "iface_t" debug "iface_t" {
+        hierarchy "iface_t" debug "iface_t" <{
       origin = 1 : i32,
       target_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "iface_t",
           symbol = @iface_t, modport = "", range = [], children = [],
           childNames = []>
-    }
+    }>
     // This typedef deliberately shares the raw interface identity. It must
     // not replace @iface_t as the canonical semantic identity target.
     simulation.vpi_typespec.decl @iface_alias_t id 1 in 1 owner @top_d
-        hierarchy "top.d.iface_alias_t" debug "iface_alias_t" {
+        hierarchy "top.d.iface_alias_t" debug "iface_alias_t" <{
       target_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "iface_t",
           symbol = @iface_t, modport = "", range = [], children = [],
           childNames = [], typedefAliases = [@iface_alias_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @base_t id 2 in 1 owner @top_d
-        hierarchy "top.d.base_t" debug "base_t" {
+        hierarchy "top.d.base_t" debug "base_t" <{
       target_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@base_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @alias_t id 3 in 1 owner @top_d
-        hierarchy "top.d.alias_t" debug "alias_t" {
+        hierarchy "top.d.alias_t" debug "alias_t" <{
       target_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@alias_t, @base_t]>
-    }
-    simulation.storage.decl 0 in 1 : i8 design hierarchy "top.d.a" {
+    }>
+    simulation.storage.decl 0 in 1 : i8 design hierarchy "top.d.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [7, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 1 in 0 : i16 design hierarchy "top.backing"
-    simulation.net.decl 0 in 1 : !simulation.logic<1> design hierarchy "top.d.io" {
+    simulation.net.decl 0 in 1 : !simulation.logic<1> design hierarchy "top.d.io" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 2 in 1 : i8 design debug "zzBacking"
     // Child ports keep their local low-side objects while their high-side
     // connections point back to the parent instance's RefObj.
     simulation.storage.decl 4 in 4 : i8 design hierarchy "top.d.child.q"
     simulation.storage.decl 5 in 4 : i16 design hierarchy "top.d.child.zouter"
-    simulation.storage.decl 3 in 2 : i8 design hierarchy "top.e.a" {
+    simulation.storage.decl 3 in 2 : i8 design hierarchy "top.e.a" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [7, 0], children = [], childNames = []>
-    }
-    simulation.net.decl 1 in 2 : !simulation.logic<1> design hierarchy "top.e.io" {
+    }>
+    simulation.net.decl 1 in 2 : !simulation.logic<1> design hierarchy "top.e.io" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 6 in 5 : !simulation.logic<1> design
-        hierarchy "top.values.scalar" {
+        hierarchy "top.values.scalar" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 7 in 5 : i32 design
-        hierarchy "top.values.int" {
+        hierarchy "top.values.int" <{
       vpi_type = #simulation.vpi_type<kind = int, isSigned = true,
           isFourState = false, range = [31, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 8 in 5 : !simulation.logic<64> design
-        hierarchy "top.values.time" {
+        hierarchy "top.values.time" <{
       vpi_type = #simulation.vpi_type<kind = time, isSigned = false,
           isFourState = true, range = [63, 0], children = [], childNames = []>
-    }
-    simulation.storage.decl 9 in 5 : f64 design hierarchy "top.values.real" {
+    }>
+    simulation.storage.decl 9 in 5 : f64 design hierarchy "top.values.real" <{
       vpi_type = #simulation.vpi_type<kind = real, isSigned = false,
           isFourState = false, range = [], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 10 in 5 : !simulation.string design
-        hierarchy "top.values.string" {
+        hierarchy "top.values.string" <{
       vpi_type = #simulation.vpi_type<kind = string, isSigned = false,
           isFourState = false, range = [], children = [], childNames = []>
-    }
+    }>
     simulation.port.decl 0 in 1 source 0 net = false at 0 : i8 input ordinal 0 hierarchy "top.d.a" debug "a"
     simulation.port.decl 1 in 1 source 0 net = true at 0 : !simulation.logic<1> inout ordinal 1 hierarchy "top.d.io" debug "io"
     simulation.port.decl 2 in 1 source 1 net = false at 4 : i4 output ordinal 2 hierarchy "top.d.slice" debug "slice"
@@ -225,7 +225,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.dump"
     simulation.func @dump(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %path = simulation.string.literal "ports.evcd"
       %scope = simulation.string.literal "top.d"
       %empty = simulation.string.literal ""
@@ -234,11 +234,11 @@ module attributes {
       %limit = arith.constant 4096 : i64
       simulation.dump.ports %ctx, %path, %scope, %scale :
           (!simulation.context, !simulation.string, !simulation.string, i32) -> ()
-      simulation.dump.ports_control %ctx, %path, %zero {action = 0 : i32} :
+      simulation.dump.ports_control %ctx, %path, %zero <{action = 0 : i32}> :
           (!simulation.context, !simulation.string, i64) -> ()
-      simulation.dump.ports_control %ctx, %empty, %zero {action = 2 : i32} :
+      simulation.dump.ports_control %ctx, %empty, %zero <{action = 2 : i32}> :
           (!simulation.context, !simulation.string, i64) -> ()
-      simulation.dump.ports_control %ctx, %path, %limit {action = 4 : i32} :
+      simulation.dump.ports_control %ctx, %path, %limit <{action = 4 : i32}> :
           (!simulation.context, !simulation.string, i64) -> ()
       simulation.return
     }

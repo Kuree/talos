@@ -6,7 +6,7 @@ module {
     simulation.func @rules(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %mask = simulation.logic.constant 15 : i8, 0 : i8 : !simulation.logic<8>

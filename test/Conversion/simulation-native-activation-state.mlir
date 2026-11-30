@@ -26,19 +26,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
     %zero = llvm.mlir.constant(0 : i8) : i8
     %one = llvm.mlir.constant(1 : i8) : i8
     %all = llvm.mlir.constant(-1 : i8) : i8
-    schedule.state.store %zero, @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %zero, @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    schedule.state.store %zero, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %zero, @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     llvm.br ^header(%zero, %zero : i8, i8)
   ^header(%i: i8, %seen: i8):
     %more = llvm.icmp "ult" %i, %count : i8
     llvm.cond_br %more, ^body, ^exit
   ^body:
-    %oldv = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %oldx = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    %oldv = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %oldx = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     %newv = llvm.xor %oldv, %one : i8
     %newx = llvm.xor %oldx, %all : i8
-    schedule.state.store %newv, @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %newx, @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    schedule.state.store %newv, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %newx, @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     %delta = llvm.xor %newv, %oldv : i8
     %observed = llvm.or %seen, %delta : i8
     %next = llvm.add %i, %one : i8
@@ -52,8 +52,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
     %two = llvm.mlir.constant(2 : i8) : i8
     llvm.call @activation(%two) : (i8) -> ()
     %t = llvm.mlir.addressof @transitions : !llvm.ptr
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %unknown = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %unknown = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     %seen = llvm.load %t : !llvm.ptr -> i8
     %zero = llvm.mlir.constant(0 : i8) : i8
     %one = llvm.mlir.constant(1 : i8) : i8

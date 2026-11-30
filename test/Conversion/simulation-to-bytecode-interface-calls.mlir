@@ -15,45 +15,45 @@ module attributes {
     simulation.code_unit.decl 2 in 0 function hierarchy "top.call"
     simulation.code_unit.decl 3 in 0 function hierarchy "Base.skip"
 
-    simulation.class.decl @Empty id 1 {
+    simulation.class.decl @Empty id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @Getter id 3 {
+    }>
+    simulation.class.decl @Getter id 3 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @Base id 2 implements [@Getter] {
+    }>
+    simulation.class.decl @Base id 2 implements [@Getter] <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @Getter_skip of @Getter slot 4294967295
         signature_id 16 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@Getter>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Getter>) -> i32 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Getter_get of @Getter slot 4294967295
         signature_id 17 interface_ordinal 1 :
-      (!simulation.context, !simulation.class_handle<@Getter>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Getter>) -> i32 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_get of @Base slot 0 signature_id 17
         implemented_by @base_get :
-      (!simulation.context, !simulation.class_handle<@Base>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Base>) -> i32 <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_skip of @Base slot 1 signature_id 16
         implemented_by @base_skip :
-      (!simulation.context, !simulation.class_handle<@Base>) -> i32 {
+      (!simulation.context, !simulation.class_handle<@Base>) -> i32 <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
 
     simulation.func @base_get(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %value = arith.constant 7 : i32
       simulation.return %value : i32
     }
@@ -62,7 +62,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       simulation.return %zero : i32
     }
@@ -73,7 +73,7 @@ module attributes {
           {simulation.capture_kind = 2 : i32},
         %interface: !simulation.class_handle<@Getter>
           {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %class = simulation.class.virtual_call
         %base[@Base_get] slot 0 signature_id 17() :
         (!simulation.class_handle<@Base>) -> i32

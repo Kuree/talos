@@ -25,104 +25,104 @@ module attributes {
     simulation.code_unit.decl 6 in 0 task hierarchy "Base.blocked"
     simulation.code_unit.decl 7 in 0 task hierarchy "Base.unused"
     simulation.code_unit.decl 8 in 0 initial hierarchy "top.caller"
-    simulation.class.decl @Runner id 1 {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.decl @Base id 2 implements [@Runner] {is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @Derived id 3 extends @Base {is_abstract = false, is_final = true, is_interface = false}
+    simulation.class.decl @Runner id 1 <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.decl @Base id 2 implements [@Runner] <{is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @Derived id 3 extends @Base <{is_abstract = false, is_final = true, is_interface = false}>
     simulation.class.method @Runner_step of @Runner slot 4294967295 signature_id 17 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.logic<9>) -> () {
+      (!simulation.context, !simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.logic<9>) -> () <{
       is_final = false, is_pure = true, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Base_step of @Base slot 0 signature_id 17 implemented_by @base_step :
-      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () {
+      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Derived_step of @Derived slot 0 signature_id 17 implemented_by @derived_step :
-      (!simulation.context, !simulation.class_handle<@Derived>, !simulation.ref<i9>, !simulation.logic<9>) -> () {
+      (!simulation.context, !simulation.class_handle<@Derived>, !simulation.ref<i9>, !simulation.logic<9>) -> () <{
       is_final = true, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Base_chain of @Base implemented_by @chain :
-      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () {
+      (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = false
-    }
-    simulation.class.method @Base_static of @Base implemented_by @static_task : (!simulation.context, i9) -> () {
+    }>
+    simulation.class.method @Base_static of @Base implemented_by @static_task : (!simulation.context, i9) -> () <{
       is_final = false, is_pure = false, is_static = true, is_task = true, is_virtual = false
-    }
-    simulation.class.method @Base_sleep of @Base implemented_by @sleep : (!simulation.context, !simulation.class_handle<@Base>) -> () {
+    }>
+    simulation.class.method @Base_sleep of @Base implemented_by @sleep : (!simulation.context, !simulation.class_handle<@Base>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = false
-    }
-    simulation.class.method @Base_blocked of @Base implemented_by @blocked : (!simulation.context, !simulation.class_handle<@Base>) -> () {
+    }>
+    simulation.class.method @Base_blocked of @Base implemented_by @blocked : (!simulation.context, !simulation.class_handle<@Base>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = false
-    }
-    simulation.class.method @Base_unused of @Base implemented_by @unused : (!simulation.context, !simulation.class_handle<@Base>) -> () {
+    }>
+    simulation.class.method @Base_unused of @Base implemented_by @unused : (!simulation.context, !simulation.class_handle<@Base>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = false
-    }
+    }>
     simulation.func @base_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}, %ref: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %value: !simulation.logic<9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 12 : i32, native.partition = "methods"} {
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}> attributes {native.partition = "methods"} {
       simulation.return
     }
     simulation.func @derived_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Derived> {simulation.capture_kind = 1 : i32}, %ref: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %value: !simulation.logic<9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32, native.partition = "methods"} {
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> attributes {native.partition = "methods"} {
       simulation.return
     }
     simulation.func @chain(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}, %ref: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %value: !simulation.logic<9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32, native.partition = "methods"} {
-      simulation.task.call @base_step(%ctx, %this, %ref, %value, %this, %ref, %value) arguments 4 to ^dispatch {site = #schedule.continuation<id = 71>} :
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> attributes {native.partition = "methods"} {
+      simulation.task.call @base_step(%ctx, %this, %ref, %value, %this, %ref, %value) arguments 4 to ^dispatch <{site = #schedule.continuation<id = 71>}> :
         !simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>
     ^dispatch(%object: !simulation.class_handle<@Base>, %reference: !simulation.ref<i9>, %logic: !simulation.logic<9>):
-      simulation.class.virtual_task_call %object[@Base_step] slot 0 signature_id 17 (%reference, %logic, %object, %reference, %logic) arguments 2 to ^interface {site = #schedule.continuation<id = 72>} :
+      simulation.class.virtual_task_call %object[@Base_step] slot 0 signature_id 17 (%reference, %logic, %object, %reference, %logic) arguments 2 to ^interface <{site = #schedule.continuation<id = 72>}> :
         (!simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>) -> ()
     ^interface(%last: !simulation.class_handle<@Base>, %last_ref: !simulation.ref<i9>, %last_logic: !simulation.logic<9>):
       %interface = simulation.class.cast %last : !simulation.class_handle<@Base> to !simulation.class_handle<@Runner>
-      simulation.class.virtual_task_call %interface[@Runner_step] slot 4294967295 signature_id 17 (%last_ref, %last_logic) arguments 2 to ^done {site = #schedule.continuation<id = 73>} :
+      simulation.class.virtual_task_call %interface[@Runner_step] slot 4294967295 signature_id 17 (%last_ref, %last_logic) arguments 2 to ^done <{site = #schedule.continuation<id = 73>}> :
         (!simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.logic<9>) -> ()
     ^done:
       simulation.return
     }
     simulation.func @static_task(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i9 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func @sleep(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 12 : i32}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^done
     ^done:
       simulation.return
     }
     simulation.func @blocked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 12 : i32}> {
       simulation.task.call @sleep(%ctx, %this) arguments 2 to ^done : !simulation.context, !simulation.class_handle<@Base>
     ^done:
       simulation.return
     }
     simulation.func @unused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 8 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 1 : i32}> {
       %actual = simulation.class.alloc %ctx : !simulation.context -> !simulation.class_handle<@Derived>
       %object = simulation.class.cast %actual : !simulation.class_handle<@Derived> to !simulation.class_handle<@Base>
       %value = arith.constant 42 : i9
       %logic = simulation.logic.from_bits %value : i9 -> !simulation.logic<9>
       %ref = simulation.ref.alloc %value : i9 -> !simulation.ref<i9>
-      simulation.task.call @chain(%ctx, %object, %ref, %logic, %object, %ref, %logic) arguments 4 to ^static {site = #schedule.continuation<id = 103>} :
+      simulation.task.call @chain(%ctx, %object, %ref, %logic, %object, %ref, %logic) arguments 4 to ^static <{site = #schedule.continuation<id = 103>}> :
         !simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>
     ^static(%next: !simulation.class_handle<@Base>, %reference: !simulation.ref<i9>, %continued: !simulation.logic<9>):
       %nine = arith.constant 9 : i9
-      simulation.task.call @static_task(%ctx, %nine, %next, %reference, %continued) arguments 2 to ^interface {site = #schedule.continuation<id = 127>} :
+      simulation.task.call @static_task(%ctx, %nine, %next, %reference, %continued) arguments 2 to ^interface <{site = #schedule.continuation<id = 127>}> :
         !simulation.context, i9, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.logic<9>
     ^interface(%last: !simulation.class_handle<@Base>, %last_ref: !simulation.ref<i9>, %last_logic: !simulation.logic<9>):
       %interface = simulation.class.cast %last : !simulation.class_handle<@Base> to !simulation.class_handle<@Runner>
-      simulation.class.virtual_task_call %interface[@Runner_step] slot 4294967295 signature_id 17 (%last_ref, %last_logic, %last) arguments 2 to ^blocked {site = #schedule.continuation<id = 211>} :
+      simulation.class.virtual_task_call %interface[@Runner_step] slot 4294967295 signature_id 17 (%last_ref, %last_logic, %last) arguments 2 to ^blocked <{site = #schedule.continuation<id = 211>}> :
         (!simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.logic<9>, !simulation.class_handle<@Base>) -> ()
     ^blocked(%final: !simulation.class_handle<@Base>):
-      simulation.task.call @blocked(%ctx, %final) arguments 2 to ^done {site = #schedule.continuation<id = 251>} : !simulation.context, !simulation.class_handle<@Base>
+      simulation.task.call @blocked(%ctx, %final) arguments 2 to ^done <{site = #schedule.continuation<id = 251>}> : !simulation.context, !simulation.class_handle<@Base>
     ^done:
       simulation.return
     }
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 0 : i32}> {
       %process = simulation.spawn @caller(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }

@@ -59,14 +59,14 @@ simulation.design @three_actor_ring {
   simulation.code_unit.decl 2 in 0 always_comb hierarchy "peer#" {test.replicate = 2 : i64, test.replicate_stride = {id = 1 : i64}}
   simulation.code_unit.decl 4 in 0 continuous hierarchy "upstream0"
   simulation.code_unit.decl 5 in 0 always_comb hierarchy "upstream1"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @"peer#"(%ctx) {test.replicate = 2 : i64} : !simulation.context -> !simulation.process
     simulation.spawn @upstream0(%ctx) : !simulation.context -> !simulation.process
     simulation.spawn @upstream1(%ctx) : !simulation.context -> !simulation.process
     simulation.return
   }
-  simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+  simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
     %out = simulation.context.storage %ctx[0] : !r
     %in = simulation.context.storage %ctx[1] : !r
     %saved = simulation.context.storage %ctx[3] : !r
@@ -83,7 +83,7 @@ simulation.design @three_actor_ring {
     simulation.ref.store %x to %saved : !b, !r
     simulation.suspend.any %in, %external edges [0, 0] to ^body : !r, !r
   }
-  simulation.func @"peer#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64, test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+  simulation.func @"peer#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> attributes {test.replicate = 2 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
     %out = simulation.context.storage %ctx[2] {test.replicate_stride = {id = -1 : i64}} : !r
     %in = simulation.context.storage %ctx[0] {test.replicate_stride = {id = 2 : i64}} : !r
     %saved = simulation.context.storage %ctx[5] {test.replicate_stride = {id = -1 : i64}} : !r
@@ -97,7 +97,7 @@ simulation.design @three_actor_ring {
     simulation.ref.store %v to %saved : !b, !r
     simulation.suspend.change %in to ^body : !r
   }
-  simulation.func @upstream0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+  simulation.func @upstream0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
     %in = simulation.context.storage %ctx[7] : !r
     %out = simulation.context.storage %ctx[8] : !r
     cf.br ^body
@@ -106,7 +106,7 @@ simulation.design @three_actor_ring {
     simulation.ref.store %v to %out : !b, !r
     simulation.suspend.change %in to ^body : !r
   }
-  simulation.func @upstream1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+  simulation.func @upstream1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
     %in = simulation.context.storage %ctx[8] : !r
     %out = simulation.context.storage %ctx[6] : !r
     %feedback = simulation.context.storage %ctx[0] : !r

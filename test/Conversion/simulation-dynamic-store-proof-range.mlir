@@ -40,7 +40,7 @@ module attributes {
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.code_unit.decl 3 in 0 always hierarchy "work"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       // Keep all roots visible while constructing the promotion certificates.
       %levels = arith.constant 0 : i64
       %scope = simulation.bytes.constant ""
@@ -62,7 +62,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %offset: i64 {simulation.capture_kind = 2 : i32},
         %bits: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %root = simulation.context.storage %ctx[9] : !simulation.ref<!simulation.logic<129>>
       %slice = simulation.ref.dyn_extract %root from %offset : (!simulation.ref<!simulation.logic<129>>, i64) -> !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %bits to %slice : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -72,7 +72,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %offset: i64 {simulation.capture_kind = 2 : i32},
         %bits: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<160>>
       %slice = simulation.ref.dyn_extract %root from %offset : (!simulation.ref<!simulation.logic<160>>, i64) -> !simulation.ref<!simulation.logic<8>>
       simulation.ref.store %bits to %slice : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -81,7 +81,7 @@ module attributes {
     simulation.func @clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -95,7 +95,7 @@ module attributes {
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clk to ^body : !simulation.ref<!simulation.logic<1>>
@@ -117,7 +117,7 @@ module attributes {
     simulation.func @other_clock(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
@@ -131,7 +131,7 @@ module attributes {
     simulation.func @other_work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %clk to ^body : !simulation.ref<!simulation.logic<1>>

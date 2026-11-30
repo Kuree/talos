@@ -20,60 +20,64 @@ module attributes {
   simulation.design @classes {
     simulation.scope.decl 0
 
-    simulation.class.decl @Referent id 1 {
+    simulation.class.decl @Referent id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Base id 2 {
+    }>
+    simulation.class.decl @Base id 2 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Weak id 3 extends @Base {
+    }>
+    simulation.class.decl @Weak id 3 extends @Base <{
       is_abstract = false, is_final = false, is_interface = false,
       weak_referent = @Referent
-    }
-    simulation.class.decl @Derived id 4 extends @Weak {
+    }>
+    simulation.class.decl @Derived id 4 extends @Weak <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @TaggedHolder id 5 {
+    }>
+    simulation.class.decl @TaggedHolder id 5 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @UntaggedHolder id 6 {
+    }>
+    simulation.class.decl @UntaggedHolder id 6 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.class.field @Base_value of @Base at 0 :
-        !simulation.logic<8> {
-      is_static = false, is_weak = false,
-      simulation.class_bitstream_member,
-      simulation.class_bitstream_visibility = #simulation.member_visibility<public>
-    }
-    simulation.class.field @Base_static of @Base at 1 : i64 {
+        !simulation.logic<8> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.class_bitstream_member,
+          simulation.class_bitstream_visibility = #simulation.member_visibility<public>
+        }
+    simulation.class.field @Base_static of @Base at 1 : i64 <{
       is_static = true, is_weak = false
-    }
-    simulation.class.field @Weak_count of @Weak at 0 : i32 {
-      is_static = false, is_weak = false,
+    }>
+    simulation.class.field @Weak_count of @Weak at 0 : i32 <{
+      is_static = false, is_weak = false
+    }> {
       simulation.class_bitstream_member,
       simulation.class_bitstream_visibility = #simulation.member_visibility<protected>
     }
     simulation.class.field @Derived_owner of @Derived at 0 :
-        !simulation.class_handle<@Referent> {
-      is_static = false, is_weak = false,
-      simulation.class_bitstream_member,
-      simulation.class_bitstream_visibility = #simulation.member_visibility<local>
-    }
+        !simulation.class_handle<@Referent> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.class_bitstream_member,
+          simulation.class_bitstream_visibility = #simulation.member_visibility<local>
+        }
     simulation.class.field @Derived_backup_owner of @Derived at 1 :
-        !simulation.class_handle<@Referent> {
-      is_static = false, is_weak = false,
-      simulation.class_bitstream_member,
-      simulation.class_bitstream_visibility = #simulation.member_visibility<public>
-    }
+        !simulation.class_handle<@Referent> <{
+          is_static = false, is_weak = false
+        }> {
+          simulation.class_bitstream_member,
+          simulation.class_bitstream_visibility = #simulation.member_visibility<public>
+        }
     simulation.class.field @TaggedHolder_value of @TaggedHolder at 0 :
-        !tagged {
+        !tagged <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.field @UntaggedHolder_value of @UntaggedHolder at 0 :
-        !untagged {
+        !untagged <{
       is_static = false, is_weak = false
-    }
+    }>
   }
 }
 

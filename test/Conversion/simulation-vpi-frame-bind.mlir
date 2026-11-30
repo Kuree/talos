@@ -5,12 +5,12 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
   simulation.design @binding {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
-    simulation.storage.decl 0 in 1 : i32 design hierarchy "top.result" {vpi_type = #word}
+    simulation.storage.decl 0 in 1 : i32 design hierarchy "top.result" <{vpi_type = #word}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
-    simulation.statement.decl 11 in 1 scope 1 type 33 name "block" {is_scope}
+    simulation.statement.decl 11 in 1 scope 1 type 33 name "block" <{is_scope}>
     simulation.statement_site.decl 1100 on 11 phase 0
-    simulation.vpi_local.decl @local id 19 in 1 scope 1 within 11 ordinal 0 hierarchy "top.block.value" debug "value" : i32 {vpi_type = #word}
-    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+    simulation.vpi_local.decl @local id 19 in 1 scope 1 within 11 ordinal 0 hierarchy "top.block.value" debug "value" : i32 <{vpi_type = #word}>
+    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 23 : i32
       %local = simulation.ref.alloc %value : i32 -> !simulation.ref<i32>
       simulation.vpi.frame.bind %ctx, %local to @local : !simulation.ref<i32>

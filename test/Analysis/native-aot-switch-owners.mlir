@@ -28,21 +28,21 @@ module {
     simulation.code_unit.decl 3 in 0 initial hierarchy "unrelated"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %control = simulation.spawn @control(%ctx) : !simulation.context -> !simulation.process
       %unrelated = simulation.spawn @unrelated(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
 
     simulation.func @control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.net.pass.control 0 = %one : !simulation.logic<1>
       simulation.return
     }
 
     simulation.func @unrelated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }
@@ -77,7 +77,7 @@ module {
     simulation.code_unit.decl 4 in 0 initial hierarchy "mos"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %control = simulation.spawn @control(%ctx) : !simulation.context -> !simulation.process
       %unrelated = simulation.spawn @unrelated(%ctx) : !simulation.context -> !simulation.process
       %mos = simulation.spawn @mos(%ctx) : !simulation.context -> !simulation.process
@@ -85,7 +85,7 @@ module {
     }
 
     simulation.func @mos(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %delay = simulation.time.constant 2
       simulation.net.mos.drive_delayed 1 = %one after[%delay, %delay, %delay] : !simulation.logic<1>
@@ -93,7 +93,7 @@ module {
     }
 
     simulation.func @control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %on = simulation.time.constant 3
       %off = simulation.time.constant 5
@@ -104,7 +104,7 @@ module {
     }
 
     simulation.func @unrelated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }
@@ -137,14 +137,14 @@ module {
     simulation.code_unit.decl 3 in 0 initial hierarchy "bystander"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %drive = simulation.spawn @drive(%ctx) : !simulation.context -> !simulation.process
       %unrelated = simulation.spawn @bystander(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
 
     simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<1>>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive %driver = %one : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
@@ -152,7 +152,7 @@ module {
     }
 
     simulation.func @bystander(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }
@@ -176,23 +176,23 @@ module {
 module {
   simulation.design @delayed_net_owner {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{
       propagation_delays = array<i64: 3, 3, 3>
-    }
+    }>
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 continuous hierarchy "delayed_drive"
     simulation.code_unit.decl 3 in 0 initial hierarchy "onlooker"
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %drive = simulation.spawn @delayed_drive(%ctx) : !simulation.context -> !simulation.process
       %onlooker = simulation.spawn @onlooker(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
 
     simulation.func @delayed_drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<1>>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive_delayed_net %driver = %one : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
@@ -200,7 +200,7 @@ module {
     }
 
     simulation.func @onlooker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }

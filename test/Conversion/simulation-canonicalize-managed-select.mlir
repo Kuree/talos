@@ -11,7 +11,7 @@ simulation.func @managed_select(
     %choice: i1 {simulation.capture_kind = 1 : i32},
     %left: !simulation.string {simulation.capture_kind = 1 : i32},
     %right: !simulation.string {simulation.capture_kind = 1 : i32})
-    -> !simulation.string attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    -> !simulation.string <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
   %null = simulation.managed.null : !simulation.string
   %slot = simulation.ref.alloc %null : !simulation.string -> !simulation.ref<!simulation.string>
   simulation.ref.store %null to %slot : !simulation.string, !simulation.ref<!simulation.string>

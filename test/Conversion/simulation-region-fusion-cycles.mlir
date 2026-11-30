@@ -35,7 +35,7 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "c"
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "d"
     simulation.code_unit.decl 6 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 6 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 6 : i64}> {
       %r0 = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %r2 = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -50,7 +50,7 @@ module {
       %d = simulation.spawn @d(%ctx, %r6, %r7) : !simulation.context, !simulation.ref<i8>, !simulation.ref<i8> -> !simulation.process
       simulation.return
     }
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %back: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %x: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %z: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %back: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i8
       cf.br ^body
     ^body:
@@ -62,14 +62,14 @@ module {
       simulation.ref.store %f to %out : i8, !simulation.ref<i8>
       simulation.suspend.any %in, %y, %back edges [0, 0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %x : !simulation.ref<i8> -> i8
       simulation.ref.store %v to %y : i8, !simulation.ref<i8>
       simulation.suspend.change %x to ^body : !simulation.ref<i8>
     }
-    simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %back: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %d: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %e: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %z: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %back: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %d: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %e: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %z : !simulation.ref<i8> -> i8
@@ -78,7 +78,7 @@ module {
       simulation.ref.store %w to %e : i8, !simulation.ref<i8>
       simulation.suspend.any %z, %d edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %e: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %e: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.ref.load %e : !simulation.ref<i8> -> i8

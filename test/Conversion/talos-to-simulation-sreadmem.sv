@@ -23,10 +23,10 @@ endmodule
 // CHECK: %[[SEP:.*]] = simulation.string.literal "\0A"
 // CHECK: %[[JOIN:.*]] = simulation.string.concat {{.*}}%[[SEP]]
 // CHECK: simulation.file.open_string %arg0, %[[JOIN]], %{{.*}}
-// CHECK: simulation.file.readmem_token %arg0, %{{.*}} {radix = #simulation.radix<hex>}
+// CHECK: simulation.file.readmem_token %arg0, %{{.*}} <{radix = #simulation.radix<hex>}>
 // A single string needs no concatenation and $sreadmemb reads binary.
 // CHECK-NOT: simulation.string.concat
 // CHECK: simulation.file.open_string
-// CHECK: simulation.file.readmem_token {{.*}} {radix = #simulation.radix<binary>}
+// CHECK: simulation.file.readmem_token {{.*}} <{radix = #simulation.radix<binary>}>
 // CHECK: simulation.file.open_string
-// CHECK: simulation.file.readmem_token {{.*}} {radix = #simulation.radix<hex>}
+// CHECK: simulation.file.readmem_token {{.*}} <{radix = #simulation.radix<hex>}>

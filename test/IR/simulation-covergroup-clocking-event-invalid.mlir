@@ -14,8 +14,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {simulation.covergroup_event_sample_evaluator} {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -23,7 +22,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -33,9 +32,7 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {schedule.covergroup_clocking_sampler, schedule.prime_on_spawn} {
       %sampler = simulation.observer.bind @evaluate
           values(%handle : !simulation.covergroup_handle<@cg>) captures 1
           : !simulation.observer<i1>
@@ -47,7 +44,7 @@ module {
       // expected-error @below {{requires a private detached primed covergroup clocking owner}}
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = false}
+          <{strobe = false}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i1>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
@@ -73,8 +70,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {simulation.covergroup_event_sample_evaluator} {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -82,7 +78,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -92,10 +88,11 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %sampler = simulation.observer.bind @evaluate
           values(%handle, %clock : !simulation.covergroup_handle<@cg>,
                  !simulation.ref<i1>) captures 1
@@ -108,7 +105,7 @@ module {
       // expected-error @below {{sampler must be a dependency-free i1 observer.bind token}}
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = false}
+          <{strobe = false}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i1>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
@@ -134,8 +131,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {simulation.covergroup_event_sample_evaluator} {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -143,7 +139,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i8>
             {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i8> -> i8
       simulation.return %value : i8
     }
@@ -153,10 +149,11 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i8>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %sampler = simulation.observer.bind @evaluate
           values(%handle : !simulation.covergroup_handle<@cg>) captures 1
           : !simulation.observer<i1>
@@ -168,7 +165,7 @@ module {
       // expected-error @below {{initial value #0 does not match its primary observer result}}
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = false}
+          <{strobe = false}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i8>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
@@ -193,8 +190,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {simulation.covergroup_event_sample_evaluator} {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -202,7 +198,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -212,10 +208,11 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %sampler = simulation.observer.bind @evaluate
           values(%clock : !simulation.ref<i1>) captures 1
           : !simulation.observer<i1>
@@ -227,7 +224,7 @@ module {
       // expected-error @below {{sampler observer must capture the registered covergroup handle first}}
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = false}
+          <{strobe = false}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i1>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
@@ -256,9 +253,10 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator,
-                    simulation.covergroup_strobe_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {
+          simulation.covergroup_event_sample_evaluator,
+          simulation.covergroup_strobe_sample_evaluator
+        } {
       %false = arith.constant false
       // expected-error @below {{is not permitted in a read-only postponed code unit}}
       simulation.ref.store %false to %clock : i1, !simulation.ref<i1>
@@ -269,7 +267,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -279,10 +277,11 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %sampler = simulation.observer.bind @evaluate
           values(%handle, %clock : !simulation.covergroup_handle<@cg>,
                  !simulation.ref<i1>) captures 2
@@ -294,7 +293,7 @@ module {
           : !simulation.observer<i1>
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = true}
+          <{strobe = true}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i1>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked
@@ -322,8 +321,7 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64,
-                    simulation.covergroup_event_sample_evaluator} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {simulation.covergroup_event_sample_evaluator} {
       %false = arith.constant false
       simulation.ref.store %false to %clock : i1, !simulation.ref<i1>
       %true = arith.constant true
@@ -333,7 +331,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}> {
       %value = simulation.ref.load %clock : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
@@ -343,10 +341,11 @@ module {
             {simulation.capture_kind = 2 : i32},
         %clock: !simulation.ref<i1>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64,
-                    internal, schedule.covergroup_clocking_sampler,
-                    schedule.detached_controls,
-                    schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}> attributes {
+          schedule.covergroup_clocking_sampler,
+          schedule.detached_controls,
+          schedule.prime_on_spawn
+        } {
       %sampler = simulation.observer.bind @evaluate
           values(%handle, %clock : !simulation.covergroup_handle<@cg>,
                  !simulation.ref<i1>) captures 2
@@ -358,7 +357,7 @@ module {
           : !simulation.observer<i1>
       simulation.covergroup.clock_event.register %ctx, %handle
           events [%primary, %initial, %sampler] conditions 0 edges [1] indices [-1]
-          {strobe = false}
+          <{strobe = false}>
           : !simulation.covergroup_handle<@cg>, !simulation.observer<i1>,
             i1, !simulation.observer<i1>
       simulation.suspend.forever to ^parked

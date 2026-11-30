@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 8 in 0 continuous hierarchy "cycle_a"
     simulation.code_unit.decl 9 in 0 continuous hierarchy "cycle_b"
     simulation.code_unit.decl 11 in 0 continuous hierarchy "bridge"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %count = simulation.context.storage %ctx[1] : !count
       %zero = arith.constant false
@@ -77,7 +77,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %t = simulation.spawn @test(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       cf.br ^wait
     ^wait:
@@ -90,7 +90,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %next to %clock : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func @bridge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 11 : i64} {
+    simulation.func @bridge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 11 : i64}> {
       %source = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %target = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       cf.br ^body
@@ -99,7 +99,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %value to %target {simulation.continuous_store} : i1, !simulation.ref<i1>
       simulation.suspend.change %source to ^body : !simulation.ref<i1>
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       %source = simulation.context.storage %ctx[2] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !driver
       cf.br ^body
@@ -109,7 +109,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.driver.drive %driver = %value : !driver, !bit
       simulation.suspend.change %source to ^body : !simulation.ref<i1>
     }
-    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %source = simulation.context.net %ctx[0] : !net
       %driver = simulation.context.driver %ctx[1] : !driver
       cf.br ^body
@@ -118,7 +118,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.driver.drive %driver = %value : !driver, !bit
       simulation.suspend.change %source to ^body : !net
     }
-    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64} {
+    simulation.func @last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
       %source = simulation.context.net %ctx[1] : !net
       %driver = simulation.context.driver %ctx[2] : !driver
       cf.br ^body
@@ -127,7 +127,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.driver.drive %driver = %value : !driver, !bit
       simulation.suspend.change %source to ^body : !net
     }
-    simulation.func @cycle_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 8 : i64} {
+    simulation.func @cycle_a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 8 : i64}> {
       %source = simulation.context.net %ctx[4] : !net
       %driver = simulation.context.driver %ctx[3] {test.shared_writer} : !driver
       cf.br ^body
@@ -136,7 +136,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.driver.drive %driver = %value : !driver, !bit
       simulation.suspend.change %source to ^body : !net
     }
-    simulation.func @cycle_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 9 : i64} {
+    simulation.func @cycle_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 9 : i64}> {
       %source = simulation.context.net %ctx[3] : !net
       %driver = simulation.context.driver %ctx[4] : !driver
       cf.br ^body
@@ -145,7 +145,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.driver.drive %driver = %value : !driver, !bit
       simulation.suspend.change %source to ^body : !net
     }
-    simulation.func @counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 6 : i64} {
+    simulation.func @counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 6 : i64}> {
       %clock = simulation.context.net %ctx[2] : !net
       %count = simulation.context.storage %ctx[1] : !count
       cf.br ^wait
@@ -158,7 +158,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %next to %count : (i32, !count) -> ()
       cf.br ^wait
     }
-    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 7
       simulation.suspend.delay %delay to ^first_report
     ^first_report:

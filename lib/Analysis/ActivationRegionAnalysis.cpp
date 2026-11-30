@@ -515,9 +515,7 @@ getActivationTemporaryRoots(sim::SimFuncOp function,
     if (!isa<sim::SimRefLoadOp>(op))
       for (auto range : ranges)
         roots.erase(range.root);
-  for (auto root : llvm::make_early_inc_range(roots))
-    if (!readRoots.contains(root))
-      roots.erase(root);
+  roots.remove_if([&](uint64_t root) { return !readRoots.contains(root); });
   DenseMap<Value, uint64_t> bases;
   if (roots.empty())
     return bases;
@@ -577,9 +575,7 @@ getActivationTemporaryRoots(sim::SimFuncOp function,
             }
           }
   }
-  for (auto [value, root] : llvm::make_early_inc_range(bases))
-    if (!roots.contains(root))
-      bases.erase(value);
+  bases.remove_if([&](const auto &entry) { return !roots.contains(entry.second); });
   return bases;
 }
 

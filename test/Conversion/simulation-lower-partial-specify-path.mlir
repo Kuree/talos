@@ -20,8 +20,7 @@ module {
         %condition: !simulation.net<!simulation.logic<1>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 2 : i64}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9930002 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 14 : i32, code_unit_id = 9930002 : i64}> attributes {simulation.lowered} {
       %value = simulation.net.read %condition :
           !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       %truth = simulation.logic.is_true %value : !simulation.logic<1>
@@ -42,8 +41,8 @@ module {
         %condition: !simulation.net<!simulation.logic<1>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9930001 : i64,
-                    simulation.timing_path_rules = [
+        <{entry_kind = 7 : i32, code_unit_id = 9930001 : i64}> attributes {
+          simulation.timing_path_rules = [
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot"], polarity = 1, delays = [1, 2, 3, 4, 5, 6],
                         selection = #simulation.timing_path_selection<inputLows = [2], inputWidths = [2], outputLow = 0, outputWidth = 2, outputRootWidth = 4>,
                         condition = #simulation.timing_path_condition<kind = if, group = 0, evaluator = @condition, captures = ["top.condition"]>>,
@@ -53,20 +52,21 @@ module {
                       #simulation.timing_path_rule<inputs = ["top.source", "top.source"], snapshots = ["top.snapshot", "top.snapshot"], polarity = 0, delays = [1, 4, 6],
                         selection = #simulation.timing_path_selection<inputLows = [0, 3], inputWidths = [1, 1], outputLow = 2, outputWidth = 2, outputRootWidth = 4, full = true>,
                         condition = #simulation.timing_path_condition<kind = none, group = 1>>],
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.source", argument = 2, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "top.snapshot", argument = 3, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.condition", argument = 4, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
+                      #simulation.argument_binding<path = "top.condition", argument = 4, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
           assignment_kind = 0 : i32, node_id = 1 : i64,
-          semantic_type = !logic4} {
-        talos.sv.expression.named_value attributes {
+          semantic_type = !logic4}> {
+        talos.sv.expression.named_value <{
             node_id = 2 : i64, referenced_path = "top.out",
-            referenced_symbol = @out, semantic_type = !logic4} {}
-        talos.sv.expression.named_value attributes {
+            referenced_symbol = @out, semantic_type = !logic4}> {}
+        talos.sv.expression.named_value <{
             node_id = 3 : i64, referenced_path = "top.source",
-            referenced_symbol = @source, semantic_type = !logic4} {}
+            referenced_symbol = @source, semantic_type = !logic4}> {}
       }
       simulation.return
     }

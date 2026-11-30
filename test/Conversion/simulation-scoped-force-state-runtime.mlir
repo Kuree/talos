@@ -27,11 +27,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 initial hierarchy "test"
     simulation.code_unit.decl 3 in 0 function hierarchy "unrelated"
     simulation.code_unit.decl 4 in 0 function hierarchy "read_guarded"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @test(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %forced = simulation.context.storage %ctx[0] : !ref
       %stdout = arith.constant 1 : i32
       %initial = simulation.call @read_guarded(%ctx) : (!simulation.context) -> !word
@@ -57,13 +57,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %stdout(%writefmt, %written) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, !word
       simulation.return
     }
-    simulation.func @unrelated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !word {simulation.capture_kind = 2 : i32}) -> !word attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unrelated(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !word {simulation.capture_kind = 2 : i32}) -> !word <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[1] : !ref
       simulation.ref.store %value to %root : !word, !ref
       %result = simulation.ref.load %root : !ref -> !word
       simulation.return %result : !word
     }
-    simulation.func @read_guarded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @read_guarded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[0] : !ref
       %result = simulation.ref.load %root : !ref -> !word
       simulation.return %result : !word

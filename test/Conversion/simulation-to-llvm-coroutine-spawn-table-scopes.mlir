@@ -18,20 +18,20 @@ module attributes {
     simulation.func @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dynamic: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %a = arith.constant 17 : i64
       %b = arith.constant 29 : i64
-      %e0 = simulation.random.initialization_enter %ctx {scope = 7 : i64} : (!simulation.context) -> i64
+      %e0 = simulation.random.initialization_enter %ctx <{scope = 7 : i64}> : (!simulation.context) -> i64
       %one = simulation.spawn @child(%ctx, %a) : !simulation.context, i64 -> !simulation.process
       simulation.random.initialization_leave %ctx, %e0 : (!simulation.context, i64) -> ()
-      %e1 = simulation.random.initialization_enter %ctx {scope = 8 : i64} : (!simulation.context) -> i64
+      %e1 = simulation.random.initialization_enter %ctx <{scope = 8 : i64}> : (!simulation.context) -> i64
       simulation.random.initialization_leave %ctx, %e1 : (!simulation.context, i64) -> ()
       %two = simulation.spawn @child(%ctx, %b) : !simulation.context, i64 -> !simulation.process
-      %e2 = simulation.random.initialization_enter %ctx {scope = 9 : i64} : (!simulation.context) -> i64
+      %e2 = simulation.random.initialization_enter %ctx <{scope = 9 : i64}> : (!simulation.context) -> i64
       %three = simulation.spawn @child(%ctx, %a) : !simulation.context, i64 -> !simulation.process
       simulation.random.initialization_leave %ctx, %e2 : (!simulation.context, i64) -> ()
       // A dynamic capture stays a typed marshalling call inside its binding.
-      %e3 = simulation.random.initialization_enter %ctx {scope = 10 : i64} : (!simulation.context) -> i64
+      %e3 = simulation.random.initialization_enter %ctx <{scope = 10 : i64}> : (!simulation.context) -> i64
       %four = simulation.spawn @child(%ctx, %dynamic) : !simulation.context, i64 -> !simulation.process
       simulation.random.initialization_leave %ctx, %e3 : (!simulation.context, i64) -> ()
       simulation.return
@@ -39,7 +39,7 @@ module attributes {
     simulation.func @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
   }

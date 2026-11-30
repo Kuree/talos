@@ -31,59 +31,62 @@ module {
     // CHECK: simulation.return
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.integer_literal attributes {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-8'hz", node_id = 2 : i64,
-            semantic_type = !logic8} {
+            semantic_type = !logic8}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 3 : i64} {
-        talos.sv.expression.integer_literal attributes {
-            constant_value = "-8'sb10xz", is_signed = true,
-            node_id = 4 : i64, semantic_type = !signed_logic8} {
+      talos.sv.statement.expression_statement <{node_id = 3 : i64}> {
+        talos.sv.expression.integer_literal <{
+          constant_value = "-8'sb10xz",
+          node_id = 4 : i64, semantic_type = !signed_logic8
+        }> attributes {
+          is_signed = true
+        } {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 5 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 5 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-'dx", is_declared_unsized = true,
-            node_id = 6 : i64, semantic_type = !logic64} {
+            node_id = 6 : i64, semantic_type = !logic64}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 7 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 7 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-'hz", is_declared_unsized = true,
-            node_id = 8 : i64, semantic_type = !logic64} {
+            node_id = 8 : i64, semantic_type = !logic64}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 9 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 9 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-4'hx0", node_id = 10 : i64,
-            semantic_type = !logic4} {
+            semantic_type = !logic4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 11 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 11 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-8'hx0", node_id = 12 : i64,
-            semantic_type = !logic4} {
+            semantic_type = !logic4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 13 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 13 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "-4'h0x", node_id = 14 : i64,
-            semantic_type = !logic4} {
+            semantic_type = !logic4}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 15 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 15 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "+8'hz", node_id = 16 : i64,
-            semantic_type = !logic8} {
+            semantic_type = !logic8}> {
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 17 : i64} {
-        talos.sv.expression.integer_literal attributes {
+      talos.sv.statement.expression_statement <{node_id = 17 : i64}> {
+        talos.sv.expression.integer_literal <{
             constant_value = "+8'b10xz", node_id = 18 : i64,
-            semantic_type = !logic8} {
+            semantic_type = !logic8}> {
         }
       }
       simulation.return

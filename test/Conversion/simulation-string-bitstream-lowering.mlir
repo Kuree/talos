@@ -14,7 +14,7 @@ module attributes {
     simulation.func @cast(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %text: !simulation.string {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %exact, %matched = simulation.string.to_packed_exact %text :
           (!simulation.string) -> (i24, i1)
       %ordinary = simulation.string.to_packed %text :

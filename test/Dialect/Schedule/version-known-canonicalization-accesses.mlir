@@ -27,7 +27,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: %[[E:.*]] = simulation.aggregate.extract %[[V]][0]
     // CHECK-NEXT: simulation.return %[[E]]
     simulation.func @aggregate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64, schedule.native.known_activation} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.native.known_activation} {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!record>
       %v = simulation.ref.load %r {schedule.native.known_read} : !simulation.ref<!record> -> !record
       %e = simulation.aggregate.extract %v[0] : (!record) -> !word
@@ -40,7 +40,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: %[[E:.*]] = simulation.union.extract %[[V]][0]
     // CHECK-NEXT: simulation.return %[[E]]
     simulation.func @union(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !word
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.native.known_activation} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.native.known_activation} {
       %r = simulation.context.storage %ctx[1] : !simulation.ref<!choice>
       %v = simulation.ref.load %r {schedule.native.known_read} : !simulation.ref<!choice> -> !choice
       %e = simulation.union.extract %v[0] : (!choice) -> !word
@@ -54,7 +54,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: simulation.return %[[E]]
     simulation.func @array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                            %index: i3 {simulation.capture_kind = 2 : i32}) -> !word
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.native.known_activation} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.native.known_activation} {
       %r = simulation.context.storage %ctx[2] : !simulation.ref<!memory>
       %v = simulation.ref.load %r {schedule.native.known_read} : !simulation.ref<!memory> -> !memory
       %e = simulation.array.extract_dynamic %v[%index] : (!memory, i3) -> !word

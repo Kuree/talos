@@ -22,82 +22,82 @@ module attributes {
     simulation.code_unit.decl 8 in 0 task hierarchy "polymorphic"
     simulation.code_unit.decl 9 in 0 initial hierarchy "known_null"
 
-    simulation.class.decl @Runner id 1 {
+    simulation.class.decl @Runner id 1 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @Base id 2 {
+    }>
+    simulation.class.decl @Base id 2 <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Derived id 3 extends @Base {
+    }>
+    simulation.class.decl @Derived id 3 extends @Base <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @MonoBase id 4 implements [@Runner] {
+    }>
+    simulation.class.decl @MonoBase id 4 implements [@Runner] <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @MonoLeft id 5 extends @MonoBase {
+    }>
+    simulation.class.decl @MonoLeft id 5 extends @MonoBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @MonoRight id 6 extends @MonoBase {
+    }>
+    simulation.class.decl @MonoRight id 6 extends @MonoBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyBase id 7 {
+    }>
+    simulation.class.decl @PolyBase id 7 <{
       is_abstract = true, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyLeft id 8 extends @PolyBase {
+    }>
+    simulation.class.decl @PolyLeft id 8 extends @PolyBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @PolyRight id 9 extends @PolyBase {
+    }>
+    simulation.class.decl @PolyRight id 9 extends @PolyBase <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.class.method @Runner_run of @Runner slot 4294967295
         signature_id 81 interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@Runner>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@Runner>, i32) -> () <{
         is_final = false, is_pure = true, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_run of @Base slot 0 signature_id 71 :
-      (!simulation.context, !simulation.class_handle<@Base>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@Base>, i32) -> () <{
         is_final = false, is_pure = true, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @Derived_run of @Derived slot 0 signature_id 71
         implemented_by @derived_run :
-      (!simulation.context, !simulation.class_handle<@Derived>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@Derived>, i32) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @MonoBase_run of @MonoBase slot 0 signature_id 81
         implemented_by @mono_run :
-      (!simulation.context, !simulation.class_handle<@MonoBase>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@MonoBase>, i32) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyBase_run of @PolyBase slot 0
         signature_id 91 :
-      (!simulation.context, !simulation.class_handle<@PolyBase>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@PolyBase>, i32) -> () <{
         is_final = false, is_pure = true, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyLeft_run of @PolyLeft slot 0
         signature_id 91 implemented_by @poly_left_run :
-      (!simulation.context, !simulation.class_handle<@PolyLeft>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@PolyLeft>, i32) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
     simulation.class.method @PolyRight_run of @PolyRight slot 0
         signature_id 91 implemented_by @poly_right_run :
-      (!simulation.context, !simulation.class_handle<@PolyRight>, i32) -> () {
+      (!simulation.context, !simulation.class_handle<@PolyRight>, i32) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = true, is_virtual = true
-      }
+      }>
 
     simulation.func private @derived_run(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Derived>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func private @mono_run(
@@ -105,7 +105,7 @@ module attributes {
         %this: !simulation.class_handle<@MonoBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func private @poly_left_run(
@@ -113,7 +113,7 @@ module attributes {
         %this: !simulation.class_handle<@PolyLeft>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
     simulation.func private @poly_right_run(
@@ -121,13 +121,13 @@ module attributes {
         %this: !simulation.class_handle<@PolyRight>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 12 : i32}> {
       simulation.return
     }
 
     simulation.func @exact(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %object = simulation.class.alloc %ctx :
         !simulation.context -> !simulation.class_handle<@Derived>
       %base = simulation.class.cast %object :
@@ -149,11 +149,11 @@ module attributes {
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32},
         %continued: i64 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 12 : i32}> {
       simulation.class.virtual_task_call
         %receiver[@MonoBase_run] slot 0 signature_id 81
         (%input, %continued) arguments 1 to ^done
-        {site = #schedule.continuation<id = 7>} :
+        <{site = #schedule.continuation<id = 7>}> :
         (!simulation.class_handle<@MonoBase>, i32, i64) -> ()
     ^done(%value: i64):
       simulation.return
@@ -164,7 +164,7 @@ module attributes {
         %receiver: !simulation.class_handle<@Runner>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 12 : i32}> {
       simulation.class.virtual_task_call
         %receiver[@Runner_run] slot 4294967295 signature_id 81
         (%input) arguments 1 to ^done :
@@ -178,7 +178,7 @@ module attributes {
         %receiver: !simulation.class_handle<@PolyBase>
           {simulation.capture_kind = 1 : i32},
         %input: i32 {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 8 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 12 : i32}> {
       simulation.class.virtual_task_call
         %receiver[@PolyBase_run] slot 0 signature_id 91
         (%input) arguments 1 to ^done :
@@ -189,7 +189,7 @@ module attributes {
 
     simulation.func @known_null(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 9 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 1 : i32}> {
       %receiver = simulation.class.null :
         !simulation.class_handle<@MonoBase>
       %input = arith.constant 3 : i32

@@ -71,7 +71,7 @@ module {
   // CHECK: llvm.return
   llvm.func @candidate() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @original} {
     %one = llvm.mlir.constant(1 : i8) : i8
-    schedule.state.store %one, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %one, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   // CHECK-LABEL: llvm.func @original()
@@ -207,12 +207,12 @@ module {
     llvm.call @first() {schedule.eval.group_member = 0 : i32} : () -> ()
     %zero = llvm.mlir.constant(0 : i64) : i64
     %one = llvm.mlir.constant(1 : i64) : i64
-    schedule.transition %ctx, %zero, %zero, %zero, %one, %zero {static_state = 1 : i64, width = 1 : i64} : (!llvm.ptr, i64, i64, i64, i64, i64) -> ()
+    schedule.transition %ctx, %zero, %zero, %zero, %one, %zero <{static_state = 1 : i64, width = 1 : i64}> : (!llvm.ptr, i64, i64, i64, i64, i64) -> ()
     llvm.call @second() {schedule.eval.group_member = 1 : i32} : () -> ()
     %region = llvm.mlir.constant(2 : i32) : i32
     %changed = llvm.mlir.addressof @changed : !llvm.ptr
     %status = schedule.nba.batch %ctx, %region, %changed {
-      schedule.nba.commit 2 {layout = #aux}
+      schedule.nba.commit 2 <{layout = #aux}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return

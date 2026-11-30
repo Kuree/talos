@@ -14,12 +14,12 @@ module {
     simulation.storage.decl 3 in 0 : i3 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer_consumer"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "bank"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer_consumer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @bank(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %data = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<2 : 0 x !simulation.unpacked_array<-1 : -1 x i3, #simulation.storage_layout<size = 1, alignment = 1, stride = 1, offsets = []>>, #simulation.storage_layout<size = 3, alignment = 1, stride = 1, offsets = []>>>
@@ -39,7 +39,7 @@ module {
       simulation.ref.store %r to %output : i3, !simulation.ref<i3>
       simulation.suspend.any %input, %data edges [0, 0] to ^body : !simulation.ref<i3>, !simulation.ref<!simulation.unpacked_array<2 : 0 x !simulation.unpacked_array<-1 : -1 x i3, #simulation.storage_layout<size = 1, alignment = 1, stride = 1, offsets = []>>, #simulation.storage_layout<size = 3, alignment = 1, stride = 1, offsets = []>>>
     }
-    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @bank(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i3>
       %data = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<2 : 0 x !simulation.unpacked_array<-1 : -1 x i3, #simulation.storage_layout<size = 1, alignment = 1, stride = 1, offsets = []>>, #simulation.storage_layout<size = 3, alignment = 1, stride = 1, offsets = []>>>
       %first = simulation.ref.subelement %data[[0, 0]] : !simulation.ref<!simulation.unpacked_array<2 : 0 x !simulation.unpacked_array<-1 : -1 x i3, #simulation.storage_layout<size = 1, alignment = 1, stride = 1, offsets = []>>, #simulation.storage_layout<size = 3, alignment = 1, stride = 1, offsets = []>>> -> !simulation.ref<i3>

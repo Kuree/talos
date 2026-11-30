@@ -13,17 +13,17 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "top.wide_assoc"
     simulation.code_unit.decl 4 in 0 initial hierarchy "top.class_assoc"
     simulation.code_unit.decl 5 in 0 initial hierarchy "top.process_assoc"
-    simulation.class.decl @Key id 1 {
+    simulation.class.decl @Key id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.func @assoc(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %owner: !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %key = arith.constant 4 : i32
       %value = arith.constant 42 : i64
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 64 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -34,7 +34,7 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 8 : i64
-      } : () -> !simulation.assoc_array<i32, i64, true, false>
+      }> : () -> !simulation.assoc_array<i32, i64, true, false>
       %is_null = simulation.managed.is_null %array :
         (!simulation.assoc_array<i32, i64, true, false>) -> i1
       simulation.assoc.write %array, %key, %value :
@@ -45,9 +45,9 @@ module attributes {
         (!simulation.assoc_array<i32, i64, true, false>, i32) -> i1
       simulation.assoc.set_default %array, %value :
         (!simulation.assoc_array<i32, i64, true, false>, i64) -> ()
-      %next, %valid = simulation.assoc.traverse %array, %key {
+      %next, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = false
-      } : (!simulation.assoc_array<i32, i64, true, false>, i32) -> (i32, i1)
+      }> : (!simulation.assoc_array<i32, i64, true, false>, i32) -> (i32, i1)
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
         (!simulation.context, !simulation.assoc_array<i32, i64, true, false>,
          i32, !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>>) ->
@@ -64,11 +64,11 @@ module attributes {
     // key and success results.
     simulation.func @logic_assoc(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %key = arith.constant 4 : i32
       %value = simulation.logic.constant 5 : i4, 2 : i4 :
           !simulation.logic<4>
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 4 : i64,
         element_flags = #simulation.element_flags<four_state>,
@@ -79,7 +79,7 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 2 : i64,
         value_size = 1 : i64
-      } : () -> !simulation.assoc_array<i32, !simulation.logic<4>, true, false>
+      }> : () -> !simulation.assoc_array<i32, !simulation.logic<4>, true, false>
       simulation.assoc.write %array, %key, %value :
         (!simulation.assoc_array<i32, !simulation.logic<4>, true, false>,
          i32, !simulation.logic<4>) -> ()
@@ -89,9 +89,9 @@ module attributes {
       simulation.assoc.set_default %array, %read :
         (!simulation.assoc_array<i32, !simulation.logic<4>, true, false>,
          !simulation.logic<4>) -> ()
-      %next, %valid = simulation.assoc.traverse %array, %key {
+      %next, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = false
-      } : (!simulation.assoc_array<i32, !simulation.logic<4>, true, false>,
+      }> : (!simulation.assoc_array<i32, !simulation.logic<4>, true, false>,
            i32) -> (i32, i1)
       simulation.assoc.delete %array, %next :
         (!simulation.assoc_array<i32, !simulation.logic<4>, true, false>,
@@ -105,11 +105,11 @@ module attributes {
     simulation.func @wide_assoc(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %owner: !simulation.argument_ref<!simulation.assoc_array<!simulation.logic<129>, i32, true, false>> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %key = simulation.logic.constant 18446744073709551616 : i129, 0 : i129 :
         !simulation.logic<129>
       %value = arith.constant 42 : i32
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 32 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -120,7 +120,7 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 3 : i64,
         value_size = 4 : i64
-      } : () -> !simulation.assoc_array<!simulation.logic<129>, i32, true, false>
+      }> : () -> !simulation.assoc_array<!simulation.logic<129>, i32, true, false>
       simulation.assoc.write %array, %key, %value :
         (!simulation.assoc_array<!simulation.logic<129>, i32, true, false>,
          !simulation.logic<129>, i32) -> ()
@@ -130,9 +130,9 @@ module attributes {
       %exists = simulation.assoc.exists %array, %key :
         (!simulation.assoc_array<!simulation.logic<129>, i32, true, false>,
          !simulation.logic<129>) -> i1
-      %first, %valid = simulation.assoc.traverse %array, %key {
+      %first, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = true
-      } : (!simulation.assoc_array<!simulation.logic<129>, i32, true, false>,
+      }> : (!simulation.assoc_array<!simulation.logic<129>, i32, true, false>,
            !simulation.logic<129>) -> (!simulation.logic<129>, i1)
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
         (!simulation.context,
@@ -150,9 +150,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %key: !simulation.class_handle<@Key> {simulation.capture_kind = 1 : i32},
         %owner: !simulation.argument_ref<!simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 1 : i32}> {
       %value = arith.constant 7 : i32
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 32 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -163,13 +163,13 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 4 : i64,
         value_size = 4 : i64
-      } : () -> !simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>
+      }> : () -> !simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>
       simulation.assoc.write %array, %key, %value :
         (!simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>,
          !simulation.class_handle<@Key>, i32) -> ()
-      %first, %valid = simulation.assoc.traverse %array, %key {
+      %first, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = true
-      } : (!simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>,
+      }> : (!simulation.assoc_array<!simulation.class_handle<@Key>, i32, false, false>,
            !simulation.class_handle<@Key>) -> (!simulation.class_handle<@Key>, i1)
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
         (!simulation.context,
@@ -187,9 +187,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %key: !simulation.process {simulation.capture_kind = 1 : i32},
         %owner: !simulation.argument_ref<!simulation.assoc_array<!simulation.process, i32, false, false>> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 5 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 1 : i32}> {
       %value = arith.constant 9 : i32
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 32 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -200,13 +200,13 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 5 : i64,
         value_size = 4 : i64
-      } : () -> !simulation.assoc_array<!simulation.process, i32, false, false>
+      }> : () -> !simulation.assoc_array<!simulation.process, i32, false, false>
       simulation.assoc.write %array, %key, %value :
         (!simulation.assoc_array<!simulation.process, i32, false, false>,
          !simulation.process, i32) -> ()
-      %first, %valid = simulation.assoc.traverse %array, %key {
+      %first, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = true
-      } : (!simulation.assoc_array<!simulation.process, i32, false, false>,
+      }> : (!simulation.assoc_array<!simulation.process, i32, false, false>,
            !simulation.process) -> (!simulation.process, i1)
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
         (!simulation.context,

@@ -22,7 +22,7 @@
 // ATTR-DAG: upf.port_attributes "top.model_dut.q" at 0 width 8 of 8 properties {tier = "model"}
 // ATTR-DAG: upf.port_attributes "top.model_dut.p0" at 0 width 8 of 8 properties {cut = "direction"}
 // ATTR-DAG: upf.port_attributes "top.narrow.p2" at 0 width 4 of 4 properties {tier = "model_part"}
-// ATTR-DAG: upf.port_attributes "x" at 0 width 1 of 1 properties {unused = "preserved"} scope "top" top "top" {model = "spare"}
+// ATTR-DAG: upf.port_attributes "x" at 0 width 1 of 1 properties {unused = "preserved"} scope "top" top "top" <{model = "spare"}
 // ATTR-DAG: upf.port_attributes "top.dut.p0" at 0 width 8 of 8 properties {full = "part"}
 // ATTR-DAG: upf.port_attributes "top.id.p" at 0 width 1 of 2 properties {identity = "vector_bit"}
 // ATTR-DAG: width 1 of 1 properties {identity = "literal"}

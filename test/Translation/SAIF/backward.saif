@@ -33,9 +33,9 @@
     (VIRTUAL_INSTANCE "" B_reg (PORT (Q (TC 0))))))
 
 // CHECK: saif.file
-// CHECK: saif.header version {text = "2.0"}
-// CHECK: saif.header timescale {scale = #saif.timescale<amount = <"010">, unit = "ns">}
-// CHECK: saif.header duration {value = #saif.number<"2.4e2">}
+// CHECK: saif.header version <{text = "2.0"}>
+// CHECK: saif.header timescale <{scale = #saif.timescale<amount = <"010">, unit = "ns">}>
+// CHECK: saif.header duration <{value = #saif.number<"2.4e2">}>
 // CHECK: saif.instance #saif.path<[#saif.identifier<name = "top">, #saif.identifier<name = "u">]>
 // CHECK: saif.metric T0 #saif.number<"100">
 // CHECK: saif.metric IK #saif.number<"5.3e-1">

@@ -37,14 +37,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.return
   }
   llvm.func @self_candidate() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @self_candidate} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @declaration() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready}
   llvm.func @missing_body() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @declaration} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @group() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready} {
@@ -53,8 +53,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   // A transient candidate with an existing caller cannot be repurposed as
   // the group's cold helper. Preserve its callable body and symbol.
   llvm.func @called_candidate() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @group} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @caller() {
@@ -62,23 +62,23 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.return
   }
   llvm.func @division() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @group} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %denominator = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %denominator = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %result = llvm.udiv %value, %denominator : i8
-    schedule.state.store %result, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %result, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @remainder() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @group} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %denominator = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %denominator = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %result = llvm.urem %value, %denominator : i8
-    schedule.state.store %result, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %result, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @out_of_bounds() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @group} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i256
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i256
     %low = llvm.trunc %value : i256 to i16
-    schedule.state.store %low, @__talos_state_value[63] {alignment = 1 : i64} : i16
+    schedule.state.store %low, @__talos_state_value[63] <{alignment = 1 : i64}> : i16
     llvm.return
   }
   llvm.func @cyclic_group() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready} {
@@ -89,12 +89,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     llvm.br ^body
   ^body:
     // A wide alias window does not bypass the finite-CFG proof.
-    %wide = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i256
+    %wide = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i256
     %low = llvm.trunc %wide : i256 to i16
-    schedule.state.store %low, @__talos_state_value[31] {alignment = 1 : i64} : i16
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %low, @__talos_state_value[31] <{alignment = 1 : i64}> : i16
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %next = llvm.add %value, %one : i8
-    schedule.state.store %next, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %next, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     %again = llvm.icmp "ne" %next, %one : i8
     llvm.cond_br %again, ^body, ^done
   ^done:
@@ -117,7 +117,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   llvm.func @volatile_read() attributes {schedule.eval.ranked_members = array<i32: 0, 1>, schedule.eval.group_ingress = @ready, schedule.eval.dataflow_candidate = @volatile_group} {
     %device = llvm.mlir.addressof @device : !llvm.ptr
     %value = llvm.load volatile %device : !llvm.ptr -> i8
-    schedule.state.store %value, @__talos_state_value[0] {alignment = 1 : i64} : i8
+    schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
 }

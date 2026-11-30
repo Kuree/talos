@@ -7,9 +7,9 @@ module top;
   initial xs = 'x;
   initial to_two = 'x;
 endmodule
-// CHECK: expression.unbased_unsized_integer_literal attributes {constant_value = "8'd255"
+// CHECK: expression.unbased_unsized_integer_literal <{constant_value = "8'd255"
 // CHECK-SAME: semantic_type = !{{(slang\.packed_array|talos\.ranged_packed_array)}}<7 : 0
-// CHECK: expression.unbased_unsized_integer_literal attributes {constant_value = "8'bxxxxxxxx"
+// CHECK: expression.unbased_unsized_integer_literal <{constant_value = "8'bxxxxxxxx"
 // CHECK-SAME: semantic_type = !{{(slang\.packed_array|talos\.ranged_packed_array)}}<7 : 0
-// CHECK: expression.conversion attributes {folded_constant = "8'd0", is_implicit = true
-// CHECK: expression.unbased_unsized_integer_literal attributes {constant_value = "8'bxxxxxxxx"
+// CHECK: expression.conversion <{{.*}}> attributes {folded_constant = "8'd0", is_implicit = true
+// CHECK: expression.unbased_unsized_integer_literal <{constant_value = "8'bxxxxxxxx"

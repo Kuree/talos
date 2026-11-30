@@ -15,7 +15,7 @@ module {
     // CHECK: arith.constant 77
     // CHECK-NOT: arith.constant 99
     // CHECK: simulation.return
-    simulation.func @masked_select_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @masked_select_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %low = arith.andi %x, %mask : i20
@@ -79,7 +79,7 @@ module {
     // CHECK: arith.constant 77
     // CHECK-NOT: arith.constant 99
     // CHECK: simulation.return
-    simulation.func @masked_add_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @masked_add_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -118,7 +118,7 @@ module {
     // CHECK-NOT: arith.constant 99
     // CHECK-NOT: arith.constant 99
     // CHECK: simulation.return
-    simulation.func @masked_upper_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @masked_upper_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -149,7 +149,7 @@ module {
     // CHECK-LABEL: simulation.func @overlapping_masks
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @overlapping_masks(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @overlapping_masks(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask0 = arith.constant 63 : i20
       %mask1 = arith.constant 16 : i20
@@ -182,7 +182,7 @@ module {
     // CHECK-LABEL: simulation.func @shared_count_occurrences
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @shared_count_occurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @shared_count_occurrences(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -214,7 +214,7 @@ module {
     // CHECK-LABEL: simulation.func @nonzero_base
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @nonzero_base(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @nonzero_base(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -245,7 +245,7 @@ module {
     // CHECK-LABEL: simulation.func @signed_boolean_is_not_a_match_count
     // CHECK: %[[MULTI:.*]] = arith.cmpi ule
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @signed_boolean_is_not_a_match_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @signed_boolean_is_not_a_match_count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -276,7 +276,7 @@ module {
     // CHECK-LABEL: simulation.func @mismatched_select_predecessor
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @mismatched_select_predecessor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @mismatched_select_predecessor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -309,7 +309,7 @@ module {
     // CHECK-LABEL: simulation.func @independent_boolean
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @independent_boolean(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}, %p: i1 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @independent_boolean(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}, %p: i1 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 63 : i20
       %v0 = arith.constant 32 : i20
@@ -342,7 +342,7 @@ module {
     // CHECK-LABEL: simulation.func @distinct_load_snapshots
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @distinct_load_snapshots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @distinct_load_snapshots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %zero = arith.constant 0 : i20
       %v1 = arith.constant 1 : i20
@@ -376,7 +376,7 @@ module {
     // CHECK-NOT: arith.constant 99
     // CHECK-NOT: arith.constant 99
     // CHECK: simulation.return
-    simulation.func @wide_apint(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i130 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @wide_apint(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i130 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i32
       %mask = arith.constant 1267650600228229401496703205376 : i130
       %zero = arith.constant 0 : i130
@@ -406,7 +406,7 @@ module {
     // CHECK-LABEL: simulation.func @signed_counter_bound
     // CHECK: %[[MULTI:.*]] = arith.cmpi sgt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @signed_counter_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i2 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @signed_counter_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i20 {simulation.capture_kind = 1 : i32}) -> i2 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i2
       %zero = arith.constant 0 : i20
       %v1 = arith.constant 1 : i20

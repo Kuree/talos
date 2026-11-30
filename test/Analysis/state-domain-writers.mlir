@@ -14,15 +14,15 @@ module {
     simulation.net.decl 0 in 0 : !simulation.logic<8> design
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design
     simulation.net.decl 1 in 0 : !simulation.logic<8> design
-    simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design {strength0 = 0 : i32}
-    simulation.net.decl 2 in 0 : !simulation.logic<8> design {resolution_kind = 9 : i32, charge_strength = 2 : i32, propagation_delays = array<i64: 0, 0, 5>}
+    simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<8> design <{strength0 = 0 : i32}>
+    simulation.net.decl 2 in 0 : !simulation.logic<8> design <{resolution_kind = 9 : i32, charge_strength = 2 : i32, propagation_delays = array<i64: 0, 0, 5>}>
     simulation.driver.decl 2 in 0 drives 2 : !simulation.logic<8> design
     simulation.func @update(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %copied: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %bad: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %forced: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %unknown = simulation.logic.constant 0 : i8, -1 : i8 : !simulation.logic<8>
       simulation.ref.store %unknown to %bad : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.ref.copy %bad to %copied : !simulation.ref<!simulation.logic<8>>

@@ -19,8 +19,8 @@
 // IR: llvm.intr.assume {{.*}} ["separate_storage"(%[[V]], %[[X]] : !llvm.ptr, !llvm.ptr)] : i1
 // IR-NEXT: llvm.intr.assume {{.*}} ["dereferenceable"(%[[V]], {{.*}} : !llvm.ptr, i64)] : i1
 // IR-NEXT: llvm.intr.assume {{.*}} ["dereferenceable"(%[[X]], {{.*}} : !llvm.ptr, i64)] : i1
-// IR-NOT: alias_scopes
-// IR-NOT: noalias_scopes
+// IR: llvm.load {{.*}}alias_scopes = [#[[VAL:alias_scope[0-9]*]]], noalias_scopes = [#[[UNK:alias_scope[0-9]*]]]
+// IR: llvm.store {{.*}}alias_scopes = [#[[UNK]]], noalias_scopes = [#[[VAL]]]
 // IR-NOT: tbaa
 // IR-LABEL: llvm.func @store_across_unknown_load(
 // The second value load is redundant even when the X/Z store executes.

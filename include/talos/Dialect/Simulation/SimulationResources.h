@@ -5,7 +5,7 @@ namespace talos::sim {
 
 #define TALOS_SIM_RESOURCE(Name, Text)                                         \
   struct Name : public ::mlir::SideEffects::Resource::Base<Name> {             \
-    ::llvm::StringRef getName() final { return Text; }                         \
+    ::llvm::StringRef getName() const final { return Text; }                   \
   }
 
 TALOS_SIM_RESOURCE(StorageResource, "simulation.storage");

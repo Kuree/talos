@@ -26,18 +26,18 @@ module attributes {
     simulation.func @named_block(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %delay = simulation.time.constant 1
       %outer = simulation.control.enter 1
       %inner = simulation.control.enter 2
-      simulation.control.boundary %inner resume ^exit(%outer : !simulation.control) body ^body {site = #schedule.continuation<id = 1>}
+      simulation.control.boundary %inner resume ^exit(%outer : !simulation.control) body ^body <{site = #schedule.continuation<id = 1>}>
     ^body:
-      simulation.suspend.change %ref to ^woke(%ref, %outer, %inner : !simulation.ref<i8>, !simulation.control, !simulation.control) {site = #schedule.continuation<id = 2>} : !simulation.ref<i8>
+      simulation.suspend.change %ref to ^woke(%ref, %outer, %inner : !simulation.ref<i8>, !simulation.control, !simulation.control) <{site = #schedule.continuation<id = 2>}> : !simulation.ref<i8>
     ^woke(%r: !simulation.ref<i8>, %o: !simulation.control, %i: !simulation.control):
       simulation.control.leave %i
       cf.br ^exit(%o : !simulation.control)
     ^exit(%after: !simulation.control):
-      simulation.suspend.delay %delay to ^done(%after : !simulation.control) {site = #schedule.continuation<id = 3>}
+      simulation.suspend.delay %delay to ^done(%after : !simulation.control) <{site = #schedule.continuation<id = 3>}>
     ^done(%last: !simulation.control):
       simulation.control.leave %last
       simulation.return

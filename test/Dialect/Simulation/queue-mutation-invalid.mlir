@@ -2,12 +2,12 @@
 
 func.func @bounded_allocation(%size: i64) {
   // expected-error @+1 {{queue bound must match the result type}}
-  %queue = simulation.container.create %size {
+  %queue = simulation.container.create %size <{
     type_id = 1 : i64, element_kind = #simulation.element_kind<bits>,
     element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
     alignment = 1 : i64, bit_width = 8 : i64, trace_offsets = array<i64>,
     trace_kinds = array<i32>, container_kind = #simulation.container_kind<queue>,
-    bound = 2 : i64} : (i64) -> !simulation.queue<i8, 0>
+    bound = 2 : i64}> : (i64) -> !simulation.queue<i8, 0>
   return
 }
 

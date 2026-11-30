@@ -4,9 +4,9 @@
 module {
   simulation.design @inline_process_control {
     simulation.scope.decl 0 hierarchy "top"
-    simulation.class.decl @Box id 1 {
+    simulation.class.decl @Box id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.code_unit.decl 1 in 0 function hierarchy "top.control"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.outer"
     simulation.code_unit.decl 3 in 0 function hierarchy "top.safe"
@@ -18,7 +18,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       simulation.process.control suspend %process to ^continued(%value : i32)
     ^continued(%forwarded: i32):
       simulation.return %forwarded : i32
@@ -28,7 +28,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %controlled = simulation.call @control(%ctx, %process, %value) :
           (!simulation.context, !simulation.process, i32) -> i32
       %one = arith.constant 1 : i32
@@ -39,7 +39,7 @@ module {
     simulation.func private @safe(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %one = arith.constant 1 : i32
       %result = arith.addi %value, %one : i32
       simulation.return %result : i32
@@ -50,7 +50,7 @@ module {
         %this: !simulation.class_handle<@Box> {simulation.capture_kind = 1 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       simulation.process.control resume %process to ^continued(%value : i32)
     ^continued(%forwarded: i32):
       simulation.return %forwarded : i32
@@ -60,7 +60,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Box> {simulation.capture_kind = 1 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %one = arith.constant 1 : i32
       %result = arith.addi %value, %one : i32
       simulation.return %result : i32
@@ -68,7 +68,7 @@ module {
 
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %current = simulation.process.current
       %seven = arith.constant 7 : i32
       %box = simulation.class.alloc %ctx :

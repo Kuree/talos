@@ -45,16 +45,16 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.code_unit.decl 2 in 0 initial hierarchy "drive"
     simulation.code_unit.decl 3 in 0 function hierarchy "item.new"
     simulation.code_unit.decl 4 in 0 function hierarchy "noop"
-    simulation.class.decl @item id 1 {is_abstract = false, is_final = true, is_interface = false}
-    simulation.class.field @flags of @item at 0 : !flags {is_static = false, is_weak = false}
-    simulation.class.field @count of @item at 1 : i8 {is_static = false, is_weak = false}
-    simulation.class.field @saved of @item at 2 : i8 {is_static = false, is_weak = false}
-    simulation.class.method @new_item of @item implemented_by @initialize : (!simulation.context, !obj) -> () {is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = false}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.class.decl @item id 1 <{is_abstract = false, is_final = true, is_interface = false}>
+    simulation.class.field @flags of @item at 0 : !flags <{is_static = false, is_weak = false}>
+    simulation.class.field @count of @item at 1 : i8 <{is_static = false, is_weak = false}>
+    simulation.class.field @saved of @item at 2 : i8 <{is_static = false, is_weak = false}>
+    simulation.class.method @new_item of @item implemented_by @initialize : (!simulation.context, !obj) -> () <{is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = false}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %actor = simulation.spawn @drive(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.class.alloc %ctx : !simulation.context -> !obj
       simulation.call @initialize(%ctx, %a) : (!simulation.context, !obj) -> ()
       %published = simulation.context.storage %ctx[0] : !simulation.ref<!obj>
@@ -74,7 +74,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.finish %ctx, %ok
       simulation.return
     }
-    simulation.func private @initialize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !obj {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, simulation.class_method = @new_item} {
+    simulation.func private @initialize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !obj {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {simulation.class_method = @new_item} {
       %f = simulation.class.field_ref %this[@flags] : !obj -> !fr
       %c = simulation.class.field_ref %this[@count] : !obj -> !ir
       %s = simulation.class.field_ref %this[@saved] : !obj -> !ir
@@ -90,7 +90,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.managed.store %new to %f : !flags, !fr
       simulation.return
     }
-    simulation.func private @noop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !obj {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @noop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !obj {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.return
     }
   }

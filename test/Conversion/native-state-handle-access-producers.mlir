@@ -21,12 +21,12 @@ module attributes {
     // TYPED-LABEL: simulation.func @scalar(
     // TYPED-SAME: %[[CTX:[^:]*]]: !simulation.context {{.*}}, %[[HANDLE:[^:]*]]: i64 {{.*}}, %[[VALUE:[^:]*]]: i8 {{.*}}, %[[UNKNOWN:[^:]*]]: i8
     // TYPED-NOT: lifetime.start
-    // TYPED: %[[LOADED:.*]] = schedule.state.load_handle @__talos_state_value[%[[HANDLE]]] {state_bits = 8 : i64} : i8
-    // TYPED-NEXT: %[[LOADED_UNKNOWN:.*]] = schedule.state.load_handle @__talos_state_unknown[%[[HANDLE]]] {state_bits = 8 : i64} : i8
+    // TYPED: %[[LOADED:.*]] = schedule.state.load_handle @__talos_state_value[%[[HANDLE]]] <{state_bits = 8 : i64}> : i8
+    // TYPED-NEXT: %[[LOADED_UNKNOWN:.*]] = schedule.state.load_handle @__talos_state_unknown[%[[HANDLE]]] <{state_bits = 8 : i64}> : i8
     // TYPED-NOT: lifetime.start
-    // TYPED: %[[CHANGED:.*]] = schedule.state.store_handle %[[VALUE]], @__talos_state_value[%[[HANDLE]]] continuous {state_bits = 8 : i64} : i8
+    // TYPED: %[[CHANGED:.*]] = schedule.state.store_handle %[[VALUE]], @__talos_state_value[%[[HANDLE]]] continuous <{state_bits = 8 : i64}> : i8
     // TYPED-NEXT: arith.select %[[CHANGED]], %[[VALUE]],
-    // TYPED-NEXT: schedule.state.store_handle %[[UNKNOWN]], @__talos_state_unknown[%[[HANDLE]]] continuous {state_bits = 8 : i64} : i8
+    // TYPED-NEXT: schedule.state.store_handle %[[UNKNOWN]], @__talos_state_unknown[%[[HANDLE]]] continuous <{state_bits = 8 : i64}> : i8
     // TYPED-NOT: llvm.call @talos_rt_v1_native_state_{{load|store}}
     // TYPED: simulation.return %[[LOADED]], %[[LOADED_UNKNOWN]]
     simulation.func @scalar(
@@ -34,7 +34,7 @@ module attributes {
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
         -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %loaded = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       simulation.ref.store %value to %ref {simulation.continuous_store} : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.return %loaded : !simulation.logic<8>
@@ -42,17 +42,17 @@ module attributes {
 
     // TYPED-LABEL: simulation.func @bulk(
     // TYPED-SAME: %[[SOURCE:[^:]*]]: i64 {{.*}}, %[[DESTINATION:[^:]*]]: i64
-    // TYPED: schedule.state.load_handle_bytes @__talos_state_value[%[[SOURCE]]] into %[[VALUE:[^ ]*]] {state_bits = 8 : i64, width = 65 : i64}
-    // TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[SOURCE]]] into %[[UNKNOWN:[^ ]*]] {state_bits = 8 : i64, width = 65 : i64}
-    // TYPED: schedule.state.store_handle_bytes %[[VALUE]], @__talos_state_value[%[[DESTINATION]]] changed %[[CHANGED:[^ ]*]] {state_bits = 8 : i64, width = 65 : i64}
-    // TYPED-NEXT: schedule.state.store_handle_bytes %[[UNKNOWN]], @__talos_state_unknown[%[[DESTINATION]]] changed %[[CHANGED]] {state_bits = 8 : i64, width = 65 : i64}
+    // TYPED: schedule.state.load_handle_bytes @__talos_state_value[%[[SOURCE]]] into %[[VALUE:[^ ]*]] <{state_bits = 8 : i64, width = 65 : i64}>
+    // TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[SOURCE]]] into %[[UNKNOWN:[^ ]*]] <{state_bits = 8 : i64, width = 65 : i64}>
+    // TYPED: schedule.state.store_handle_bytes %[[VALUE]], @__talos_state_value[%[[DESTINATION]]] changed %[[CHANGED:[^ ]*]] <{state_bits = 8 : i64, width = 65 : i64}>
+    // TYPED-NEXT: schedule.state.store_handle_bytes %[[UNKNOWN]], @__talos_state_unknown[%[[DESTINATION]]] changed %[[CHANGED]] <{state_bits = 8 : i64, width = 65 : i64}>
     // TYPED-NOT: llvm.call @talos_rt_v1_native_state_{{load|store}}
     // TYPED: simulation.return
     simulation.func @bulk(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32},
         %destination: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
       simulation.ref.store %value to %destination : !simulation.logic<65>, !simulation.ref<!simulation.logic<65>>
       simulation.return

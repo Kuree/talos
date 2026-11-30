@@ -20,7 +20,7 @@ module attributes {
     simulation.func @read(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %loaded = simulation.ref.load %ref : !simulation.ref<i8> -> i8
       simulation.return %loaded : i8
     }

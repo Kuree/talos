@@ -43,43 +43,43 @@ def SAIF_HeaderOp : SAIFOp<"header"> {
   let arguments = (ins SAIFHeaderKind:$kind, OptionalAttr<StrAttr>:$text,
       OptionalAttr<StrAttr>:$qualifier, OptionalAttr<SAIFTimeScaleAttr>:$scale,
       OptionalAttr<SAIFNumberAttr>:$value);
-  let assemblyFormat = "$kind attr-dict";
+  let assemblyFormat = "$kind prop-dict attr-dict";
 }
 
 def SAIF_InstanceOp : SAIFContainer<"instance"> {
   let arguments = (ins SAIFPathAttr:$name, OptionalAttr<StrAttr>:$cell,
       DefaultValuedAttr<BoolAttr, "false">:$is_virtual);
-  let assemblyFormat = "qualified($name) attr-dict-with-keyword $body";
+  let assemblyFormat = "qualified($name) prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_LibraryOp : SAIFContainer<"library"> {
   let arguments = (ins StrAttr:$name, OptionalAttr<StrAttr>:$directory);
-  let assemblyFormat = "$name attr-dict-with-keyword $body";
+  let assemblyFormat = "$name prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_CellOp : SAIFContainer<"cell"> {
   let summary = "library MODULE declaration";
   let arguments = (ins SAIFPathAttr:$name);
-  let assemblyFormat = "qualified($name) attr-dict-with-keyword $body";
+  let assemblyFormat = "qualified($name) prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_PortsOp : SAIFContainer<"ports"> {
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 def SAIF_NetsOp : SAIFContainer<"nets"> {
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_SignalOp : SAIFContainer<"signal"> {
   let summary = "backward net or port switching attributes";
   let arguments = (ins SAIFPathAttr:$name);
-  let assemblyFormat = "qualified($name) attr-dict-with-keyword $body";
+  let assemblyFormat = "qualified($name) prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_PortDirectiveOp : SAIFContainer<"port_directive"> {
   let summary = "library forward pin directives";
   let arguments = (ins SAIFPathAttr:$name);
-  let assemblyFormat = "qualified($name) attr-dict-with-keyword $body";
+  let assemblyFormat = "qualified($name) prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_MappingOp : SAIFOp<"mapping"> {
@@ -87,12 +87,12 @@ def SAIF_MappingOp : SAIFOp<"mapping"> {
   let arguments = (ins SAIFPathAttr:$source_name, SAIFPathAttr:$mapped_name,
       OptionalAttr<StrAttr>:$virtual_type);
   let assemblyFormat = [{
-    qualified($source_name) `to` qualified($mapped_name) attr-dict
+    qualified($source_name) `to` qualified($mapped_name) prop-dict attr-dict
   }];
 }
 
 def SAIF_LeakageOp : SAIFContainer<"leakage"> {
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_MetricOp : SAIFOp<"metric"> {
@@ -102,26 +102,26 @@ def SAIF_MetricOp : SAIFOp<"metric"> {
 
 def SAIF_ConditionsOp : SAIFContainer<"conditions"> {
   let summary = "one ordered, priority-encoded COND group";
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_WhenOp : SAIFContainer<"when"> {
   let summary = "COND expression or COND_DEFAULT, with optional edge filter";
   let arguments = (ins OptionalAttr<SAIFConditionAttr>:$condition,
       DefaultValuedAttr<SAIFEdge, "::talos::saif::Edge::None">:$edge);
-  let assemblyFormat = "(`edge` $edge^)? attr-dict-with-keyword $body";
+  let assemblyFormat = "(`edge` $edge^)? prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_PathsOp : SAIFContainer<"paths"> {
   let summary = "one group of mutually exclusive related-pin lists";
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_PathOp : SAIFContainer<"related_pins"> {
   let summary = "IOPATH related pins or IOPATH_DEFAULT";
   let arguments = (ins ArrayAttr:$pins,
       DefaultValuedAttr<BoolAttr, "false">:$is_default);
-  let assemblyFormat = "$pins attr-dict-with-keyword $body";
+  let assemblyFormat = "$pins prop-dict attr-dict-with-keyword $body";
 }
 
 #endif // TALOS_DIALECT_SAIF_SAIFOPS_TD

@@ -36,7 +36,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: %[[DEST:.*]] = simulation.context.storage %arg0[3]
     // CHECK-NEXT: simulation.nba.enqueue %[[VALUE]] to %[[DEST]]
     simulation.func @handle_live_out(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %x = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %y = simulation.logic.binary add %x, %x : !logic8
@@ -64,7 +64,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: schedule.known.value %[[PROBE]]
     // CHECK: cf.cond_br %{{.*}} weights([1048575, 1])
     simulation.func @merge_addressed_read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %v = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %bit = simulation.logic.extract %v from 0 : !logic8 -> !simulation.logic<1>
@@ -100,7 +100,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: schedule.known.value %[[MERGED]]
     // CHECK-COUNT-2: cf.cond_br %{{.*}}, ^[[JOIN]](%[[S:[0-9]+]], %[[M:[0-9]+]] : !simulation.logic<8>, !simulation.logic<8>), ^[[JOIN]](%[[M]], %[[M]] : !simulation.logic<8>, !simulation.logic<8>)
     simulation.func @double_edge_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !logic8
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %v = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %s = simulation.logic.binary add %v, %v : !logic8
@@ -124,7 +124,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: arith.xori
     // CHECK-NOT: simulation.logic.binary xor
     simulation.func @shared_merge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<!logic8>
       %v = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
@@ -162,7 +162,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NEXT: %[[KNOWN:.*]] = schedule.known.value %[[S]]
     // CHECK-NEXT: cf.cond_br %[[KNOWN]]
     simulation.func @merged_known(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !logic8
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %x = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %c = arith.constant 5 : i8
@@ -180,7 +180,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.value
     // CHECK: simulation.return
     simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %x = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %y = simulation.logic.binary add %x, %x : !logic8
@@ -195,8 +195,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.value
     // CHECK: simulation.return
     simulation.func @with_variant(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64,
-                    schedule.eval.two_state_variant = @handle_live_out} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> attributes {schedule.eval.two_state_variant = @handle_live_out} {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %x = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %y = simulation.logic.binary add %x, %x : !logic8
@@ -208,8 +207,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.value
     // CHECK: simulation.return
     simulation.func @path_predicate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64,
-                    schedule.eval.path_known_predicate} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> attributes {schedule.eval.path_known_predicate} {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %x = simulation.ref.load %a : !simulation.ref<!logic8> -> !logic8
       %y = simulation.logic.binary add %x, %x : !logic8
@@ -225,14 +223,14 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.value
     // CHECK: simulation.return
     simulation.func @writes_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %d = simulation.context.storage %ctx[4] : !simulation.ref<!logic8>
       %x = simulation.logic.constant 0 : i8, -1 : i8 : !logic8
       simulation.ref.store %x to %d : !logic8, !simulation.ref<!logic8>
       simulation.return
     }
     simulation.func @reads_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %d = simulation.context.storage %ctx[4] : !simulation.ref<!logic8>
       %sink = simulation.context.storage %ctx[5] : !simulation.ref<!logic8>
       %x = simulation.ref.load %d : !simulation.ref<!logic8> -> !logic8
@@ -259,7 +257,7 @@ module attributes {native.optimization_level = 3 : i32,
     // CHECK-NOT: schedule.known.value
     // CHECK: simulation.return
     simulation.func @over_limit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %a : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %y = simulation.logic.binary add %x, %x : !simulation.logic<8>

@@ -24,7 +24,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9900100 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9900100 : i64}> {
       %initial = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -32,7 +32,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9900101 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9900101 : i64}> {
       simulation.error %ctx
       %message = simulation.bytes.constant "continued"
       %stdout = arith.constant 1 : i32

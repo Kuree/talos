@@ -981,7 +981,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimEventSnapshotMaskOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
     Type i64 = rewriter.getI64Type();
     Value output = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
@@ -993,9 +993,9 @@ public:
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::EventSnapshotMask),
-            ValueRange{adaptor.getContext().front(), output})
+            ValueRange{adaptor.getExecutionContext().front(), output})
             .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), adaptor.getContext().front(),
+    reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);
     rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, i64, output, 8);
     return success();
@@ -1009,16 +1009,16 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimEventSnapshotFlushOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1)
       return failure();
     Value status =
         LLVM::CallOp::create(
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::EventSnapshotFlush),
-            ValueRange{adaptor.getContext().front()})
+            ValueRange{adaptor.getExecutionContext().front()})
             .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), adaptor.getContext().front(),
+    reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);
     rewriter.eraseOp(op);
     return success();

@@ -32,7 +32,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %input: !array {simulation.capture_kind = 2 : i32},
       %index: i64 {simulation.capture_kind = 2 : i32},
       %value: !simulation.logic<67> {simulation.capture_kind = 2 : i32}) -> !array
-      attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+      <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %element = simulation.ref.array_element %a[%index] : (!simulation.ref<!array>, i64) -> !simulation.ref<!record>
       %payload = simulation.ref.subelement %element[[1]] : !simulation.ref<!record> -> !simulation.ref<!simulation.logic<67>>
@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
       %input: !flat {simulation.capture_kind = 2 : i32},
       %value: i7 {simulation.capture_kind = 2 : i32}) -> !flat
-      attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+      <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.ref.alloc %input : !flat -> !simulation.ref<!flat>
       %low = arith.constant 210 : i64
       %field = schedule.word.view %a, %low : (!simulation.ref<!flat>, i64) -> !simulation.ref<i7>

@@ -16,10 +16,11 @@ module attributes {
     }
 
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
-      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>,
-      is_protected,
-      vpi_properties = #simulation.vpi_properties<[
+        hierarchy "top" debug "top" <{
+          backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+        }> {
+          is_protected,
+          vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 7 : i32, value = true>,
         #simulation.vpi_property<selector = 8 : i32, value = false>,
         #simulation.vpi_property<selector = 9 : i32, value = "top_def">,
@@ -27,7 +28,7 @@ module attributes {
         #simulation.vpi_property<selector = 600 : i32, value = true>,
         #simulation.vpi_property<selector = 602 : i32, value = false>
       ]>
-    } loc("top_use.sv":4:7)
+        } loc("top_use.sv":4:7)
     simulation.vpi_object.anchor @pkg id 1 type 600 in 0 ordinal 1
         hierarchy "pkg" debug "pkg"
     simulation.vpi_object.anchor @class id 2 type 652 in 0 parent @pkg
@@ -35,27 +36,27 @@ module attributes {
     simulation.code_unit.decl 2 in 0 function
         hierarchy "pkg::C::method" debug "method"
     simulation.vpi_object.anchor @method id 3 type 20 in 0 parent @class
-        ordinal 0 hierarchy "pkg::C::method" debug "method" {
+        ordinal 0 hierarchy "pkg::C::method" debug "method" <{
       backing = #simulation.vpi_backing<kind = code_unit, id = 2 : i64>
-    }
+    }>
 
     simulation.vpi_typespec.decl @base_t id 0 in 1 owner @top
-        hierarchy "top.base_t" debug "base_t" {
+        hierarchy "top.base_t" debug "base_t" <{
       target_type = #simulation.vpi_type<kind = packed_array,
           isSigned = false, isFourState = false, range = [7, 0], children = [
             #simulation.vpi_type<kind = bit, isSigned = false,
                 isFourState = false, range = [0, 0], children = [],
                 childNames = []>
           ], childNames = [], typedefAliases = [@base_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @alias_t id 1 in 1 owner @top
-        hierarchy "top.alias_t" debug "alias_t" {
+        hierarchy "top.alias_t" debug "alias_t" <{
       target_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@alias_t, @base_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @state_t id 2 in 1 owner @top
-        hierarchy "top.state_t" debug "state_t" {
+        hierarchy "top.state_t" debug "state_t" <{
       origin = 2 : i32,
       source_type_identity = 7 : i64,
       target_type = #simulation.vpi_type<kind = enum, isSigned = false,
@@ -64,9 +65,9 @@ module attributes {
                 isFourState = true, range = [1, 0], children = [],
                 childNames = []>
           ], childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @enum_array_t id 3 in 1 owner @top
-        hierarchy "top.enum_array_t" debug "enum_array_t" {
+        hierarchy "top.enum_array_t" debug "enum_array_t" <{
       target_type = #simulation.vpi_type<kind = packed_array,
           isSigned = false, isFourState = true, range = [3, 0], children = [
             #simulation.vpi_type<kind = enum, isSigned = false,
@@ -76,25 +77,25 @@ module attributes {
                       childNames = []>
                 ], childNames = []>
           ], childNames = [], typedefAliases = [@enum_array_t]>
-    }
+    }>
     simulation.vpi_typespec.decl @iface_t id 4 in 1 owner @top
-        hierarchy "@iface" debug "iface" {
+        hierarchy "@iface" debug "iface" <{
       origin = 1 : i32,
       target_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "@iface",
           symbol = @iface_t, modport = "", range = [], children = [],
           childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @iface_mp_t id 5 in 1 owner @top
-        hierarchy "@iface" debug "iface.mp" {
+        hierarchy "@iface" debug "iface.mp" <{
       origin = 1 : i32,
       target_type = #simulation.vpi_type<kind = virtual_interface,
           isSigned = false, isFourState = false, name = "@iface",
           symbol = @iface_mp_t, modport = "mp", range = [], children = [],
           childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @anonymous_t id 6 in 1 owner @top
-        hierarchy "top" debug "anonymous" {
+        hierarchy "top" debug "anonymous" <{
       origin = 2 : i32,
       source_type_identity = 8 : i64,
       target_type = #simulation.vpi_type<kind = enum, isSigned = false,
@@ -103,9 +104,9 @@ module attributes {
                 isFourState = false, range = [0, 0], children = [],
                 childNames = []>
           ], childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @record_t id 7 in 1 owner @top
-        hierarchy "top.record_t" debug "record_t" {
+        hierarchy "top.record_t" debug "record_t" <{
       target_type = #simulation.vpi_type<kind = packed_struct,
           isSigned = false, isFourState = true, name = "record_t", range = [],
           children = [
@@ -124,30 +125,31 @@ module attributes {
           bitstreamWidth = 2 : i64, tagBits = 0 : i64,
           childOrdinals = [0, 1], childPackedOffsets = [1, 0],
           childRandTypes = [2, 3]>
-    }
+    }>
     simulation.vpi_enum_const.decl 0 enum @state_t ordinal 0
         name "IDLE" value "2'b00"
     simulation.vpi_enum_const.decl 1 enum @state_t ordinal 1
         name "RUN" value "2'b01"
 
-    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.value" {
+    simulation.storage.decl 0 in 1 : i1 design hierarchy "top.value" <{
       vpi_type = #simulation.vpi_type<kind = bit, isSigned = false,
           isFourState = false, range = [0, 0], children = [], childNames = [],
           typedefAliases = [@alias_t]>
-    }
-    simulation.storage.decl 1 in 1 : i1 design hierarchy "top.anon_value" {
-      simulation.vpi_source_type_identity = 8 : i64,
+    }>
+    simulation.storage.decl 1 in 1 : i1 design hierarchy "top.anon_value" <{
       vpi_type = #simulation.vpi_type<kind = enum, isSigned = false,
           isFourState = false, name = "anonymous", range = [], children = [
             #simulation.vpi_type<kind = bit, isSigned = false,
                 isFourState = false, range = [0, 0], children = [],
                 childNames = []>
           ], childNames = []>
+    }> {
+      simulation.vpi_source_type_identity = 8 : i64
     }
     simulation.storage.decl 2 in 1 :
         !simulation.unpacked_array<0 : 1 x
           !simulation.packed_array<7 : 4 x !simulation.logic<1>>>
-        design hierarchy "top.indexed_value" {
+        design hierarchy "top.indexed_value" <{
       vpi_type = #simulation.vpi_type<kind = unpacked_array,
           isSigned = false, isFourState = true, range = [0, 1], children = [
             #simulation.vpi_type<kind = packed_array,
@@ -158,7 +160,7 @@ module attributes {
                       childNames = []>
                 ], childNames = []>
           ], childNames = []>
-    }
+    }>
     simulation.net.decl 0 in 1 : !simulation.logic<4> design
         hierarchy "top.net" {
       vpi_properties = #simulation.vpi_properties<[
@@ -183,13 +185,13 @@ module attributes {
     simulation.code_unit.decl 4 in 1 always_comb hierarchy "top.always_comb"
     simulation.code_unit.decl 5 in 1 always_ff hierarchy "top.always_ff"
     simulation.code_unit.decl 6 in 1 always_latch hierarchy "top.always_latch"
-    simulation.code_unit.decl 7 in 1 always hierarchy "top.internal_always" {
+    simulation.code_unit.decl 7 in 1 always hierarchy "top.internal_always" <{
       internal
-    }
+    }>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

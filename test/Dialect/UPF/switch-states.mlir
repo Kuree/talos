@@ -23,5 +23,5 @@ module {
     off = #upf.state<name = "OFF", condition = #off>
   }
   // CHECK: upf.domain @never elements ["top.never"] power @never_supply on []
-  upf.domain @never elements ["top.never"] power @never_supply on [] {input = @rail}
+  upf.domain @never elements ["top.never"] power @never_supply on [] <{input = @rail}>
 }

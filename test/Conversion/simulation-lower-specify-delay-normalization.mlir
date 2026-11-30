@@ -34,8 +34,8 @@ module {
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %snapshot2: !simulation.ref<!simulation.logic<3>>
             {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9942001 : i64,
-                    simulation.timing_path_rules = [
+        <{entry_kind = 7 : i32, code_unit_id = 9942001 : i64}> attributes {
+          simulation.timing_path_rules = [
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot0"], polarity = 0, delays = [7],
                         selection = #simulation.timing_path_selection<inputLows = [0], inputWidths = [1], outputLow = 0, outputWidth = 1, outputRootWidth = 1, driverNode = 2>,
                         condition = #simulation.timing_path_condition<kind = none, group = 0>>,
@@ -54,31 +54,32 @@ module {
                       #simulation.timing_path_rule<inputs = ["top.source"], snapshots = ["top.snapshot2"], polarity = 0, delays = [2, 5, 3, 2, 3, 5, 2, 2, 3, 5, 3, 2],
                         selection = #simulation.timing_path_selection<inputLows = [2], inputWidths = [1], outputLow = 0, outputWidth = 1, outputRootWidth = 1, driverNode = 4>,
                         condition = #simulation.timing_path_condition<kind = none, group = 5>>],
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.one", argument = 1, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.two", argument = 2, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.three", argument = 3, kind = lvalue_only, copyOut = false>,
                       #simulation.argument_binding<path = "top.source", argument = 4, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "top.snapshot0", argument = 5, kind = direct, copyOut = false>,
                       #simulation.argument_binding<path = "top.snapshot1", argument = 6, kind = direct, copyOut = false>,
-                      #simulation.argument_binding<path = "top.snapshot2", argument = 7, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {
-          assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic3} {
-        talos.sv.expression.concatenation attributes {node_id = 10 : i64,
-                                                         semantic_type = !logic3} {
-          talos.sv.expression.named_value attributes {node_id = 4 : i64,
+                      #simulation.argument_binding<path = "top.snapshot2", argument = 7, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{
+          assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic3}> {
+        talos.sv.expression.concatenation <{node_id = 10 : i64,
+                                                         semantic_type = !logic3}> {
+          talos.sv.expression.named_value <{node_id = 4 : i64,
               referenced_path = "top.three", referenced_symbol = @three,
-              semantic_type = !logic1} {}
-          talos.sv.expression.named_value attributes {node_id = 3 : i64,
+              semantic_type = !logic1}> {}
+          talos.sv.expression.named_value <{node_id = 3 : i64,
               referenced_path = "top.two", referenced_symbol = @two,
-              semantic_type = !logic1} {}
-          talos.sv.expression.named_value attributes {node_id = 2 : i64,
+              semantic_type = !logic1}> {}
+          talos.sv.expression.named_value <{node_id = 2 : i64,
               referenced_path = "top.one", referenced_symbol = @one,
-              semantic_type = !logic1} {}
+              semantic_type = !logic1}> {}
         }
-        talos.sv.expression.named_value attributes {node_id = 5 : i64,
+        talos.sv.expression.named_value <{node_id = 5 : i64,
             referenced_path = "top.source", referenced_symbol = @source,
-            semantic_type = !logic3} {}
+            semantic_type = !logic3}> {}
       }
       simulation.return
     }

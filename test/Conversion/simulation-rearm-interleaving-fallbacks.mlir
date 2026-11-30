@@ -26,12 +26,12 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     simulation.storage.decl 4 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "loop.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "loop.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %select = simulation.context.storage %ctx[1] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
       %stdout = arith.constant -2147483647 : i32
       %format = simulation.bytes.constant "request=%b"
       %shown = simulation.ref.load %request : !ref -> !bit
-      simulation.display %ctx to %stdout(%format, %shown) newline = true radix = <binary> flags = [0, 0] {scope = "loop.first"} : !simulation.bytes, !bit
+      simulation.display %ctx to %stdout(%format, %shown) newline = true radix = <binary> flags = [0, 0] <{scope = "loop.first"}> : !simulation.bytes, !bit
       %fed = simulation.ref.load %feedback : !ref -> !bit
       %fed_true = simulation.logic.is_true %fed : !bit
       cf.cond_br %fed_true, ^chosen, ^join
@@ -65,7 +65,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     ^join:
       simulation.suspend.any %enable, %choose, %feedback edges [0, 0, 0] to ^body : !simulation.ref<i1>, !simulation.ref<i1>, !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
       %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
@@ -115,12 +115,12 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     simulation.storage.decl 4 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "loop.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "loop.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %select = simulation.context.storage %ctx[1] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
@@ -152,7 +152,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     ^resume:
       cf.br ^body
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
       %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>
@@ -196,7 +196,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 // LOWER: simulation.suspend.delay
 // LOWER-NOT: simulation.ref.store
 // LOWER: cf.cond_br %{{.*}}, ^[[FLUSH]](
-// LOWER: simulation.suspend.any {{.*}} to ^[[FLUSH]] {
+// LOWER: simulation.suspend.any {{.*}} to ^[[FLUSH]] <{
 !bit = !simulation.logic<1>
 !ref = !simulation.ref<!bit>
 module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
@@ -211,12 +211,12 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "loop.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "loop.second"
     simulation.code_unit.decl 3 in 0 fork hierarchy "loop.report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %select = simulation.context.storage %ctx[1] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
@@ -263,7 +263,7 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     ^join:
       simulation.suspend.any %enable, %choose, %feedback, %queue edges [0, 0, 0] to ^flush : !simulation.ref<i1>, !simulation.ref<i1>, !ref, !simulation.ref<i32>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 3 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[5] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -273,12 +273,12 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
     ^report:
       %text = simulation.bytes.constant "deferred report"
       %stdout = arith.constant -2147483647 : i32
-      simulation.display %ctx to %stdout(%text) newline = true radix = <decimal> flags = [0] {scope = "loop.report"} : !simulation.bytes
+      simulation.display %ctx to %stdout(%text) newline = true radix = <decimal> flags = [0] <{scope = "loop.report"}> : !simulation.bytes
       cf.br ^done
     ^done:
       simulation.return
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[0] : !ref
       %feedback = simulation.context.storage %ctx[2] : !ref
       %choose = simulation.context.storage %ctx[4] : !simulation.ref<i1>

@@ -10,26 +10,25 @@ module attributes {
   simulation.design @class_handle_format {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 function hierarchy "top.format"
-    simulation.class.decl @Object id 1 {
+    simulation.class.decl @Object id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
 
     simulation.func @format(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %object: !simulation.class_handle<@Object>
           {simulation.capture_kind = 2 : i32}) -> !simulation.string
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32,
-                    simulation.hierarchical_name = "top.format"} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> attributes {simulation.hierarchical_name = "top.format"} {
       %format = simulation.bytes.constant "%p"
       %formatted = simulation.string.output_format %ctx(%format, %object)
-          radix = <decimal> flags = [32, 64] {scope = "top.format"} :
+          radix = <decimal> flags = [32, 64] <{scope = "top.format"}> :
           !simulation.bytes, !simulation.class_handle<@Object>
       %fd = arith.constant 1 : i32
       simulation.display %ctx to %fd(%format, %object) newline = false
-          radix = <decimal> flags = [0, 64] {scope = "top.format"} :
+          radix = <decimal> flags = [0, 64] <{scope = "top.format"}> :
           !simulation.bytes, !simulation.class_handle<@Object>
       simulation.display %ctx to %fd(%object) newline = false
-          radix = <decimal> flags = [64] {scope = "top.format"} :
+          radix = <decimal> flags = [64] <{scope = "top.format"}> :
           !simulation.class_handle<@Object>
       simulation.return %formatted : !simulation.string
     }

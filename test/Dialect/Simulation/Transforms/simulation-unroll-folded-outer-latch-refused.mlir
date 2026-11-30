@@ -23,7 +23,7 @@ module {
     simulation.storage.decl 1 in 0 : i8 design
     // CHECK-LABEL: simulation.func @loaded_bound
     // CHECK: cf.cond_br %{{.*}}, ^bb{{[0-9]+}}, ^bb1(%{{.*}} : i32)
-    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @loaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %limit = arith.constant 3 : i32
@@ -48,7 +48,7 @@ module {
     // CHECK-LABEL: simulation.func @at_ceiling
     // CHECK-NOT: cf.
     // CHECK: simulation.return
-    simulation.func @at_ceiling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @at_ceiling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %four = arith.constant 4 : i32
@@ -74,7 +74,7 @@ module {
     }
     // CHECK-LABEL: simulation.func @over_ceiling
     // CHECK: cf.cond_br %{{.*}}, ^bb{{[0-9]+}}, ^bb1(%{{.*}} : i32)
-    simulation.func @over_ceiling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @over_ceiling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %four = arith.constant 4 : i32
@@ -100,7 +100,7 @@ module {
     }
     // CHECK-LABEL: simulation.func @process_reloaded_bound
     // CHECK: cf.cond_br %{{.*}}, ^bb{{[0-9]+}}, ^bb1(%{{.*}} : i8)
-    simulation.func @process_reloaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @process_reloaded_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %count = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %zero = arith.constant 0 : i8

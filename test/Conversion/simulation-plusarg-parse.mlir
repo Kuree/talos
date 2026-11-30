@@ -16,9 +16,9 @@ module attributes {
     simulation.func private @parse(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (!simulation.logic<4096>, f64)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %text = simulation.string.literal "1234"
-      %logic = simulation.plusarg.parse_logic %text {radix = #simulation.radix<hex>} :
+      %logic = simulation.plusarg.parse_logic %text <{radix = #simulation.radix<hex>}> :
           (!simulation.string) -> !simulation.logic<4096>
       %real = simulation.plusarg.parse_real %text :
           (!simulation.string) -> f64

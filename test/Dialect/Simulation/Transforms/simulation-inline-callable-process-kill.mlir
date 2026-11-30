@@ -15,7 +15,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32},
         %again: i1 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       cf.cond_br %again, ^recurse, ^kill
     ^recurse:
       %false = arith.constant false
@@ -30,7 +30,7 @@ module attributes {
 
     simulation.func @actor(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %current = simulation.process.current
       %false = arith.constant false
       simulation.call @recursive(%ctx, %current, %false) :
@@ -45,7 +45,7 @@ module attributes {
 // It therefore remains outlined even when recursion prevents inlining.
 // INLINE-LABEL: simulation.func private @recursive(
 // INLINE: simulation.call @recursive
-// INLINE: simulation.process.control kill %{{.*}} to ^[[CONT:.*]]
+// INLINE: simulation.process.control kill %{{.*}} to ^[[CONT:bb[0-9]+]]
 // INLINE: ^[[CONT]]:
 // INLINE-NEXT: simulation.return
 

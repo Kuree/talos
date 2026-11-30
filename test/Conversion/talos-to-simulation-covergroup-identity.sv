@@ -28,9 +28,9 @@
 
 // An ambiguous condition yields an operand only when both name the same
 // instance, and otherwise the uninitialized value, null (11.4.11).
-// CHECK: simulation.bytes.constant "SELECT %0d"
-// CHECK: %[[BOTH:.*]] = simulation.covergroup.equal %[[EITHER:[^,]+]], %{{.*}} :
-// CHECK-NEXT: %[[DEFAULT:.*]] = simulation.covergroup.null
+// CHECK: simulation.bytes.constant "AMBIGUOUS SAME %0d"
+// CHECK: %[[BOTH:.*]] = simulation.covergroup.equal %[[EITHER:[^,]+]], %{{[^ ]+}} :
+// CHECK: %[[DEFAULT:.*]] = simulation.covergroup.null
 // CHECK-NEXT: arith.select %[[BOTH]], %[[EITHER]], %[[DEFAULT]]
 
 // Container equality compares each element's identity.

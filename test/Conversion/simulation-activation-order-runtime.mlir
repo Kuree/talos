@@ -29,13 +29,13 @@ module attributes {
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     simulation.storage.decl 1 in 0 : !simulation.logic<8> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %consumer = simulation.spawn @a_consumer(%ctx) : !simulation.context -> !simulation.process
       %producer = simulation.spawn @z_driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @a_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       cf.br ^body
@@ -47,7 +47,7 @@ module attributes {
       simulation.suspend.change %input to ^body : !simulation.ref<!simulation.logic<8>>
     }
     simulation.func @z_driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %five = simulation.logic.constant 5 : i8, 0 : i8 : !simulation.logic<8>

@@ -12,10 +12,8 @@
 ], inverted = false>
 
 module {
-  // CHECK: sdf.delay_file "timing.sdf" version "4.0" attributes {design = "dut", test.note = "retained"}
-  sdf.delay_file "timing.sdf" version "4.0" attributes {
-    design = "dut", test.note = "retained"
-  } {
+  // CHECK: sdf.delay_file "timing.sdf" version "4.0" <{design = "dut"}> attributes {test.note = "retained"}
+  sdf.delay_file "timing.sdf" version "4.0" <{design = "dut"}> attributes {test.note = "retained"} {
     // CHECK: sdf.cell "dut" instance "top/u"
     sdf.cell "dut" instance "top/u" {
       // CHECK: sdf.path_delay absolute iopath

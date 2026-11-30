@@ -26,7 +26,7 @@ module {
         %copy: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %wide: !simulation.ref<!simulation.logic<5>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
         %clipped: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %i = simulation.ref.load %index : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %ix = simulation.logic.resize %i signed = false : !simulation.logic<4> -> !simulation.logic<65>
       %cell = simulation.ref.array_element %mem[%ix] : (!simulation.ref<!mem>, !simulation.logic<65>) -> !simulation.ref<!simulation.logic<8>>
@@ -45,7 +45,7 @@ module {
         %mem: !simulation.ref<!mem> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %index: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %wide: !simulation.ref<!simulation.logic<5>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %byte = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %all = simulation.aggregate.splat %byte : (!simulation.logic<8>) -> !mem
       simulation.ref.store %all to %mem : !mem, !simulation.ref<!mem>
@@ -69,7 +69,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %mem: !simulation.ref<!simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %copy: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %cell = simulation.ref.subelement %mem[[7]] : !simulation.ref<!simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>> -> !simulation.ref<!simulation.logic<32>>
       %v = simulation.ref.load %cell : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %v to %copy : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -78,7 +78,7 @@ module {
     simulation.func @fill(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %mem: !simulation.ref<!simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %word = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
       %all = simulation.aggregate.splat %word : (!simulation.logic<32>) -> !simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>
       simulation.ref.store %all to %mem : !simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>, !simulation.ref<!simulation.unpacked_array<0 : 4095 x !simulation.logic<32>>>

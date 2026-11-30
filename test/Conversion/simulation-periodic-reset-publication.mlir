@@ -36,7 +36,7 @@ module attributes {
     simulation.storage.decl 2 in 0 : !simulation.logic<1> design
     simulation.storage.decl 3 in 0 : !simulation.logic<1> design
     simulation.storage.decl 4 in 0 : !simulation.logic<1> design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %s0 = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %s1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %s2 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -57,11 +57,11 @@ module attributes {
       simulation.return
     }
     simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %s0: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        %s0: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 3
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %s0 : !simulation.ref<i1> -> i1
       %one = arith.constant true
@@ -71,31 +71,31 @@ module attributes {
     }
     simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %s1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
-        %s2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+        %s2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
       cf.br ^run
     ^run:
       %old = simulation.ref.load %s1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %next = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %next to %s2 {simulation.continuous_store} : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
-      simulation.suspend.change %s1 to ^run {site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %s1 to ^run <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!simulation.logic<1>>
     }
     simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %s2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
-        %s3: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+        %s3: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       cf.br ^run
     ^run:
       %old = simulation.ref.load %s2 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %next = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
       simulation.ref.store %next to %s3 {simulation.continuous_store} : !simulation.logic<1>, !simulation.ref<!simulation.logic<1>>
-      simulation.suspend.change %s2 to ^run {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.change %s2 to ^run <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<1>>
     }
     simulation.func @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %s0: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %s3: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
-        %s4: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        %s4: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %s0 to ^run {site = #schedule.continuation<id = 5>} : !simulation.ref<i1>
+      simulation.suspend.edge posedge %s0 to ^run <{site = #schedule.continuation<id = 5>}> : !simulation.ref<i1>
     ^run:
       %value = simulation.ref.load %s3 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.nba.enqueue %value to %s4 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
@@ -105,14 +105,14 @@ module attributes {
         %s1: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %s2: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %s3: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
-        %s4: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+        %s4: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %d0 = simulation.time.constant 4
-      simulation.suspend.delay %d0 to ^update {site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %d0 to ^update <{site = #schedule.continuation<id = 6>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^update:
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.nba.enqueue %one to %s1 : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
       %d1 = simulation.time.constant 10
-      simulation.suspend.delay %d1 to ^show {site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %d1 to ^show <{site = #schedule.continuation<id = 7>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^show:
       %v1 = simulation.ref.load %s1 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %v2 = simulation.ref.load %s2 : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>

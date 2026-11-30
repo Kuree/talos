@@ -34,7 +34,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.storage.decl 0 in 0 : !word design
     simulation.storage.decl 1 in 0 : !word design
     simulation.storage.decl 2 in 0 : !word design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !ref
       %mixed = simulation.context.storage %ctx[1] : !ref
       %partial = simulation.context.storage %ctx[2] : !ref
@@ -46,7 +46,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %p = simulation.spawn @writer(%ctx, %q, %mixed, %partial) : !simulation.context, !ref, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %mixed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %partial: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %mixed: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %partial: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.logic.constant 0 : i13, 0 : i13 : !word
       %one = simulation.logic.constant 1 : i13, 0 : i13 : !word
       %x = simulation.logic.constant 0 : i13, 8191 : i13 : !word

@@ -28,8 +28,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9230000 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9230000 : i64}> attributes {simulation.lowered} {
       %input = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %out = simulation.context.driver %ctx[0] :
@@ -49,18 +48,19 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %out: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9230001 : i64,
-                    schedule.primitive_name = "udp_rise",
-                    simulation.udp_metadata = #simulation.udp<name = "udp_rise", ports = ["out", "input"], portDirections = [2, 0], sequential = true, edgeSensitive = true, initValue = "1'b0",
+        <{entry_kind = 7 : i32, code_unit_id = 9230001 : i64}> attributes {
+          schedule.primitive_name = "udp_rise",
+          simulation.udp_metadata = #simulation.udp<name = "udp_rise", ports = ["out", "input"], portDirections = [2, 0], sequential = true, edgeSensitive = true, initValue = "1'b0",
                       rows = [#simulation.udp_row<inputs = "r", state = "?", output = "1", edge = true>]>,
-                    simulation.bindings = [
+          simulation.bindings = [
                       #simulation.argument_binding<path = "top.out", argument = 1, kind = lvalue_only, copyOut = false>,
-                      #simulation.argument_binding<path = "top.input", argument = 2, kind = direct, copyOut = false>]} {
-      talos.sv.expression.assignment attributes {assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic1} {
-        talos.sv.expression.named_value attributes {node_id = 2 : i64, referenced_path = "top.out", referenced_symbol = @out, semantic_type = !logic1} {}
-        talos.sv.expression.empty_argument attributes {node_id = 3 : i64, semantic_type = !logic1} {}
+                      #simulation.argument_binding<path = "top.input", argument = 2, kind = direct, copyOut = false>]
+        } {
+      talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 1 : i64, semantic_type = !logic1}> {
+        talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.out", referenced_symbol = @out, semantic_type = !logic1}> {}
+        talos.sv.expression.empty_argument <{node_id = 3 : i64, semantic_type = !logic1}> {}
       }
-      talos.sv.expression.named_value attributes {node_id = 4 : i64, referenced_path = "top.input", referenced_symbol = @input, semantic_type = !logic1} {}
+      talos.sv.expression.named_value <{node_id = 4 : i64, referenced_path = "top.input", referenced_symbol = @input, semantic_type = !logic1}> {}
       simulation.return
     }
 
@@ -68,8 +68,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %net: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9230002 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9230002 : i64}> attributes {simulation.lowered} {
       %first_tick = simulation.time.constant 1
       simulation.suspend.delay %first_tick to ^drive_zero
     ^drive_zero:

@@ -26,7 +26,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %process = simulation.spawn @caller(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -34,11 +34,11 @@ module {
 
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %slot = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.process>
       %current = simulation.process.current
       simulation.ref.store %current to %slot : !simulation.process, !simulation.ref<!simulation.process>
-      %status = simulation.dpi.call "call_die" id 7 scope 0 context %ctx : !simulation.context() {abi_signature = [], aggregate_layouts = [], is_context = true, is_pure = false, is_task = false, open_array_layouts = [], source_column = 1 : i32, source_file = "top.sv", source_line = 1 : i32} : () -> !runtime.status
+      %status = simulation.dpi.call "call_die" id 7 scope 0 context %ctx : !simulation.context() <{abi_signature = [], aggregate_layouts = [], is_context = true, is_pure = false, is_task = false, open_array_layouts = [], source_column = 1 : i32, source_file = "top.sv", source_line = 1 : i32}> : () -> !runtime.status
       simulation.status.check %status
       simulation.call @wrapped(%ctx) : (!simulation.context) -> ()
       simulation.return
@@ -46,15 +46,15 @@ module {
 
     simulation.func private @wrapped(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
-      %status = simulation.dpi.call "call_die" id 7 scope 0 context %ctx : !simulation.context() {abi_signature = [], aggregate_layouts = [], is_context = true, is_pure = false, is_task = false, open_array_layouts = [], source_column = 1 : i32, source_file = "top.sv", source_line = 1 : i32} : () -> !runtime.status
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
+      %status = simulation.dpi.call "call_die" id 7 scope 0 context %ctx : !simulation.context() <{abi_signature = [], aggregate_layouts = [], is_context = true, is_pure = false, is_task = false, open_array_layouts = [], source_column = 1 : i32, source_file = "top.sv", source_line = 1 : i32}> : () -> !runtime.status
       simulation.status.check %status
       simulation.return
     }
 
     simulation.func @die(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, dpi.export_body} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {dpi.export_body} {
       %slot = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.process>
       %target = simulation.ref.load %slot : !simulation.ref<!simulation.process> -> !simulation.process
       simulation.process.control kill %target to ^after

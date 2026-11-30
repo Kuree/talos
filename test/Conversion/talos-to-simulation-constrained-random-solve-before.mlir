@@ -31,69 +31,69 @@
 // SOLVE-BEFORE: simulation.random.solve
 
 module {
-  talos.sv.symbol.definition @sb0.top attributes {definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 300 : i64} {
+  talos.sv.symbol.definition @sb0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 300 : i64}> {
   }
-  talos.sv.symbol.root @sb1.$root attributes {hierarchical_name = "\\$root ", name = "$root", node_id = 301 : i64} {
-    talos.sv.symbol.compilation_unit @sb2 attributes {hierarchical_name = "$unit", node_id = 302 : i64} {
-      talos.sv.type.class_type @sb3.C attributes {bitstream_width = 2 : i64, declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [], has_base_constructor_call = false, has_cycles = false, hierarchical_name = "C", implemented_interfaces = [], is_abstract = false, is_final = false, is_interface = false, is_uninstantiated = false, name = "C", node_id = 303 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>, this_variable_path = "C::this", this_variable_symbol = @sb1.$root::@sb2::@sb3.C::@sb11.this} {
-        talos.sv.symbol.class_property @sb4.select attributes {hierarchical_name = "C::select", name = "select", node_id = 304 : i64, rand_mode = 1 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+  talos.sv.symbol.root @sb1.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 301 : i64}> {
+    talos.sv.symbol.compilation_unit @sb2 <{hierarchical_name = "$unit", node_id = 302 : i64}> {
+      talos.sv.type.class_type @sb3.C <{bitstream_width = 2 : i64, declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [], has_base_constructor_call = false, has_cycles = false, hierarchical_name = "C", implemented_interfaces = [], is_abstract = false, is_final = false, is_interface = false, is_uninstantiated = false, name = "C", node_id = 303 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>, this_variable_path = "C::this", this_variable_symbol = @sb1.$root::@sb2::@sb3.C::@sb11.this}> {
+        talos.sv.symbol.class_property @sb4.select <{hierarchical_name = "C::select", name = "select", node_id = 304 : i64, rand_mode = 1 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
         }
-        talos.sv.symbol.class_property @sb5.data attributes {hierarchical_name = "C::data", name = "data", node_id = 305 : i64, rand_mode = 1 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+        talos.sv.symbol.class_property @sb5.data <{hierarchical_name = "C::data", name = "data", node_id = 305 : i64, rand_mode = 1 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
         }
-        talos.sv.symbol.constraint_block @sb6.rules attributes {hierarchical_name = "C::rules", name = "rules", node_id = 306 : i64, this_variable_path = "C::rules.this", this_variable_symbol = @sb1.$root::@sb2::@sb3.C::@sb6.rules::@sb7.this} {
-          talos.sv.constraint.list attributes {item_count = 2 : i64, node_id = 307 : i64} {
-            talos.sv.constraint.implication attributes {node_id = 308 : i64} {
-              talos.sv.expression.named_value attributes {node_id = 309 : i64, referenced_path = "C::select", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb4.select, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+        talos.sv.symbol.constraint_block @sb6.rules <{hierarchical_name = "C::rules", name = "rules", node_id = 306 : i64, this_variable_path = "C::rules.this", this_variable_symbol = @sb1.$root::@sb2::@sb3.C::@sb6.rules::@sb7.this}> {
+          talos.sv.constraint.list <{item_count = 2 : i64, node_id = 307 : i64}> {
+            talos.sv.constraint.implication <{node_id = 308 : i64}> {
+              talos.sv.expression.named_value <{node_id = 309 : i64, referenced_path = "C::select", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb4.select, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
               }
-              talos.sv.constraint.expression attributes {is_soft = false, node_id = 310 : i64} {
-                talos.sv.expression.binary_op attributes {node_id = 311 : i64, operator_kind = 9 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
-                  talos.sv.expression.conversion attributes {node_id = 312 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>} {
-                    talos.sv.expression.named_value attributes {node_id = 333 : i64, referenced_path = "C::data", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb5.data, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+              talos.sv.constraint.expression <{is_soft = false, node_id = 310 : i64}> {
+                talos.sv.expression.binary_op <{node_id = 311 : i64, operator_kind = 9 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
+                  talos.sv.expression.conversion <{node_id = 312 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {
+                    talos.sv.expression.named_value <{node_id = 333 : i64, referenced_path = "C::data", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb5.data, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
                     }
                   }
-                  talos.sv.expression.conversion attributes {node_id = 313 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>} {
-                    talos.sv.expression.integer_literal attributes {constant_value = "0", node_id = 334 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>} {
+                  talos.sv.expression.conversion <{node_id = 313 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {
+                    talos.sv.expression.integer_literal <{constant_value = "0", node_id = 334 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {
                     }
                   }
                 }
               }
             }
-            talos.sv.constraint.solve_before attributes {after_count = 1 : i64, node_id = 314 : i64, solve_count = 1 : i64} {
-              talos.sv.expression.named_value attributes {node_id = 315 : i64, referenced_path = "C::select", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb4.select, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+            talos.sv.constraint.solve_before <{after_count = 1 : i64, node_id = 314 : i64, solve_count = 1 : i64}> {
+              talos.sv.expression.named_value <{node_id = 315 : i64, referenced_path = "C::select", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb4.select, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
               }
-              talos.sv.expression.named_value attributes {node_id = 316 : i64, referenced_path = "C::data", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb5.data, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>} {
+              talos.sv.expression.named_value <{node_id = 316 : i64, referenced_path = "C::data", referenced_symbol = @sb1.$root::@sb2::@sb3.C::@sb5.data, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
               }
             }
           }
-          talos.sv.symbol.variable @sb7.this attributes {hierarchical_name = "C::rules.this", is_compiler_generated, is_const, name = "this", node_id = 317 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>} {
+          talos.sv.symbol.variable @sb7.this <{hierarchical_name = "C::rules.this", is_compiler_generated, is_const, name = "this", node_id = 317 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>}> {
           }
         }
-        talos.sv.symbol.subroutine @sb8.randomize attributes {hierarchical_name = "C::randomize", is_builtin, is_declared_virtual, is_randomize, is_virtual, name = "randomize", node_id = 318 : i64, semantic_type = !talos.subroutine<() -> !talos.integral<32, true, false, 31 : 0, int>, false>, subroutine_kind = 0 : i32, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.list attributes {node_id = 319 : i64} {
+        talos.sv.symbol.subroutine @sb8.randomize <{hierarchical_name = "C::randomize", is_builtin, is_declared_virtual, is_randomize, is_virtual, name = "randomize", node_id = 318 : i64, semantic_type = !talos.subroutine<() -> !talos.integral<32, true, false, 31 : 0, int>, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+          talos.sv.statement.list <{node_id = 319 : i64}> {
           }
         }
-        talos.sv.symbol.subroutine @sb9.pre_randomize attributes {hierarchical_name = "C::pre_randomize", is_builtin, name = "pre_randomize", node_id = 320 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.list attributes {node_id = 321 : i64} {
+        talos.sv.symbol.subroutine @sb9.pre_randomize <{hierarchical_name = "C::pre_randomize", is_builtin, name = "pre_randomize", node_id = 320 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+          talos.sv.statement.list <{node_id = 321 : i64}> {
           }
         }
-        talos.sv.symbol.subroutine @sb10.post_randomize attributes {hierarchical_name = "C::post_randomize", is_builtin, name = "post_randomize", node_id = 322 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.list attributes {node_id = 323 : i64} {
+        talos.sv.symbol.subroutine @sb10.post_randomize <{hierarchical_name = "C::post_randomize", is_builtin, name = "post_randomize", node_id = 322 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+          talos.sv.statement.list <{node_id = 323 : i64}> {
           }
         }
-        talos.sv.symbol.variable @sb11.this attributes {hierarchical_name = "C::this", is_compiler_generated, is_const, name = "this", node_id = 324 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>} {
+        talos.sv.symbol.variable @sb11.this <{hierarchical_name = "C::this", is_compiler_generated, is_const, name = "this", node_id = 324 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>}> {
         }
       }
     }
-    talos.sv.symbol.instance @sb12.top attributes {hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 325 : i64, referenced_path = "top", referenced_symbol = @sb0.top} {
-      talos.sv.symbol.instance_body @sb13.top attributes {hierarchical_name = "top", name = "top", node_id = 326 : i64, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-        talos.sv.symbol.variable @sb14.object attributes {hierarchical_name = "top.object", lifetime = 1 : i32, name = "object", node_id = 327 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>} {
-          talos.sv.expression.new_class attributes {is_super_class = false, node_id = 328 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>} {
+    talos.sv.symbol.instance @sb12.top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 325 : i64, referenced_path = "top", referenced_symbol = @sb0.top}> {
+      talos.sv.symbol.instance_body @sb13.top <{hierarchical_name = "top", name = "top", node_id = 326 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.variable @sb14.object <{hierarchical_name = "top.object", lifetime = 1 : i32, name = "object", node_id = 327 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>}> {
+          talos.sv.expression.new_class <{is_super_class = false, node_id = 328 : i64, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>}> {
           }
         }
-        talos.sv.symbol.procedural_block @sb15 attributes {hierarchical_name = "top", node_id = 329 : i64, procedure_kind = 0 : i32, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.expression_statement attributes {node_id = 330 : i64} {
-            talos.sv.expression.call attributes {argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 331 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @sb1.$root::@sb12.top::@sb13.top} {
-              talos.sv.expression.named_value attributes {node_id = 332 : i64, referenced_path = "top.object", referenced_symbol = @sb1.$root::@sb12.top::@sb13.top::@sb14.object, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>} {
+        talos.sv.symbol.procedural_block @sb15 <{hierarchical_name = "top", node_id = 329 : i64, procedure_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+          talos.sv.statement.expression_statement <{node_id = 330 : i64}> {
+            talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 331 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @sb1.$root::@sb12.top::@sb13.top}> {
+              talos.sv.expression.named_value <{node_id = 332 : i64, referenced_path = "top.object", referenced_symbol = @sb1.$root::@sb12.top::@sb13.top::@sb14.object, semantic_type = !talos.class_handle<@sb1.$root::@sb2::@sb3.C>}> {
               }
             }
           }

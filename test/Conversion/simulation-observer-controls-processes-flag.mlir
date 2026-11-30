@@ -17,14 +17,14 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.code_unit.decl 3 in 0 observer hierarchy "d.reads"
     simulation.func private @die(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.process.control kill %target to ^done
     ^done:
       simulation.return
     }
     simulation.func private @kills(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %p: !simulation.ref<!simulation.process> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        -> i1 attributes {code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32, schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
+        -> i1 <{code_unit_id = 2 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32}> attributes {schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
       %target = simulation.ref.load %p : !simulation.ref<!simulation.process> -> !simulation.process
       simulation.call @die(%ctx, %target) : (!simulation.context, !simulation.process) -> ()
       %true = arith.constant true
@@ -32,7 +32,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     }
     simulation.func private @reads(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %go: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        -> !simulation.logic<1> attributes {code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32, schedule.observer_four_state = true, schedule.observer_width = 1 : i32, simulation.observer_result = 1 : i32} {
+        -> !simulation.logic<1> <{code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32}> attributes {schedule.observer_four_state = true, schedule.observer_width = 1 : i32, simulation.observer_result = 1 : i32} {
       %v = simulation.ref.load %go : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.return %v : !simulation.logic<1>
     }

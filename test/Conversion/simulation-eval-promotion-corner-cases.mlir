@@ -25,7 +25,7 @@ module {
     // CHECK: %[[X:.*]] = simulation.logic.constant 0 : i8, -1 : i8
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %arg1, %[[X]]
-    simulation.func @untouched_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @untouched_unknown(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !pair
       %local = simulation.ref.alloc %initial : !pair -> !simulation.ref<!pair>
       %a = simulation.ref.subelement %local[[0]] : !simulation.ref<!pair> -> !simulation.ref<!simulation.logic<8>>
@@ -47,7 +47,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK: %[[RESULT:.*]] = simulation.aggregate.extract %[[MERGED]][1]
     // CHECK: simulation.return %[[RESULT]]
-    simulation.func @conditional_field(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @conditional_field(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !pair
       %local = simulation.ref.alloc %initial : !pair -> !simulation.ref<!pair>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!pair> -> !simulation.ref<!simulation.logic<8>>
@@ -65,7 +65,7 @@ module {
     // CHECK-LABEL: simulation.func @overlapping_union(
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %arg1 : i8
-    simulation.func @overlapping_union(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @overlapping_union(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !choice
       %local = simulation.ref.alloc %initial : !choice -> !simulation.ref<!choice>
       %byte = simulation.ref.subelement %local[[0]] : !simulation.ref<!choice> -> !simulation.ref<i8>
@@ -89,7 +89,7 @@ module {
     // CHECK: cf.cond_br %arg2, ^[[LOOP]], ^[[DONE:bb[0-9]+]]
     // CHECK: ^[[DONE]]:
     // CHECK: simulation.return
-    simulation.func @repeated_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %initial: i8 {simulation.capture_kind = 1 : i32}, %again: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @repeated_initializer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %initial: i8 {simulation.capture_kind = 1 : i32}, %again: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.borrowed_captures} {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i8
@@ -114,7 +114,7 @@ module {
     // CHECK: %[[X:.*]] = simulation.logic.constant 0 : i8, -1 : i8
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %arg1, %[[X]]
-    simulation.func @nested_static_fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @nested_static_fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 1 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !nested
       %local = simulation.ref.alloc %initial : !nested -> !simulation.ref<!nested>
       %a = simulation.ref.subelement %local[[11, 0]] : !simulation.ref<!nested> -> !simulation.ref<!simulation.logic<8>>

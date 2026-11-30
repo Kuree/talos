@@ -27,13 +27,13 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "response"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "independent"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %p = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       %r = simulation.spawn @response(%ctx) : !simulation.context -> !simulation.process
       %i = simulation.spawn @independent(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %address = simulation.context.storage %ctx[1] : !r
       %response = simulation.context.storage %ctx[2] : !r
@@ -58,7 +58,7 @@ module {
     ^wait:
       simulation.suspend.any %input, %response, %flag edges [0, 0, 0] to ^body : !r, !r, !simulation.ref<i1>
     }
-    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @response(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !r
       %response = simulation.context.storage %ctx[2] : !r
       cf.br ^body
@@ -67,7 +67,7 @@ module {
       simulation.ref.store %value to %response : i8, !r
       simulation.suspend.change %address to ^body : !r
     }
-    simulation.func @independent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @independent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !r
       %output = simulation.context.storage %ctx[6] : !r
       cf.br ^body

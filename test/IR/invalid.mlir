@@ -9,11 +9,11 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_enum attributes {
+  talos.sv.symbol.variable @bad_enum <{
     node_id = 0 : i64,
     // expected-error @+1 {{enum base must be an integral type}}
     semantic_type = !talos.enum<"bad_enum", !talos.string>
-  } {
+  }> {
   }
 }
 
@@ -21,12 +21,12 @@ module {
 
 module {
   // expected-error @+1 {{setter inventory describes 3 children but body contains 0}}
-  talos.sv.expression.structured_assignment_pattern attributes {
+  talos.sv.expression.structured_assignment_pattern <{
     has_default_setter = true, index_setter_count = 1 : i64,
     member_setter_count = 0 : i64, node_id = 0 : i64,
     semantic_type = !talos.integral<32, true, false, 31 : 0, int>,
     type_setter_count = 0 : i64
-  } {
+  }> {
   }
 }
 
@@ -34,15 +34,15 @@ module {
 
 module {
   // expected-error @+1 {{iterator loop_dimensions entry #0 requires symbol, nonempty path, and type}}
-  talos.sv.statement.foreach_loop attributes {
+  talos.sv.statement.foreach_loop <{
     loop_dimensions = [{
       has_iterator = true, has_static_range = true,
       iterator_path = "i", left = 3 : i64, right = 0 : i64
     }], node_id = 0 : i64
-  } {
-    talos.sv.statement.empty attributes {node_id = 1 : i64} {
+  }> {
+    talos.sv.statement.empty <{node_id = 1 : i64}> {
     }
-    talos.sv.statement.empty attributes {node_id = 2 : i64} {
+    talos.sv.statement.empty <{node_id = 2 : i64}> {
     }
   }
 }
@@ -51,11 +51,11 @@ module {
 
 module {
   // expected-error @+1 {{malformed for-loop child inventory}}
-  talos.sv.statement.for_loop attributes {
+  talos.sv.statement.for_loop <{
     has_condition = false, initializer_count = 1 : i64,
     node_id = 0 : i64, step_count = 0 : i64
-  } {
-    talos.sv.statement.empty attributes {node_id = 1 : i64} {
+  }> {
+    talos.sv.statement.empty <{node_id = 1 : i64}> {
     }
   }
 }
@@ -64,11 +64,11 @@ module {
 
 module {
   // expected-error @+1 {{initializer_count must be nonnegative}}
-  talos.sv.statement.for_loop attributes {
+  talos.sv.statement.for_loop <{
     has_condition = false, initializer_count = -1 : i64,
     node_id = 0 : i64, step_count = 0 : i64
-  } {
-    talos.sv.statement.empty attributes {node_id = 1 : i64} {
+  }> {
+    talos.sv.statement.empty <{node_id = 1 : i64}> {
     }
   }
 }
@@ -76,22 +76,22 @@ module {
 // -----
 
 module {
-  // expected-error @+1 {{requires attribute 'constant_value'}}
-  talos.sv.expression.integer_literal attributes {
+  // expected-error @+1 {{expected key entry for constant_value}}
+  talos.sv.expression.integer_literal <{
     node_id = 0 : i64,
     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  // expected-error @+1 {{requires attribute 'operator_kind'}}
-  talos.sv.expression.binary_op attributes {
+  // expected-error @+1 {{expected key entry for operator_kind}}
+  talos.sv.expression.binary_op <{
     node_id = 0 : i64,
     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-  } {
+  }> {
   }
 }
 
@@ -99,7 +99,7 @@ module {
 
 module {
   // expected-error @+1 {{represents an invalid semantic sentinel}}
-  talos.sv.pattern.invalid attributes {node_id = 0 : i64} {
+  talos.sv.pattern.invalid <{node_id = 0 : i64}> {
   }
 }
 
@@ -107,7 +107,7 @@ module {
 
 module {
   // expected-error @+1 {{assertion invocation inventory describes 2 children but body contains 0}}
-  talos.sv.expression.assertion_instance attributes {
+  talos.sv.expression.assertion_instance <{
     argument_count = 1 : i64, argument_formal_paths = ["formal"],
     argument_formal_symbols = [@formal], argument_kinds = array<i64: 0>,
     has_expanded_body = true, is_recursive_property = false,
@@ -115,7 +115,7 @@ module {
     local_variable_paths = [], local_variable_symbols = [], node_id = 0 : i64,
     referenced_path = "property", referenced_symbol = @property,
     semantic_type = !talos.property
-  } {
+  }> {
   }
 }
 
@@ -123,10 +123,10 @@ module {
 
 module {
   // expected-error @+1 {{condition_pattern_flags must contain one entry per inventory item}}
-  talos.sv.statement.conditional attributes {
+  talos.sv.statement.conditional <{
     check_kind = 0 : i32, condition_count = 1 : i64,
     condition_pattern_flags = array<i64>, has_else = false, node_id = 0 : i64
-  } {
+  }> {
   }
 }
 
@@ -134,11 +134,11 @@ module {
 
 module {
   // expected-error @+1 {{every case item must contain at least one label}}
-  talos.sv.statement.case attributes {
+  talos.sv.statement.case <{
     check_kind = 0 : i32, condition_kind = 0 : i32, has_default = false,
     item_count = 1 : i64, item_label_counts = array<i64: 0>,
     node_id = 0 : i64
-  } {
+  }> {
   }
 }
 
@@ -146,11 +146,11 @@ module {
 
 module {
   // expected-error @+1 {{item_filter_flags entries must be zero or one}}
-  talos.sv.statement.pattern_case attributes {
+  talos.sv.statement.pattern_case <{
     check_kind = 0 : i32, condition_kind = 0 : i32, has_default = false,
     item_count = 1 : i64, item_filter_flags = array<i64: 2>,
     node_id = 0 : i64
-  } {
+  }> {
   }
 }
 
@@ -158,10 +158,10 @@ module {
 
 module {
   // expected-error @+1 {{pattern case cannot use the case-inside matching mode}}
-  talos.sv.statement.pattern_case attributes {
+  talos.sv.statement.pattern_case <{
     check_kind = 0 : i32, condition_kind = 3 : i32, has_default = false,
     item_count = 0 : i64, item_filter_flags = array<i64>, node_id = 0 : i64
-  } {
+  }> {
   }
 }
 
@@ -169,10 +169,10 @@ module {
 
 module {
   // expected-error @+1 {{inside set must contain at least one item}}
-  talos.sv.expression.inside attributes {
+  talos.sv.expression.inside <{
     item_count = 0 : i64, node_id = 0 : i64,
     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-  } {
+  }> {
   }
 }
 
@@ -180,10 +180,10 @@ module {
 
 module {
   // expected-error @+1 {{inside item inventory overflows}}
-  talos.sv.expression.inside attributes {
+  talos.sv.expression.inside <{
     item_count = -1 : i64, node_id = 0 : i64,
     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-  } {
+  }> {
   }
 }
 
@@ -191,9 +191,9 @@ module {
 
 module {
   // expected-error @+1 {{value range must contain exactly two endpoints}}
-  talos.sv.expression.value_range attributes {
+  talos.sv.expression.value_range <{
     node_id = 0 : i64, range_kind = 0 : i32, semantic_type = !talos.void
-  } {
+  }> {
   }
 }
 
@@ -201,12 +201,12 @@ module {
 
 module {
   // expected-error @+1 {{structure pattern field ordinals must be nonnegative and unique}}
-  talos.sv.pattern.structure attributes {
+  talos.sv.pattern.structure <{
     field_ordinals = array<i64: 0, 0>, node_id = 0 : i64
-  } {
-    talos.sv.pattern.wildcard attributes {node_id = 1 : i64} {
+  }> {
+    talos.sv.pattern.wildcard <{node_id = 1 : i64}> {
     }
-    talos.sv.pattern.wildcard attributes {node_id = 2 : i64} {
+    talos.sv.pattern.wildcard <{node_id = 2 : i64}> {
     }
   }
 }
@@ -214,11 +214,11 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.root @root attributes {node_id = 0 : i64} {
+  talos.sv.symbol.root @root <{node_id = 0 : i64}> {
     // expected-error @+1 {{cannot resolve "referenced_symbol" @missing}}
-    talos.sv.pattern.variable attributes {
+    talos.sv.pattern.variable <{
       node_id = 1 : i64, referenced_path = "missing", referenced_symbol = @missing
-    } {
+    }> {
     }
   }
 }
@@ -226,17 +226,17 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.root @root attributes {node_id = 0 : i64} {
-    talos.sv.symbol.variable @ordinary attributes {
+  talos.sv.symbol.root @root <{node_id = 0 : i64}> {
+    talos.sv.symbol.variable @ordinary <{
       lifetime = 0 : i32, node_id = 1 : i64, rand_mode = 0 : i32,
       semantic_type = !talos.integral<4, false, true, 3 : 0, logic>
-    } {
+    }> {
     }
     // expected-error @+1 {{referenced pattern variable does not resolve to a pattern binding}}
-    talos.sv.pattern.variable attributes {
+    talos.sv.pattern.variable <{
       node_id = 2 : i64, referenced_path = "ordinary",
       referenced_symbol = @ordinary
-    } {
+    }> {
     }
   }
 }
@@ -244,12 +244,12 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.root @root attributes {node_id = 0 : i64} {
+  talos.sv.symbol.root @root <{node_id = 0 : i64}> {
     // expected-error @+1 {{cannot resolve "referenced_symbol" @missing}}
-    talos.sv.pattern.tagged attributes {
+    talos.sv.pattern.tagged <{
       field_ordinal = 0 : i64, node_id = 1 : i64, packed_offset = 0 : i64,
       referenced_path = "missing.member", referenced_symbol = @missing
-    } {
+    }> {
     }
   }
 }
@@ -257,18 +257,18 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.root @root attributes {node_id = 0 : i64} {
-    talos.sv.symbol.field @member attributes {
+  talos.sv.symbol.root @root <{node_id = 0 : i64}> {
+    talos.sv.symbol.field @member <{
       bit_offset = 0 : i64, field_index = 1 : i64, lifetime = 0 : i32,
       node_id = 1 : i64, rand_mode = 0 : i32,
       semantic_type = !talos.integral<4, false, true, 3 : 0, logic>
-    } {
+    }> {
     }
     // expected-error @+1 {{tagged pattern field metadata does not match its referenced member}}
-    talos.sv.pattern.tagged attributes {
+    talos.sv.pattern.tagged <{
       field_ordinal = 0 : i64, node_id = 2 : i64, packed_offset = 0 : i64,
       referenced_path = "member", referenced_symbol = @member
-    } {
+    }> {
     }
   }
 }
@@ -276,52 +276,52 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_error attributes {
+  talos.sv.symbol.variable @bad_error <{
     node_id = 0 : i64,
     // expected-error @+1 {{error recovery type cannot appear in valid Talos IR}}
     semantic_type = !talos.error<true>
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  // expected-error @+1 {{attribute 'subroutine_kind' failed to satisfy constraint}}
-  talos.sv.symbol.subroutine @bad_subroutine attributes {
+  // expected-error @+1 {{Invalid attribute `subroutine_kind` in property conversion}}
+  talos.sv.symbol.subroutine @bad_subroutine <{
     node_id = 0 : i64, subroutine_kind = 2 : i32
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  // expected-error @+1 {{attribute 'dpi_legacy' failed to satisfy constraint: unit attribute}}
-  talos.sv.symbol.subroutine @bad_legacy attributes {
+  // expected-error @+1 {{Invalid attribute `dpi_legacy` in property conversion}}
+  talos.sv.symbol.subroutine @bad_legacy <{
     node_id = 0 : i64, subroutine_kind = 0 : i32, dpi_legacy = false
-  } {}
+  }> {}
 }
 
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_range attributes {
+  talos.sv.symbol.variable @bad_range <{
     node_id = 0 : i64,
     // expected-error @+1 {{source range files must not be empty}}
     semantic_type = !talos.source_range<"", 10, 2, "source.sv", 9, 1, "">
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_index attributes {
+  talos.sv.symbol.variable @bad_index <{
     node_id = 0 : i64,
     // expected-error @+1 {{wildcard associative index must use !talos.untyped}}
     semantic_type = !talos.assoc<!talos.string, !talos.real, true>
-  } {
+  }> {
   }
 }
 
@@ -329,7 +329,7 @@ module {
 
 module {
   // expected-error @+1 {{expects region #0 to have 0 or 1 blocks}}
-  talos.sv.statement.block attributes {node_id = 0 : i64} {
+  talos.sv.statement.block <{node_id = 0 : i64}> {
   ^first:
   ^second:
   }
@@ -496,33 +496,33 @@ module {
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_task attributes {
+  talos.sv.symbol.variable @bad_task <{
     node_id = 0 : i64,
     // expected-error @+1 {{task signature must not have a result}}
     semantic_type = !talos.subroutine<() -> !talos.string, true>
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_function attributes {
+  talos.sv.symbol.variable @bad_function <{
     node_id = 0 : i64,
     // expected-error @+1 {{function signature must have exactly one result}}
     semantic_type = !talos.subroutine<() -> (), false>
-  } {
+  }> {
   }
 }
 
 // -----
 
 module {
-  talos.sv.symbol.variable @bad_integral_range attributes {
+  talos.sv.symbol.variable @bad_integral_range <{
     node_id = 0 : i64,
     // expected-error @+1 {{declared range width 4 does not match integral width 8}}
     semantic_type = !talos.integral<8, false, true, 3 : 0, generic>
-  } {
+  }> {
   }
 }
 
@@ -530,7 +530,7 @@ module {
 
 module {
   // expected-error @+1 {{only a packed union can be soft}}
-  talos.sv.symbol.variable @bad_soft attributes {node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, true, 0, 0, 0, 0, []>} {
+  talos.sv.symbol.variable @bad_soft <{node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, true, 0, 0, 0, 0, []>}> {
   }
 }
 
@@ -538,7 +538,7 @@ module {
 
 module {
   // expected-error @+1 {{aggregate field ordinals must be dense and ordered}}
-  talos.sv.symbol.variable @bad_field_ordinal attributes {node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 1 : i32, packed_offset = 0 : i64, type = !talos.integral<8, false, false, 7 : 0, bit>}]>} {
+  talos.sv.symbol.variable @bad_field_ordinal <{node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 1 : i32, packed_offset = 0 : i64, type = !talos.integral<8, false, false, 7 : 0, bit>}]>}> {
   }
 }
 
@@ -546,7 +546,7 @@ module {
 
 module {
   // expected-error @+1 {{aggregate field has invalid packed offset}}
-  talos.sv.symbol.variable @bad_field_offset attributes {node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 0 : i32, packed_offset = 1 : i64, type = !talos.integral<8, false, false, 7 : 0, bit>}]>} {
+  talos.sv.symbol.variable @bad_field_offset <{node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 0 : i32, packed_offset = 1 : i64, type = !talos.integral<8, false, false, 7 : 0, bit>}]>}> {
   }
 }
 
@@ -554,7 +554,7 @@ module {
 
 module {
   // expected-error @+1 {{aggregate field has invalid randomization mode}}
-  talos.sv.symbol.variable @bad_field_rand_mode attributes {node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 0 : i32, packed_offset = 0 : i64, rand_mode = 3 : i32, type = !talos.integral<8, false, false, 7 : 0, bit>}]>} {
+  talos.sv.symbol.variable @bad_field_rand_mode <{node_id = 0 : i64, semantic_type = !talos.source_aggregate<"rec", false, false, false, false, false, false, 0, 0, 0, 0, [{name = "a", ordinal = 0 : i32, packed_offset = 0 : i64, rand_mode = 3 : i32, type = !talos.integral<8, false, false, 7 : 0, bit>}]>}> {
   }
 }
 
@@ -578,11 +578,11 @@ module {
 
 module {
   // expected-error @+1 {{condition_pattern_flags must contain one entry per inventory item}}
-  talos.sv.expression.conditional_op attributes {
+  talos.sv.expression.conditional_op <{
     condition_count = 2 : i64,
     condition_pattern_flags = array<i64: 0>, node_id = 0 : i64,
     semantic_type = !talos.integral<1, false, true, 0 : 0, logic>
-  } {
+  }> {
   }
 }
 
@@ -590,7 +590,7 @@ module {
 
 module {
   // expected-error @+1 {{randcase must contain at least one item}}
-  talos.sv.statement.rand_case attributes {item_count = 0 : i64, node_id = 0 : i64} {
+  talos.sv.statement.rand_case <{item_count = 0 : i64, node_id = 0 : i64}> {
   }
 }
 
@@ -599,11 +599,11 @@ module {
 module {
   // Each item owns one weight expression and one statement.
   // expected-error @+1 {{malformed randcase item inventory}}
-  talos.sv.statement.rand_case attributes {item_count = 1 : i64, node_id = 0 : i64} {
-    talos.sv.expression.integer_literal attributes {
+  talos.sv.statement.rand_case <{item_count = 1 : i64, node_id = 0 : i64}> {
+    talos.sv.expression.integer_literal <{
       constant_value = "1", node_id = 1 : i64,
       semantic_type = !talos.integral<32, true, false, 31 : 0, int>
-    } {
+    }> {
     }
   }
 }

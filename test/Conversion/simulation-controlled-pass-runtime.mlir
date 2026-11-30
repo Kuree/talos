@@ -20,17 +20,17 @@ module attributes {
     simulation.net.decl 2 in 0 : !simulation.logic<1> design hierarchy "top.right"
     simulation.net.decl 3 in 0 : !simulation.logic<4> design hierarchy "top.array_left"
     simulation.net.decl 4 in 0 : !simulation.logic<4> design hierarchy "top.array_right"
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design {
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 7 : i32, strength1 = 7 : i32
-    }
-    simulation.driver.decl 1 in 0 drives 2 : !simulation.logic<1> design {
+    }>
+    simulation.driver.decl 1 in 0 drives 2 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 7 : i32, strength1 = 7 : i32
-    }
-    simulation.driver.decl 2 in 0 drives 3 : !simulation.logic<4> design {
+    }>
+    simulation.driver.decl 2 in 0 drives 3 : !simulation.logic<4> design <{
       driven_low = 0 : i64, driven_width = 4 : i64
-    }
+    }>
     simulation.net.pass.decl 0 in 0 0[0] to 1[0] width 1 reversed = false {
       controlled = true
     }
@@ -50,7 +50,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9980000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9980000 : i64}> {
       %d0 = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<1>>
       %d1 = simulation.context.driver %ctx[1] : !simulation.driver<!simulation.logic<1>>
       %da = simulation.context.driver %ctx[2] : !simulation.driver<!simulation.logic<4>>
@@ -78,7 +78,7 @@ module attributes {
         %n1: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64},
         %n2: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64},
         %na: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9980001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9980001 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %x = simulation.logic.constant false, true : !simulation.logic<1>

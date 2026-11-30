@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(talos-host-tools LANGUAGES C CXX)
 
-find_package(LLVM REQUIRED CONFIG)
-find_package(MLIR REQUIRED CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/LLVMVersion.cmake")
+find_package(LLVM ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
+find_package(MLIR ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
 
 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}" "${MLIR_CMAKE_DIR}")
 include(AddLLVM)
@@ -19,6 +20,9 @@ set(LLVM_LINK_COMPONENTS TableGen)
 add_llvm_executable(talos-tblgen DISABLE_LLVM_LINK_LLVM_DYLIB
   "${TALOS_SOURCE_DIR}/utils/talos-tblgen/talos-tblgen.cpp")
 llvm_update_compile_flags(talos-tblgen)
+target_compile_options(talos-tblgen PRIVATE
+  "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-Werror=deprecated-declarations>"
+  "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/we4996>")
 target_link_libraries(talos-tblgen PRIVATE MLIRTblgenLib)
 set_target_properties(talos-tblgen PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

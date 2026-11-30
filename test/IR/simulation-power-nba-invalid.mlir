@@ -16,7 +16,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -28,7 +28,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -51,7 +51,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -63,7 +63,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -86,7 +86,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -99,7 +99,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -122,7 +122,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -134,7 +134,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -157,7 +157,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -169,7 +169,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -192,7 +192,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -203,7 +203,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}, %value: !r {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -226,7 +226,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -237,7 +237,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant 1 : i8
       simulation.return %one : i8
     }
@@ -260,7 +260,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -271,7 +271,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       %q = simulation.context.storage %ctx[0] : !r
       simulation.ref.store %one to %q : i1, !r
@@ -296,7 +296,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -307,7 +307,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64}
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}>
   }
 }
 
@@ -327,7 +327,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -338,7 +338,7 @@ module {
       simulation.return
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }
@@ -362,7 +362,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.drive"
     simulation.code_unit.decl 2 in 0 observer hierarchy "top.guard"
     simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %epoch = simulation.context.storage %ctx[1] : !e
       %one = arith.constant true
@@ -380,7 +380,7 @@ module {
       cf.br ^join(%target : !r)
     }
     simulation.func private @guard(%ctx: !c {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant true
       simulation.return %one : i1
     }

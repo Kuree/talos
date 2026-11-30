@@ -14,5 +14,5 @@ module {
   // CHECK-SAME: width = 3, sourceWidth = 66, offset = 63
   // CHECK-SAME: off = #upf.state<name = "OFF", condition = <
   // CHECK-SAME: sourceWidth = 66, offset = 65
-  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] {input = @rail, off = #upf.state<name = "OFF", condition = #upf.expression<[#bit]>>}
+  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] <{input = @rail, off = #upf.state<name = "OFF", condition = #upf.expression<[#bit]>>}>
 }

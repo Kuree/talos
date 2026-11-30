@@ -9,7 +9,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !array design
     simulation.code_unit.decl 1 in 0 function hierarchy "bit_identity"
-    simulation.func @bit_identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}, %mask: i8 {simulation.capture_kind = 2 : i32}, %xz: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @bit_identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %seed: i8 {simulation.capture_kind = 2 : i32}, %mask: i8 {simulation.capture_kind = 2 : i32}, %xz: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %ones = arith.constant -1 : i8
       %one = arith.constant 1 : i8

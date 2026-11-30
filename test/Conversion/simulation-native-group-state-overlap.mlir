@@ -7,23 +7,23 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128"} {
   llvm.mlir.global internal @__talos_state_value(dense<0> : tensor<8xi8>) : !llvm.array<8 x i8>
 
   llvm.func @wide() attributes {schedule.eval.infallible} {
-    %v = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i16
+    %v = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i16
     %one = llvm.mlir.constant(1 : i16) : i16
     %next = llvm.add %v, %one : i16
-    schedule.state.store %next, @__talos_state_value[0] {alignment = 1 : i64} : i16
+    schedule.state.store %next, @__talos_state_value[0] <{alignment = 1 : i64}> : i16
     %narrow = llvm.trunc %next : i16 to i8
-    schedule.state.store %narrow, @__talos_state_value[4] {alignment = 1 : i64} : i8
+    schedule.state.store %narrow, @__talos_state_value[4] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @overlapping() attributes {schedule.eval.infallible} {
-    %v = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i16
-    %hi = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i8
+    %v = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i16
+    %hi = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i8
     %ext = llvm.zext %hi : i8 to i16
     %next = llvm.add %v, %ext : i16
-    schedule.state.store %next, @__talos_state_value[0] {alignment = 1 : i64} : i16
-    %old = schedule.state.load @__talos_state_value[4] {alignment = 1 : i64} : i8
+    schedule.state.store %next, @__talos_state_value[0] <{alignment = 1 : i64}> : i16
+    %old = schedule.state.load @__talos_state_value[4] <{alignment = 1 : i64}> : i8
     %result = llvm.add %old, %hi : i8
-    schedule.state.store %result, @__talos_state_value[4] {alignment = 1 : i64} : i8
+    schedule.state.store %result, @__talos_state_value[4] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   // CHECK-LABEL: llvm.func @group()

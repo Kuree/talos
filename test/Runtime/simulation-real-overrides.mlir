@@ -26,7 +26,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9931000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9931000 : i64}> {
       %value = simulation.context.storage %ctx[0] : !simulation.ref<f64>
       %process = simulation.spawn @initial(%ctx, %value) :
           !simulation.context, !simulation.ref<f64> -> !simulation.process
@@ -38,7 +38,7 @@ module attributes {
         %value: !simulation.ref<f64>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9931001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9931001 : i64}> {
       %initial = arith.constant 2.000000e+00 : f64
       %held = arith.constant 1.250000e+00 : f64
       %blocked = arith.constant 3.000000e+00 : f64

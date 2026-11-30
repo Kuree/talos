@@ -310,7 +310,7 @@ public:
     Location loc = op.getLoc();
     Value status = runtime::RTTimeFormatOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         adaptor.getUnits().front(), adaptor.getFractionDigits().front(),
         adaptor.getSuffix().front(), adaptor.getWidth().front());
     sim::SimStatusCheckOp::create(rewriter, loc, status);
@@ -334,7 +334,7 @@ public:
         iConstant(rewriter, loc, rewriter.getI32Type(), op.getTimePrecision());
     rewriter.replaceOpWithNewOp<runtime::RTTimeScanScaleOp>(
         op, rewriter.getF64Type(),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         adaptor.getInput().front(), multiplier, precision);
     return success();
   }
@@ -348,7 +348,7 @@ public:
   matchAndRewrite(sim::SimDisplayOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     Value fd = descriptor(rewriter, loc, adaptor.getDescriptor().front());
     FailureOr<std::pair<Value, Value>> output =
         buildOutputList(op, adaptor, rewriter);
@@ -525,7 +525,7 @@ static Value lowerLiteralFormat(
       rewriter, loc, runtime::ByteSpanType::get(rewriter.getContext()), fields);
   auto call = runtime::RTStringOutputFieldsOp::create(
       rewriter, loc, runtime::StatusType::get(rewriter.getContext()), i64,
-      runtimeContext(rewriter, loc, adaptor.getContext().front()), fieldsValue,
+      runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()), fieldsValue,
       words);
   sim::SimStatusCheckOp::create(rewriter, loc, call.getStatus());
   return call.getString();
@@ -555,7 +555,7 @@ public:
     auto call = runtime::RTStringOutputFormatOp::create(
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()), resultType},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         output->first, output->second,
         static_cast<runtime::Radix>(op.getDefaultRadix()));
     sim::SimStatusCheckOp::create(rewriter, loc, call.getStatus());
@@ -573,7 +573,7 @@ public:
   matchAndRewrite(Op op, typename SimIOConversion<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     Value status = RuntimeOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()), context,
         adaptor.getVerbosity().front());
@@ -592,7 +592,7 @@ public:
   matchAndRewrite(sim::SimTerminationRequestedOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value context =
-        runtimeContext(rewriter, op.getLoc(), adaptor.getContext().front());
+        runtimeContext(rewriter, op.getLoc(), adaptor.getExecutionContext().front());
     rewriter.replaceOpWithNewOp<runtime::RTTerminationRequestedOp>(
         op, rewriter.getI1Type(), context);
     return success();
@@ -608,7 +608,7 @@ public:
   matchAndRewrite(sim::SimProgramOwnedOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value context =
-        runtimeContext(rewriter, op.getLoc(), adaptor.getContext().front());
+        runtimeContext(rewriter, op.getLoc(), adaptor.getExecutionContext().front());
     rewriter.replaceOpWithNewOp<runtime::RTProgramOwnedOp>(
         op, rewriter.getI1Type(), context);
     return success();
@@ -624,7 +624,7 @@ public:
   matchAndRewrite(sim::SimProgramExitOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     Value status = runtime::RTProgramExitOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
         context);
@@ -647,7 +647,7 @@ public:
     Location loc = op.getLoc();
     Value status = runtime::RTErrorOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()));
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()));
     sim::SimStatusCheckOp::create(rewriter, loc, status);
     rewriter.eraseOp(op);
     return success();
@@ -666,7 +666,7 @@ public:
     Location loc = op.getLoc();
     Value status = RuntimeOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()));
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()));
     sim::SimStatusCheckOp::create(rewriter, loc, status);
     rewriter.eraseOp(op);
     return success();
@@ -683,7 +683,7 @@ public:
   matchAndRewrite(Op op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value context =
-        runtimeContext(rewriter, op.getLoc(), adaptor.getContext().front());
+        runtimeContext(rewriter, op.getLoc(), adaptor.getExecutionContext().front());
     rewriter.replaceOpWithNewOp<RuntimeOp>(op, rewriter.getI64Type(), context);
     return success();
   }
@@ -698,7 +698,7 @@ public:
   matchAndRewrite(Op op, typename SimIOConversion<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     SmallVector<Value> operands{context, adaptor.getPath().front()};
     if constexpr (std::is_same_v<Op, sim::SimFileOpenOp>)
       operands.push_back(adaptor.getMode().front());
@@ -724,7 +724,7 @@ public:
   matchAndRewrite(Op op, typename SimIOConversion<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     Value fd = descriptor(rewriter, loc, adaptor.getDescriptor().front());
     Value status = RuntimeOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()), context,
@@ -745,7 +745,7 @@ public:
   matchAndRewrite(Op op, typename SimIOConversion<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     Value fd = descriptor(rewriter, loc, adaptor.getDescriptor().front());
     Value status = RuntimeOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()), context,
@@ -768,7 +768,7 @@ public:
   matchAndRewrite(Op op, typename SimIOConversion<Op>::OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
-    Value context = runtimeContext(rewriter, loc, adaptor.getContext().front());
+    Value context = runtimeContext(rewriter, loc, adaptor.getExecutionContext().front());
     SmallVector<Value> operands{context};
     if constexpr (std::is_same_v<Op, sim::SimDumpOpenOp>)
       operands.push_back(adaptor.getPath().front());
@@ -803,7 +803,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   rewriter.getI8Type()},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()));
     Value byte = arith::ExtUIOp::create(rewriter, loc, rewriter.getI32Type(),
                                         call.getByte());
@@ -827,7 +827,7 @@ public:
         arith::TruncIOp::create(rewriter, loc, rewriter.getI8Type(), byte);
     Value status = runtime::RTFileUngetcOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()), narrowed);
     Value zero = iConstant(rewriter, loc, rewriter.getI32Type(), 0);
     Value eof = iConstant(rewriter, loc, rewriter.getI32Type(), -1);
@@ -853,7 +853,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   runtime::BufferType::get(rewriter.getContext())},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()), limit);
     Value count = runtime::RTBytesSizeOp::create(
         rewriter, loc, rewriter.getI64Type(), call.getLine());
@@ -888,7 +888,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   rewriter.getI64Type()},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()), scratch);
     Value packed = runtime::RTPackedFromBytesOp::create(
         rewriter, loc, op.getData().getType(), scratch, call.getRead(), true,
@@ -929,7 +929,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   rewriter.getI32Type(), rewriter.getI64Type()},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()), radix,
         bitWidth, valueScratch, unknownScratch);
     sim::SimStatusCheckOp::create(rewriter, loc, call.getStatus());
@@ -958,7 +958,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   rewriter.getI32Type()},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()));
     // IEEE 1800-2017 21.3.6 has $feof return non-zero once end of file has been
     // detected and zero while more input may come. A descriptor that is not
@@ -980,7 +980,7 @@ public:
     Location loc = op.getLoc();
     Value status = runtime::RTFileSeekOp::create(
         rewriter, loc, runtime::StatusType::get(rewriter.getContext()),
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()),
         adaptor.getOffset().front(), adaptor.getOrigin().front());
     Value zero = iConstant(rewriter, loc, rewriter.getI32Type(), 0);
@@ -1002,7 +1002,7 @@ public:
         rewriter, loc,
         TypeRange{runtime::StatusType::get(rewriter.getContext()),
                   rewriter.getI64Type()},
-        runtimeContext(rewriter, loc, adaptor.getContext().front()),
+        runtimeContext(rewriter, loc, adaptor.getExecutionContext().front()),
         descriptor(rewriter, loc, adaptor.getDescriptor().front()));
     Value failure = iConstant(rewriter, loc, rewriter.getI64Type(), -1);
     rewriter.replaceOp(op, sentinel(rewriter, loc, call.getStatus(),

@@ -17,7 +17,7 @@ module {
     // from_bits cannot carry an unknown plane.
     // CHECK-LABEL: simulation.func @round_trip
     // CHECK-NEXT: simulation.return %arg1
-    simulation.func @round_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %bits: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @round_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %bits: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %logic = simulation.logic.from_bits %bits : i8 -> !simulation.logic<8>
       %back = simulation.logic.to_bits %logic : !simulation.logic<8> -> i8
       simulation.return %back : i8
@@ -26,7 +26,7 @@ module {
     // A resize to the same width is a no-op regardless of signedness.
     // CHECK-LABEL: simulation.func @same_width_resize
     // CHECK-NOT: simulation.logic.resize
-    simulation.func @same_width_resize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @same_width_resize(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: !simulation.logic<8> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %resized = simulation.logic.resize %value signed = true : !simulation.logic<8> -> !simulation.logic<8>
       simulation.return %resized : !simulation.logic<8>
     }
@@ -36,7 +36,7 @@ module {
     // CHECK-LABEL: simulation.func @time_math
     // CHECK: %[[T:.*]] = simulation.time.constant 9
     // CHECK: simulation.suspend.delay %[[T]]
-    simulation.func @time_math(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+    simulation.func @time_math(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %four = simulation.time.constant 4
       %five = simulation.time.constant 5
       %zero = simulation.time.constant 0
@@ -51,7 +51,7 @@ module {
     // CHECK-LABEL: simulation.func @constants
     // CHECK: simulation.logic.constant
     // CHECK-NOT: simulation.logic.constant
-    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+    simulation.func @constants(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %a = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
       %b = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
       simulation.ref.store %a to %ref : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -66,7 +66,7 @@ module {
     // CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : i4
     // CHECK-DAG: %[[FIVE:.*]] = arith.constant 5 : i4
     // CHECK: simulation.return %[[ZERO]], %[[ONE]], %[[ZERO]], %[[ZERO]], %[[FIVE]]
-    simulation.func @to_bits_matrix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i4, i4, i4, i4, i4) attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+    simulation.func @to_bits_matrix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i4, i4, i4, i4, i4) <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %one = simulation.logic.constant 1 : i4, 0 : i4 : !simulation.logic<4>
       %x = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -86,7 +86,7 @@ module {
     // CHECK-DAG: %[[FALSE:.*]] = arith.constant false
     // CHECK-DAG: %[[TRUE:.*]] = arith.constant true
     // CHECK: simulation.return %[[FALSE]], %[[TRUE]], %[[FALSE]], %[[FALSE]], %[[TRUE]], %[[FALSE]]
-    simulation.func @truth_matrix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i1, i1, i1, i1, i1, i1) attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+    simulation.func @truth_matrix(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (i1, i1, i1, i1, i1, i1) <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %zero = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %one = simulation.logic.constant 1 : i4, 0 : i4 : !simulation.logic<4>
       %x = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -109,7 +109,7 @@ module {
     // CHECK-LABEL: simulation.func @retyping_ref_extract
     // CHECK: %[[VIEW:.*]] = simulation.ref.extract %arg1 from 0 : !simulation.ref<i32> -> !simulation.ref<!simulation.packed_array<31 : 0 x i1>>
     // CHECK: simulation.ref.store %arg2 to %[[VIEW]]
-    simulation.func @retyping_ref_extract(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %value: !simulation.packed_array<31 : 0 x i1> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9000007 : i64} {
+    simulation.func @retyping_ref_extract(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %value: !simulation.packed_array<31 : 0 x i1> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9000007 : i64}> {
       %view = simulation.ref.extract %ref from 0 : !simulation.ref<i32> -> !simulation.ref<!simulation.packed_array<31 : 0 x i1>>
       simulation.ref.store %value to %view : !simulation.packed_array<31 : 0 x i1>, !simulation.ref<!simulation.packed_array<31 : 0 x i1>>
       simulation.return

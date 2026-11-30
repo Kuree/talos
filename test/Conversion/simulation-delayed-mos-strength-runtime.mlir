@@ -26,22 +26,22 @@ module attributes {
     simulation.net.decl 6 in 0 : !simulation.logic<1> design hierarchy "top.chain"
     simulation.net.decl 7 in 0 : !simulation.logic<1> design hierarchy "top.cycle_a"
     simulation.net.decl 8 in 0 : !simulation.logic<1> design hierarchy "top.cycle_b"
-    simulation.driver.decl 0 in 0 drives 5 : !simulation.logic<1> design {
+    simulation.driver.decl 0 in 0 drives 5 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 7 : i32, strength1 = 7 : i32
-    }
-    simulation.driver.decl 1 in 0 drives 5 : !simulation.logic<1> design {
+    }>
+    simulation.driver.decl 1 in 0 drives 5 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 5 : i32, strength1 = 5 : i32
-    }
-    simulation.driver.decl 2 in 0 drives 4 : !simulation.logic<1> design {
+    }>
+    simulation.driver.decl 2 in 0 drives 4 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 7 : i32, strength1 = 7 : i32
-    }
-    simulation.driver.decl 3 in 0 drives 7 : !simulation.logic<1> design {
+    }>
+    simulation.driver.decl 3 in 0 drives 7 : !simulation.logic<1> design <{
       driven_low = 0 : i64, driven_width = 1 : i64,
       strength0 = 5 : i32, strength1 = 5 : i32
-    }
+    }>
     simulation.net.pass.decl 0 in 0 1[0] to 0[0] width 1 reversed = false {
       control_group = 0 : i64, controlled = true, delayed = true,
       directed = true
@@ -75,8 +75,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9991000 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9991000 : i64}> attributes {simulation.lowered} {
       %supply = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<1>>
       %pull = simulation.context.driver %ctx[1] : !simulation.driver<!simulation.logic<1>>
       %block = simulation.context.driver %ctx[2] : !simulation.driver<!simulation.logic<1>>
@@ -121,8 +120,7 @@ module attributes {
         %chain: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 6 : i64},
         %cycle_a: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 7 : i64},
         %cycle_b: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 8 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9991001 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9991001 : i64}> attributes {simulation.lowered} {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %x = simulation.logic.constant false, true : !simulation.logic<1>

@@ -8,11 +8,11 @@ module {
   // CHECK: upf.domain @A elements ["top.a", "top.a.b.back", "top.a.keep", "top.a"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a", "top.a.b.back"], excluded = ["top.a.b"]>
   upf.domain @A elements ["top.a", "top.a.b.back", "top.a.keep", "top.a"] power @rail on []
-      {excluded_elements = ["top.a.b", "top.unrelated"]}
+      <{excluded_elements = ["top.a.b", "top.unrelated"]}>
   // CHECK: upf.domain @B elements ["top.a.b"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a.b"], excluded = ["top.a.b.back", "top.a.b.hole"]>
   upf.domain @B elements ["top.a.b"] power @rail on []
-      {excluded_elements = ["top.a.b.hole"]}
+      <{excluded_elements = ["top.a.b.hole"]}>
   // CHECK: upf.domain @C elements ["top.a$alias"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a$alias"], excluded = []>
   upf.domain @C elements ["top.a$alias"] power @rail on []
@@ -25,7 +25,7 @@ module {
   // CHECK: upf.domain @Empty elements ["top.a", "top.a"]
   // CHECK-SAME: extent = #upf.extent<included = [], excluded = []>
   upf.domain @Empty elements ["top.a", "top.a"] power @rail on []
-      {excluded_elements = ["top.a", "top.a", "top.unrelated"]}
+      <{excluded_elements = ["top.a", "top.a", "top.unrelated"]}>
   // An excluded explicit claim must not defeat the surviving claim.
   // CHECK: upf.domain @Owner elements ["top.a"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a"], excluded = []>
@@ -39,7 +39,7 @@ module {
   // CHECK: upf.domain @Stale elements ["top.a"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a"], excluded = []>
   upf.domain @Stale elements ["top.a"] power @rail on []
-      {extent = #upf.extent<included = ["stale"], excluded = []>}
+      <{extent = #upf.extent<included = ["stale"], excluded = []>}>
 }
 
 // -----
@@ -52,6 +52,6 @@ module {
   // CHECK: upf.domain @Child elements ["top.a.b"]
   // CHECK-SAME: extent = #upf.extent<included = ["top.a.b"], excluded = ["top.a.b.c"]>
   upf.domain @Child elements ["top.a.b"] power @rail on []
-      {excluded_elements = ["top.a.b.c"]}
+      <{excluded_elements = ["top.a.b.c"]}>
   // C remains outside both extents: the parent does not regain its grandchild.
 }

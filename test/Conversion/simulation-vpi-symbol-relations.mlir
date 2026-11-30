@@ -16,48 +16,48 @@ module attributes {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
-    simulation.class.decl @base_class id 1 {debug_name = "Base",
-      is_abstract = false, is_final = false, is_interface = false}
-    simulation.class.decl @derived_class id 2 {debug_name = "Derived",
-      is_abstract = false, is_final = false, is_interface = false}
+    }>
+    simulation.class.decl @base_class id 1 <{debug_name = "Base",
+      is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.decl @derived_class id 2 <{debug_name = "Derived",
+      is_abstract = false, is_final = false, is_interface = false}>
     simulation.vpi_object.anchor @base id 1 type 652 in 1 parent @top
-        ordinal 0 hierarchy "top.Base" debug "Base" {
+        ordinal 0 hierarchy "top.Base" debug "Base" <{
       backing = #simulation.vpi_backing<kind = class, symbol = @base_class>
-    }
+    }>
     simulation.vpi_object.anchor @derived id 2 type 652 in 1 parent @top
-        ordinal 1 hierarchy "top.Derived" debug "Derived" {
+        ordinal 1 hierarchy "top.Derived" debug "Derived" <{
       backing = #simulation.vpi_backing<kind = class, symbol = @derived_class>
-    }
+    }>
     simulation.vpi_object.anchor @extends id 3 type 677 in 1 parent @derived
         ordinal 0 hierarchy "top.Derived.extends" debug "extends"
     simulation.vpi_typespec.decl @base_type id 0 in 1 owner @base
-        hierarchy "top.Base.base_type" debug "base_type" {
+        hierarchy "top.Base.base_type" debug "base_type" <{
       origin = 3 : i32,
       target_type = #simulation.vpi_type<kind = class, isSigned = false,
           isFourState = false, symbol = @base_class, range = [],
           children = [], childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @derived_type id 1 in 1 owner @derived
-        hierarchy "top.Derived.derived_type" debug "derived_type" {
+        hierarchy "top.Derived.derived_type" debug "derived_type" <{
       target_type = #simulation.vpi_type<kind = class, isSigned = false,
           isFourState = false, symbol = @derived_class, range = [],
           children = [], childNames = []>
-    }
+    }>
     simulation.vpi_typespec.decl @local_type id 2 in 1 owner @base_type
-        hierarchy "top.Base.local_type" debug "local_type" {
+        hierarchy "top.Base.local_type" debug "local_type" <{
       target_type = #simulation.vpi_type<kind = reg, isSigned = false,
           isFourState = true, range = [7, 0],
           children = [], childNames = []>
-    }
+    }>
     simulation.code_unit.decl 4 in 1 function
         hierarchy "top.Base.method" debug "method"
     simulation.vpi_object.anchor @method id 4 type 20 in 1 parent @base_type
-        ordinal 0 hierarchy "top.Base.method" debug "method" {
+        ordinal 0 hierarchy "top.Base.method" debug "method" <{
       backing = #simulation.vpi_backing<kind = code_unit, id = 4 : i64>
-    }
+    }>
     simulation.storage.decl 0 in 1 : !simulation.logic<1> design
         hierarchy "top.arg0" debug "arg0"
     simulation.storage.decl 1 in 1 : !simulation.logic<1> design
@@ -85,7 +85,7 @@ module attributes {
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

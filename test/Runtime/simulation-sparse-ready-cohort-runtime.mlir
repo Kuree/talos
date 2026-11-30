@@ -25,7 +25,7 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "drive"
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %dormant = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %count = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -48,7 +48,7 @@ module attributes {
     simulation.func @sleep(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %ref to ^wait : !simulation.ref<i1>
@@ -57,7 +57,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32},
         %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.change %ref to ^resume : !simulation.ref<i1>
@@ -72,7 +72,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i1> {simulation.capture_kind = 1 : i32},
         %count: !simulation.ref<i32> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       cf.br ^wait(%zero : i32)
     ^wait(%iteration: i32):

@@ -26,7 +26,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9920000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9920000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -34,24 +34,24 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9920001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9920001 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %negative = arith.constant -1 : i64
-      %queue = simulation.container.create %zero {
+      %queue = simulation.container.create %zero <{
         type_id = 9920002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 4 : i64,
         alignment = 1 : i64, bit_width = 32 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<queue>, bound = -1 : i64
-      } : (i64) -> !simulation.queue<!simulation.logic<32>, 0>
-      %array = simulation.container.create %one {
+      }> : (i64) -> !simulation.queue<!simulation.logic<32>, 0>
+      %array = simulation.container.create %one <{
         type_id = 9920002 : i64, element_kind = #simulation.element_kind<logic>,
         element_flags = #simulation.element_flags<four_state>, value_size = 4 : i64,
         alignment = 1 : i64, bit_width = 32 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<!simulation.logic<32>>
+      }> : (i64) -> !simulation.dynamic_array<!simulation.logic<32>>
       %null_logic = simulation.managed.null :
           !simulation.queue<!simulation.logic<32>, 0>
       %null_real = simulation.managed.null : !simulation.queue<f64, 0>

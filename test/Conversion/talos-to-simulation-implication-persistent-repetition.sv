@@ -110,7 +110,7 @@
 // to invalidate stale callbacks.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.
 // CHECK-SAME: %arg9: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-COUNT-6: simulation.ref.store {{.*}} to %arg{{[4-9]}}
 // CHECK-NOT: simulation.ref.store

@@ -11,18 +11,18 @@
 //--- valid.mlir
 module {
   upf.supply @p names ["/top/VDD"] writable = true
-  upf.domain @legacy elements ["top.a"] power @p on [] {isolation_control = "top.iso"}
-  upf.domain @unconditional elements ["top.b"] power @p on [] {isolation_control = "top.iso", isolation_diff_supply_only = false}
+  upf.domain @legacy elements ["top.a"] power @p on [] <{isolation_control = "top.iso"}>
+  upf.domain @unconditional elements ["top.b"] power @p on [] <{isolation_control = "top.iso", isolation_diff_supply_only = false}>
 }
 //--- invalid.mlir
 module {
   upf.supply @p names ["/top/VDD"] writable = true
   // expected-error @+1 {{isolation supply filter requires an isolation control}}
-  upf.domain @unattached elements ["top.a"] power @p on [] {isolation_diff_supply_only = false}
+  upf.domain @unattached elements ["top.a"] power @p on [] <{isolation_diff_supply_only = false}>
 }
 // -----
 module {
   upf.supply @p names ["/top/VDD"] writable = true
-  // expected-error @+1 {{attribute 'isolation_diff_supply_only' failed to satisfy constraint: bool attribute}}
-  upf.domain @malformed elements ["top.a"] power @p on [] {isolation_control = "top.iso", isolation_diff_supply_only = "FALSE"}
+  // expected-error @+1 {{Invalid attribute `isolation_diff_supply_only` in property conversion}}
+  upf.domain @malformed elements ["top.a"] power @p on [] <{isolation_control = "top.iso", isolation_diff_supply_only = "FALSE"}>
 }

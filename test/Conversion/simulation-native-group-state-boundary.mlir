@@ -16,32 +16,32 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   llvm.func @writer() attributes {schedule.eval.infallible} {
     %one = llvm.mlir.constant(1 : i8) : i8
     %all = llvm.mlir.constant(-1 : i8) : i8
-    %oldv = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %oldx = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    %oldv = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %oldx = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     %newv = llvm.add %oldv, %one : i8
     %newx = llvm.xor %oldx, %all : i8
-    schedule.state.store %newv, @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %newx, @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    schedule.state.store %newv, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %newx, @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @reader() attributes {schedule.eval.infallible} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %unknown = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
-    schedule.state.store %value, @__talos_state_value[1] {alignment = 1 : i64} : i8
-    schedule.state.store %unknown, @__talos_state_unknown[1] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %unknown = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %value, @__talos_state_value[1] <{alignment = 1 : i64}> : i8
+    schedule.state.store %unknown, @__talos_state_unknown[1] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   llvm.func @after_mutation() attributes {schedule.eval.infallible} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %unknown = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
-    schedule.state.store %value, @__talos_state_value[2] {alignment = 1 : i64} : i8
-    schedule.state.store %unknown, @__talos_state_unknown[2] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %unknown = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %value, @__talos_state_value[2] <{alignment = 1 : i64}> : i8
+    schedule.state.store %unknown, @__talos_state_unknown[2] <{alignment = 1 : i64}> : i8
     llvm.return
   }
   // This unmarked function is an opaque boundary to group materialization.
   llvm.func @mutate() -> i1 attributes {passthrough = ["noinline"]} {
-    %value = schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-    %unknown = schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    %unknown = schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     %eight = llvm.mlir.constant(8 : i8) : i8
     %all = llvm.mlir.constant(-1 : i8) : i8
     %vok = llvm.icmp "eq" %value, %eight : i8
@@ -49,8 +49,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %ok = llvm.and %vok, %xok : i1
     %forty = llvm.mlir.constant(40 : i8) : i8
     %zero = llvm.mlir.constant(0 : i8) : i8
-    schedule.state.store %forty, @__talos_state_value[0] {alignment = 1 : i64} : i8
-    schedule.state.store %zero, @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+    schedule.state.store %forty, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+    schedule.state.store %zero, @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
     llvm.return %ok : i1
   }
 
@@ -61,19 +61,19 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   // access and kept in SSA (no member reads it from memory); it is published
   // before the helper and reacquired after it. Inlined accesses carry their
   // member as a property.
-  // CHECK: schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
-  // CHECK-NEXT: schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+  // CHECK: schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+  // CHECK-NEXT: schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
   // CHECK-NOT: schedule.state.load
-  // CHECK: schedule.state.store %{{.*}}, @__talos_state_value[1] {alignment = 1 : i64, owner = 1 : i32} : i8
-  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[1] {alignment = 1 : i64, owner = 1 : i32} : i8
-  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_value[0] {alignment = 1 : i64} : i8
-  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[0] {alignment = 1 : i64} : i8
+  // CHECK: schedule.state.store %{{.*}}, @__talos_state_value[1] <{alignment = 1 : i64, owner = 1 : i32}> : i8
+  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[1] <{alignment = 1 : i64, owner = 1 : i32}> : i8
+  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
   // CHECK-NEXT: llvm.call @mutate()
-  // CHECK-NEXT: schedule.state.load @__talos_state_unknown[0] {alignment = 1 : i64} : i8
-  // CHECK-NEXT: schedule.state.load @__talos_state_value[0] {alignment = 1 : i64} : i8
+  // CHECK-NEXT: schedule.state.load @__talos_state_unknown[0] <{alignment = 1 : i64}> : i8
+  // CHECK-NEXT: schedule.state.load @__talos_state_value[0] <{alignment = 1 : i64}> : i8
   // CHECK-NOT: schedule.state.load
-  // CHECK: schedule.state.store %{{.*}}, @__talos_state_value[2] {alignment = 1 : i64, owner = 2 : i32} : i8
-  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[2] {alignment = 1 : i64, owner = 2 : i32} : i8
+  // CHECK: schedule.state.store %{{.*}}, @__talos_state_value[2] <{alignment = 1 : i64, owner = 2 : i32}> : i8
+  // CHECK-NEXT: schedule.state.store %{{.*}}, @__talos_state_unknown[2] <{alignment = 1 : i64, owner = 2 : i32}> : i8
   // CHECK-NEXT: llvm.return
   llvm.func @group() -> i1 attributes {schedule.eval.ranked_members = array<i32: 0, 1>} {
     llvm.call @writer() {schedule.eval.group_member = 0 : i32} : () -> ()
@@ -102,8 +102,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %observed = llvm.call @group() : () -> i1
     %v = schedule.state.address @__talos_state_value : !llvm.ptr
     %x = schedule.state.address @__talos_state_unknown : !llvm.ptr
-    %value = schedule.state.load @__talos_state_value[2] {alignment = 1 : i64} : i8
-    %unknown = schedule.state.load @__talos_state_unknown[2] {alignment = 1 : i64} : i8
+    %value = schedule.state.load @__talos_state_value[2] <{alignment = 1 : i64}> : i8
+    %unknown = schedule.state.load @__talos_state_unknown[2] <{alignment = 1 : i64}> : i8
     %forty = llvm.mlir.constant(40 : i8) : i8
     %zero = llvm.mlir.constant(0 : i8) : i8
     %vok = llvm.icmp "eq" %value, %forty : i8
@@ -111,8 +111,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     %stateok = llvm.and %vok, %xok : i1
     %boundaryok = llvm.and %observed, %stateok : i1
     llvm.call @indirect_group(%v, %x) : (!llvm.ptr, !llvm.ptr) -> ()
-    %ivalue = schedule.state.load @__talos_state_value[1] {alignment = 1 : i64} : i8
-    %iunknown = schedule.state.load @__talos_state_unknown[1] {alignment = 1 : i64} : i8
+    %ivalue = schedule.state.load @__talos_state_value[1] <{alignment = 1 : i64}> : i8
+    %iunknown = schedule.state.load @__talos_state_unknown[1] <{alignment = 1 : i64}> : i8
     %ivok = llvm.icmp "eq" %ivalue, %forty : i8
     %ixok = llvm.icmp "eq" %iunknown, %zero : i8
     %indirectok = llvm.and %ivok, %ixok : i1

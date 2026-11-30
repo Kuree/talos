@@ -95,7 +95,7 @@ module {
     simulation.func @unused_field(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %default = simulation.aggregate.default : !pair
       %local = simulation.ref.alloc %default : !pair -> !simulation.ref<!pair>
       %field = simulation.ref.subelement %local[[0]] : !simulation.ref<!pair> -> !simulation.ref<i8>
@@ -111,7 +111,7 @@ module {
     simulation.func @recursive(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %default = simulation.aggregate.default : !outer
       %local = simulation.ref.alloc %default : !outer -> !simulation.ref<!outer>
       %leaf = simulation.ref.subelement %local[[1, 0]] : !simulation.ref<!outer> -> !simulation.ref<i8>
@@ -129,7 +129,7 @@ module {
     simulation.func @whole_copy(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !pair {simulation.capture_kind = 2 : i32}) -> !pair
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %default = simulation.aggregate.default : !pair
       %local = simulation.ref.alloc %default : !pair -> !simulation.ref<!pair>
       simulation.ref.store %input to %local : !pair, !simulation.ref<!pair>
@@ -143,7 +143,7 @@ module {
     // CHECK: simulation.ref.alloc {{.*}} : i16 -> !simulation.ref<i16>
     simulation.func @packed_struct(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i16
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000004 : i64}> {
       %default = simulation.aggregate.default : !packed_pair
       %local = simulation.ref.alloc %default : !packed_pair -> !simulation.ref<!packed_pair>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!packed_pair> -> !simulation.ref<i16>
@@ -156,7 +156,7 @@ module {
     // CHECK: simulation.ref.alloc {{.*}} : i8 -> !simulation.ref<i8>
     simulation.func @packed_array(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %default = simulation.aggregate.default : !packed_array
       %local = simulation.ref.alloc %default : !packed_array -> !simulation.ref<!packed_array>
       %field = simulation.ref.subelement %local[[2]] : !simulation.ref<!packed_array> -> !simulation.ref<i8>
@@ -171,7 +171,7 @@ module {
     // CHECK: simulation.ref.alloc {{.*}} : i8 -> !simulation.ref<i8>
     simulation.func @array_64(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %default = simulation.aggregate.default : !array64
       %local = simulation.ref.alloc %default : !array64 -> !simulation.ref<!array64>
       %element = simulation.ref.subelement %local[[63]] : !simulation.ref<!array64> -> !simulation.ref<i8>
@@ -184,7 +184,7 @@ module {
     // CHECK: simulation.ref.subelement
     simulation.func @array_65(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000007 : i64}> {
       %default = simulation.aggregate.default : !array65
       %local = simulation.ref.alloc %default : !array65 -> !simulation.ref<!array65>
       %element = simulation.ref.subelement %local[[64]] : !simulation.ref<!array65> -> !simulation.ref<i8>
@@ -198,7 +198,7 @@ module {
     simulation.func @dynamic_blocks_array(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %default = simulation.aggregate.default : !array64
       %local = simulation.ref.alloc %default : !array64 -> !simulation.ref<!array64>
       %element = simulation.ref.array_element %local[%index] : (!simulation.ref<!array64>, i64) -> !simulation.ref<i8>
@@ -216,7 +216,7 @@ module {
     simulation.func @dynamic_value_blocks_array(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000009 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000009 : i64}> {
       %default = simulation.aggregate.default : !array64
       %local = simulation.ref.alloc %default : !array64 -> !simulation.ref<!array64>
       %whole = simulation.ref.load %local : !simulation.ref<!array64> -> !array64
@@ -233,7 +233,7 @@ module {
     simulation.func @dynamic_value_safe_enclosing(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000010 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000010 : i64}> {
       %default = simulation.aggregate.default : !small_container
       %local = simulation.ref.alloc %default : !small_container -> !simulation.ref<!small_container>
       %array = simulation.ref.subelement %local[[1]] : !simulation.ref<!small_container> -> !simulation.ref<!array64>
@@ -251,7 +251,7 @@ module {
     simulation.func @safe_enclosing_dynamic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000011 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000011 : i64}> {
       %default = simulation.aggregate.default : !container
       %local = simulation.ref.alloc %default : !container -> !simulation.ref<!container>
       %array = simulation.ref.subelement %local[[1]] : !simulation.ref<!container> -> !simulation.ref<!array65>
@@ -274,7 +274,7 @@ module {
     // CHECK: simulation.return %[[BYTE]] : i8
     simulation.func @safe_enclosing_packed_extract(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000012 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000012 : i64}> {
       %default = simulation.aggregate.default : !packed_container
       %local = simulation.ref.alloc %default : !packed_container -> !simulation.ref<!packed_container>
       %packed = simulation.ref.subelement %local[[1]] : !simulation.ref<!packed_container> -> !simulation.ref<!packed_array>
@@ -296,7 +296,7 @@ module {
     simulation.func @safe_enclosing_packed_dynamic(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000013 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000013 : i64}> {
       %default = simulation.aggregate.default : !packed_container
       %local = simulation.ref.alloc %default : !packed_container -> !simulation.ref<!packed_container>
       %packed = simulation.ref.subelement %local[[1]] : !simulation.ref<!packed_container> -> !simulation.ref<!packed_array>
@@ -312,7 +312,7 @@ module {
     // CHECK: simulation.ref.alloc {{.*}} : !simulation.unpacked_array<0 : 64 x i8> -> !simulation.ref<!simulation.unpacked_array<0 : 64 x i8>>
     simulation.func @safe_enclosing_whole_large_array(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !array65
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000014 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000014 : i64}> {
       %default = simulation.aggregate.default : !container
       %local = simulation.ref.alloc %default : !container -> !simulation.ref<!container>
       %array = simulation.ref.subelement %local[[1]] : !simulation.ref<!container> -> !simulation.ref<!array65>
@@ -327,7 +327,7 @@ module {
     simulation.func @union_unique(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000015 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000015 : i64}> {
       %initial = simulation.union.construct %value as 0 : (i8) -> !choice
       %local = simulation.ref.alloc %initial : !choice -> !simulation.ref<!choice>
       %field = simulation.ref.subelement %local[[0]] : !simulation.ref<!choice> -> !simulation.ref<i8>
@@ -344,7 +344,7 @@ module {
     simulation.func @packed_union_unique(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000016 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000016 : i64}> {
       %initial = simulation.union.construct %value as 1 : (i8) -> !packed_choice
       %local = simulation.ref.alloc %initial : !packed_choice -> !simulation.ref<!packed_choice>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!packed_choice> -> !simulation.ref<i8>
@@ -361,7 +361,7 @@ module {
     simulation.func @union_recursive_field(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !inner {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000017 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000017 : i64}> {
       %initial = simulation.union.construct %value as 0 : (!inner) -> !aggregate_choice
       %local = simulation.ref.alloc %initial : !aggregate_choice -> !simulation.ref<!aggregate_choice>
       %leaf = simulation.ref.subelement %local[[0, 0]] : !simulation.ref<!aggregate_choice> -> !simulation.ref<i8>
@@ -375,7 +375,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %byte: i8 {simulation.capture_kind = 2 : i32},
         %word: i16 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000018 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000018 : i64}> {
       %initial = simulation.union.construct %byte as 0 : (i8) -> !choice
       %local = simulation.ref.alloc %initial : !choice -> !simulation.ref<!choice>
       %first = simulation.ref.subelement %local[[0]] : !simulation.ref<!choice> -> !simulation.ref<i8>
@@ -390,7 +390,7 @@ module {
     simulation.func @union_mismatched_initializer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %byte: i8 {simulation.capture_kind = 2 : i32}) -> i16
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000019 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000019 : i64}> {
       %initial = simulation.union.construct %byte as 0 : (i8) -> !choice
       %local = simulation.ref.alloc %initial : !choice -> !simulation.ref<!choice>
       %field = simulation.ref.subelement %local[[1]] : !simulation.ref<!choice> -> !simulation.ref<i16>
@@ -404,7 +404,7 @@ module {
     simulation.func @union_whole_use(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i8 {simulation.capture_kind = 2 : i32}) -> !choice
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000020 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000020 : i64}> {
       %initial = simulation.union.construct %value as 0 : (i8) -> !choice
       %local = simulation.ref.alloc %initial : !choice -> !simulation.ref<!choice>
       %loaded = simulation.ref.load %local : !simulation.ref<!choice> -> !choice
@@ -417,7 +417,7 @@ module {
     // CHECK: simulation.ref.subelement
     simulation.func @tagged_default(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000021 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000021 : i64}> {
       %default = simulation.aggregate.default : !tagged_choice
       %local = simulation.ref.alloc %default : !tagged_choice -> !simulation.ref<!tagged_choice>
       %field = simulation.ref.subelement %local[[0]] : !simulation.ref<!tagged_choice> -> !simulation.ref<i8>
@@ -431,7 +431,7 @@ module {
     // CHECK: simulation.ref.subelement
     simulation.func @packed_tagged_default(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000022 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000022 : i64}> {
       %default = simulation.aggregate.default : !packed_tagged_logic_choice
       %local = simulation.ref.alloc %default : !packed_tagged_logic_choice -> !simulation.ref<!packed_tagged_logic_choice>
       %field = simulation.ref.subelement %local[[0]] : !simulation.ref<!packed_tagged_logic_choice> -> !simulation.ref<!simulation.logic<8>>
@@ -445,7 +445,7 @@ module {
     // CHECK: simulation.ref.alloc {{.*}} : i8 -> !simulation.ref<i8>
     simulation.func @packed_tagged_two_state_default(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000023 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000023 : i64}> {
       %default = simulation.aggregate.default : !packed_tagged_choice
       %local = simulation.ref.alloc %default : !packed_tagged_choice -> !simulation.ref<!packed_tagged_choice>
       %field = simulation.ref.subelement %local[[0]] : !simulation.ref<!packed_tagged_choice> -> !simulation.ref<i8>
@@ -459,7 +459,7 @@ module {
     // CHECK: simulation.call @consume
     simulation.func @escaping_reference(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000024 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000024 : i64}> {
       %default = simulation.aggregate.default : !pair
       %local = simulation.ref.alloc %default : !pair -> !simulation.ref<!pair>
       %result = simulation.call @consume(%ctx, %local) : (!simulation.context, !simulation.ref<!pair>) -> i8
@@ -469,7 +469,7 @@ module {
     simulation.func private @consume(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.ref<!pair> {simulation.capture_kind = 1 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000025 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000025 : i64}> {
       %field = simulation.ref.subelement %value[[0]] : !simulation.ref<!pair> -> !simulation.ref<i8>
       %loaded = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %loaded : i8

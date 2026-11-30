@@ -99,8 +99,8 @@ std::vector<size_t> provenLoops(StringRef functions, size_t count,
 std::string header(size_t index) {
   return "simulation.func @f" + std::to_string(index) +
          "(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})\n"
-         "    attributes {entry_kind = 1 : i32, code_unit_id = " +
-         std::to_string(index + 1) + " : i64} {\n";
+         "    <{entry_kind = 1 : i32, code_unit_id = " +
+         std::to_string(index + 1) + " : i64}> {\n";
 }
 
 struct Interval {

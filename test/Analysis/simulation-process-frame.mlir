@@ -28,9 +28,9 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "wide_logic_frame"
     simulation.code_unit.decl 4 in 0 initial hierarchy "untagged_frame"
     simulation.scope.decl 0
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
 
     simulation.func @frame(
         %ctx: !simulation.context
@@ -45,7 +45,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %text: !simulation.string
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %delay = simulation.time.constant 1
       cf.cond_br %choose, ^wait_logic, ^wait_wide
     ^wait_logic:
@@ -65,7 +65,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %tagged: !tagged
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume(%tagged : !tagged)
     ^resume(%value: !tagged):
@@ -77,7 +77,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %wide: !simulation.logic<130>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
 
@@ -86,7 +86,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %value: !untagged
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume(%value : !untagged)
     ^resume(%continued: !untagged):

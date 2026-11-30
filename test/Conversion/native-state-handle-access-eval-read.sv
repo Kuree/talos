@@ -41,19 +41,19 @@ module top;
 endmodule
 
 // TYPED-LABEL: IR Dump After PrepareNativeFragmentsPass
-// TYPED-LABEL: simulation.func private @unit_2.__talos_eval_body_0(
-// TYPED: %[[VALUE:[0-9]+]] = schedule.state.load_handle @__talos_state_value[%[[PORT:c[0-9]+_i64]]] {state_bits = [[STATE_BITS:[0-9]+]] : i64} : i65
+// TYPED-LABEL: simulation.func nested @unit_2.__talos_eval_body_0(
+// TYPED: %[[VALUE:[0-9]+]] = schedule.state.load_handle @__talos_state_value[%[[PORT:c[0-9]+_i64]]] <{state_bits = [[STATE_BITS:[0-9]+]] : i64}> : i65
 // TYPED-NEXT: cf.br ^{{bb[0-9]+}}(%[[VALUE]] : i65)
-// TYPED: %[[UNKNOWN:[0-9]+]] = schedule.state.load_handle @__talos_state_unknown[%[[PORT]]] {state_bits = [[STATE_BITS]] : i64} : i65
+// TYPED: %[[UNKNOWN:[0-9]+]] = schedule.state.load_handle @__talos_state_unknown[%[[PORT]]] <{state_bits = [[STATE_BITS]] : i64}> : i65
 // TYPED-NEXT: cf.br ^{{bb[0-9]+}}(%[[UNKNOWN]] : i65)
-// TYPED-LABEL: simulation.func private @unit_6.__talos_eval_body_0(
-// TYPED: schedule.state.load_handle_bytes @__talos_state_value[%[[PORT]]] into %[[OLD:[0-9]+]] {state_bits = [[STATE_BITS]] : i64, width = 65 : i64}
-// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[PORT]]] into %[[OLD_UNKNOWN:[0-9]+]] {state_bits = [[STATE_BITS]] : i64, width = 65 : i64}
+// TYPED-LABEL: simulation.func nested @unit_6.__talos_eval_body_0(
+// TYPED: schedule.state.load_handle_bytes @__talos_state_value[%[[PORT]]] into %[[OLD:[0-9]+]] <{state_bits = [[STATE_BITS]] : i64, width = 65 : i64}>
+// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[PORT]]] into %[[OLD_UNKNOWN:[0-9]+]] <{state_bits = [[STATE_BITS]] : i64, width = 65 : i64}>
 // TYPED-NEXT: schedule.state.store_handle_bytes %{{[0-9]+}}, @__talos_state_value[%[[PORT]]] changed
 // TYPED-NEXT: schedule.state.store_handle_bytes %{{[0-9]+}}, @__talos_state_unknown[%[[PORT]]] changed
-// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_value[%[[PORT]]] into %[[NEW:[0-9]+]] {state_bits = [[STATE_BITS]] : i64, width = 65 : i64}
-// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[PORT]]] into %[[NEW_UNKNOWN:[0-9]+]] {state_bits = [[STATE_BITS]] : i64, width = 65 : i64}
-// TYPED: schedule.transition.handle_bytes %{{[0-9]+}}, %[[PORT]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] {width = 65 : i64}
+// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_value[%[[PORT]]] into %[[NEW:[0-9]+]] <{state_bits = [[STATE_BITS]] : i64, width = 65 : i64}>
+// TYPED-NEXT: schedule.state.load_handle_bytes @__talos_state_unknown[%[[PORT]]] into %[[NEW_UNKNOWN:[0-9]+]] <{state_bits = [[STATE_BITS]] : i64, width = 65 : i64}>
+// TYPED: schedule.transition.handle_bytes %{{[0-9]+}}, %[[PORT]] from %[[OLD]] unknown %[[OLD_UNKNOWN]] to %[[NEW]] unknown %[[NEW_UNKNOWN]] <{width = 65 : i64}>
 
 // The port is a 65-bit root at a constant offset 0: a read of 65 bits
 // overlaps it from offset -64 to 64, and starts at most at bit 0 of it.
@@ -81,7 +81,7 @@ endmodule
 // CHECK-NEXT: %[[BYTE:[0-9]+]] = arith.shrui %[[BIT]], %[[THREE]] : i64
 // CHECK-NEXT: %[[SEVEN:[0-9]+]] = llvm.mlir.constant(7 : i64) : i64
 // CHECK-NEXT: %[[BIT_IN_BYTE:[0-9]+]] = arith.andi %[[BIT]], %[[SEVEN]] : i64
-// CHECK-NEXT: %[[SPAN:[0-9]+]] = schedule.state.load @__talos_state_value[%[[BYTE]]] {alignment = 1 : i64} : i72
+// CHECK-NEXT: %[[SPAN:[0-9]+]] = schedule.state.load @__talos_state_value[%[[BYTE]]] <{alignment = 1 : i64}> : i72
 // CHECK-NEXT: %[[SPAN_SHIFT:[0-9]+]] = llvm.zext %[[BIT_IN_BYTE]] : i64 to i72
 // CHECK-NEXT: %[[SHIFTED:[0-9]+]] = arith.shrui %[[SPAN]], %[[SPAN_SHIFT]] : i72
 // CHECK-NEXT: %[[LOADED:[0-9]+]] = llvm.trunc %[[SHIFTED]] : i72 to i65
@@ -106,7 +106,7 @@ endmodule
 // CHECK-NEXT: cf.br ^{{bb[0-9]+}}(%[[VALUE]] : i65)
 // The unknown plane's read is the same selection with an all-ones fallback.
 // CHECK-NOT: llvm.call @talos_rt_v1_native_state_load_plane
-// CHECK: %[[UNKNOWN_SPAN:[0-9]+]] = schedule.state.load @__talos_state_unknown[%{{[0-9]+}}] {alignment = 1 : i64} : i72
+// CHECK: %[[UNKNOWN_SPAN:[0-9]+]] = schedule.state.load @__talos_state_unknown[%{{[0-9]+}}] <{alignment = 1 : i64}> : i72
 // CHECK: %[[UNKNOWN_ALL:[^ ]+]] = arith.constant -1 : i65
 // CHECK-NEXT: %[[UNKNOWN_MASK_LOW:[0-9]+]] = arith.shli %[[UNKNOWN_ALL]], %{{[0-9]+}} : i65
 // CHECK-NEXT: %[[UNKNOWN_MASK_IN_ROOT:[0-9]+]] = arith.shrui %[[UNKNOWN_MASK_LOW]], %{{[0-9]+}} : i65

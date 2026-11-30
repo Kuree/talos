@@ -13,7 +13,7 @@ module {
     simulation.func @selectors(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %seed: i8 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64, test.scoped_max = 16 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {test.scoped_max = 16 : i64} {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %mask = arith.constant 15 : i8
       cf.br ^block0

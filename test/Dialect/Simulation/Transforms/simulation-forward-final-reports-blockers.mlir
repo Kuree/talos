@@ -20,12 +20,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -36,7 +36,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -67,7 +67,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 8 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 8 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -103,12 +103,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -119,7 +119,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -150,7 +150,7 @@ module {
     ^wait:
       simulation.suspend.any %p edges [0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -186,12 +186,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -202,7 +202,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -233,7 +233,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -269,12 +269,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -285,7 +285,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -316,7 +316,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -352,12 +352,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %delay = simulation.time.constant 1
@@ -371,7 +371,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -402,7 +402,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -438,12 +438,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %whole = simulation.context.storage %ctx[1] : !simulation.ref<i2>
       %p = simulation.ref.extract %whole from 0 : !simulation.ref<i2> -> !simulation.ref<i1>
@@ -455,7 +455,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i2>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -487,7 +487,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i2>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -524,13 +524,13 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 initial hierarchy "other"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @other(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -541,7 +541,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -572,7 +572,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -587,7 +587,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %zero = arith.constant false
       simulation.ref.store %zero to %p : i1, !simulation.ref<i1>
@@ -616,13 +616,13 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 continuous hierarchy "cycle"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @cycle(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[3] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -633,7 +633,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -664,7 +664,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -679,7 +679,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @cycle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @cycle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %q = simulation.context.storage %ctx[3] : !simulation.ref<i1>
       cf.br ^body
@@ -709,12 +709,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -725,7 +725,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -759,7 +759,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -795,12 +795,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -812,7 +812,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -844,7 +844,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -880,12 +880,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -896,7 +896,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -932,7 +932,7 @@ module {
       %live_child = simulation.spawn @report(%ctx, %live, %arm_live) : !simulation.context, i64, i32 -> !simulation.process
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -968,12 +968,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -984,7 +984,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1015,7 +1015,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1051,12 +1051,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1067,7 +1067,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1098,7 +1098,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1135,13 +1135,13 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 initial hierarchy "observe"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @observe(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1152,7 +1152,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1183,7 +1183,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1198,7 +1198,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %value = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
       %fmt = simulation.bytes.constant "%0d"
@@ -1228,13 +1228,13 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 initial hierarchy "alias"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @alias(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1245,7 +1245,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1276,7 +1276,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1291,7 +1291,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @alias(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @alias(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %erased = simulation.argument_ref.from_ref %p : !simulation.ref<i1> -> !simulation.argument_ref<i1>
       %zero = arith.constant false
@@ -1319,12 +1319,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1335,7 +1335,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1364,9 +1364,9 @@ module {
       %child = simulation.spawn @report(%ctx, %ticket, %armed) : !simulation.context, i64, i32 -> !simulation.process
       cf.br ^wait
     ^wait:
-      simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait, resume_region = 10 : i32} : !simulation.ref<i1>, !simulation.ref<i1>
+      simulation.suspend.any %a, %p edges [0, 0] to ^resume <{resume_region = 10 : i32}> {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1402,12 +1402,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1416,9 +1416,9 @@ module {
       %v = simulation.ref.load %a : !simulation.ref<i1> -> i1
       %not = arith.xori %v, %true : i1
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
-      simulation.suspend.change %a to ^body {resume_region = 10 : i32} : !simulation.ref<i1>
+      simulation.suspend.change %a to ^body <{resume_region = 10 : i32}> : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1449,7 +1449,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1485,12 +1485,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1501,7 +1501,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1532,7 +1532,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1568,12 +1568,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1584,7 +1584,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1615,7 +1615,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1652,13 +1652,13 @@ module {
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 initial hierarchy "escape"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @escape(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1669,7 +1669,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1700,7 +1700,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1715,7 +1715,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       simulation.control.nonlocal_exit 99
       simulation.return
     }
@@ -1742,13 +1742,13 @@ module {
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
     simulation.code_unit.decl 5 in 0 initial hierarchy "host"
     simulation.code_unit.decl 6 in 0 function hierarchy "period"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @host(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1759,7 +1759,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1790,7 +1790,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %mature = simulation.assert.deferred_mature %ticket : i64
       %current = simulation.ref.load %epoch : !simulation.ref<i32> -> i32
@@ -1805,11 +1805,11 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func private @host(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
-      %status = simulation.dpi.call "start" id 1 scope 0 context %ctx : !simulation.context() {abi_signature = [], is_context = true, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "host.sv", source_line = 1 : i32} : () -> !runtime.status
+    simulation.func private @host(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
+      %status = simulation.dpi.call "start" id 1 scope 0 context %ctx : !simulation.context() <{abi_signature = [], is_context = true, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "host.sv", source_line = 1 : i32}> : () -> !runtime.status
       simulation.return
     }
-    simulation.func @period(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64, dpi.export, dpi.c_identifier = "get_period", dpi.export_id = 7 : i32, dpi.scope_id = 0 : i64, dpi.logical_inputs = 0 : i32, dpi.abi_signature = [#dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>]} {
+    simulation.func @period(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> attributes {dpi.export, dpi.c_identifier = "get_period", dpi.export_id = 7 : i32, dpi.scope_id = 0 : i64, dpi.logical_inputs = 0 : i32, dpi.abi_signature = [#dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>]} {
       %period = arith.constant 1000 : i32
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %false = arith.constant false
@@ -1837,12 +1837,12 @@ module {
     simulation.code_unit.decl 2 in 0 continuous hierarchy "producer"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "monitor"
     simulation.code_unit.decl 4 in 0 fork hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p0 = simulation.spawn @monitor(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @producer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -1853,7 +1853,7 @@ module {
       simulation.ref.store %not to %p : i1, !simulation.ref<i1>
       simulation.suspend.change %a to ^body : !simulation.ref<i1>
     }
-    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %p = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
@@ -1884,7 +1884,7 @@ module {
     ^wait:
       simulation.suspend.any %a, %p edges [0, 0] to ^resume {schedule.procedural_event_wait} : !simulation.ref<i1>, !simulation.ref<i1>
     }
-    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32} {
+    simulation.func private @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ticket: i64 {simulation.capture_kind = 1 : i32}, %captured: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32}> {
       %epoch = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %other_ticket = arith.constant 42 : i64
       %other = simulation.assert.deferred_mature %other_ticket : i64

@@ -9,7 +9,7 @@ module {
     // CHECK-LABEL: simulation.func @exercise_process_objects(
     simulation.func @exercise_process_objects(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       // CHECK: %[[NULL:.*]] = simulation.process.null
       %null = simulation.process.null
       // CHECK: %[[CURRENT:.*]] = simulation.process.current
@@ -22,17 +22,17 @@ module {
       %rng_state, %rng_increment = simulation.process.random_state %current
       // CHECK: simulation.process.set_random_state %[[CURRENT]], %[[RNG_STATE]], %[[RNG_INCREMENT]]
       simulation.process.set_random_state %current, %rng_state, %rng_increment
-      // CHECK: simulation.process.control suspend %[[CURRENT]] to ^[[SUSPEND_CONT:.*]](%[[STATUS]] : i32)
+      // CHECK: simulation.process.control suspend %[[CURRENT]] to ^[[SUSPEND_CONT:bb[0-9]+]](%[[STATUS]] : i32)
       simulation.process.control suspend %current to ^after_suspend(%status : i32)
 
     // CHECK: ^[[SUSPEND_CONT]](%[[FORWARDED:.*]]: i32):
     ^after_suspend(%forwarded: i32):
-      // CHECK: simulation.process.control resume %[[CURRENT]] to ^[[RESUME_CONT:.*]]
+      // CHECK: simulation.process.control resume %[[CURRENT]] to ^[[RESUME_CONT:bb[0-9]+]]
       simulation.process.control resume %current to ^after_resume
 
     // CHECK: ^[[RESUME_CONT]]:
     ^after_resume:
-      // CHECK: simulation.process.control kill %[[NULL]] to ^[[KILL_CONT:.*]]
+      // CHECK: simulation.process.control kill %[[NULL]] to ^[[KILL_CONT:bb[0-9]+]]
       simulation.process.control kill %null to ^after_kill
 
     // CHECK: ^[[KILL_CONT]]:
@@ -47,8 +47,8 @@ module {
     simulation.func @function_control(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
-      // CHECK: simulation.process.control suspend %{{.*}} to ^[[FUNCTION_CONT:.*]]
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
+      // CHECK: simulation.process.control suspend %{{.*}} to ^[[FUNCTION_CONT:bb[0-9]+]]
       simulation.process.control suspend %process to ^continued
     // CHECK: ^[[FUNCTION_CONT]]:
     ^continued:

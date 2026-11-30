@@ -200,7 +200,7 @@ struct TalosSimRefineContinuousSensitivityPass
               continue;
             // Erased argument references, class dispatch and opaque effects
             // may reach canonical storage without an ordinary ref operand.
-            if (isa<SideEffects::DefaultResource>(effect.getResource()))
+            if (effect.getResource() == SideEffects::DefaultResource::get())
               unknownWrite = true;
             if (!isa<sim::StorageResource>(effect.getResource()) ||
                 isa<sim::SimRefStoreOp, sim::SimRefCopyOp,

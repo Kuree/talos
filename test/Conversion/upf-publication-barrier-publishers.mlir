@@ -56,7 +56,7 @@ module attributes {simulation.snapshot_publications} {
     simulation.code_unit.decl 1 in 0 function hierarchy "top.publish"
     simulation.func @publish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %owner: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %arg = simulation.argument_ref.from_ref %ref : !simulation.ref<!simulation.logic<1>> -> !simulation.argument_ref<!simulation.logic<1>>

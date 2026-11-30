@@ -42,9 +42,8 @@ target_include_directories(talos-cov PRIVATE
   "${PROJECT_SOURCE_DIR}/lib/Coverage")
 target_link_libraries(talos-cov PRIVATE
   TalosCoverage
-  TalosSourceTokens
-  LLVMOption
-  LLVMSupport)
+  TalosSourceTokens)
+llvm_config(talos-cov ${TALOS_LLVM_LINK_MODE} Option Support)
 target_compile_features(talos-cov PRIVATE cxx_std_17)
 set_target_properties(talos-cov PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

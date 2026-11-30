@@ -18,7 +18,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %clk = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %process = simulation.spawn @driver(%ctx, %clk) :
@@ -32,26 +32,26 @@ module attributes {
         %clk: !simulation.ref<!simulation.logic<1>>
           {simulation.capture_kind = 3 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 1 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^activation
-          {site = #schedule.continuation<id = 1>} :
+          <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     ^activation:
       simulation.task.call @step(%ctx) arguments 1 to ^resume
-          {site = #schedule.continuation<id = 2>} : !simulation.context
+          <{site = #schedule.continuation<id = 2>}> : !simulation.context
     ^resume:
       cf.br ^wait
     }
 
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
-          {site = #schedule.continuation<id = 3>,
-           timing = #schedule.timing_site<id = 0, kind = calendar>}
+          <{site = #schedule.continuation<id = 3>,
+           timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^resume:
       simulation.return
     }

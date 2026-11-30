@@ -8,13 +8,13 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "top.boundary"
-    simulation.class.decl @Object id 1 {
+    simulation.class.decl @Object id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       cf.br ^resume(%object : !simulation.class_handle<@Object>)
@@ -29,7 +29,7 @@ module attributes {
 
     simulation.func @boundary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %activation = simulation.control.enter 1
       simulation.control.boundary %activation resume ^resume body ^body
     ^body:

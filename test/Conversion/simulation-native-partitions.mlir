@@ -24,28 +24,28 @@ module attributes {
     simulation.code_unit.decl 5 in 0 function hierarchy "top.C.second"
     simulation.code_unit.decl 6 in 0 function hierarchy "top.leaf"
 
-    simulation.class.decl @C id 1 {
+    simulation.class.decl @C id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
+    }>
     simulation.class.method @C_first of @C implemented_by @class_first :
-      (!simulation.context, !simulation.class_handle<@C>) -> () {
+      (!simulation.context, !simulation.class_handle<@C>) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = false
-    }
+    }>
     simulation.class.method @C_second of @C implemented_by @class_second :
-      (!simulation.context, !simulation.class_handle<@C>) -> () {
+      (!simulation.context, !simulation.class_handle<@C>) -> () <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = false
-    }
+    }>
 
     simulation.func private @leaf(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       simulation.return
     }
     simulation.func private @b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.call @a(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
@@ -53,12 +53,12 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C>
           {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       simulation.return
     }
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.call @leaf(%ctx) : (!simulation.context) -> ()
       simulation.call @a(%ctx) : (!simulation.context) -> ()
       %object = simulation.class.alloc %ctx :
@@ -71,13 +71,13 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C>
           {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       simulation.call @leaf(%ctx) : (!simulation.context) -> ()
       simulation.return
     }
     simulation.func private @a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       simulation.call @b(%ctx) : (!simulation.context) -> ()
       simulation.return
     }

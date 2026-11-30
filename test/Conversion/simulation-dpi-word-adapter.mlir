@@ -21,16 +21,16 @@ module attributes {native.closed_executable, native.two_state,
       dpi.import, dpi.import_id = 19 : i32, dpi.logical_inputs = 1 : i32
     }
     simulation.func @call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %x = arith.constant -3 : i32
-      %v:2 = simulation.dpi.call "sum" id 17 scope 0 context %ctx : !simulation.context(%x) {
+      %v:2 = simulation.dpi.call "sum" id 17 scope 0 context %ctx : !simulation.context(%x) <{
         abi_signature = [#arg, #res], is_context = false, is_pure = false,
         is_task = false, source_file = "dpi.sv", source_line = 1 : i32, source_column = 1 : i32
-      } : (i32) -> (i32, !runtime.status)
-      %w:2 = simulation.dpi.call "external_sum" id 19 scope 0 context %ctx : !simulation.context(%x) {
+      }> : (i32) -> (i32, !runtime.status)
+      %w:2 = simulation.dpi.call "external_sum" id 19 scope 0 context %ctx : !simulation.context(%x) <{
         abi_signature = [#arg, #res], is_context = false, is_pure = false,
         is_task = false, source_file = "dpi.sv", source_line = 2 : i32, source_column = 1 : i32
-      } : (i32) -> (i32, !runtime.status)
+      }> : (i32) -> (i32, !runtime.status)
       simulation.return
     }
   }

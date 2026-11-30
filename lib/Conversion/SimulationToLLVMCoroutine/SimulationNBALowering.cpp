@@ -102,7 +102,7 @@ template <typename Op, typename Adaptor>
 static FailureOr<PowerNBAArguments>
 preparePowerNBAArguments(Op op, Adaptor &adaptor, ConversionPatternRewriter &r,
                          uint64_t stateBitCount) {
-  if (adaptor.getContext().size() != 1 || adaptor.getValue().empty() ||
+  if (adaptor.getExecutionContext().size() != 1 || adaptor.getValue().empty() ||
       adaptor.getGuard().size() != 1 || adaptor.getDelay().size() > 1)
     return failure();
   Operation *binding = getConvertedObserverBinding(adaptor.getGuard().front());
@@ -137,7 +137,7 @@ preparePowerNBAArguments(Op op, Adaptor &adaptor, ConversionPatternRewriter &r,
                                  r, loc, schedule::StatePlane::Unknown)
                            : null;
   SmallVector<Value> prefix{
-      adaptor.getContext().front(),
+      adaptor.getExecutionContext().front(),
       detail::createStatePlaneAddress(r, loc, schedule::StatePlane::Value),
       unknownPlane, llvmConstant(r, loc, i64, stateBitCount)};
   return PowerNBAArguments{std::move(prefix), spill(adaptor.getValue().front()),
@@ -180,7 +180,7 @@ public:
       arguments.push_back(adaptor.getDelay().front());
     arguments.append({prepared->value, prepared->unknown, prepared->guard});
     finishPowerNBAConversion(
-        op, adaptor.getContext().front(),
+        op, adaptor.getExecutionContext().front(),
         adaptor.getDelay().empty()
             ? getNativeRuntimeSymbol(NativeRuntimeEntry::PowerNba)
             : getNativeRuntimeSymbol(NativeRuntimeEntry::PowerNbaAfter),
@@ -226,7 +226,7 @@ public:
                                     : adaptor.getDelay().front(),
          prepared->value, prepared->unknown, prepared->guard});
     finishPowerNBAConversion(
-        op, adaptor.getContext().front(),
+        op, adaptor.getExecutionContext().front(),
         getNativeRuntimeSymbol(NativeRuntimeEntry::PowerNbaView), arguments, r);
     return success();
   }
@@ -242,7 +242,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimPowerCancelNBAOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 || adaptor.getTarget().size() != 1)
+    if (adaptor.getExecutionContext().size() != 1 || adaptor.getTarget().size() != 1)
       return failure();
     Type i32 = rewriter.getI32Type();
     Value status =
@@ -250,7 +250,7 @@ public:
             rewriter, op.getLoc(), TypeRange{i32},
             getNativeRuntimeCallee(rewriter.getContext(),
                                    NativeRuntimeEntry::PowerCancelNba),
-            ValueRange{adaptor.getContext().front(),
+            ValueRange{adaptor.getExecutionContext().front(),
                        adaptor.getTarget().front(),
                        llvmConstant(rewriter, op.getLoc(),
                                     rewriter.getI64Type(), op.getWidth())})
@@ -259,7 +259,7 @@ public:
         rewriter, op.getLoc(), TypeRange{},
         getNativeRuntimeCallee(rewriter.getContext(),
                                NativeRuntimeEntry::SchedulerFail),
-        ValueRange{adaptor.getContext().front(), status});
+        ValueRange{adaptor.getExecutionContext().front(), status});
     rewriter.eraseOp(op);
     return success();
   }

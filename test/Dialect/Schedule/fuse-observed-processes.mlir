@@ -48,7 +48,7 @@
 // CHECK: %[[START:[0-9]+]] = simulation.ref.load
 // CHECK: cf.br ^[[WAIT:bb[0-9]+]](%[[A0]], %[[B0]] :
 // CHECK: ^[[WAIT]](%[[A:[0-9]+]]: !simulation.ref<i64>, %[[B:[0-9]+]]: !simulation.ref<i64>):
-// CHECK-NEXT: simulation.suspend.edge posedge %{{.*}} to ^[[ACT:bb[0-9]+]] {resume_region = 8 : i32
+// CHECK-NEXT: simulation.suspend.edge posedge %{{.*}} to ^[[ACT:bb[0-9]+]] <{resume_region = 8 : i32
 // CHECK-NOT: simulation.suspend
 // CHECK: ^[[ACT]]:
 // CHECK-NEXT: cf.br ^{{.*}}(%[[A]] :
@@ -94,7 +94,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 16 in 0 always hierarchy "active"
     simulation.code_unit.decl 17 in 0 fork hierarchy "action"
     simulation.code_unit.decl 18 in 0 function hierarchy "whoami"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %other = simulation.context.storage %ctx[1] : !clk
       %data = simulation.context.storage %ctx[2] : !byte
@@ -116,12 +116,12 @@ module attributes {native.debug_timing} {
       %p14 = simulation.spawn @third(%ctx, %clk, %data) : !simulation.context, !clk, !byte -> !simulation.process
       simulation.return
     }
-    simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i64
       %attempts = simulation.ref.alloc %zero : i64 -> !state
       cf.br ^wait(%attempts : !state)
     ^wait(%s: !state):
-      simulation.suspend.edge posedge %clk to ^body(%s : !state) {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body(%s : !state) <{resume_region = 8 : i32}> : !clk
     ^body(%t: !state):
       %v = simulation.ref.load %data : !byte -> i8
       %c = arith.constant 0 : i8
@@ -135,12 +135,12 @@ module attributes {native.debug_timing} {
       cf.br ^wait(%u : !state)
     }
     // Forwards its loop value twice, and lists a use before its definition.
-    simulation.func private @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i64
       %attempts = simulation.ref.alloc %zero : i64 -> !state
       cf.br ^wait(%attempts : !state)
     ^wait(%s: !state):
-      simulation.suspend.edge posedge %clk to ^body(%s, %s : !state, !state) {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body(%s, %s : !state, !state) <{resume_region = 8 : i32}> : !clk
     ^body(%t: !state, %t2: !state):
       cf.br ^define
     ^use:
@@ -154,7 +154,7 @@ module attributes {native.debug_timing} {
     }
     // Branches before its first wait, and its body uses a value defined after
     // that branch. Its data capture is marked differently.
-    simulation.func private @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64, test.marked}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64, test.marked}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 4 : i64}> {
       %v = simulation.ref.load %data : !byte -> i8
       %c = arith.constant 0 : i8
       %low = arith.cmpi eq, %v, %c : i8
@@ -167,108 +167,108 @@ module attributes {native.debug_timing} {
       %start = simulation.ref.load %data : !byte -> i8
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %w = simulation.ref.load %data : !byte -> i8
       %moved = arith.cmpi ne, %w, %start : i8
       cf.br ^wait
     }
-    simulation.func private @other_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @other_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %v = simulation.ref.load %data : !byte -> i8
       cf.br ^wait
     }
-    simulation.func private @falling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @falling(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge negedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge negedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %v = simulation.ref.load %data : !byte -> i8
       cf.br ^wait
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 7 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %c = arith.constant 1 : i8
       simulation.ref.store %c to %data : i8, !byte
       cf.br ^wait
     }
-    simulation.func private @identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @identity(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %self = simulation.process.current
       cf.br ^wait
     }
-    simulation.func private @indirect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func private @indirect(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 9 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       simulation.call @whoami(%ctx) : (!simulation.context) -> ()
       cf.br ^wait
     }
-    simulation.func private @whoami(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 18 : i64} {
+    simulation.func private @whoami(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 18 : i64}> {
       %self = simulation.process.current
       simulation.return
     }
-    simulation.func private @disabler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func private @disabler(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 10 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       simulation.children.disable
       cf.br ^wait
     }
-    simulation.func private @randomized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func private @randomized(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 11 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       %child = simulation.spawn @action(%ctx) : !simulation.context -> !simulation.process
       cf.br ^wait
     }
-    simulation.func private @action(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 13 : i32, code_unit_id = 17 : i64} {
+    simulation.func private @action(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 13 : i32, code_unit_id = 17 : i64}> {
       %value = simulation.random.next %ctx : (!simulation.context) -> i64
       simulation.return
     }
-    simulation.func private @busy_wait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func private @busy_wait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 12 : i64}> {
       cf.br ^wait
     ^wait:
       %v = simulation.ref.load %data : !byte -> i8
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       cf.br ^wait
     }
-    simulation.func private @kept(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 13 : i64} {
+    simulation.func private @kept(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 13 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       cf.br ^wait
     }
-    simulation.func private @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func private @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %data: !byte {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 14 : i64}> {
       %bit = simulation.ref.extract %data from 0 : !byte -> !clk
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %bit to ^body {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %bit to ^body <{resume_region = 8 : i32}> : !clk
     ^body:
       cf.br ^wait
     }
-    simulation.func private @twice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 15 : i64} {
+    simulation.func private @twice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 15 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^again {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^again <{resume_region = 8 : i32}> : !clk
     ^again:
-      simulation.suspend.edge posedge %clk to ^wait {resume_region = 8 : i32} : !clk
+      simulation.suspend.edge posedge %clk to ^wait <{resume_region = 8 : i32}> : !clk
     }
-    simulation.func private @active(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 16 : i64} {
+    simulation.func private @active(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 16 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clk

@@ -23,7 +23,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !record {simulation.capture_kind = 2 : i32})
         -> (!simulation.logic<16>, i16)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %logic = simulation.aggregate.export_bitstream %source plan
           [5407724624, 3, 16, 16,
                      1, 0, 4, 0, 0, 4,
@@ -40,7 +40,7 @@ module attributes {
     simulation.func @cast_again(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !record {simulation.capture_kind = 2 : i32}) -> i16
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %bits = simulation.aggregate.export_bitstream %source plan
           [5407724624, 3, 16, 16,
            1, 0, 4, 0, 0, 4,
@@ -53,7 +53,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.logic<16> {simulation.capture_kind = 2 : i32})
         -> !record
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %result = simulation.aggregate.import_bitstream %source plan
           [5407724624, 3, 16, 16,
            1, 0, 4, 0, 0, 4,

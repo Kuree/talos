@@ -14,7 +14,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer_and_consumer"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "transform"
     simulation.code_unit.decl 4 in 0 initial hierarchy "driver"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 5 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 5 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %seven = simulation.logic.constant 7 : i8, 0 : i8 : !simulation.logic<8>
       simulation.ref.store %seven to %input : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
@@ -23,7 +23,7 @@ module attributes {
       %d = simulation.spawn @driver(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %address = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %bank_address = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %bank_result = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
@@ -36,7 +36,7 @@ module attributes {
       simulation.ref.store %r to %result : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.suspend.any %address, %bank_result edges [0, 0] to ^body : !simulation.ref<!simulation.logic<8>>, !simulation.ref<!simulation.logic<8>>
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
       %result = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
       cf.br ^body
@@ -47,7 +47,7 @@ module attributes {
       simulation.ref.store %r to %result : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>
       simulation.suspend.change %address to ^body : !simulation.ref<!simulation.logic<8>>
     }
-    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+    simulation.func @driver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %internal = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
       %output = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<8>>

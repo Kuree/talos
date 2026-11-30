@@ -11,8 +11,8 @@
 // LOCAL: local model reach passed
 // OUTSIDE: outside model boundary passed
 // HARD: hard model boundary passed
-// IR: upf.design_attributes <path = "top.box.child", kind = instance> {properties = {private = "allowed"}}
-// IR: upf.design_attributes <path = "top.outside", kind = instance> {properties = {private = "allowed"}}
+// IR: upf.design_attributes <path = "top.box.child", kind = instance> <{upf_properties = {private = "allowed"}}>
+// IR: upf.design_attributes <path = "top.outside", kind = instance> <{upf_properties = {private = "allowed"}}>
 // IR: upf.design_attributes <path = "top.peer", kind = instance>
 // IR-NOT: path = "top.peer.child"
 

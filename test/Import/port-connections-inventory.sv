@@ -73,19 +73,19 @@ endmodule
 
 // Ordered, named, implicit, wildcard, explicit-open, omitted, and defaulted
 // connections retain distinct provenance after Slang resolves the leaves.
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.ordered.defaulted"{{.*}}provenance = 0 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.named.defaulted"{{.*}}provenance = 1 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.implicit.defaulted"{{.*}}provenance = 2 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.wildcard_instance.defaulted"{{.*}}provenance = 3 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.opened.defaulted"{{.*}}provenance = 5 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "output_value"{{.*}}formal_path = "port_connections_inventory.omitted.output_value"{{.*}}provenance = 4 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.uses_default.defaulted"{{.*}}provenance = 6 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.ordered.defaulted"{{.*}}provenance = 0 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.named.defaulted"{{.*}}provenance = 1 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.implicit.defaulted"{{.*}}provenance = 2 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.wildcard_instance.defaulted"{{.*}}provenance = 3 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.opened.defaulted"{{.*}}provenance = 5 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "output_value"{{.*}}formal_path = "port_connections_inventory.omitted.output_value"{{.*}}provenance = 4 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "defaulted"{{.*}}formal_path = "port_connections_inventory.uses_default.defaulted"{{.*}}provenance = 6 : i32
 
 // Non-ANSI and multiport declarations preserve each resolved leaf. The
 // multiport leaves both retain the provenance of their one source association.
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "a"{{.*}}formal_path = "port_connections_inventory.nonansi.a"{{.*}}is_ansi = false{{.*}}provenance = 0 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "right"{{.*}}formal_path = "port_connections_inventory.multiport.right"{{.*}}provenance = 0 : i32
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "left"{{.*}}formal_path = "port_connections_inventory.multiport.left"{{.*}}provenance = 0 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "a"{{.*}}formal_path = "port_connections_inventory.nonansi.a"{{.*}}is_ansi = false{{.*}}provenance = 0 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "right"{{.*}}formal_path = "port_connections_inventory.multiport.right"{{.*}}provenance = 0 : i32
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "left"{{.*}}formal_path = "port_connections_inventory.multiport.left"{{.*}}provenance = 0 : i32
 
 // Scalar instance-array elements and generated instances each receive their
 // own resolved inventory.
@@ -96,13 +96,13 @@ endmodule
 // SLANG-DAG: formal_path = "port_connections_inventory.program_instance.value"
 
 // Interface association metadata identifies the actual instance and modport.
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_name = "bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.bus"{{.*}}interface_shape = array<i64>{{.*}}selected_modport = "consumer"
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_path = "port_connections_interface_inventory.array_child.bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.buses"{{.*}}interface_shape = array<i64: 1, 0>{{.*}}selected_modport = "consumer"
-// SLANG-DAG: slang.port.connection attributes {{.*}}formal_path = "port_connections_interface_inventory.generic_child.bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.bus"
+// SLANG-DAG: slang.port.connection <{{.*}}formal_name = "bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.bus"{{.*}}interface_shape = array<i64>{{.*}}selected_modport = "consumer"
+// SLANG-DAG: slang.port.connection <{{.*}}formal_path = "port_connections_interface_inventory.array_child.bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.buses"{{.*}}interface_shape = array<i64: 1, 0>{{.*}}selected_modport = "consumer"
+// SLANG-DAG: slang.port.connection <{{.*}}formal_path = "port_connections_interface_inventory.generic_child.bus"{{.*}}interface_instance_path = "port_connections_interface_inventory.bus"
 
 // The semantic dialect receives the complete records, including null leaves.
-// TALOS-DAG: talos.sv.port.connection attributes {{.*}}formal_path = "port_connections_inventory.opened.defaulted"{{.*}}provenance = 5 : i32
-// TALOS-DAG: talos.sv.port.connection attributes {{.*}}formal_path = "port_connections_inventory.omitted.output_value"{{.*}}provenance = 4 : i32
-// TALOS-DAG: talos.sv.port.connection attributes {{.*}}formal_path = "port_connections_inventory.uses_default.defaulted"{{.*}}provenance = 6 : i32
-// TALOS-DAG: talos.sv.port.connection attributes {{.*}}formal_path = "port_connections_inventory.multiport.right"
-// TALOS-DAG: talos.sv.port.connection attributes {{.*}}formal_path = "port_connections_inventory.multiport.left"
+// TALOS-DAG: talos.sv.port.connection <{{.*}}formal_path = "port_connections_inventory.opened.defaulted"{{.*}}provenance = 5 : i32
+// TALOS-DAG: talos.sv.port.connection <{{.*}}formal_path = "port_connections_inventory.omitted.output_value"{{.*}}provenance = 4 : i32
+// TALOS-DAG: talos.sv.port.connection <{{.*}}formal_path = "port_connections_inventory.uses_default.defaulted"{{.*}}provenance = 6 : i32
+// TALOS-DAG: talos.sv.port.connection <{{.*}}formal_path = "port_connections_inventory.multiport.right"
+// TALOS-DAG: talos.sv.port.connection <{{.*}}formal_path = "port_connections_inventory.multiport.left"

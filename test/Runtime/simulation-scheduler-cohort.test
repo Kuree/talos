@@ -30,7 +30,7 @@ module attributes {
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.primed_equal"
     simulation.storage.decl 5 in 0 : i1 design hierarchy "top.never_changes"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %mid = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %nba = simulation.context.storage %ctx[2] : !simulation.ref<i1>
@@ -48,7 +48,7 @@ module attributes {
       simulation.return
     }
     simulation.func @parent(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^active
     ^active:
@@ -95,7 +95,7 @@ module attributes {
       simulation.return
     }
     simulation.func private @route(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %mid = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       cf.br ^wait
@@ -107,7 +107,7 @@ module attributes {
       cf.br ^wait
     }
     simulation.func private @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %mid = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %routed = simulation.context.storage %ctx[3] : !simulation.ref<i64>
       cf.br ^wait
@@ -120,7 +120,7 @@ module attributes {
     }
     simulation.func private @prime(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %expected: i64 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 5 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 5 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %same = simulation.context.storage %ctx[4] : !simulation.ref<i1>
       %never = simulation.context.storage %ctx[5] : !simulation.ref<i1>
       %cohort = simulation.scheduler.cohort %ctx

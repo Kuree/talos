@@ -13,4 +13,4 @@ module top;
   defparam u.P = 2;
 endmodule
 
-// CHECK: slang.symbol.parameter @{{.*}}.P attributes {constant_value = "2"
+// CHECK: slang.symbol.parameter @{{.*}}.P <{constant_value = "2"

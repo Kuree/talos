@@ -29,13 +29,13 @@ module attributes {
       dpi.logical_inputs = 1 : i32,
       dpi.scope_id = 0 : i64
     }
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       simulation.return
     }
     simulation.func @work(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %result: !simulation.ref<!out> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 12 : i32,
+        <{code_unit_id = 2 : i64, entry_kind = 12 : i32}> attributes {
           dpi.abi_signature = [
             #dpi.abi<kind = logic_vector, direction = output, width = 65, fourState = true, isSigned = false>,
             #dpi.abi<kind = logic_vector, direction = output, width = 65, fourState = true, isSigned = false>
@@ -46,10 +46,11 @@ module attributes {
           dpi.export,
           dpi.export_id = 7 : i32,
           dpi.logical_inputs = 1 : i32,
-          dpi.scope_id = 0 : i64} {
+          dpi.scope_id = 0 : i64
+        } {
       %value = simulation.logic.constant 1 : i65, 0 : i65 : !out
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^write {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^write <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^write:
       simulation.ref.store %value to %result : !out, !simulation.ref<!out>
       simulation.return

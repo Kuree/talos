@@ -5,12 +5,12 @@ module attributes {simulation.class_bitstream_source} {
     %null = simulation.managed.null :
         !simulation.dynamic_array<!simulation.dynamic_array<i8>>
     %result, %matched, %watch =
-        simulation.recursive.export_bitstream %null {
+        simulation.recursive.export_bitstream %null <{
           plan = array<i64: 5407724112, 3, 64, 0,
               8589934595, 0, 1, 0, 64, 0,
               4294967299, 0, 1, 0, 8, 0,
               1, 0, 8, 0, 0, 8>
-        } : (!simulation.dynamic_array<!simulation.dynamic_array<i8>>) ->
+        }> : (!simulation.dynamic_array<!simulation.dynamic_array<i8>>) ->
             (i24, i1, !simulation.managed_watch)
     return %result, %matched, %watch : i24, i1, !simulation.managed_watch
   }
@@ -19,11 +19,11 @@ module attributes {simulation.class_bitstream_source} {
     %null = simulation.class.null :
         !simulation.class_handle<@__talos_class_s3_C>
     %result, %matched, %watch =
-        simulation.recursive.export_bitstream %null {
+        simulation.recursive.export_bitstream %null <{
           class_site_id = 1 : i64,
           plan = array<i64: 9702691408, 1, 64, 0,
               5, 0, -7123445604761477980, 0, 64, 0>
-        } : (!simulation.class_handle<@__talos_class_s3_C>) ->
+        }> : (!simulation.class_handle<@__talos_class_s3_C>) ->
             (i8, i1, !simulation.managed_watch)
     return %result, %matched, %watch : i8, i1, !simulation.managed_watch
   }

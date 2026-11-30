@@ -285,7 +285,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
   simulation.vpi_definition.decl @child type 32 name "child"
   simulation.vpi_definition_member.decl @N of @child type 41 ordinal 0 name "N"
   simulation.vpi_definition_specialization.decl @child7 of @child
-  simulation.vpi_definition_member.specialize @child7 member @N type #int {immutable_value = #seven}
+  simulation.vpi_definition_member.specialize @child7 member @N type #int <{immutable_value = #seven}>
 )mlir";
     // The expanded baseline duplicates the source definition and its two
     // distinct assignment occurrences for each parent. Both representations
@@ -305,8 +305,8 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
                 std::to_string(occurrence) + " name \"\" {has_original_rhs}\n";
         text += "  simulation.vpi_expression.decl @rhs" + id + " id " + id +
                 " type 7 owned_by <kind = symbol, symbol = @assignment" + id +
-                "> selector 82 handle ordinal 0 : i32 {definition = @parent" +
-                suffix + ", immutable_value = #seven, vpi_type = #int}\n";
+                "> selector 82 handle ordinal 0 : i32 <{definition = @parent" +
+                suffix + ", immutable_value = #seven, vpi_type = #int}>\n";
         text +=
             "  simulation.vpi_relation.decl <kind = symbol, symbol = "
             "@assignment" +
@@ -337,7 +337,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     }
     text += R"mlir(
   simulation.code_unit.decl 1 in 1 initial hierarchy "i0.initial"
-  simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} { simulation.return }
+  simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> { simulation.return }
  }
 })mlir";
     auto module = mlir::parseSourceString<mlir::ModuleOp>(text, &context);

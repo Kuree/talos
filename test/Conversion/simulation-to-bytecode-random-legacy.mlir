@@ -17,7 +17,7 @@ module attributes {
     simulation.func private @draw(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       %result = simulation.random.legacy %ctx
           : (!simulation.context) -> i32
       simulation.return %result : i32

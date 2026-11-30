@@ -6,7 +6,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.exercise"
     simulation.func @exercise(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       // expected-error @+1 {{'simulation.virtual_interface.bind' op references an unknown interface scope ID 7}}
       %bad = simulation.virtual_interface.bind 7
         : !simulation.virtual_interface<"@bus", "">
@@ -24,7 +24,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.bad"
     simulation.func @bad(%context: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       // expected-error @+1 {{'simulation.virtual_interface.bind' op scope ID does not identify an interface instance}}
       %bad = simulation.virtual_interface.bind 1
           : !simulation.virtual_interface<"@bus", "">
@@ -42,7 +42,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.bad"
     simulation.func @bad(%context: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       // expected-error @+1 {{'simulation.virtual_interface.bind' op scope interface specialization does not match result type}}
       %bad = simulation.virtual_interface.bind 1
           : !simulation.virtual_interface<"@bus", "">
@@ -60,7 +60,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.exercise"
     simulation.func @exercise(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %bus = simulation.virtual_interface.bind 1
         : !simulation.virtual_interface<"@bus", "driver">
       // expected-error @+1 {{'simulation.virtual_interface.cast' op cannot remove or change a selected modport}}
@@ -81,7 +81,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.exercise"
     simulation.func @exercise(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %bus = simulation.virtual_interface.bind 1
         : !simulation.virtual_interface<"@bus", "driver">
       // expected-error @+1 {{'simulation.virtual_interface.cast' op cannot remove or change a selected modport}}
@@ -103,7 +103,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.exercise"
     simulation.func @exercise(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %bus = simulation.virtual_interface.bind 1
         : !simulation.virtual_interface<"@bus", "">
       %other = simulation.virtual_interface.bind 2

@@ -21,7 +21,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       simulation.return
     }
 
@@ -30,8 +30,9 @@ module attributes {
         %value: !simulation.logic<1048576>
             {simulation.capture_kind = 2 : i32})
         -> !simulation.logic<1048576>
-        attributes {
-          code_unit_id = 2 : i64, entry_kind = 8 : i32,
+        <{
+          code_unit_id = 2 : i64, entry_kind = 8 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "wide_export_c",
           dpi.export_id = 900 : i32,
@@ -53,8 +54,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<!simulation.unpacked_array<0 : 8191 x !simulation.logic<8>>>
             {simulation.capture_kind = 1 : i32})
-        attributes {
-          code_unit_id = 3 : i64, entry_kind = 12 : i32,
+        <{
+          code_unit_id = 3 : i64, entry_kind = 12 : i32
+        }> attributes {
           dpi.export,
           dpi.c_identifier = "wide_aggregate_export_c",
           dpi.export_id = 901 : i32,

@@ -19,7 +19,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 9982103 in 0 function hierarchy "integer_minmax.check5"
     simulation.code_unit.decl 9982104 in 0 function hierarchy "integer_minmax.check64"
     simulation.code_unit.decl 9982105 in 0 function hierarchy "integer_minmax.check130"
-    simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9982100 : i64} {
+    simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9982100 : i64}> {
       %process = simulation.spawn @initial(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
@@ -30,7 +30,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %umin: i1 {simulation.capture_kind = 1 : i32},
       %umax: i1 {simulation.capture_kind = 1 : i32},
       %smin: i1 {simulation.capture_kind = 1 : i32},
-      %smax: i1 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 9982102 : i64} {
+      %smax: i1 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 9982102 : i64}> {
       %rumin = arith.minui %lhs, %rhs : i1
       %okumin = arith.cmpi eq, %rumin, %umin : i1
       %rumax = arith.maxui %lhs, %rhs : i1
@@ -51,7 +51,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %umin: i5 {simulation.capture_kind = 1 : i32},
       %umax: i5 {simulation.capture_kind = 1 : i32},
       %smin: i5 {simulation.capture_kind = 1 : i32},
-      %smax: i5 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 9982103 : i64} {
+      %smax: i5 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 9982103 : i64}> {
       %rumin = arith.minui %lhs, %rhs : i5
       %okumin = arith.cmpi eq, %rumin, %umin : i5
       %rumax = arith.maxui %lhs, %rhs : i5
@@ -72,7 +72,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %umin: i64 {simulation.capture_kind = 1 : i32},
       %umax: i64 {simulation.capture_kind = 1 : i32},
       %smin: i64 {simulation.capture_kind = 1 : i32},
-      %smax: i64 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 9982104 : i64} {
+      %smax: i64 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 9982104 : i64}> {
       %rumin = arith.minui %lhs, %rhs : i64
       %okumin = arith.cmpi eq, %rumin, %umin : i64
       %rumax = arith.maxui %lhs, %rhs : i64
@@ -93,7 +93,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %umin: i130 {simulation.capture_kind = 1 : i32},
       %umax: i130 {simulation.capture_kind = 1 : i32},
       %smin: i130 {simulation.capture_kind = 1 : i32},
-      %smax: i130 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 9982105 : i64} {
+      %smax: i130 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 9982105 : i64}> {
       %rumin = arith.minui %lhs, %rhs : i130
       %okumin = arith.cmpi eq, %rumin, %umin : i130
       %rumax = arith.maxui %lhs, %rhs : i130
@@ -107,7 +107,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ok = arith.andi %ok0, %ok1 : i1
       simulation.return %ok : i1
     }
-    simulation.func private @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9982101 : i64} {
+    simulation.func private @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9982101 : i64}> {
       %v0_1 = arith.constant 0 : i1
       %v0_2 = arith.constant 1 : i1
       %v0_3 = arith.constant 0 : i1

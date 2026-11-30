@@ -100,7 +100,7 @@ class TalosASTNodeOp<string mnemonic, list<Trait> traits = [],
     OptionalAttr<StrAttr>:$macro_name
   ), semanticArgs);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "attr-dict-with-keyword $body";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 class TalosInvalidASTNodeOp<string mnemonic>
@@ -115,7 +115,7 @@ class TalosSymbolASTNodeOp<string mnemonic, list<Trait> traits = [],
           OptionalAttr<StrAttr>:$hierarchical_name,
           OptionalAttr<TypeAttr>:$semantic_type
         ), symbolArgs)> {
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
 
 // Every semantic scope is a symbol table and is isolated from above. The AST is
@@ -426,7 +426,7 @@ def SVPortConnectionOp : Op<TalosDialect, "sv.port.connection", [
     OptionalAttr<StrAttr>:$unsupported_delay
   );
   let regions = (region AnyRegion:$internal, AnyRegion:$actual);
-  let assemblyFormat = "attr-dict-with-keyword $internal $actual";
+  let assemblyFormat = "prop-dict attr-dict-with-keyword $internal $actual";
 }
 
 class TalosContinuousAssignASTNodeOp<string mnemonic>
@@ -471,7 +471,7 @@ class TalosTypeASTNodeOp<string mnemonic, list<Trait> traits = [],
           OptionalAttr<StrAttr>:$hierarchical_name,
           TypeAttr:$semantic_type
         ), typeArgs)> {
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
 
 class TalosScopeTypeASTNodeOp<string mnemonic, dag typeArgs = (ins),

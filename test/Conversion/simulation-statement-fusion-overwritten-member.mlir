@@ -26,13 +26,13 @@ module {
     simulation.code_unit.decl 2 in 1 always_comb hierarchy "transform"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "overwrite"
     simulation.code_unit.decl 4 in 0 always hierarchy "sample"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer_and_consumer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       %c = simulation.spawn @overwrite(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %address = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %bank_address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %bank_result = simulation.context.storage %ctx[6] : !simulation.ref<i8>
@@ -45,7 +45,7 @@ module {
       simulation.ref.store %a to %bank_address : i8, !simulation.ref<i8>
       simulation.suspend.any %address, %bank_result edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %address = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       cf.br ^body
@@ -56,7 +56,7 @@ module {
       simulation.ref.store %r to %result : i8, !simulation.ref<i8>
       simulation.suspend.change %address to ^body : !simulation.ref<i8>
     }
-    simulation.func @overwrite(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @overwrite(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %input = simulation.context.storage %ctx[2] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[5] : !simulation.ref<i8>
       %output = simulation.context.storage %ctx[6] : !simulation.ref<i8>

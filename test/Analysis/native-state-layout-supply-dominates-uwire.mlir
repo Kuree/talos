@@ -6,12 +6,12 @@
 module {
   simulation.design @supply_dominates_uwire {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{
       resolution_kind = 2 : i32
-    }
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {
+    }>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{
       resolution_kind = 7 : i32
-    }
+    }>
     simulation.driver.decl 0 in 0 drives 1 :
         !simulation.logic<1> design {resolution_kind = 7 : i32}
     simulation.driver.decl 1 in 0 drives 1 :

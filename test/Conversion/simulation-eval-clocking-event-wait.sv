@@ -10,7 +10,7 @@
 // waiter runtime-owned instead of failing to find a generated owner for its
 // wait on clk. The clocked always still has its generated owner.
 // SIM-LABEL: simulation.func private @unit_5(
-// SIM: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} {resume_region = 9 : i32
+// SIM: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} <{resume_region = 9 : i32
 // CHECK: talos eval owner: bit=0 actor={{[0-9]+}} continuation={{[0-9]+}}
 // CHECK: talos eval runtime boundary: component={{[0-9]+}} body=<runtime:unit_5:0>
 

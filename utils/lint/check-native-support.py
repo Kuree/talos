@@ -16,7 +16,7 @@ source_root = pathlib.Path(sys.argv[3]).resolve()
 llvm_dist = pathlib.Path(sys.argv[4]).resolve()
 slang_source = pathlib.Path(sys.argv[5]).resolve()
 reflection_include = pathlib.Path(sys.argv[6]).resolve()
-target_triple = sys.argv[7]
+target_triple, llvm_version, llvm_major = sys.argv[7:]
 shutil.rmtree(scratch, ignore_errors=True)
 scratch.mkdir(parents=True)
 
@@ -95,8 +95,8 @@ for source in (graph_runtime / "lib").glob("*.cpp"):
             f'set(TALOS_LLVM_DIST_DIR [[{llvm_dist}]])',
             f'set(TALOS_SLANG_SOURCE_DIR [[{slang_source}]])',
             f'set(TALOS_TARGET_REFLECTION_INCLUDE_DIR [[{reflection_include}]])',
-            'set(TALOS_LLVM_VERSION "22.1.6")',
-            'set(LLVM_VERSION_MAJOR "22")',
+            f'set(TALOS_LLVM_VERSION "{llvm_version}")',
+            f'set(LLVM_VERSION_MAJOR "{llvm_major}")',
             f'set(TALOS_TARGET_TRIPLE [[{target_triple}]])',
             f'include([[{source_root / "cmake/TargetNativeSupport.cmake"}]])',
             "",
@@ -185,7 +185,7 @@ archive_inspection = scratch / "archive-inspection"
 archive_inspection.mkdir()
 builtin_members = run_checked(
     [llvm_dist / "bin/llvm-ar", "t",
-     llvm_dist / "lib/clang/22/lib" / target_triple / "libclang_rt.builtins.a"],
+     llvm_dist / "lib/clang" / llvm_major / "lib" / target_triple / "libclang_rt.builtins.a"],
     "could not inspect compiler-rt builtins archive",
 ).stdout.decode().splitlines()
 

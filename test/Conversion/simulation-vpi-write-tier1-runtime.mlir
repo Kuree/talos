@@ -31,7 +31,7 @@ module attributes {
     simulation.net.decl 0 in 0 : !simulation.logic<32> design hierarchy "vpi_write.net"
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<32> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %q = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
@@ -48,11 +48,11 @@ module attributes {
     }
     simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clk : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       %new = simulation.logic.unary bit_not %old : (!simulation.logic<1>) -> !simulation.logic<1>
@@ -61,10 +61,10 @@ module attributes {
     }
     simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^write {site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^write <{site = #schedule.continuation<id = 2>}> : !simulation.ref<!simulation.logic<1>>
     ^write:
       %q = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %old = simulation.ref.load %q : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
@@ -75,10 +75,10 @@ module attributes {
     }
     simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %q: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %q to ^drive {site = #schedule.continuation<id = 6>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %q to ^drive <{site = #schedule.continuation<id = 6>}> : !simulation.ref<!simulation.logic<32>>
     ^drive:
       %value = simulation.ref.load %q : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<32>>
@@ -86,10 +86,10 @@ module attributes {
       cf.br ^wait
     }
     simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i32
       %delay = simulation.time.constant 1000
-      simulation.suspend.delay %delay to ^mutate(%zero : i32) {site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^mutate(%zero : i32) <{site = #schedule.continuation<id = 3>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^mutate(%phase: i32):
       %q = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %before = simulation.ref.load %q : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
@@ -108,10 +108,10 @@ module attributes {
       cf.cond_br %again, ^wait, ^settle
     ^wait:
       %step = simulation.time.constant 2
-      simulation.suspend.delay %step to ^mutate(%next : i32) {site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %step to ^mutate(%next : i32) <{site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^settle:
       %long = simulation.time.constant 1000
-      simulation.suspend.delay %long to ^done {site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 3, kind = calendar>}
+      simulation.suspend.delay %long to ^done <{site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 3, kind = calendar>}>
     ^done:
       %finalRef = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %final = simulation.ref.load %finalRef : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>

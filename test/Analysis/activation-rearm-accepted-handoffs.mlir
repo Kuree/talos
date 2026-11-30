@@ -34,12 +34,12 @@ module attributes {llvm.data_layout = "e-i64:64"} {
     simulation.storage.decl 3 in 0 : i1 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !ref
       %in = simulation.context.storage %ctx[1] : !ref
       %saved = simulation.context.storage %ctx[2] : !ref
@@ -55,7 +55,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
       simulation.control.leave %scope
       simulation.suspend.change %in to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[1] : !ref
       %in = simulation.context.storage %ctx[0] : !ref
       %saved = simulation.context.storage %ctx[3] : !ref
@@ -114,13 +114,13 @@ module attributes {llvm.data_layout = "e-i64:64"} {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "top.first"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "top.second"
     simulation.code_unit.decl 3 in 0 always hierarchy "top.observe"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
       %observer = simulation.spawn @observe(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %x = simulation.context.storage %ctx[0] : !ref
       %y = simulation.context.storage %ctx[1] : !ref
       %saved = simulation.context.storage %ctx[2] : !ref
@@ -134,7 +134,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
       simulation.ref.store %one to %y : !bit, !ref
       simulation.suspend.change %x to ^body : !ref
     }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %x = simulation.context.storage %ctx[0] : !ref
       %y = simulation.context.storage %ctx[1] : !ref
       %saved = simulation.context.storage %ctx[3] : !ref
@@ -148,7 +148,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
       simulation.ref.store %one to %x : !bit, !ref
       simulation.suspend.change %y to ^body : !ref
     }
-    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @observe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       %x = simulation.context.storage %ctx[0] : !ref
       %y = simulation.context.storage %ctx[1] : !ref
       %saved = simulation.context.storage %ctx[4] : !ref
@@ -196,14 +196,14 @@ module attributes {llvm.data_layout = "e-i64:64"} {
  simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
  simulation.code_unit.decl 3 in 0 always_comb hierarchy "c"
  simulation.code_unit.decl 4 in 0 always_comb hierarchy "d"
- simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+ simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
  %pa = simulation.spawn @a(%ctx) : !simulation.context -> !simulation.process
  %pb = simulation.spawn @b(%ctx) : !simulation.context -> !simulation.process
  %pc = simulation.spawn @c(%ctx) : !simulation.context -> !simulation.process
  %pd = simulation.spawn @d(%ctx) : !simulation.context -> !simulation.process
  simulation.return
  }
- simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+ simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
  %out = simulation.context.storage %ctx[0] : !ref
  %saved = simulation.context.storage %ctx[4] : !ref
  %r1 = simulation.context.storage %ctx[1] : !ref
@@ -220,7 +220,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
  simulation.ref.store %one to %out : !bit, !ref
  simulation.suspend.any %r1, %r3 edges [0, 0] to ^body : !ref, !ref
  }
- simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+ simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
  %out = simulation.context.storage %ctx[1] : !ref
  %saved = simulation.context.storage %ctx[5] : !ref
  %r0 = simulation.context.storage %ctx[0] : !ref
@@ -235,7 +235,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
  simulation.ref.store %one to %out : !bit, !ref
  simulation.suspend.change %r0 to ^body : !ref
  }
- simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+ simulation.func @c(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
  %out = simulation.context.storage %ctx[2] : !ref
  %saved = simulation.context.storage %ctx[6] : !ref
  %r1 = simulation.context.storage %ctx[1] : !ref
@@ -252,7 +252,7 @@ module attributes {llvm.data_layout = "e-i64:64"} {
  simulation.ref.store %one to %out : !bit, !ref
  simulation.suspend.any %r1, %r3 edges [0, 0] to ^body : !ref, !ref
  }
- simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+ simulation.func @d(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
  %out = simulation.context.storage %ctx[3] : !ref
  %saved = simulation.context.storage %ctx[7] : !ref
  %r2 = simulation.context.storage %ctx[2] : !ref

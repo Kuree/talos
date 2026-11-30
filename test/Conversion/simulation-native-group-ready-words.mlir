@@ -8,13 +8,13 @@
 // a word into a local nor writes it back around an opaque call or at the
 // return. A member expanded in place keeps its own accesses.
 // CHECK-LABEL: llvm.func @group(
-// CHECK: %[[FIRST:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
+// CHECK: %[[FIRST:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
 // CHECK: %[[CONSUMED:.*]] = llvm.xor %[[FIRST]],
 // CHECK-NEXT: schedule.ready.word.store %[[CONSUMED]], @__talos_aot_model_ingress_v1[0]
 // CHECK-NEXT: llvm.call @opaque() {schedule.eval.group_member = 0 : i32}
 // CHECK-NEXT: llvm.br ^[[CHECK1:bb[0-9]+]]
 // CHECK: ^[[CHECK1]]:
-// CHECK-NEXT: %[[SECOND:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 1 : i32}
+// CHECK-NEXT: %[[SECOND:.*]] = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 1 : i32}>
 // CHECK: %[[REST:.*]] = llvm.xor %[[SECOND]],
 // CHECK-NEXT: schedule.ready.word.store %[[REST]], @__talos_aot_model_ingress_v1[0]
 // CHECK: llvm.store {{.*}}schedule.eval.group_owner = 1
@@ -38,7 +38,7 @@ module {
     %zero = llvm.mlir.constant(0 : i64) : i64
     %one = llvm.mlir.constant(1 : i64) : i64
     %two = llvm.mlir.constant(2 : i64) : i64
-    %first = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 0 : i32}
+    %first = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 0 : i32}>
     %bit0 = llvm.and %first, %one : i64
     %active0 = llvm.icmp "ne" %bit0, %zero : i64
     llvm.cond_br %active0, ^run0, ^check1
@@ -48,7 +48,7 @@ module {
     llvm.call @member0() {schedule.eval.group_member = 0 : i32} : () -> ()
     llvm.br ^check1
   ^check1:
-    %second = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] {activation_entry = 1 : i32}
+    %second = schedule.ready.word.load @__talos_aot_model_ingress_v1[0] <{activation_entry = 1 : i32}>
     %bit1 = llvm.and %second, %two : i64
     %active1 = llvm.icmp "ne" %bit1, %zero : i64
     llvm.cond_br %active1, ^run1, ^done

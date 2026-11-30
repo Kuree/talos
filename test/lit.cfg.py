@@ -191,11 +191,12 @@ if lcov:
     config.substitutions.append(("%lcov", lcov))
 split_file = shutil.which(
     "split-file", path=os.path.join(config.talos_llvm_dist, "libexec", "llvm")
-) or next(
+) or shutil.which("split-file", path=os.path.join(config.talos_llvm_dist, "bin")) or next(
     (
         path
         for name in [
             "split-file",
+            "split-file-23",
             "split-file-22",
             "split-file-21",
             "split-file-20",

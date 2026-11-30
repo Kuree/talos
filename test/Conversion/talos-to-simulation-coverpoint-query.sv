@@ -10,7 +10,8 @@
 // forms carry the same stable FunctionalItem identity into the v1 query op.
 // CHECK: simulation.covergroup.instance_query {{.*}} item [[ITEM:-?[0-9]+]]
 // CHECK: simulation.covergroup.type_query {{.*}} item [[ITEM]]
-// CHECK: simulation.covergroup.type_query {{.*}} item [[ITEM]]
+// CHECK: simulation.covergroup.instance_query {{.*}} item [[OTHER:-?[0-9]+]]
+// CHECK: simulation.covergroup.type_query {{.*}} item [[OTHER]]
 
 // An instance query whose item ID is absent from the schema, or is owned by
 // another covergroup than its handle type, is rejected at bytecode encoding.

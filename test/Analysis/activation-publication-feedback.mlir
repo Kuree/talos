@@ -13,7 +13,7 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
     // CHECK-LABEL: regions @a valid=1
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -28,7 +28,7 @@ module {
       simulation.suspend.any %feedback, %config, %in edges [0, 0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i1>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @b valid=1
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -48,7 +48,7 @@ module {
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
     // CHECK-LABEL: regions @a valid=1
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -63,7 +63,7 @@ module {
       simulation.suspend.any %feedback, %config, %in edges [0, 0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i1>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @b valid=1
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -87,7 +87,7 @@ module {
     // CHECK-LABEL: regions @a valid=1
     // CHECK: node simulation.ref.load read:s1[0,8) read:s3[0,8)
     // CHECK: publication read:s1[0,8) read:s2[0,1) read:s3[0,8) write:s0[0,8)
-    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -101,7 +101,7 @@ module {
       simulation.suspend.any %feedback, %config, %in edges [0, 0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i1>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @b valid=1
-    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>

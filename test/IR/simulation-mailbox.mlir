@@ -14,9 +14,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %bound: i64 {simulation.capture_kind = 1 : i32},
         %message: !simulation.string {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       // CHECK: %[[MAILBOX:.*]] = simulation.mailbox.create
-      %mailbox = simulation.mailbox.create %bound {
+      %mailbox = simulation.mailbox.create %bound <{
         alignment = 8 : i64,
         bit_width = 0 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -25,9 +25,9 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 8 : i64
-      } :
+      }> :
         (i64) -> !simulation.mailbox<!simulation.string>
-      %array = simulation.container.create %bound {
+      %array = simulation.container.create %bound <{
         alignment = 4 : i64,
         bit_width = 32 : i64,
         bound = 0 : i64,
@@ -38,7 +38,7 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 42 : i64,
         value_size = 4 : i64
-      } : (i64) -> !simulation.dynamic_array<i32>
+      }> : (i64) -> !simulation.dynamic_array<i32>
       // CHECK: simulation.box.pack
       %box = simulation.box.pack %array :
         (!simulation.dynamic_array<i32>) -> !simulation.box

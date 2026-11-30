@@ -16,22 +16,22 @@ module {
   // with their properties, through custom and generic syntax and bytecode.
   // ROUND-LABEL: llvm.func @round(
   // ROUND: schedule.state.address @__talos_state_value : !llvm.ptr
-  // ROUND: schedule.state.load @__talos_state_unknown[4] {alignment = 1 : i64, latch_destination, owner = 3 : i32, window = array<i64: 4, 5>} : i8
-  // ROUND: schedule.state.load @__talos_state_value[%{{.*}}] {alignment = 1 : i64} : i8
-  // ROUND: schedule.state.store %{{.*}}, @__talos_state_value[%{{.*}} + 8] {alignment = 8 : i64, latch_destination, owner = 1 : i32, summary_reported, window = array<i64: 0, 16>, written_bits = array<i64: 64, 64>} : i64
+  // ROUND: schedule.state.load @__talos_state_unknown[4] <{alignment = 1 : i64, latch_destination, owner = 3 : i32, window = array<i64: 4, 5>}> : i8
+  // ROUND: schedule.state.load @__talos_state_value[%{{.*}}] <{alignment = 1 : i64}> : i8
+  // ROUND: schedule.state.store %{{.*}}, @__talos_state_value[%{{.*}} + 8] <{alignment = 8 : i64, latch_destination, owner = 1 : i32, summary_reported, window = array<i64: 0, 16>, written_bits = array<i64: 64, 64>}> : i64
   // ROUND: schedule.state.window_address @__talos_state_unknown[%{{.*}} + 2] : !llvm.ptr
   // ROUND: schedule.state.window_address @__talos_state_value[6] : !llvm.ptr
-  // ROUND: schedule.state.store %{{.*}}, @__talos_continuous_mask[3] {alignment = 1 : i64} : i8
+  // ROUND: schedule.state.store %{{.*}}, @__talos_continuous_mask[3] <{alignment = 1 : i64}> : i8
   // ROUND: schedule.state.window_address @__talos_continuous_value[%{{.*}}] : !llvm.ptr
   llvm.func @round(%v: i64, %d: i64) -> i8 {
     %a = schedule.state.address @__talos_state_value : !llvm.ptr
-    %x = schedule.state.load @__talos_state_unknown[4] {alignment = 1 : i64, owner = 3 : i32, window = array<i64: 4, 5>, latch_destination} : i8
-    %y = schedule.state.load @__talos_state_value[%d] {alignment = 1 : i64} : i8
-    schedule.state.store %v, @__talos_state_value[%d + 8] {alignment = 8 : i64, window = array<i64: 0, 16>, written_bits = array<i64: 64, 64>, summary_reported, latch_destination, owner = 1 : i32} : i64
+    %x = schedule.state.load @__talos_state_unknown[4] <{alignment = 1 : i64, owner = 3 : i32, window = array<i64: 4, 5>, latch_destination}> : i8
+    %y = schedule.state.load @__talos_state_value[%d] <{alignment = 1 : i64}> : i8
+    schedule.state.store %v, @__talos_state_value[%d + 8] <{alignment = 8 : i64, window = array<i64: 0, 16>, written_bits = array<i64: 64, 64>, summary_reported, latch_destination, owner = 1 : i32}> : i64
     %u = schedule.state.window_address @__talos_state_unknown[%d + 2] : !llvm.ptr
     %w = schedule.state.window_address @__talos_state_value[6] : !llvm.ptr
     %mask = llvm.mlir.constant(-1 : i8) : i8
-    schedule.state.store %mask, @__talos_continuous_mask[3] {alignment = 1 : i64} : i8
+    schedule.state.store %mask, @__talos_continuous_mask[3] <{alignment = 1 : i64}> : i8
     %c = schedule.state.window_address @__talos_continuous_value[%d] : !llvm.ptr
     llvm.call @use(%c) : (!llvm.ptr) -> ()
     llvm.call @use(%a) : (!llvm.ptr) -> ()
@@ -62,11 +62,11 @@ module {
     %wb = schedule.state.window_address @__talos_state_value[%d + 4] : !llvm.ptr
     llvm.call @use(%wa) : (!llvm.ptr) -> ()
     llvm.call @use(%wb) : (!llvm.ptr) -> ()
-    %x = schedule.state.load @__talos_state_unknown[4] {alignment = 1 : i64} : i8
-    %y = schedule.state.load @__talos_state_unknown[4] {alignment = 1 : i64} : i8
-    %z = schedule.state.load @__talos_state_value[8] {alignment = 8 : i64} : i64
-    schedule.state.store %v, @__talos_state_value[8] {alignment = 8 : i64} : i64
-    %w = schedule.state.load @__talos_state_value[8] {alignment = 8 : i64} : i64
+    %x = schedule.state.load @__talos_state_unknown[4] <{alignment = 1 : i64}> : i8
+    %y = schedule.state.load @__talos_state_unknown[4] <{alignment = 1 : i64}> : i8
+    %z = schedule.state.load @__talos_state_value[8] <{alignment = 8 : i64}> : i64
+    schedule.state.store %v, @__talos_state_value[8] <{alignment = 8 : i64}> : i64
+    %w = schedule.state.load @__talos_state_value[8] <{alignment = 8 : i64}> : i64
     llvm.call @use(%a) : (!llvm.ptr) -> ()
     llvm.call @use(%b) : (!llvm.ptr) -> ()
     %xy = llvm.add %x, %y : i8
@@ -83,8 +83,8 @@ module {
   // CANON-NEXT: schedule.state.address @__talos_state_unknown
   // CANON-NOT: schedule.state.address
   // CANON: schedule.state.window_address @__talos_state_value[5] : !llvm.ptr
-  // CANON: schedule.state.load @__talos_state_value[12] {alignment = 4 : i64} : i32
-  // CANON: schedule.state.store %{{.*}}, @__talos_state_value[%{{.*}} + 6] {alignment = 2 : i64} : i16
+  // CANON: schedule.state.load @__talos_state_value[12] <{alignment = 4 : i64}> : i32
+  // CANON: schedule.state.store %{{.*}}, @__talos_state_value[%{{.*}} + 6] <{alignment = 2 : i64}> : i16
   llvm.func @canon(%v: i16, %d: i64, %c: i1) -> i32 {
     %four = llvm.mlir.constant(4 : i64) : i64
     llvm.cond_br %c, ^left, ^right
@@ -97,8 +97,8 @@ module {
     llvm.call @use(%b) : (!llvm.ptr) -> ()
     %w = schedule.state.window_address @__talos_state_value[%four + 1] : !llvm.ptr
     llvm.call @use(%w) : (!llvm.ptr) -> ()
-    %x = schedule.state.load @__talos_state_value[%four + 8] {alignment = 4 : i64} : i32
-    schedule.state.store %v, @__talos_state_value[%d + 6] {alignment = 2 : i64} : i16
+    %x = schedule.state.load @__talos_state_value[%four + 8] <{alignment = 4 : i64}> : i32
+    schedule.state.store %v, @__talos_state_value[%d + 6] <{alignment = 2 : i64}> : i16
     llvm.return %x : i32
   }
 

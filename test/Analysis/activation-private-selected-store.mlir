@@ -26,7 +26,7 @@ module {
     // CHECK-NOT: publication read:
     // CHECK: slice graph: acyclic
     // CHECK: publication graph: acyclic
-    simulation.func @private_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @private_store(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %initial = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[2] : !simulation.ref<i1>

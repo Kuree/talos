@@ -17,7 +17,7 @@ module attributes {
 
     simulation.func @known(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> i16 attributes {code_unit_id = 80 : i64, entry_kind = 8 : i32} {
+        -> i16 <{code_unit_id = 80 : i64, entry_kind = 8 : i32}> {
       %source = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<16>>
       %value = simulation.ref.load %source {schedule.native.known_read} :
@@ -28,7 +28,7 @@ module attributes {
 
     simulation.func @canonical(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> i16 attributes {code_unit_id = 81 : i64, entry_kind = 8 : i32} {
+        -> i16 <{code_unit_id = 81 : i64, entry_kind = 8 : i32}> {
       %source = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<16>>
       %value = simulation.ref.load %source :
@@ -39,7 +39,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 82 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 82 : i64, entry_kind = 1 : i32}> {
       %a = simulation.call @known(%ctx) : (!simulation.context) -> i16
       %b = simulation.call @canonical(%ctx) : (!simulation.context) -> i16
       simulation.return

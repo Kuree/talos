@@ -46,7 +46,7 @@
 // before sampling.
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_cancel.34(
 // CHECK-SAME: %arg5: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-SAME: schedule.detached_controls
@@ -131,7 +131,7 @@
 // CHECK-SAME: %arg4: !simulation.ref<i64>
 // CHECK-SAME: %arg5: !simulation.ref<i64>
 // CHECK-SAME: %arg6: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK: [[ANT_ZERO0:%.*]] = arith.constant {{.*}} 0 : i64
@@ -193,7 +193,7 @@
 // attempt (IEEE 1800-2023 16.12).
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.70(
 // CHECK-SAME: %arg5: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK: [[SEQ_ZERO0:%.*]] = arith.constant {{.*}} 0 : i64
@@ -223,7 +223,7 @@
 // predicates.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.83(
 // CHECK-SAME: %arg3: i1
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-NOT: simulation.ref.store

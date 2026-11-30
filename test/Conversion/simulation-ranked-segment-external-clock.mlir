@@ -48,7 +48,7 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.code_unit.decl 14 in 0 always_comb hierarchy "external_clock.relay12"
     simulation.storage.decl 13 in 0 : !simulation.logic<32> design hierarchy "external_clock.count"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %count = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
@@ -84,10 +84,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     }
     simulation.func @counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^step {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^step <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<1>>
     ^step:
       %count = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<32>>
       %old = simulation.ref.load %count : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
@@ -99,10 +99,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 2>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -111,10 +111,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -123,10 +123,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -135,10 +135,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay4(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 5>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 5>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -147,10 +147,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay5(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 6>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 6>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -159,10 +159,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay6(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 7>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 7>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -171,10 +171,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay7(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 8>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 8>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -183,10 +183,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay8(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 9>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 9>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -195,10 +195,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay9(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 11 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 10>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 10>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -207,10 +207,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay10(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 10 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 12 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 11>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 11>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -219,10 +219,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay11(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 11 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 13 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 12>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 12>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>
@@ -231,10 +231,10 @@ module attributes {schedule.native.max_inline_ops = 700 : i64,
     simulation.func @relay12(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 12 : i64},
         %output: !simulation.ref<!simulation.logic<32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 13 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 14 : i64}> {
       cf.br ^step
     ^wait:
-      simulation.suspend.change %input to ^step {site = #schedule.continuation<id = 13>} : !simulation.ref<!simulation.logic<32>>
+      simulation.suspend.change %input to ^step <{site = #schedule.continuation<id = 13>}> : !simulation.ref<!simulation.logic<32>>
     ^step:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.ref.store %value to %output : !simulation.logic<32>, !simulation.ref<!simulation.logic<32>>

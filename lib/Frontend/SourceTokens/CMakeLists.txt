@@ -6,6 +6,7 @@ add_library(TalosSourceTokens STATIC
 target_include_directories(TalosSourceTokens PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>)
 target_compile_features(TalosSourceTokens PUBLIC cxx_std_17 PRIVATE cxx_std_20)
-target_link_libraries(TalosSourceTokens PUBLIC LLVMSupport PRIVATE slang::slang)
+target_link_libraries(TalosSourceTokens PRIVATE slang::slang)
+llvm_config(TalosSourceTokens ${TALOS_LLVM_LINK_MODE} Support)
 set_target_properties(TalosSourceTokens PROPERTIES
   POSITION_INDEPENDENT_CODE ON)

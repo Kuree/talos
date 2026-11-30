@@ -120,22 +120,20 @@ static void appendScopes(LLVM::AliasAnalysisOpInterface operation,
     operation.setAliasScopes(attributes);
 }
 
-/// Carry the existing metadata-only proof through LLVM translation and native
-/// partitioning. Publication remains an ordered, side-effecting call; only
-/// its exclusion from the physical value/X/Z planes is stated. This retains
-/// the state updates and observations required by LRM 4.6 and 6.3.1.
-static void
-annotateStateMetadataCalls(LLVM::LLVMFuncOp function,
-                           const DenseSet<StringAttr> &metadataOnly,
-                           const DenseMap<StringAttr, StateBase> &bases,
-                           unsigned indexBits, unsigned pointerBits) {
+/// Annotate bounded accesses to the physical value and X/Z planes. A proven
+/// metadata-only call cannot alias either plane (LRM 4.6 and 6.3.1).
+static void annotateStateAccesses(LLVM::LLVMFuncOp function,
+                                  const DenseSet<StringAttr> &metadataOnly,
+                                  const DenseMap<StringAttr, StateBase> &bases,
+                                  unsigned indexBits, unsigned pointerBits,
+                                  bool separatePlanes) {
   SmallVector<LLVM::CallOp> calls;
   function.walk([&](LLVM::CallOp call) {
     if (call.getCallee() && metadataOnly.contains(StringAttr::get(
                                 function.getContext(), *call.getCallee())))
       calls.push_back(call);
   });
-  if (calls.empty())
+  if (calls.empty() && !separatePlanes)
     return;
   SmallVector<std::pair<Operation *, StringAttr>> accesses;
   function.walk([&](Operation *operation) {
@@ -178,9 +176,15 @@ annotateStateMetadataCalls(LLVM::LLVMFuncOp function,
     byPlane[key] = scope;
     scopes.push_back(scope);
   }
-  for (auto [operation, plane] : accesses)
-    appendScopes(cast<LLVM::AliasAnalysisOpInterface>(operation),
-                 {byPlane.lookup(plane)}, false);
+  for (auto [operation, plane] : accesses) {
+    auto access = cast<LLVM::AliasAnalysisOpInterface>(operation);
+    Attribute scope = byPlane.lookup(plane);
+    appendScopes(access, {scope}, false);
+    // Preserve the two physical allocations' independence even if LLVM sinks
+    // a base load and removes its separate_storage assumption.
+    if (separatePlanes)
+      appendScopes(access, {scope == scopes[0] ? scopes[1] : scopes[0]}, true);
+  }
   for (LLVM::CallOp call : calls)
     appendScopes(cast<LLVM::AliasAnalysisOpInterface>(call.getOperation()),
                  scopes, true);
@@ -299,11 +303,6 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
     });
     if (coroutine)
       return;
-    if (!metadataOnly.empty())
-      annotateStateMetadataCalls(function, metadataOnly, bases, indexBits,
-                                 pointerBits);
-    if (uses.empty())
-      return;
     // Within one block, code generation already folds the smallest offset
     // into the plane address and reaches the rest with immediates.
     DenseSet<Block *> blocks;
@@ -311,6 +310,10 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
       for (LLVM::AddressOfOp address : addresses)
         for (Operation *user : address->getUsers())
           blocks.insert(user->getBlock());
+    bool separatePlanes = uses.size() == 2 && blocks.size() >= 2;
+    if (!metadataOnly.empty() || separatePlanes)
+      annotateStateAccesses(function, metadataOnly, bases, indexBits,
+                            pointerBits, separatePlanes);
     if (blocks.size() < 2)
       return;
     builder.setInsertionPointToStart(&function.getBody().front());

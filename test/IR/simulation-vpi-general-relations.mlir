@@ -10,20 +10,20 @@ module {
     simulation.vpi_statement_relation.decl scope 0 type 32 selector 8
         ordinal 1 modes 2 to 2
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-        hierarchy "top.lhs" debug "lhs" {
+        hierarchy "top.lhs" debug "lhs" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.net.decl 1 in 0 : !simulation.logic<1> design
-        hierarchy "top.rhs" debug "rhs" {
+        hierarchy "top.rhs" debug "rhs" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
-        : !simulation.logic<1> hierarchy "top.alias" debug "alias" {
+        : !simulation.logic<1> hierarchy "top.alias" debug "alias" <{
       vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
           isFourState = true, range = [0, 0], children = [], childNames = []>
-    }
+    }>
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
         hierarchy "top.variable" debug "variable"
     simulation.vpi_relation.decl <kind = statement, id = 1 : i64>

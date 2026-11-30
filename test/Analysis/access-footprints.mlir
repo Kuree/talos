@@ -16,7 +16,7 @@ module {
     simulation.storage.decl 1 in 0 : !row design
     simulation.code_unit.decl 1 in 0 function hierarchy "skip_diagonal"
     simulation.func @skip_diagonal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!matrix>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -54,7 +54,7 @@ module {
 // CHECK: skip_diagonal: write [3,12) [15,24)
     simulation.code_unit.decl 2 in 0 function hierarchy "include_diagonal"
     simulation.func @include_diagonal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!matrix>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -91,7 +91,7 @@ module {
 // CHECK: include_diagonal: write [0,27)
     simulation.code_unit.decl 3 in 0 function hierarchy "correlated_phi"
     simulation.func @correlated_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %two = arith.constant 2 : i32
@@ -112,7 +112,7 @@ module {
 // CHECK: correlated_phi: read [0,3) [6,9)
     simulation.code_unit.decl 4 in 0 function hierarchy "unknown_index"
     simulation.func @unknown_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!row>, i32) -> !simulation.ref<!simulation.logic<3>>
       %value = simulation.ref.load %element {test.footprint = "read"} : !simulation.ref<!simulation.logic<3>> -> !simulation.logic<3>
@@ -121,7 +121,7 @@ module {
 // CHECK: unknown_index: read conservative
     simulation.code_unit.decl 5 in 0 function hierarchy "unknown_logic_index"
     simulation.func @unknown_logic_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %index = simulation.logic.constant 0 : i32, 1 : i32 : !simulation.logic<32>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!row>, !simulation.logic<32>) -> !simulation.ref<!simulation.logic<3>>
@@ -131,7 +131,7 @@ module {
 // CHECK: unknown_logic_index: read conservative
     simulation.code_unit.decl 6 in 0 function hierarchy "out_of_bounds_path"
     simulation.func @out_of_bounds_path(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %bad = arith.constant 3 : i32
@@ -144,7 +144,7 @@ module {
 // CHECK: out_of_bounds_path: read conservative
     simulation.code_unit.decl 7 in 0 function hierarchy "same_root_phi"
     simulation.func @same_root_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %two = arith.constant 2 : i32
@@ -158,7 +158,7 @@ module {
 // CHECK: same_root_phi: read [0,3) [6,9)
     simulation.code_unit.decl 8 in 0 function hierarchy "projected_capture"
     simulation.func @projected_capture(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %root: !simulation.ref<!row> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !matrix, simulation.descriptor_low = 9 : i64, simulation.descriptor_indices = array<i64: 1>, simulation.descriptor_aggregate_type = !row})
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %zero = arith.constant 0 : i32
       %two = arith.constant 2 : i32
       cf.cond_br %condition, ^join(%zero : i32), ^join(%two : i32)
@@ -171,7 +171,7 @@ module {
     simulation.storage.decl 2 in 0 : !simulation.unpacked_array<-3 : -1 x !simulation.logic<3>> design
     simulation.code_unit.decl 9 in 0 function hierarchy "negative_unpacked"
     simulation.func @negative_unpacked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %root = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<-3 : -1 x !simulation.logic<3>>>
       %a = arith.constant -3 : i65
       %b = arith.constant -1 : i65
@@ -185,7 +185,7 @@ module {
     simulation.storage.decl 3 in 0 : !simulation.unpacked_array<7 : 5 x !simulation.logic<3>> design
     simulation.code_unit.decl 10 in 0 function hierarchy "descending_unpacked"
     simulation.func @descending_unpacked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %root = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.unpacked_array<7 : 5 x !simulation.logic<3>>>
       %a = arith.constant 7 : i65
       %b = arith.constant 5 : i65
@@ -199,7 +199,7 @@ module {
     simulation.storage.decl 4 in 0 : !simulation.packed_array<7 : 5 x !simulation.logic<3>> design
     simulation.code_unit.decl 11 in 0 function hierarchy "descending_packed"
     simulation.func @descending_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %root = simulation.context.storage %ctx[4] : !simulation.ref<!simulation.packed_array<7 : 5 x !simulation.logic<3>>>
       %a = arith.constant 7 : i65
       %b = arith.constant 6 : i65
@@ -213,7 +213,7 @@ module {
     simulation.storage.decl 5 in 0 : !simulation.packed_array<-3 : -1 x !simulation.logic<3>> design
     simulation.code_unit.decl 12 in 0 function hierarchy "ascending_packed"
     simulation.func @ascending_packed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %root = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.packed_array<-3 : -1 x !simulation.logic<3>>>
       %a = arith.constant -3 : i65
       %b = arith.constant -2 : i65
@@ -227,7 +227,7 @@ module {
     simulation.storage.decl 6 in 0 : !simulation.logic<27> design
     simulation.code_unit.decl 13 in 0 function hierarchy "dynamic_part_select"
     simulation.func @dynamic_part_select(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %root = simulation.context.storage %ctx[6] : !simulation.ref<!simulation.logic<27>>
       %a = arith.constant 1 : i32
       %b = arith.constant 20 : i32
@@ -240,7 +240,7 @@ module {
 // CHECK: dynamic_part_select: read [1,4) [20,23)
     simulation.code_unit.decl 14 in 0 function hierarchy "widening"
     simulation.func @widening(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -261,7 +261,7 @@ module {
 // CHECK: widening: read conservative
     simulation.code_unit.decl 15 in 0 function hierarchy "unknown_join"
     simulation.func @unknown_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %unknown: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       cf.cond_br %condition, ^join(%zero : i32), ^join(%unknown : i32)
@@ -274,7 +274,7 @@ module {
     simulation.storage.decl 7 in 0 : !row design
     simulation.code_unit.decl 16 in 0 function hierarchy "different_root_phi"
     simulation.func @different_root_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 16 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %other = simulation.context.storage %ctx[7] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
@@ -289,7 +289,7 @@ module {
 // CHECK: different_root_phi: read conservative
     simulation.code_unit.decl 17 in 0 function hierarchy "parallel_phi_swap"
     simulation.func @parallel_phi_swap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -310,7 +310,7 @@ module {
     simulation.storage.decl 8 in 0 : !simulation.unpacked_array<0 : 3 x !simulation.logic<3>> design
     simulation.code_unit.decl 18 in 0 function hierarchy "wrapping_index"
     simulation.func @wrapping_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 18 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 18 : i64}> {
       %root = simulation.context.storage %ctx[8] : !simulation.ref<!simulation.unpacked_array<0 : 3 x !simulation.logic<3>>>
       %zero = arith.constant 0 : i2
       %one = arith.constant 1 : i2
@@ -334,7 +334,7 @@ module {
     simulation.storage.decl 9 in 0 : !records design
     simulation.code_unit.decl 19 in 0 function hierarchy "field_of_selected_element"
     simulation.func @field_of_selected_element(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 19 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 19 : i64}> {
       %root = simulation.context.storage %ctx[9] : !simulation.ref<!records>
       %zero = arith.constant 0 : i32
       %two = arith.constant 2 : i32
@@ -349,13 +349,13 @@ module {
 // CHECK: field_of_selected_element: read [4,7) [20,23)
     simulation.code_unit.decl 20 in 0 function hierarchy "helper"
     simulation.func @helper(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 20 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 20 : i64}> {
       %two = arith.constant 2 : i32
       simulation.return %two : i32
     }
     simulation.code_unit.decl 21 in 0 function hierarchy "call_result"
     simulation.func @call_result(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 21 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %index = simulation.call @helper(%ctx) : (!simulation.context) -> i32
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!row>, i32) -> !simulation.ref<!simulation.logic<3>>
@@ -365,7 +365,7 @@ module {
 // CHECK: call_result: read conservative
     simulation.code_unit.decl 22 in 0 function hierarchy "index_cast"
     simulation.func @index_cast(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %unknown: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 22 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 22 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %host_index = arith.index_cast %unknown : i64 to index
       %index = arith.index_cast %host_index : index to i32
@@ -379,7 +379,7 @@ module {
 // widens to the bindings all paths share, leaving the selector unknown.
     simulation.code_unit.decl 23 in 0 function hierarchy "independent_choices_256"
     simulation.func @independent_choices_256(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c0: i1 {simulation.capture_kind = 2 : i32}, %c1: i1 {simulation.capture_kind = 2 : i32}, %c2: i1 {simulation.capture_kind = 2 : i32}, %c3: i1 {simulation.capture_kind = 2 : i32}, %c4: i1 {simulation.capture_kind = 2 : i32}, %c5: i1 {simulation.capture_kind = 2 : i32}, %c6: i1 {simulation.capture_kind = 2 : i32}, %c7: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 23 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 23 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -413,7 +413,7 @@ module {
 // CHECK: independent_choices_256: read [0,6)
     simulation.code_unit.decl 24 in 0 function hierarchy "independent_choices_512"
     simulation.func @independent_choices_512(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c0: i1 {simulation.capture_kind = 2 : i32}, %c1: i1 {simulation.capture_kind = 2 : i32}, %c2: i1 {simulation.capture_kind = 2 : i32}, %c3: i1 {simulation.capture_kind = 2 : i32}, %c4: i1 {simulation.capture_kind = 2 : i32}, %c5: i1 {simulation.capture_kind = 2 : i32}, %c6: i1 {simulation.capture_kind = 2 : i32}, %c7: i1 {simulation.capture_kind = 2 : i32}, %c8: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 24 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 24 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!row>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32

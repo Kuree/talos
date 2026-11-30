@@ -14,8 +14,8 @@ module {
     simulation.net.decl 1 in 0 : !simulation.logic<4> design
     simulation.net.decl 2 in 0 : !simulation.logic<4> design
     simulation.net.decl 3 in 0 : !simulation.logic<4> design
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design {driven_low = 1 : i64, driven_width = 1 : i64}
-    simulation.driver.decl 1 in 0 drives 3 : !simulation.logic<4> design {driven_low = 0 : i64, driven_width = 4 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design <{driven_low = 1 : i64, driven_width = 1 : i64}>
+    simulation.driver.decl 1 in 0 drives 3 : !simulation.logic<4> design <{driven_low = 0 : i64, driven_width = 4 : i64}>
     simulation.net.connect.decl 0 in 0 0[0] to 1[3] width 2 reversed = true
     simulation.net.connect.decl 1 in 0 1[2] to 2[1] width 1 reversed = false
 
@@ -28,7 +28,7 @@ module {
     simulation.func @driver(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<4>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9000001 : i64}> {
       %bit = simulation.driver.extract %driver from 1 : !simulation.driver<!simulation.logic<4>> -> !simulation.driver<!simulation.logic<1>>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive %bit = %one : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
@@ -45,7 +45,7 @@ module {
     simulation.func @reader(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %net: !simulation.net<!simulation.logic<4>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9000002 : i64}> {
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
       simulation.suspend.change %net to ^resume : !simulation.net<!simulation.logic<4>>
     ^resume:
@@ -59,7 +59,7 @@ module {
     simulation.func @packed_driver(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %driver: !simulation.driver<!simulation.logic<4>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9000003 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %bit0 = simulation.driver.extract %driver from 0 : !simulation.driver<!simulation.logic<4>> -> !simulation.driver<!simulation.logic<1>>
       %bit1 = simulation.driver.extract %driver from 1 : !simulation.driver<!simulation.logic<4>> -> !simulation.driver<!simulation.logic<1>>

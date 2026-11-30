@@ -45,19 +45,19 @@ module {
     %pass = arith.constant 0 : i32
     %fail = arith.constant 1 : i32
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = false}
-      %first = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 4096 : i64}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
-      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high {capacity = 4096 : i64, consume = false}
-      %empty = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 4096 : i64}
-      %last = schedule.ready.read @__talos_aot_model_ingress_v1[63] {capacity = 4096 : i64}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = false}>
+      %first = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 4096 : i64}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[63], %high <{capacity = 4096 : i64, consume = false}>
+      %empty = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 4096 : i64}>
+      %last = schedule.ready.read @__talos_aot_model_ingress_v1[63] <{capacity = 4096 : i64}>
       %a = arith.cmpi eq, %first, %one : i64
       %b = arith.cmpi eq, %empty, %zero : i64
       %c = arith.cmpi eq, %last, %high : i64
       %observed = llvm.call @observe() : () -> i1
-      %after = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 4096 : i64}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
-      %final = schedule.ready.read @__talos_aot_model_ingress_v1[0] {capacity = 4096 : i64}
+      %after = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 4096 : i64}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
+      %final = schedule.ready.read @__talos_aot_model_ingress_v1[0] <{capacity = 4096 : i64}>
       %d = arith.cmpi eq, %after, %eight : i64
       %e = arith.cmpi eq, %final, %ten : i64
       %ab = arith.andi %a, %b : i1

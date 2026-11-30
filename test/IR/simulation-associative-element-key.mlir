@@ -25,9 +25,9 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %key: !key {simulation.capture_kind = 1 : i32},
         %owner: !simulation.argument_ref<!array> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %value = arith.constant 7 : i32
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 32 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -38,13 +38,13 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 4 : i64
-      } : () -> !array
+      }> : () -> !array
       simulation.assoc.write %array, %key, %value : (!array, !key, i32) -> ()
       %read = simulation.assoc.read %array, %key : (!array, !key) -> i32
       %exists = simulation.assoc.exists %array, %key : (!array, !key) -> i1
-      %next, %valid = simulation.assoc.traverse %array, %key {
+      %next, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = false
-      } : (!array, !key) -> (!key, i1)
+      }> : (!array, !key) -> (!key, i1)
       %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
         (!simulation.context, !array, !key, !simulation.argument_ref<!array>) ->
         !simulation.reference_path<i32>
@@ -55,9 +55,9 @@ module attributes {
     simulation.func @sequence_key(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %key: !simulation.dynamic_array<i32> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %value = arith.constant 9 : i32
-      %array = simulation.assoc.create {
+      %array = simulation.assoc.create <{
         alignment = 1 : i64,
         bit_width = 32 : i64,
         element_flags = #simulation.element_flags<none>,
@@ -68,12 +68,12 @@ module attributes {
         trace_offsets = array<i64>,
         type_id = 1 : i64,
         value_size = 4 : i64
-      } : () -> !sequence
+      }> : () -> !sequence
       simulation.assoc.write %array, %key, %value :
         (!sequence, !simulation.dynamic_array<i32>, i32) -> ()
-      %first, %valid = simulation.assoc.traverse %array, %key {
+      %first, %valid = simulation.assoc.traverse %array, %key <{
         direction = #simulation.assoc_traversal_direction<forward>, endpoint = true
-      } : (!sequence, !simulation.dynamic_array<i32>) ->
+      }> : (!sequence, !simulation.dynamic_array<i32>) ->
           (!simulation.dynamic_array<i32>, i1)
       simulation.return
     }

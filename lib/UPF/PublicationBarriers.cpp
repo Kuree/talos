@@ -352,7 +352,7 @@ struct PrepareUPFSnapshotPublicationsPass
       for (auto *publisher : publishers[function]) {
         auto next = dyn_cast_or_null<sim::SimEventSnapshotFlushOp>(
             publisher->getNextNode());
-        if (next && next.getContext() == context)
+        if (next && next.getExecutionContext() == context)
           continue;
         builder.setInsertionPointAfter(publisher);
         sim::SimEventSnapshotFlushOp::create(builder, publisher->getLoc(),

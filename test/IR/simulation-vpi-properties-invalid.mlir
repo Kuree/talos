@@ -250,8 +250,9 @@ module {
   simulation.design @internal_code_unit_not_reflected {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     // expected-error @+1 {{is_protected is not applicable to this exact VPI object kind}}
-    simulation.code_unit.decl 1 in 0 initial hierarchy "top.hidden" {
-      internal,
+    simulation.code_unit.decl 1 in 0 initial hierarchy "top.hidden" <{
+      internal
+    }> {
       is_protected
     }
   }

@@ -76,7 +76,7 @@
 // An embedded covergroup still captures its class owner for sampling a static
 // method target, but the event registration and firing have no receiver filter.
 // OTHERS-LABEL: simulation.func private @{{[^ (]+}}({{.*}}simulation.hierarchical_name = "static_holder::target"
-// OTHERS-COUNT-2: simulation.covergroup.block_event.fire %{{[^ ]+}} {
+// OTHERS-COUNT-2: simulation.covergroup.block_event.fire %{{[^ ]+}} <{
 // OTHERS: simulation.func private @{{[^ (]*}}covergroup_block_event_sample
 // OTHERS-SAME: %{{[^:]+}}: !simulation.class_handle<
 // OTHERS: simulation.covergroup.block_event.register %{{[^,]+}}, %{{[^,]+}}, %{{[^ ]+}}

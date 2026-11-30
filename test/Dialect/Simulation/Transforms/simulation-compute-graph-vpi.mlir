@@ -42,7 +42,7 @@ module {
     simulation.func @repeats(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %delay = simulation.time.constant 1
       cf.br ^loop
     ^loop:
@@ -61,7 +61,7 @@ module {
     simulation.func @once(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // A site proven single-shot keeps its fixed slot in every VPI mode:
       // there is no second update for an external writer to interleave with.
@@ -75,7 +75,7 @@ module {
     simulation.func @override(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000003 : i64}> {
       %value = simulation.logic.constant 42 : i8, 0 : i8 : !simulation.logic<8>
       simulation.override %dst = %value assign false : !simulation.ref<!simulation.logic<8>>, !simulation.logic<8>
       simulation.release_override %dst assign false : !simulation.ref<!simulation.logic<8>>
@@ -88,7 +88,7 @@ module {
     simulation.func @wide(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.unpacked_array<0 : 7 x i32>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %word = arith.constant 1 : i32
       %value = simulation.aggregate.construct %word, %word, %word, %word, %word, %word, %word, %word : (i32, i32, i32, i32, i32, i32, i32, i32) -> !simulation.unpacked_array<0 : 7 x i32>
       simulation.nba.enqueue %value to %dst : (!simulation.unpacked_array<0 : 7 x i32>, !simulation.ref<!simulation.unpacked_array<0 : 7 x i32>>) -> ()

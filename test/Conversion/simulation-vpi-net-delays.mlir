@@ -13,48 +13,50 @@ module attributes {
   simulation.design @vpi_net_delays {
     simulation.scope.decl 0 hierarchy "top" vpi_kind 32
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
-        hierarchy "top.uniform" {
-      propagation_delays = array<i64: 7, 11, 13>,
-      vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
-          isFourState = true, range = [3, 0], children = [], childNames = []>,
-      vpi_properties = #simulation.vpi_properties<[
+        hierarchy "top.uniform" <{
+          propagation_delays = array<i64: 7, 11, 13>,
+          vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
+          isFourState = true, range = [3, 0], children = [], childNames = []>
+        }> {
+          vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 1 : i32>
       ]>
-    }
+        }
     simulation.net.decl 1 in 0 : !simulation.logic<3> design
-        hierarchy "top.per_bit" {
+        hierarchy "top.per_bit" <{
       propagation_delays = array<i64: 1, 2, 3, 1, 2, 3, 4, 5, 6>
-    }
+    }>
     simulation.net.decl 2 in 0 : !simulation.logic<2> design
         hierarchy "top.immediate"
     simulation.net.decl 4 in 0 : !simulation.logic<3> design
-        hierarchy "top.mixed" {
+        hierarchy "top.mixed" <{
       propagation_delays = array<i64: -1, -1, -1, 2, 3, 4, -1, -1, -1>
-    }
+    }>
     simulation.net.decl 3 in 0 : !simulation.logic<1> design
-        hierarchy "top.retained" {
+        hierarchy "top.retained" <{
       propagation_delays = array<i64: 17, 19, -1>,
       resolution_kind = 9 : i32
-    }
+    }>
     simulation.vpi_net_identity.decl 0 backed_by 0 in 0
         : !simulation.packed_array<0 : 3 x !simulation.logic<1>>
-        hierarchy "top.uniform_alias" debug "uniform_alias" {
-      vpi_type = #simulation.vpi_type<kind = packed_array, isSigned = false,
+        hierarchy "top.uniform_alias" debug "uniform_alias" <{
+          vpi_type = #simulation.vpi_type<kind = packed_array, isSigned = false,
           isFourState = true, range = [0, 3], children = [
             #simulation.vpi_type<kind = logic, isSigned = false,
                 isFourState = true, range = [0, 0], children = [],
                 childNames = []>
-          ], childNames = []>,
-      vpi_properties = #simulation.vpi_properties<[
+          ], childNames = []>
+        }> {
+          vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 1 : i32>
       ]>
-    }
+        }
     simulation.vpi_relation.decl <kind = net_identity, id = 0 : i64>
         selector 126 handle ordinal 0 to <kind = net, id = 0 : i64>
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.initial"
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

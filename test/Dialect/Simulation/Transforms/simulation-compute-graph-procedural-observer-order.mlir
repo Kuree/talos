@@ -9,7 +9,7 @@ module attributes {
   // A settling publication targets the wait fragment, but wakes the wait's
   // continuation. Keep that resumed procedural body after its producer even
   // when symbol order assigns the body a lower fragment ID.
-  // CHECK-LABEL: simulation.design @procedural_observer_order attributes {compute_graph = #schedule.graph<
+  // CHECK-LABEL: simulation.design @procedural_observer_order <{compute_graph = #schedule.graph<
   // CHECK-SAME: #schedule.fragment<id = [[WAIT:[0-9]+]], function = @a_observer, block = 0
   // CHECK-SAME: #schedule.fragment<id = [[BODY:[0-9]+]], function = @a_observer, block = 1
   // CHECK-SAME: #schedule.fragment<id = [[PRODUCER:[0-9]+]], function = @z_producer, block = 0
@@ -38,7 +38,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9800000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9800000 : i64}> {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %producer = simulation.spawn @z_producer(%ctx, %driver) :
@@ -52,7 +52,7 @@ module attributes {
         %net: !simulation.net<!simulation.logic<1>>
           {simulation.capture_kind = 4 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9800001 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9800001 : i64}> {
       simulation.suspend.change %net to ^body :
           !simulation.net<!simulation.logic<1>>
     ^body:
@@ -66,7 +66,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<1>>
           {simulation.capture_kind = 5 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9800002 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 9800002 : i64}> {
       %one = simulation.logic.constant true, false :
           !simulation.logic<1>
       simulation.driver.drive %driver = %one :

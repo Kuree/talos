@@ -13,7 +13,7 @@ def RTIOResource : Resource<"::talos::runtime::IOResource">;
 
 class RTOp<string mnemonic, list<Trait> traits = []>
     : Op<TalosRuntimeDialect, mnemonic, traits> {
-  let assemblyFormat = "operands attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 // Compiler materializers. These operations make all target-layout-sensitive
@@ -72,7 +72,7 @@ def RTPackedFromBytesOp : RTOp<"bytes.to_packed", [MemoryEffects<[MemRead]>]> {
 def RTArgumentEmptyOp : RTOp<"argument.empty", [Pure]> {
   let summary = "materialize an empty formatting argument";
   let results = (outs RTArgumentType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -197,7 +197,7 @@ def RTFormatEnvironmentOp : RTOp<"format.environment", [
                        DefaultValuedAttr<StrAttr, "\"\"">:$time_suffix,
                        DefaultValuedAttr<I64Attr, "1">:$time_multiplier);
   let results = (outs RTFormatEnvironmentType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
   let hasVerifier = 1;
 }
 
@@ -241,14 +241,14 @@ def RTContextCreateOp : RTOp<"context.create", [
   MemoryEffects<[MemAlloc<RTRuntimeResource>]>
 ]> {
   let summary = "create an owned runtime context";
-  let results = (outs RTStatusType:$status, RTContextType:$context);
+  let results = (outs RTStatusType:$status, RTContextType:$execution_context);
 }
 
 def RTContextDestroyOp : RTOp<"context.destroy", [
   MemoryEffects<[MemFree<RTRuntimeResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "destroy a runtime context and its resources";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
 }
 
 def RTStatusStringOp : RTOp<"status.string", [Pure]> {
@@ -277,7 +277,7 @@ def RTLastErrorOp : RTOp<"last_error", [
                  MemAlloc<RTRuntimeResource>, MemAlloc]>
 ]> {
   let summary = "copy the last runtime error into an owned buffer";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status, RTBufferType:$message);
   let hasVerifier = 1;
 }
@@ -286,7 +286,7 @@ def RTFinishOp : RTOp<"finish", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "request simulation completion with the specified verbosity";
-  let arguments = (ins RTContextType:$context, I32:$verbosity);
+  let arguments = (ins RTContextType:$execution_context, I32:$verbosity);
   let results = (outs RTStatusType:$status);
 }
 
@@ -294,7 +294,7 @@ def RTProgramExitOp : RTOp<"program.exit", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "request termination of the current program instance";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -302,7 +302,7 @@ def RTStopOp : RTOp<"stop", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "request a simulation stop with the specified verbosity";
-  let arguments = (ins RTContextType:$context, I32:$verbosity);
+  let arguments = (ins RTContextType:$execution_context, I32:$verbosity);
   let results = (outs RTStatusType:$status);
 }
 
@@ -310,7 +310,7 @@ def RTFatalOp : RTOp<"fatal", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "request fatal simulation termination";
-  let arguments = (ins RTContextType:$context, I32:$verbosity);
+  let arguments = (ins RTContextType:$execution_context, I32:$verbosity);
   let results = (outs RTStatusType:$status);
 }
 
@@ -318,7 +318,7 @@ def RTErrorOp : RTOp<"error", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "record a simulation error";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -336,7 +336,7 @@ def RTPublicationBatchBeginOp : RTOp<"publication.batch_begin", [
     delivers the held events. Both operations are memory and scheduling
     barriers, including for publications performed through ordinary memory.
   }];
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -346,7 +346,7 @@ def RTPublicationBatchEndOp : RTOp<"publication.batch_end", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "complete a batch and publish its accumulated effects";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -356,7 +356,7 @@ def RTGCCollectOp : RTOp<"gc.collect", [
                  MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "collect deferred managed-heap allocation pressure";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -364,7 +364,7 @@ def RTProgramOwnedOp : RTOp<"program.owned", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "test whether the current process belongs to a program";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs I1:$result);
 }
 
@@ -372,7 +372,7 @@ def RTTerminationRequestedOp : RTOp<"termination.requested", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "test whether simulation termination was requested";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs I1:$result);
 }
 
@@ -380,14 +380,14 @@ def RTSchedulerTimeOp : RTOp<"scheduler.time", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "read scheduler time in design-precision ticks";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs I64:$result);
 }
 def RTSchedulerCohortOp : RTOp<"scheduler.cohort", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "read the current ordered scheduler cohort token";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs I64:$result);
 }
 
@@ -402,7 +402,7 @@ def RTFormatOp : RTOp<"format", [
     bytes and call-site environment. The returned buffer must be released in
     the same block with `runtime.buffer.release` after any size or packed read.
   }];
-  let arguments = (ins RTContextType:$context, RTByteSpanType:$format,
+  let arguments = (ins RTContextType:$execution_context, RTByteSpanType:$format,
                        RTArgumentArrayType:$arguments,
                        RTFormatEnvironmentType:$environment);
   let results = (outs RTStatusType:$status, RTBufferType:$buffer);
@@ -414,7 +414,7 @@ def RTStringOutputFormatOp : RTOp<"string_output_format", [
                  MemAlloc<RTRuntimeResource>, MemRead, MemAlloc]>
 ]> {
   let summary = "format output items into a managed string";
-  let arguments = (ins RTContextType:$context,
+  let arguments = (ins RTContextType:$execution_context,
                        RTArgumentArrayType:$items,
                        RTFormatEnvironmentType:$environment,
                        RTRadixAttr:$default_radix);
@@ -426,7 +426,7 @@ def RTStringOutputFieldsOp : RTOp<"string_output_fields", [
                  MemAlloc<RTRuntimeResource>, MemRead, MemAlloc]>
 ]> {
   let summary = "render a compiled literal format and its scalar operands";
-  let arguments = (ins RTContextType:$context, RTByteSpanType:$fields,
+  let arguments = (ins RTContextType:$execution_context, RTByteSpanType:$fields,
                        Variadic<I64>:$words);
   let results = (outs RTStatusType:$status, I64:$string);
 }
@@ -436,7 +436,7 @@ def RTDisplayOp : RTOp<"display", [
                  MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "format and write output items to a file descriptor";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        I1:$append_newline, RTArgumentArrayType:$items,
                        RTFormatEnvironmentType:$environment,
                        RTRadixAttr:$default_radix);
@@ -448,7 +448,7 @@ def RTTimeFormatOp : RTOp<"time.format", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "set the design-wide time formatting parameters";
-  let arguments = (ins RTContextType:$context, I32:$units,
+  let arguments = (ins RTContextType:$execution_context, I32:$units,
                        I32:$fraction_digits, RTByteSpanType:$suffix,
                        I32:$width);
   let results = (outs RTStatusType:$status);
@@ -458,7 +458,7 @@ def RTTimeScanScaleOp : RTOp<"time.scan_scale", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "convert a scanned time using the active time format";
-  let arguments = (ins RTContextType:$context, F64:$input,
+  let arguments = (ins RTContextType:$execution_context, F64:$input,
                        I64:$time_multiplier, I32:$time_precision);
   let results = (outs F64:$result);
 }
@@ -469,7 +469,7 @@ def RTDumpOpenOp : RTOp<"dump.open", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "open the waveform output path";
-  let arguments = (ins RTContextType:$context, RTByteSpanType:$path);
+  let arguments = (ins RTContextType:$execution_context, RTByteSpanType:$path);
   let results = (outs RTStatusType:$status);
 }
 
@@ -477,7 +477,7 @@ def RTDumpTimescaleOp : RTOp<"dump.timescale", [
   MemoryEffects<[MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "set the waveform timescale exponent";
-  let arguments = (ins RTContextType:$context, I32:$exponent);
+  let arguments = (ins RTContextType:$execution_context, I32:$exponent);
   let results = (outs RTStatusType:$status);
 }
 
@@ -485,7 +485,7 @@ def RTDumpVarsOp : RTOp<"dump.vars", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "select a scope and hierarchy depth for waveform collection";
-  let arguments = (ins RTContextType:$context, I64:$levels,
+  let arguments = (ins RTContextType:$execution_context, I64:$levels,
                        RTByteSpanType:$scope);
   let results = (outs RTStatusType:$status);
 }
@@ -494,7 +494,7 @@ def RTDumpAllOp : RTOp<"dump.all", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "dump all selected waveform values";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -502,7 +502,7 @@ def RTDumpControlOp : RTOp<"dump.control", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "enable or disable waveform collection";
-  let arguments = (ins RTContextType:$context, I32:$enabled);
+  let arguments = (ins RTContextType:$execution_context, I32:$enabled);
   let results = (outs RTStatusType:$status);
 }
 
@@ -510,7 +510,7 @@ def RTDumpLimitOp : RTOp<"dump.limit", [
   MemoryEffects<[MemWrite<RTRuntimeResource>]>
 ]> {
   let summary = "set the waveform output byte limit";
-  let arguments = (ins RTContextType:$context, I64:$bytes);
+  let arguments = (ins RTContextType:$execution_context, I64:$bytes);
   let results = (outs RTStatusType:$status);
 }
 
@@ -518,7 +518,7 @@ def RTDumpFlushOp : RTOp<"dump.flush", [
   MemoryEffects<[MemRead<RTRuntimeResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "flush waveform output";
-  let arguments = (ins RTContextType:$context);
+  let arguments = (ins RTContextType:$execution_context);
   let results = (outs RTStatusType:$status);
 }
 
@@ -527,7 +527,7 @@ def RTFileOpenMCDOp : RTOp<"file.open_mcd", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "open a file as a multichannel descriptor";
-  let arguments = (ins RTContextType:$context, RTByteSpanType:$path);
+  let arguments = (ins RTContextType:$execution_context, RTByteSpanType:$path);
   let results = (outs RTStatusType:$status, RTFileDescriptorType:$descriptor);
 }
 
@@ -535,7 +535,7 @@ def RTFileOpenOp : RTOp<"file.open", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "open a file with an explicit mode";
-  let arguments = (ins RTContextType:$context, RTByteSpanType:$path,
+  let arguments = (ins RTContextType:$execution_context, RTByteSpanType:$path,
                        RTByteSpanType:$mode);
   let results = (outs RTStatusType:$status, RTFileDescriptorType:$descriptor);
 }
@@ -544,7 +544,7 @@ def RTFileCloseOp : RTOp<"file.close", [
   MemoryEffects<[MemWrite<RTRuntimeResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "close the streams selected by a file descriptor";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status);
 }
 
@@ -553,7 +553,7 @@ def RTFileFlushOp : RTOp<"file.flush", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "flush the streams selected by a file descriptor";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status);
 }
 
@@ -562,7 +562,7 @@ def RTFileWriteOp : RTOp<"file.write", [
                  MemWrite<RTIOResource>, MemRead]>
 ]> {
   let summary = "write bytes and return the number written";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        RTByteSpanType:$data);
   let results = (outs RTStatusType:$status, I64:$written);
 }
@@ -572,7 +572,7 @@ def RTFileReadOp : RTOp<"file.read", [
                  MemRead<RTIOResource>, MemWrite<RTIOResource>, MemWrite]>
 ]> {
   let summary = "read bytes into mutable storage and return the count";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        RTMutableByteSpanType:$data);
   let results = (outs RTStatusType:$status, I64:$read);
 }
@@ -588,7 +588,7 @@ def RTFileReadMemTokenOp : RTOp<"file.readmem_token", [
     into the destination value and unknown byte spans at `bitWidth` bits;
     an address directive returns its location in `address`.
   }];
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        I32:$radix, I64:$bitWidth,
                        RTMutableByteSpanType:$value,
                        RTMutableByteSpanType:$unknown);
@@ -600,7 +600,7 @@ def RTFileGetcOp : RTOp<"file.getc", [
                  MemRead<RTIOResource>, MemWrite<RTIOResource>]>
 ]> {
   let summary = "read one byte from a file";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status, I8:$byte);
 }
 
@@ -609,7 +609,7 @@ def RTFileUngetcOp : RTOp<"file.ungetc", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "push one byte back onto a file stream";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        I8:$byte);
   let results = (outs RTStatusType:$status);
 }
@@ -620,7 +620,7 @@ def RTFileGetlineOp : RTOp<"file.getline", [
                  MemAlloc<RTRuntimeResource>, MemAlloc]>
 ]> {
   let summary = "read a bounded line into an owned buffer";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        I64:$max_bytes);
   let results = (outs RTStatusType:$status, RTBufferType:$line);
   let hasVerifier = 1;
@@ -631,7 +631,7 @@ def RTFileEofOp : RTOp<"file.eof", [
                  MemRead<RTIOResource>]>
 ]> {
   let summary = "query the end-of-file indicator";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status, I32:$is_eof);
 }
 
@@ -640,7 +640,7 @@ def RTFileErrorOp : RTOp<"file.error", [
                  MemRead<RTIOResource>, MemAlloc<RTRuntimeResource>, MemAlloc]>
 ]> {
   let summary = "query a file error code and owned diagnostic message";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status, I32:$error_code,
                       RTBufferType:$message);
   let hasVerifier = 1;
@@ -651,7 +651,7 @@ def RTFileSeekOp : RTOp<"file.seek", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "seek relative to a specified file origin";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor,
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor,
                        I64:$offset, I32:$origin);
   let results = (outs RTStatusType:$status);
 }
@@ -661,7 +661,7 @@ def RTFileTellOp : RTOp<"file.tell", [
                  MemRead<RTIOResource>]>
 ]> {
   let summary = "read the current file position";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status, I64:$offset);
 }
 
@@ -670,7 +670,7 @@ def RTFileRewindOp : RTOp<"file.rewind", [
                  MemWrite<RTIOResource>]>
 ]> {
   let summary = "rewind a file and clear its error indicators";
-  let arguments = (ins RTContextType:$context, RTFileDescriptorType:$descriptor);
+  let arguments = (ins RTContextType:$execution_context, RTFileDescriptorType:$descriptor);
   let results = (outs RTStatusType:$status);
 }
 
@@ -689,7 +689,7 @@ def RTFragmentExecuteOp : RTOp<"fragment.execute", [
     action describing continuation, suspension, or termination.
   }];
   let arguments = (ins RTFragmentDescriptorType:$descriptor,
-                       RTContextType:$context, RTMutableByteSpanType:$frame,
+                       RTContextType:$execution_context, RTMutableByteSpanType:$frame,
                        I32:$continuation);
   let results = (outs RTStatusType:$status, RTFragmentActionType:$action);
 }
@@ -707,7 +707,7 @@ def RTBytecodeExecuteBoundedOp : RTOp<"bytecode.execute_bounded", [
     the invocation unbounded.
   }];
   let arguments = (ins RTFragmentDescriptorType:$descriptor,
-                       RTContextType:$context, RTMutableByteSpanType:$frame,
+                       RTContextType:$execution_context, RTMutableByteSpanType:$frame,
                        I32:$continuation, I64:$instruction_limit);
   let results = (outs RTStatusType:$status, RTFragmentActionType:$action);
 }
@@ -755,7 +755,7 @@ def RTProcessInstanceExecuteOp : RTOp<"process.instance.execute", [
     suspension, or termination.
   }];
   let arguments = (ins RTProcessInstanceType:$instance,
-                       RTContextType:$context, I32:$requested_tier);
+                       RTContextType:$execution_context, I32:$requested_tier);
   let results = (outs RTStatusType:$status, RTFragmentActionType:$action);
 }
 

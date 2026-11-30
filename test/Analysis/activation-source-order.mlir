@@ -20,13 +20,13 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "original_c"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "middle"
     simulation.code_unit.decl 4 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 4 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.spawn @fused(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @middle(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: regions @fused valid=1
-    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.source_owners = [#a, #c]} {
+    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.source_owners = [#a, #c]} {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -40,7 +40,7 @@ module {
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @middle valid=1
-    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %request = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -64,13 +64,13 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "original_c"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "middle"
     simulation.code_unit.decl 4 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 4 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.spawn @fused(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @middle(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: regions @fused valid=1
-    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.source_owners = [#a, #c]} {
+    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.source_owners = [#a, #c]} {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -84,7 +84,7 @@ module {
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @middle valid=1
-    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %request = simulation.context.storage %ctx[1] : !simulation.ref<i8>
@@ -105,13 +105,13 @@ module {
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "original_c"
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "middle"
     simulation.code_unit.decl 4 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 4 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.spawn @fused(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @middle(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     // CHECK-LABEL: regions @fused valid=1
-    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.source_owners = [#a, #c]} {
+    simulation.func @fused(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.source_owners = [#a, #c]} {
       cf.br ^body
     ^body:
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i8>
@@ -125,7 +125,7 @@ module {
       simulation.suspend.any %input, %response edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
     // CHECK-LABEL: regions @middle valid=1
-    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %request = simulation.context.storage %ctx[1] : !simulation.ref<i8>

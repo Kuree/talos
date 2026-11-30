@@ -78,11 +78,11 @@ endmodule
 // SLANG-SAME: has_expanded_body = true
 // SLANG-SAME: referenced_path = "sva_semantic_import.typed"
 // SLANG: slang.assertion.clocking
-// SLANG: slang.expression.assertion_instance attributes {{.*}}local_variable_count = 1 : i64
+// SLANG: slang.expression.assertion_instance <{{.*}}local_variable_count = 1 : i64
 // SLANG-SAME: local_variable_has_initializer = array<i64: 1>
 // SLANG-SAME: local_variable_paths = ["sva_semantic_import.with_local.seen"]
 // SLANG-SAME: referenced_path = "sva_semantic_import.with_local"
-// SLANG: slang.expression.assertion_instance attributes {{.*}}has_expanded_body = false
+// SLANG: slang.expression.assertion_instance <{{.*}}has_expanded_body = false
 // SLANG-SAME: is_recursive_property = true
 // SLANG-SAME: referenced_path = "sva_semantic_import.recursive"
 
@@ -100,6 +100,6 @@ endmodule
 // TALOS-SAME: argument_count = 3 : i64
 // TALOS-SAME: argument_kinds = array<i64: 2, 0, 1>
 // TALOS-SAME: referenced_path = "sva_semantic_import.typed"
-// TALOS: talos.sv.expression.assertion_instance attributes {{.*}}has_expanded_body = false
+// TALOS: talos.sv.expression.assertion_instance <{{.*}}has_expanded_body = false
 // TALOS-SAME: is_recursive_property = true
 // TALOS-SAME: referenced_path = "sva_semantic_import.recursive"

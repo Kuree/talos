@@ -36,7 +36,7 @@ simulation.design @negatives {
   simulation.code_unit.decl 4 in 0 always_comb hierarchy "store_inv"
   simulation.code_unit.decl 5 in 0 always_comb hierarchy "producer"
   simulation.code_unit.decl 6 in 0 always_comb hierarchy "consumer"
-  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+  simulation.func @selector(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
     %mode = simulation.context.storage %ctx[0] : !r
     %in = simulation.context.storage %ctx[1] : !r
     %valid = simulation.context.storage %ctx[2] : !r
@@ -59,7 +59,7 @@ simulation.design @negatives {
   ^wait:
     simulation.suspend.any %mode, %in, %grant edges [0, 0, 0] to ^body : !r, !r, !r
   }
-  simulation.func @selector_last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+  simulation.func @selector_last(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
     %mode = simulation.context.storage %ctx[0] : !r
     %in = simulation.context.storage %ctx[1] : !r
     %valid = simulation.context.storage %ctx[2] : !r
@@ -83,7 +83,7 @@ simulation.design @negatives {
     simulation.ref.store %zero to %valid : !b, !r
     simulation.suspend.any %mode, %in, %grant edges [0, 0, 0] to ^body : !r, !r, !r
   }
-  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+  simulation.func @store_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
     %valid = simulation.context.storage %ctx[2] : !r
     %grant = simulation.context.storage %ctx[3] : !r
     %zero = simulation.logic.constant false, false : !b
@@ -100,7 +100,7 @@ simulation.design @negatives {
   ^wait:
     simulation.suspend.change %valid to ^body : !r
   }
-  simulation.func @store_control_inv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+  simulation.func @store_control_inv(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
     %valid = simulation.context.storage %ctx[2] : !r
     %grant = simulation.context.storage %ctx[3] : !r
     %zero = simulation.logic.constant false, false : !b
@@ -118,7 +118,7 @@ simulation.design @negatives {
   ^wait:
     simulation.suspend.change %valid to ^body : !r
   }
-  simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+  simulation.func @producer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
     %out = simulation.context.storage %ctx[6] : !r
     %in = simulation.context.storage %ctx[5] : !r
     %gate = simulation.context.storage %ctx[7] : !r
@@ -136,7 +136,7 @@ simulation.design @negatives {
   ^wait:
     simulation.suspend.any %gate, %in edges [0, 0] to ^body : !r, !r
   }
-  simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+  simulation.func @consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
     %out = simulation.context.storage %ctx[5] : !r
     %in = simulation.context.storage %ctx[6] : !r
     %gate = simulation.context.storage %ctx[7] : !r

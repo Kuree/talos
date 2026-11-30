@@ -27,8 +27,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9931100 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9931100 : i64}> attributes {simulation.lowered} {
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %output = simulation.context.net %ctx[0] :
@@ -49,8 +48,7 @@ module attributes {
         %output: !simulation.net<!simulation.logic<1>>
             {simulation.capture_kind = 4 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9931101 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9931101 : i64}> attributes {simulation.lowered} {
       %zero = simulation.logic.constant 0 : i1, 0 : i1 : !simulation.logic<1>
       %active = arith.constant 1 : i1
       %all_transitions = arith.constant 4095 : i12
@@ -59,8 +57,8 @@ module attributes {
           masks[%active, %active, %active] after[%delay, %delay, %delay]
           site 9931101 : 0 group 0 of 1
           pulse_transitions %all_transitions : i12
-          {pulse_error = 4 : i64, pulse_on_detect = true,
-           pulse_reject = 2 : i64} :
+          <{pulse_error = 4 : i64, pulse_on_detect = true,
+           pulse_reject = 2 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       %six = simulation.time.constant 6
@@ -76,8 +74,8 @@ module attributes {
           after[%rise_delay, %rise_delay, %rise_delay]
           site 9931101 : 0 group 0 of 1
           pulse_transitions %rise_transitions : i12
-          {pulse_error = 4 : i64, pulse_on_detect = true,
-           pulse_reject = 2 : i64} :
+          <{pulse_error = 4 : i64, pulse_on_detect = true,
+           pulse_reject = 2 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       %three = simulation.time.constant 3
@@ -93,8 +91,8 @@ module attributes {
           after[%fall_delay, %fall_delay, %fall_delay]
           site 9931101 : 0 group 0 of 1
           pulse_transitions %fall_transitions : i12
-          {pulse_error = 4 : i64, pulse_on_detect = true,
-           pulse_reject = 2 : i64} :
+          <{pulse_error = 4 : i64, pulse_on_detect = true,
+           pulse_reject = 2 : i64}> :
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, i1
       %tick = simulation.time.constant 1

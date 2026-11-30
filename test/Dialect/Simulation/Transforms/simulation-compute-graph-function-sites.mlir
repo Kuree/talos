@@ -17,7 +17,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       // A function body may run any number of times, so its staging site can
       // never own a fixed slot.
@@ -38,7 +38,7 @@ module {
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %storage: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %event = simulation.context.event %ctx[7] : !simulation.event
       simulation.call @stage(%ctx, %storage, %event) : (!simulation.context, !simulation.ref<!simulation.logic<8>>, !simulation.event) -> ()
       simulation.return
@@ -55,7 +55,7 @@ module {
 
     simulation.func @other_event(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> !simulation.event attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        -> !simulation.event <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %event = simulation.context.event %ctx[1] : !simulation.event
       simulation.return %event : !simulation.event
     }
@@ -65,7 +65,7 @@ module {
     simulation.func @join_event(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %known = simulation.context.event %ctx[0] : !simulation.event
       %other = simulation.call @other_event(%ctx) : (!simulation.context) -> !simulation.event
       cf.cond_br %condition, ^join(%known : !simulation.event), ^join(%other : !simulation.event)

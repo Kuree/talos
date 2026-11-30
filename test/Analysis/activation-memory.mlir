@@ -15,7 +15,7 @@ module {
     // CHECK-NEXT: may-write s0[0,8)
     // CHECK-NEXT: repeated{{$}}
     simulation.code_unit.decl 1 in 0 function hierarchy "diamond"
-    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %test = simulation.ref.load %flag : !simulation.ref<i1> -> i1
@@ -38,7 +38,7 @@ module {
     // CHECK-NEXT: must-write{{$}}
     // CHECK-NEXT: may-write s0[0,8)
     simulation.code_unit.decl 2 in 0 function hierarchy "latch"
-    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @latch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %test = simulation.ref.load %flag : !simulation.ref<i1> -> i1
@@ -60,7 +60,7 @@ module {
     // CHECK-NEXT: may-write s2[0,24)
     // CHECK-NEXT: repeated s2[0,24)
     simulation.code_unit.decl 3 in 0 function hierarchy "reduction"
-    simulation.func @reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @reduction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %in = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.unpacked_array<0 : 2 x !simulation.unpacked_array<0 : 2 x i8>>>
       %zero = arith.constant 0 : i32
@@ -104,7 +104,7 @@ module {
     // CHECK-NEXT: live-in s0[0,8)
     // CHECK-NEXT: must-write s0[0,8)
     simulation.code_unit.decl 4 in 0 function hierarchy "read_before_write"
-    simulation.func @read_before_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @read_before_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %old = simulation.ref.load %out : !simulation.ref<i8> -> i8
       %one = arith.constant 1 : i8
@@ -119,7 +119,7 @@ module {
     // CHECK-NEXT: must-write s2[0,8)
     // CHECK-NEXT: may-write s2[0,24)
     simulation.code_unit.decl 5 in 0 function hierarchy "early_exit"
-    simulation.func @early_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @early_exit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %zero = arith.constant 0 : i32
@@ -150,7 +150,7 @@ module {
     // CHECK-NEXT: may-write s2[0,24)
     // CHECK-NEXT: repeated{{$}}
     simulation.code_unit.decl 6 in 0 function hierarchy "logic_index"
-    simulation.func @logic_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @logic_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %first = simulation.ref.subelement %out[[0]] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>> -> !simulation.ref<i8>
       %seed = arith.constant 0 : i8
@@ -184,7 +184,7 @@ module {
     // CHECK-NEXT: may-write s0[0,8)
     // CHECK-NEXT: repeated s0[0,8)
     simulation.code_unit.decl 7 in 0 function hierarchy "procedural_while"
-    simulation.func @procedural_while(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @procedural_while(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %input = simulation.ref.load %flag : !simulation.ref<i1> -> i1

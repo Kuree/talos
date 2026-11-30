@@ -69,7 +69,7 @@ module attributes {
     simulation.code_unit.decl 21 in 0 fork hierarchy "columns.forker.child"
     simulation.storage.decl 18 in 0 : !simulation.logic<8> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.spawn @writer(%ctx, %clk) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
       %f = simulation.spawn @forker(%ctx, %clk) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
@@ -96,10 +96,10 @@ module attributes {
     simulation.func @writer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^write {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^write <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<1>>
     ^write:
       %value = simulation.logic.constant 42 : i8, 0 : i8 : !simulation.logic<8>
       %r1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<8>>
@@ -125,10 +125,10 @@ module attributes {
     simulation.func @watch1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 11 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 2>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 2>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[10] : !simulation.ref<!simulation.logic<8>>
@@ -138,10 +138,10 @@ module attributes {
     simulation.func @watch2(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 12 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 3>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 3>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[11] : !simulation.ref<!simulation.logic<8>>
@@ -151,10 +151,10 @@ module attributes {
     simulation.func @watch3(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 13 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 4>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 4>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[12] : !simulation.ref<!simulation.logic<8>>
@@ -164,10 +164,10 @@ module attributes {
     simulation.func @watch4(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 14 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 5>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 5>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[13] : !simulation.ref<!simulation.logic<8>>
@@ -177,10 +177,10 @@ module attributes {
     simulation.func @watch5(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 15 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 15 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 6>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 6>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[14] : !simulation.ref<!simulation.logic<8>>
@@ -190,10 +190,10 @@ module attributes {
     simulation.func @watch6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 16 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 16 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 7>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 7>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[15] : !simulation.ref<!simulation.logic<8>>
@@ -203,10 +203,10 @@ module attributes {
     simulation.func @watch7(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 17 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 17 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 8>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 8>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[16] : !simulation.ref<!simulation.logic<8>>
@@ -216,10 +216,10 @@ module attributes {
     simulation.func @watch8(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 8 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 18 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 18 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %src to ^copy {site = #schedule.continuation<id = 9>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.change %src to ^copy <{site = #schedule.continuation<id = 9>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[17] : !simulation.ref<!simulation.logic<8>>
@@ -229,10 +229,10 @@ module attributes {
     simulation.func @watch9(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %src: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 9 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 19 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 19 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %src to ^copy {site = #schedule.continuation<id = 10>} : !simulation.ref<!simulation.logic<8>>
+      simulation.suspend.edge posedge %src to ^copy <{site = #schedule.continuation<id = 10>}> : !simulation.ref<!simulation.logic<8>>
     ^copy:
       %value = simulation.ref.load %src : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %dst = simulation.context.storage %ctx[18] : !simulation.ref<!simulation.logic<8>>
@@ -244,16 +244,16 @@ module attributes {
     simulation.func @forker(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clk: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 3 : i32, code_unit_id = 20 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 20 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^fork {site = #schedule.continuation<id = 1>} : !simulation.ref<!simulation.logic<1>>
+      simulation.suspend.edge posedge %clk to ^fork <{site = #schedule.continuation<id = 1>}> : !simulation.ref<!simulation.logic<1>>
     ^fork:
       %child = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
       cf.br ^wait
     }
     simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 21 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 21 : i64}> {
       simulation.return
     }
   }

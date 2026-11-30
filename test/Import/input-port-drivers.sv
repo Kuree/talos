@@ -2,8 +2,8 @@
 
 // Identical parents can share one analyzed Slang body. Check the driver
 // facts for the leaf inside each elaborated parent.
-// CHECK-DAG: slang.port.connection attributes {{.*}}driven_only_by_input_port{{.*}}formal_path = "top.a.u.p"{{.*}}is_net = true
-// CHECK-DAG: slang.port.connection attributes {{.*}}driven_only_by_input_port{{.*}}formal_path = "top.b.u.p"{{.*}}is_net = true
+// CHECK-DAG: slang.port.connection <{{.*}}formal_path = "top.a.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
+// CHECK-DAG: slang.port.connection <{{.*}}formal_path = "top.b.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
 
 module leaf(input logic p);
 endmodule

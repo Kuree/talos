@@ -16,10 +16,6 @@ def SlangDialect : Dialect {
     semantic types, constants, source ranges, and macro expansion locations.
   }];
   let useDefaultTypePrinterParser = 1;
-  // SymbolTable currently indexes symbol names through the operation attribute
-  // dictionary. Keep ODS attributes there so parsed and programmatically built
-  // semantic symbols have identical lookup behavior.
-  let usePropertiesForAttributes = 0;
   // This dialect defines no standalone attributes.
   let useDefaultAttributePrinterParser = 0;
 }

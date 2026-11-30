@@ -9,7 +9,7 @@
 // re-trigger it forever. It is ranked after A's continuation instead: A
 // completes and re-arms first, and only a net change re-triggers it.
 // CUT-LABEL: simulation.func private @unit_1(
-// CUT: simulation.suspend.delay %{{.*}} to ^{{bb[0-9]+}} {resume_region = 2 : i32, schedule.active_preemption_after = [@unit_2], site
+// CUT: simulation.suspend.delay %{{.*}} to ^{{bb[0-9]+}} <{resume_region = 2 : i32, site{{.*}}> {schedule.active_preemption_after = [@unit_2]
 // RANK-LABEL: schedule @design
 // RANK: func @unit_0 entry={{[0-9]+}}
 // RANK: bb1 rank=[[#PRODUCER:]]

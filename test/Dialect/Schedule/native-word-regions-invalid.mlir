@@ -23,7 +23,7 @@ module {
 module {
   func.func @bad(%arg: i64) {
     // expected-error @+1 {{requires a lane width dividing the native word width}}
-    %v = schedule.word.reverse %arg {lane_width = 7 : i32} : (i64) -> i64
+    %v = schedule.word.reverse %arg <{lane_width = 7 : i32}> : (i64) -> i64
     return
   }
 }
@@ -114,7 +114,7 @@ module {
 module {
   func.func @bad(%arg: !simulation.logic<8>) {
     // expected-error @+1 {{requires complete truth tables for at most six input planes}}
-    %v = schedule.word.table %arg {value_table = 2 : i2, unknown_table = 0 : i2} : (!simulation.logic<8>) -> !simulation.logic<8>
+    %v = schedule.word.table %arg <{value_table = 2 : i2, unknown_table = 0 : i2}> : (!simulation.logic<8>) -> !simulation.logic<8>
     return
   }
 }
@@ -122,7 +122,7 @@ module {
 module {
   func.func @bad(%arg: i8) {
     // expected-error @+1 {{integer results cannot have unknown bits}}
-    %v = schedule.word.table %arg {value_table = 2 : i2, unknown_table = 1 : i2} : (i8) -> i8
+    %v = schedule.word.table %arg <{value_table = 2 : i2, unknown_table = 1 : i2}> : (i8) -> i8
     return
   }
 }
@@ -130,7 +130,7 @@ module {
 module {
   func.func @bad(%arg: i8) {
     // expected-error @+1 {{requires matching native word operand widths}}
-    %v = schedule.word.table %arg {value_table = 2 : i2, unknown_table = 0 : i2} : (i8) -> i16
+    %v = schedule.word.table %arg <{value_table = 2 : i2, unknown_table = 0 : i2}> : (i8) -> i16
     return
   }
 }
@@ -171,7 +171,7 @@ module {
 module {
   func.func @bad(%arg: i8) {
     // expected-error @+1 {{requires matching counts of complete lanes}}
-    %v = schedule.word.resize_lanes %arg {input_lane_width = 1 : i32, result_lane_width = 7 : i32} : (i8) -> i64
+    %v = schedule.word.resize_lanes %arg <{input_lane_width = 1 : i32, result_lane_width = 7 : i32}> : (i8) -> i64
     return
   }
 }
@@ -179,7 +179,7 @@ module {
 module {
   func.func @bad(%arg: i8) {
     // expected-error @+1 {{requires native words with the same state domain}}
-    %v = schedule.word.resize_lanes %arg {input_lane_width = 1 : i32, result_lane_width = 8 : i32} : (i8) -> !simulation.logic<64>
+    %v = schedule.word.resize_lanes %arg <{input_lane_width = 1 : i32, result_lane_width = 8 : i32}> : (i8) -> !simulation.logic<64>
     return
   }
 }

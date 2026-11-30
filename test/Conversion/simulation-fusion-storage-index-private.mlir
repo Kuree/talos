@@ -34,7 +34,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
     simulation.code_unit.decl 3 in 0 always hierarchy "first_reader"
     simulation.code_unit.decl 4 in 0 always hierarchy "second_writer"
     simulation.code_unit.decl 5 in 0 always hierarchy "second_reader"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk0 = simulation.context.storage %ctx[0] : !clock
       %clk1 = simulation.context.storage %ctx[1] : !clock
       %tmp0 = simulation.context.storage %ctx[2] : !ref
@@ -47,7 +47,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       %d = simulation.spawn @second_reader(%ctx, %clk1, %tmp1, %out1) : !simulation.context, !clock, !ref, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func private @first_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @first_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %value = arith.constant 11 : i32
       cf.br ^wait
     ^wait:
@@ -58,14 +58,14 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %loaded to %out : (i32, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @first_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @first_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clock
     ^body:
       cf.br ^wait
     }
-    simulation.func private @second_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @second_writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %value = arith.constant 22 : i32
       cf.br ^wait
     ^wait:
@@ -76,7 +76,7 @@ module attributes {schedule.native_scheduler = 1 : i32} {
       simulation.nba.enqueue %loaded to %out : (i32, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @second_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @second_reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %tmp: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clock

@@ -34,12 +34,12 @@ module {
     simulation.storage.decl 6 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "producer_and_consumer"
     simulation.code_unit.decl 2 in 1 always_comb hierarchy "transform"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %a = simulation.spawn @producer_and_consumer(%ctx) : !simulation.context -> !simulation.process
       %b = simulation.spawn @transform(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @producer_and_consumer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %inA = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %inB = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %choose = simulation.context.storage %ctx[2] : !simulation.ref<i1>
@@ -68,7 +68,7 @@ module {
       simulation.ref.store %sum to %out : i8, !simulation.ref<i8>
       simulation.suspend.any %inA, %inB, %choose, %response edges [0, 0, 0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>, !simulation.ref<i1>, !simulation.ref<i8>
     }
-    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @transform(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.context.storage %ctx[3] : !simulation.ref<i8>
       %response = simulation.context.storage %ctx[5] : !simulation.ref<i8>
       cf.br ^body

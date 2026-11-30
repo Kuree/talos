@@ -86,13 +86,13 @@ module {
     simulation.storage.decl 67 in 0 : i8 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "p0"
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "p#" {test.replicate = 65 : i64, test.replicate_first = 1 : i64, test.replicate_stride = {id = 1 : i64}}
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %p0 = simulation.spawn @p0(%ctx) : !simulation.context -> !simulation.process
       %p = simulation.spawn @"p#"(%ctx) {test.replicate = 65 : i64, test.replicate_first = 1 : i64} : !simulation.context -> !simulation.process
       simulation.return
     }
     // p0 also closes the chain's tail (storage 66) into the result (67).
-    simulation.func @p0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @p0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %last = simulation.context.storage %ctx[66] : !simulation.ref<i8>
@@ -105,7 +105,7 @@ module {
       simulation.ref.store %tail to %result : i8, !simulation.ref<i8>
       simulation.suspend.any %in, %last edges [0, 0] to ^body : !simulation.ref<i8>, !simulation.ref<i8>
     }
-    simulation.func @"p#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64, test.replicate = 65 : i64, test.replicate_first = 1 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
+    simulation.func @"p#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> attributes {test.replicate = 65 : i64, test.replicate_first = 1 : i64, test.replicate_stride = {code_unit_id = 1 : i64}} {
       %in = simulation.context.storage %ctx[1] {test.replicate_stride = {id = 1 : i64}} : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[2] {test.replicate_stride = {id = 1 : i64}} : !simulation.ref<i8>
       cf.br ^body

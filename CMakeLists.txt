@@ -69,7 +69,7 @@ set(TALOS_OP_SHARD_COUNT "4" CACHE STRING
 # This happens before project() because the SDK's clang is the default host
 # compiler, and project() is where CMake selects it.
 #===------------------------------------------------------------------------===
-set(TALOS_LLVM_VERSION "22.1.6")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/LLVMVersion.cmake")
 
 # CMAKE_HOST_SYSTEM_PROCESSOR is only set by project().
 cmake_host_system_information(RESULT _talos_host_processor
@@ -79,23 +79,18 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows" AND
   # An emulated shell may report its own architecture instead of the host's.
   set(_talos_host_processor "$ENV{PROCESSOR_ARCHITEW6432}")
 endif()
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows" AND
-   _talos_host_processor MATCHES "^(aarch64|arm64|ARM64)$")
-  # The first conda-forge Windows ARM64 MLIR SDK is 22.1.8.
-  set(TALOS_LLVM_VERSION "22.1.8")
-endif()
-
 set(TALOS_LLVM_INSTALL_DIR "" CACHE PATH
   "Existing matching LLVM + MLIR + Clang + LLD binary SDK")
 if(TALOS_LLVM_INSTALL_DIR)
   get_filename_component(TALOS_LLVM_DIST_DIR
     "${TALOS_LLVM_INSTALL_DIR}" ABSOLUTE)
-elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows" AND
-       _talos_host_processor MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64|ARM64)$" AND
-       NOT TALOS_LLVM_PREBUILT_SHA256)
-  # LLVM's official Windows archive omits MLIR. Use one pinned set of
-  # upstream conda-forge binaries, including the LLD development libraries.
-  include("${CMAKE_CURRENT_LIST_DIR}/cmake/WindowsPrebuiltLLVM.cmake")
+elseif(NOT TALOS_LLVM_PREBUILT_SHA256 AND
+       ((CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows" AND
+         _talos_host_processor MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64|ARM64)$") OR
+        (CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND
+         _talos_host_processor MATCHES "^(aarch64|arm64|ARM64)$")))
+  # This release has no macOS archive and its Windows archive omits MLIR.
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/CondaPrebuiltLLVM.cmake")
 endif()
 
 if(NOT TALOS_LLVM_DIST_DIR)
@@ -104,19 +99,13 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
   set(_talos_llvm_archive_name
       "LLVM-${TALOS_LLVM_VERSION}-Linux-X64.tar.xz")
   set(_talos_llvm_archive_sha256
-      "c5ac8ef89ca39d30cb32e9b83772f995dd891c685ebc188d593c943a64d5f8b5")
+      "bd4d1c434ff69ef06d19e7934c04708da677e5f2eb51f5bcf052ab91818f0094")
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
        _talos_host_processor MATCHES "^(aarch64|arm64|ARM64)$")
   set(_talos_llvm_archive_name
       "LLVM-${TALOS_LLVM_VERSION}-Linux-ARM64.tar.xz")
   set(_talos_llvm_archive_sha256
-      "b67817634e8e1c2632dfc056af14d61b94f8e6502f4e557560eea227aa22ce37")
-elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND
-       _talos_host_processor MATCHES "^(aarch64|arm64|ARM64)$")
-  set(_talos_llvm_archive_name
-      "LLVM-${TALOS_LLVM_VERSION}-macOS-ARM64.tar.xz")
-  set(_talos_llvm_archive_sha256
-      "8059d9d9eeb059c30d812b4a37291888f8dcba04d2b5ace61fd12d2904eaa0e9")
+      "e9daa167da28b9e31d30046f05f98e3e7da3647cdbe1c1863e8b223c07ccf291")
 else()
   set(_talos_llvm_archive_name "")
   set(_talos_llvm_archive_sha256 "")
@@ -228,10 +217,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING
       "Minimum macOS version for the compiler and generated simulations")
   endif()
-  # The SDK's libraries are ThinLTO bitcode that only its own LLD can link,
-  # and its Clang neither asks xcrun for an SDK nor, since CMake 4, receives
-  # one by default. Its bundled libc++ headers also assume a newer libc++ than
-  # macOS provides, so host code uses the SDK's system C++ headers instead.
+  # Upstream Clang needs an explicit macOS sysroot. Build host code with the
+  # system C++ headers so it can use the deployment target's libc++ runtime.
   set(_talos_macos_sdk "${CMAKE_OSX_SYSROOT}")
   if(NOT IS_DIRECTORY "${_talos_macos_sdk}")
     set(_talos_sdk_name macosx)
@@ -346,14 +333,10 @@ if(WIN32 AND NOT DEFINED ENV{VSINSTALLDIR})
   endif()
 endif()
 
-find_package(LLVM REQUIRED CONFIG)
-find_package(MLIR REQUIRED CONFIG)
+find_package(LLVM ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
+find_package(MLIR ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
 set(LLD_DIR "${TALOS_LLVM_DIST_DIR}/lib/cmake/lld")
-find_package(LLD REQUIRED CONFIG)
-if(NOT LLVM_PACKAGE_VERSION VERSION_EQUAL TALOS_LLVM_VERSION)
-  message(FATAL_ERROR
-    "The binary SDK must provide LLVM ${TALOS_LLVM_VERSION}, got ${LLVM_PACKAGE_VERSION}")
-endif()
+find_package(LLD ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
 if(WIN32)
   set(TALOS_TARGET_TRIPLE "${LLVM_HOST_TRIPLE}" CACHE STRING
     "Native code-generation target triple")
@@ -413,9 +396,8 @@ list(APPEND CMAKE_MODULE_PATH "${MLIR_CMAKE_DIR}" "${LLVM_CMAKE_DIR}")
 option(TALOS_USE_SDK_LLD
   "Link host executables with the prebuilt LLVM distribution's lld" ON)
 
-# The macOS SDK ships its libraries as ThinLTO bitcode, which only its own LLD
-# can link. Select it before LLVM's options detect the linker, and share one
-# ThinLTO cache across the host executables.
+# Select the matching macOS linker before LLVM probes its options. An SDK
+# containing bitcode can share a ThinLTO cache across host executables.
 set(_talos_use_macos_sdk_lld FALSE)
 if(APPLE AND TALOS_USE_SDK_LLD AND NOT LLVM_USE_LINKER AND
    EXISTS "${TALOS_LLVM_TOOLS_DIR}/ld64.lld")
@@ -437,6 +419,10 @@ include(TableGen)
 include(AddLLVM)
 include(AddMLIR)
 include(HandleLLVMOptions)
+# Match MLIR and LLD's libLLVM dependency when linking a packaged shared SDK.
+if(LLVM_LINK_LLVM_DYLIB)
+  set(TALOS_LLVM_LINK_MODE USE_SHARED)
+endif()
 
 # HandleLLVMOptions first probes the compiler's standard library, then applies
 # -fuse-ld. Keep LLD-only cache flags out of those initial probes, which still
@@ -458,7 +444,7 @@ endif()
 unset(_talos_use_macos_sdk_lld)
 
 if(WIN32 AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC" AND NOT MSVC)
-  # LLVM 22's add_link_opts assumes non-MSVC compiler drivers use ELF. The
+  # LLVM's add_link_opts assumes non-MSVC compiler drivers use ELF. The
   # SDK's clang++ has GNU command-line syntax but targets the MSVC COFF ABI.
   # Supply COFF dead stripping and keep AddLLVM from adding --gc-sections.
   set(LLVM_NO_DEAD_STRIP ON)
@@ -817,6 +803,10 @@ endif()
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+
+add_compile_options(
+  "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-Werror=deprecated-declarations>"
+  "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/we4996>")
 
 include_directories(SYSTEM ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
 include_directories(${PROJECT_SOURCE_DIR}/include)

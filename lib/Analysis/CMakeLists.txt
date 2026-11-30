@@ -57,6 +57,7 @@ add_mlir_library(TalosSimulationAnalysis
   TalosNativeDialectIncGen
   TalosScheduleOpsIncGen
 
+  LINK_COMPONENTS Analysis Core
   LINK_LIBS PUBLIC
   TalosSimulationIR
   TalosScheduleIR
@@ -69,8 +70,6 @@ add_mlir_library(TalosSimulationAnalysis
   MLIRTransforms
   MLIRUBDialect
   MLIRIR
-  LLVMCore
-  LLVMAnalysis
   TalosSolver
 )
 

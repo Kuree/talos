@@ -11,7 +11,7 @@ module attributes {
   simulation.design @continuous_store {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 port_output hierarchy "top.port"
-        {internal}
+        <{internal}>
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
         hierarchy "top.value"
 
@@ -19,7 +19,7 @@ module attributes {
     // need a transient marker attribute to retain that source-level meaning.
     simulation.func @port(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 10 : i32, internal} {
+        <{code_unit_id = 1 : i64, entry_kind = 10 : i32, internal}> {
       %value = simulation.logic.constant 42 : i8, 0 : i8
           : !simulation.logic<8>
       %storage = simulation.context.storage %ctx[0]

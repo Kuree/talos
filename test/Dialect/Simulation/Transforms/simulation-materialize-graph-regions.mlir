@@ -6,7 +6,7 @@ module {
   // remains a fine-grained handoff boundary, and the following native group is
   // a separate kernel. Static commit groups can coarsen as lowering-ready
   // work. Placement balances whole kernels across worker lanes.
-  // CHECK: simulation.design @regions attributes {
+  // CHECK: simulation.design @regions <{
   // CHECK-SAME: compute_graph = #schedule.graph<
   // CHECK-SAME: workers = 2
   // CHECK-SAME: #schedule.group<fragments = [0], schedule = acyclic
@@ -25,7 +25,7 @@ module {
   // LIMIT: schedule.compute_kernels = [
   // LIMIT-SAME: #schedule.kernel<id = 0, region = active, schedule = acyclic, lane = 0, cost = 9, loweringReady = true, fragments = [0]>
   // LIMIT-SAME: #schedule.kernel<id = 1, region = active, schedule = acyclic, lane = 0, cost = 3, loweringReady = true, fragments = [1]>
-  simulation.design @regions attributes {
+  simulation.design @regions <{
     compute_graph = #schedule.graph<
       version = 1, vpi = full, workers = 2,
       nodes = [
@@ -72,7 +72,7 @@ module {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.scope.decl 0
   }
 }

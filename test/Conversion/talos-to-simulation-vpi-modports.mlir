@@ -4,50 +4,52 @@
 // unreferenced modports and escaped identifiers. A representative body used
 // only for a virtual-interface type has no physical modport inventory.
 module {
-  talos.sv.symbol.definition @iface_def attributes {definition_kind = 1 : i32,
-      hierarchical_name = "iface_t", name = "iface_t", node_id = 0 : i64} {}
-  talos.sv.symbol.root @root attributes {hierarchical_name = "\\$root ",
-      name = "$root", node_id = 1 : i64} {
-    talos.sv.symbol.instance @first attributes {
+  talos.sv.symbol.definition @iface_def <{definition_kind = 1 : i32,
+      hierarchical_name = "iface_t", name = "iface_t", node_id = 0 : i64}> {}
+  talos.sv.symbol.root @root <{hierarchical_name = "\\$root ",
+      name = "$root", node_id = 1 : i64}> {
+    talos.sv.symbol.instance @first <{
         hierarchical_name = "first", is_uninstantiated = false,
         name = "first", node_id = 2 : i64,
-        referenced_path = "iface_t", referenced_symbol = @iface_def} {
-      talos.sv.symbol.instance_body @first_body attributes {
-          hierarchical_name = "first", name = "iface_t", node_id = 3 : i64} {
-        talos.sv.symbol.modport @plain attributes {
-            hierarchical_name = "first.m", name = "m", node_id = 4 : i64} {}
-        talos.sv.symbol.modport @escaped attributes {
+        referenced_path = "iface_t", referenced_symbol = @iface_def}> {
+      talos.sv.symbol.instance_body @first_body <{
+          hierarchical_name = "first", name = "iface_t", node_id = 3 : i64}> {
+        talos.sv.symbol.modport @plain <{
+            hierarchical_name = "first.m", name = "m", node_id = 4 : i64}> {}
+        talos.sv.symbol.modport @escaped <{
             hierarchical_name = "first.\\m.dot ", name = "m.dot",
-            node_id = 5 : i64} {}
-        talos.sv.symbol.modport @unused attributes {
+            node_id = 5 : i64}> {}
+        talos.sv.symbol.modport @unused <{
             hierarchical_name = "first.spare", name = "spare",
-            node_id = 6 : i64} {}
+            node_id = 6 : i64}> {}
       }
     }
-    talos.sv.symbol.instance @second attributes {
+    talos.sv.symbol.instance @second <{
         hierarchical_name = "second", is_uninstantiated = false,
         name = "second", node_id = 7 : i64,
-        referenced_path = "iface_t", referenced_symbol = @iface_def} {
-      talos.sv.symbol.instance_body @second_body attributes {
-          hierarchical_name = "second", name = "iface_t", node_id = 8 : i64} {
-        talos.sv.symbol.modport @escaped attributes {
+        referenced_path = "iface_t", referenced_symbol = @iface_def}> {
+      talos.sv.symbol.instance_body @second_body <{
+          hierarchical_name = "second", name = "iface_t", node_id = 8 : i64}> {
+        talos.sv.symbol.modport @escaped <{
             hierarchical_name = "second.\\m.dot ", name = "m.dot",
-            node_id = 9 : i64} {}
+            node_id = 9 : i64}> {}
       }
     }
-    talos.sv.symbol.instance @representative attributes {
+    talos.sv.symbol.instance @representative <{
         hierarchical_name = "representative", is_uninstantiated = false,
         is_virtual_interface_type_instance = true, name = "iface_t",
         node_id = 10 : i64, referenced_path = "iface_t",
-        referenced_symbol = @iface_def} {
-      talos.sv.symbol.instance_body @representative_body attributes {
-          hierarchical_name = "representative",
-          is_virtual_interface_type_instance = true, name = "iface_t",
-          node_id = 11 : i64,
-          virtual_interface_identity = @root::@representative} {
-        talos.sv.symbol.modport @hidden attributes {
+        referenced_symbol = @iface_def}> {
+      talos.sv.symbol.instance_body @representative_body <{
+        hierarchical_name = "representative", name = "iface_t",
+        node_id = 11 : i64
+      }> attributes {
+        is_virtual_interface_type_instance = true,
+        virtual_interface_identity = @root::@representative
+      } {
+        talos.sv.symbol.modport @hidden <{
             hierarchical_name = "representative.hidden", name = "hidden",
-            node_id = 12 : i64} {}
+            node_id = 12 : i64}> {}
       }
     }
   }

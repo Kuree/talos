@@ -27,7 +27,7 @@
 // The Active canceller clears the live attempt state and has no epoch.
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_cancel.
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-SAME: schedule.priority_signal_resume
@@ -69,7 +69,7 @@
 // CHECK: arith.cmpi eq, [[U3_CURRENT]], %arg3
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.
 // CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) attributes
+// CHECK-SAME: ) <{
 // CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK: simulation.suspend.observe

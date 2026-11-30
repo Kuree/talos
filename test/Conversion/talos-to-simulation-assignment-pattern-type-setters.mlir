@@ -38,43 +38,51 @@ module {
         %value: !simulation.ref<!sim_leaf>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 1 : i64
+        }> attributes {
           simulation.delay_scale = 1 : i64,
           simulation.hierarchical_name = "top",
           simulation.bindings = [
             #simulation.argument_binding<path = "top.value", argument = 1,
                 kind = direct, copyOut = false>
-          ],
-          code_unit_id = 1 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
             assignment_kind = 0 : i32, node_id = 2 : i64,
-            semantic_type = !leaf} {
-          talos.sv.expression.named_value attributes {
+            semantic_type = !leaf}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.value",
-              referenced_symbol = @value, semantic_type = !leaf} {
+              referenced_symbol = @value, semantic_type = !leaf}> {
           }
-          talos.sv.expression.structured_assignment_pattern attributes {
+          talos.sv.expression.structured_assignment_pattern <{
               has_default_setter = false, index_setter_count = 0 : i64,
               member_setter_count = 0 : i64,
               member_setter_ordinals = array<i64>, node_id = 4 : i64,
               semantic_type = !leaf, type_setter_count = 3 : i64,
-              type_setter_types = [!int, !int, !byte]} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1", is_declared_unsized = true,
-                is_signed = true, node_id = 5 : i64,
-                semantic_type = !int} {
+              type_setter_types = [!int, !int, !byte]}> {
+            talos.sv.expression.integer_literal <{
+              constant_value = "1", is_declared_unsized = true, node_id = 5 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "2", is_declared_unsized = true,
-                is_signed = true, node_id = 6 : i64,
-                semantic_type = !int} {
+            talos.sv.expression.integer_literal <{
+              constant_value = "2", is_declared_unsized = true, node_id = 6 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "8'sd3", is_signed = true,
-                node_id = 7 : i64, semantic_type = !byte} {
+            talos.sv.expression.integer_literal <{
+              constant_value = "8'sd3",
+              node_id = 7 : i64, semantic_type = !byte
+            }> attributes {
+              is_signed = true
+            } {
             }
           }
         }

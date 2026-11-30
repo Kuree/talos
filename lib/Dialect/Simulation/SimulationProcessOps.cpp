@@ -76,21 +76,77 @@ void SimFuncOp::build(OpBuilder &builder, OperationState &state, StringRef name,
 }
 
 ParseResult SimFuncOp::parse(OpAsmParser &parser, OperationState &result) {
-  auto buildType =
-      [](Builder &builder, ArrayRef<Type> inputs, ArrayRef<Type> results,
-         function_interface_impl::VariadicFlag, std::string &) -> Type {
-    return builder.getFunctionType(inputs, results);
-  };
-  return function_interface_impl::parseFunctionOp(
-      parser, result, /*allowVariadic=*/false,
-      getFunctionTypeAttrName(result.name), buildType,
-      getArgAttrsAttrName(result.name), getResAttrsAttrName(result.name));
+  auto &builder = parser.getBuilder();
+  auto &props = result.getOrAddProperties<Properties>();
+  (void)impl::parseOptionalVisibilityKeyword(parser, result.attributes);
+  if (parser.parseSymbolName(props.sym_name))
+    return failure();
+  SmallVector<OpAsmParser::Argument> args;
+  SmallVector<DictionaryAttr> resultAttrs;
+  SmallVector<Type> results;
+  bool variadic = false;
+  if (function_interface_impl::parseFunctionSignatureWithArguments(
+          parser, false, args, variadic, results, resultAttrs))
+    return failure();
+  SmallVector<Type> inputs;
+  for (const auto &arg : args)
+    inputs.push_back(arg.type);
+  props.function_type = TypeAttr::get(builder.getFunctionType(inputs, results));
+  call_interface_impl::addArgAndResultAttrs(
+      builder, result, args, resultAttrs, getArgAttrsAttrName(result.name),
+      getResAttrsAttrName(result.name));
+
+  if (succeeded(parser.parseOptionalLess())) {
+    DictionaryAttr dict;
+    if (parser.parseAttribute(dict) || parser.parseGreater())
+      return failure();
+    for (NamedAttribute attr : dict) {
+      StringRef name = attr.getName().getValue();
+      if (!llvm::is_contained(getAttributeNames(), name) ||
+          name == "sym_name" || name == "sym_visibility" ||
+          name == "arg_attrs" || name == "res_attrs" || name == "function_type")
+        return parser.emitError(parser.getNameLoc(), "unexpected function property ")
+               << name;
+      result.addAttribute(attr.getName(), attr.getValue());
+    }
+  }
+  NamedAttrList discardable;
+  if (parser.parseOptionalAttrDictWithKeyword(discardable))
+    return failure();
+  for (NamedAttribute attr : discardable) {
+    if (llvm::is_contained(getAttributeNames(), attr.getName().getValue()))
+      return parser.emitError(parser.getNameLoc(), "expected function property in <{...}>: ")
+             << attr.getName();
+    result.addAttribute(attr.getName(), attr.getValue());
+  }
+  Region *body = result.addRegion();
+  auto loc = parser.getCurrentLocation();
+  if (auto parsed = parser.parseOptionalRegion(*body, args); parsed.has_value()) {
+    if (failed(*parsed))
+      return failure();
+    if (body->empty())
+      return parser.emitError(loc, "expected non-empty function body");
+  }
+  return success();
 }
 
 void SimFuncOp::print(OpAsmPrinter &printer) {
-  function_interface_impl::printFunctionOp(
-      printer, *this, /*isVariadic=*/false, getFunctionTypeAttrName(),
-      getArgAttrsAttrName(), getResAttrsAttrName());
+  printer << ' ';
+  if (auto visibility = getSymVisibility())
+    printer << *visibility << ' ';
+  printer.printSymbolName(getSymName());
+  function_interface_impl::printFunctionSignature(
+      printer, *this, getArgumentTypes(), false, getResultTypes());
+  printer << ' ';
+  printProperties(getContext(), printer, getProperties(),
+                  {"sym_name", "sym_visibility", "function_type", "arg_attrs",
+                   "res_attrs"});
+  printer.printOptionalAttrDictWithKeyword(
+      (*this)->getDiscardableAttrDictionary().getValue());
+  if (!getBody().empty()) {
+    printer << ' ';
+    printer.printRegion(getBody(), /*printEntryBlockArgs=*/false);
+  }
 }
 
 static LogicalResult verifyVPILocalBinding(Operation *operation,

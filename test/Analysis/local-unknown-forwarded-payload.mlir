@@ -19,7 +19,7 @@ module {
     // CHECK-NEXT: read arithmetic: gated
     // CHECK-NEXT: read payload: unresolved
     simulation.func @forwarded_payload(%ctx: !c {simulation.capture_kind = 0 : i32}) -> !l8
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %source = simulation.context.storage %ctx[0] : !r8
       %payload = simulation.context.storage %ctx[1] : !r8
       %out = simulation.context.storage %ctx[2] : !r8

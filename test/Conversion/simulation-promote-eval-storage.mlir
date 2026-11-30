@@ -27,7 +27,7 @@ module {
     // CHECK: simulation.ref.store %arg1 to %[[ORDINARY]]
     // CHECK: simulation.ref.load %[[ORDINARY]]
     // CHECK: simulation.return
-    simulation.func @ordinary(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @ordinary(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %local = simulation.ref.alloc %zero : i32 -> !simulation.ref<i32>
       simulation.ref.store %value to %local : i32, !simulation.ref<i32>
@@ -42,7 +42,7 @@ module {
     // CHECK: simulation.ref.load %[[CANON]]
     // CHECK: simulation.ref.store %{{.*}} to %[[CANON]]
     // CHECK: simulation.suspend.change %arg1 to ^bb1
-    simulation.func @canonical(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %watched: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @canonical(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %watched: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %zero = arith.constant 0 : i32
@@ -57,7 +57,7 @@ module {
     // CHECK-LABEL: simulation.func @scalar(
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %arg1 : i32
-    simulation.func @scalar(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @scalar(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.borrowed_captures} {
       %zero = arith.constant 0 : i32
       %local = simulation.ref.alloc %zero : i32 -> !simulation.ref<i32>
       simulation.ref.store %value to %local : i32, !simulation.ref<i32>
@@ -69,7 +69,7 @@ module {
     // CHECK-NOT: simulation.ref.
     // CHECK: %[[MERGED:.*]] = arith.select %arg1, %arg3, %arg2 : i32
     // CHECK-NEXT: simulation.return %[[MERGED]] : i32
-    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %incoming: i32 {simulation.capture_kind = 1 : i32}, %replacement: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %incoming: i32 {simulation.capture_kind = 1 : i32}, %replacement: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.borrowed_captures} {
       %local = simulation.ref.alloc %incoming : i32 -> !simulation.ref<i32>
       cf.cond_br %choose, ^write, ^join
     ^write:
@@ -85,13 +85,13 @@ module {
     // CHECK: simulation.call @consume(%arg0, %[[ESCAPED]])
     // CHECK: simulation.ref.load %[[ESCAPED]]
     // CHECK: simulation.return
-    simulation.func @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @escape(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> attributes {schedule.eval.borrowed_captures} {
       %local = simulation.ref.alloc %value : i32 -> !simulation.ref<i32>
       simulation.call @consume(%ctx, %local) : (!simulation.context, !simulation.ref<i32>) -> ()
       %loaded = simulation.ref.load %local : !simulation.ref<i32> -> i32
       simulation.return %loaded : i32
     }
-    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !simulation.ref<i32> {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @consume(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %r: !simulation.ref<i32> {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %one = arith.constant 1 : i32
       simulation.ref.store %one to %r : i32, !simulation.ref<i32>
       simulation.return
@@ -100,7 +100,7 @@ module {
     // CHECK-LABEL: simulation.func @fixed_array(
     // CHECK-NOT: simulation.ref.
     // CHECK: simulation.return %arg1 : i8
-    simulation.func @fixed_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @fixed_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !array
       %local = simulation.ref.alloc %initial : !array -> !simulation.ref<!array>
       %two = arith.constant 2 : i32
@@ -114,7 +114,7 @@ module {
     // CHECK: %[[DYNAMIC:.*]] = simulation.ref.alloc
     // CHECK: simulation.ref.array_element %[[DYNAMIC]][%arg1]
     // CHECK: simulation.return
-    simulation.func @dynamic_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 1 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @dynamic_array(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 1 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> attributes {schedule.eval.borrowed_captures} {
       %initial = simulation.aggregate.default : !array
       %local = simulation.ref.alloc %initial : !array -> !simulation.ref<!array>
       %element = simulation.ref.array_element %local[%index] : (!simulation.ref<!array>, i32) -> !simulation.ref<i8>
@@ -131,7 +131,7 @@ module {
     // CHECK: simulation.return
     // CHECK: simulation.nba.enqueue %arg2 to %[[B]]
     // CHECK: simulation.return
-    simulation.func @reference_roots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64, schedule.eval.borrowed_captures} {
+    simulation.func @reference_roots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}, %value: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> attributes {schedule.eval.borrowed_captures} {
       %a = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %b = simulation.context.storage %ctx[2] : !simulation.ref<i32>
       %local = simulation.ref.alloc %value : i32 -> !simulation.ref<i32>

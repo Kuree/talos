@@ -9,17 +9,17 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.process"
 
-    simulation.class.decl @Holder id 1 {
+    simulation.class.decl @Holder id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @Holder_event of @Holder at 0 : !simulation.event {
+    }>
+    simulation.class.field @Holder_event of @Holder at 0 : !simulation.event <{
       is_static = false, is_weak = false
-    }
+    }>
 
     simulation.func @process(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Holder>
       %event = simulation.event.create

@@ -42,7 +42,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %n0 = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
       %n1 = simulation.context.net %ctx[1] : !simulation.net<!simulation.logic<1>>
       %n2 = simulation.context.net %ctx[2] : !simulation.net<!simulation.logic<1>>
@@ -64,35 +64,35 @@ module attributes {
       simulation.return
     }
 
-    simulation.func private @p0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64, schedule.primitive_name = "buf"} {
+    simulation.func private @p0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> attributes {schedule.primitive_name = "buf"} {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body : !simulation.net<!simulation.logic<1>>
     }
-    simulation.func private @p1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64, schedule.primitive_name = "buf"} {
+    simulation.func private @p1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> attributes {schedule.primitive_name = "buf"} {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body : !simulation.net<!simulation.logic<1>>
     }
-    simulation.func private @p2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64, schedule.primitive_name = "buf"} {
+    simulation.func private @p2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> attributes {schedule.primitive_name = "buf"} {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body : !simulation.net<!simulation.logic<1>>
     }
-    simulation.func private @p3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64, schedule.primitive_name = "buf"} {
+    simulation.func private @p3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> attributes {schedule.primitive_name = "buf"} {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body : !simulation.net<!simulation.logic<1>>
     }
-    simulation.func private @p4(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 6 : i64, schedule.primitive_name = "buf"} {
+    simulation.func private @p4(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 7 : i32, code_unit_id = 6 : i64}> attributes {schedule.primitive_name = "buf"} {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input : !simulation.net<!simulation.logic<1>> -> !simulation.logic<1>
@@ -108,7 +108,7 @@ module attributes {
         %n3: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64},
         %n4: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 4 : i64},
         %n5: !simulation.net<!simulation.logic<1>> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 5 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %delay = simulation.time.constant 1

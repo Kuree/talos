@@ -26,7 +26,7 @@ module {
     // CHECK-NEXT: simulation.ref.store %[[C2]] to %{{.*}}
     // CHECK-NEXT: simulation.ref.store %[[C6]] to %{{.*}}
     // CHECK-NEXT: simulation.return
-    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %four = arith.constant 4 : i32
@@ -72,7 +72,7 @@ module {
     // CHECK-NEXT: simulation.ref.store %[[V1]] to
     // CHECK-NEXT: simulation.ref.store %[[V2]] to
     // CHECK-NEXT: simulation.return
-    simulation.func @four_state_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @four_state_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %limit = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
@@ -118,7 +118,7 @@ module {
     // CHECK-NEXT: %[[D2:[0-9]+]] = simulation.ref.subelement %[[DST]]{{\[\[}}2{{\]\]}}
     // CHECK-NEXT: simulation.ref.store %{{.*}} to %[[D2]] :
     // CHECK-NEXT: simulation.suspend.change
-    simulation.func @process_header(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @process_header(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %src = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %dst = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.unpacked_array<0 : 2 x i8>>
       %zero = arith.constant 0 : i8

@@ -35,11 +35,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 5 in 0 function hierarchy "casex"
     simulation.code_unit.decl 6 in 0 function hierarchy "exact"
     simulation.code_unit.decl 7 in 0 function hierarchy "net_z"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p = simulation.spawn @exercise(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @safe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @safe(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -65,7 +65,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^matched:
       simulation.return %count : i32
     }
-    simulation.func private @possible_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @possible_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %r = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -91,7 +91,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^matched:
       simulation.return %count : i32
     }
-    simulation.func private @casex(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @casex(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -117,7 +117,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^matched:
       simulation.return %count : i32
     }
-    simulation.func private @exact(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @exact(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %r = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
@@ -143,7 +143,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     ^matched:
       simulation.return %count : i32
     }
-    simulation.func private @net_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @net_z(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32 <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %r = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<4>>
       %x = simulation.net.read %r : !simulation.net<!simulation.logic<4>> -> !simulation.logic<4>
       %c0 = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -170,7 +170,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.return %count : i32
     }
     simulation.code_unit.decl 8 in 0 function hierarchy "write_with_phi"
-    simulation.func private @write_with_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func private @write_with_phi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %choose: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>
       %known = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
@@ -183,7 +183,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %joined to %r : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       simulation.return
     }
-    simulation.func private @exercise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @exercise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %safe = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<4>>
       %unsafe = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<4>>
       %x = simulation.logic.constant 0 : i4, 15 : i4 : !simulation.logic<4>

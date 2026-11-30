@@ -18,7 +18,7 @@ module {
 
     simulation.func @a(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %target = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %value = simulation.logic.constant true, false :
@@ -30,7 +30,7 @@ module {
 
     simulation.func @b(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %target = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %value = simulation.logic.constant true, false :
@@ -42,7 +42,7 @@ module {
 
     simulation.func @c(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %target = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %value = simulation.logic.constant true, false :
@@ -54,7 +54,7 @@ module {
 
     simulation.func @d(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %target = simulation.context.storage %ctx[0] :
         !simulation.ref<!simulation.logic<1>>
       %value = simulation.logic.constant true, false :

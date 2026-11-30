@@ -43,18 +43,19 @@ module {
         %value: !simulation.ref<!sim_tagged>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 1 : i64
+        }> attributes {
           simulation.delay_scale = 1 : i64,
           simulation.hierarchical_name = "top",
           simulation.bindings = [
             #simulation.argument_binding<path = "top.value", argument = 1,
                 kind = direct, copyOut = false>
-          ],
-          code_unit_id = 1 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.call attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.call <{
             argument_count = 2 : i64,
             callee_name = "$display",
             constraint_restrictions = [],
@@ -68,18 +69,18 @@ module {
             semantic_type = !talos.void,
             subroutine_kind = 1 : i32,
             system_library_cell = "work.top",
-            system_scope_path = "top"} {
-          talos.sv.expression.string_literal attributes {
+            system_scope_path = "top"}> {
+          talos.sv.expression.string_literal <{
               constant_value = "%p",
               node_id = 3 : i64,
               semantic_type = !talos.ranged_packed_array<15 : 0 x
-                  !talos.integral<1, false, false, 0 : 0, bit>>} {
+                  !talos.integral<1, false, false, 0 : 0, bit>>}> {
           }
-          talos.sv.expression.named_value attributes {
+          talos.sv.expression.named_value <{
               node_id = 4 : i64,
               referenced_path = "top.value",
               referenced_symbol = @value,
-              semantic_type = !tagged} {
+              semantic_type = !tagged}> {
           }
         }
       }

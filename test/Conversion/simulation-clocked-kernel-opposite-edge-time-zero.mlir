@@ -27,7 +27,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 3 in 0 always_ff hierarchy "rise"
     simulation.code_unit.decl 4 in 0 always_ff hierarchy "fall"
     simulation.code_unit.decl 5 in 0 initial hierarchy "pulse"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !ref
       %q = simulation.context.storage %ctx[1] : !ref
       %r = simulation.context.storage %ctx[2] : !ref
@@ -37,7 +37,7 @@ module attributes {native.debug_timing} {
       %p3 = simulation.spawn @pulse(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -51,7 +51,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %zero to %clk : !bit, !ref
       cf.br ^low
     }
-    simulation.func @pulse(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @pulse(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 1000
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -67,7 +67,7 @@ module attributes {native.debug_timing} {
     // REPORT: talos clocked kernel class 0: once per later slot
     // REPORT: talos clocked kernel: __talos_clocked_0_2_0 members=1 eligible=1
     // REPORT-NEXT: talos clocked kernel rejection: root accessed by event activation = 1
-    simulation.func private @rise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @rise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !ref
@@ -77,7 +77,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %next to %q : (!bit, !ref) -> ()
       cf.br ^wait
     }
-    simulation.func private @fall(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @fall(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge negedge %clk to ^body : !ref
@@ -120,7 +120,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 4 in 0 continuous hierarchy "invert"
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "count"
     simulation.code_unit.decl 6 in 0 always_ff hierarchy "reader"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %net1 = simulation.context.net %ctx[1] : !simulation.net<!bit>
       %q = simulation.context.storage %ctx[1] : !byteref
@@ -133,7 +133,7 @@ module attributes {native.debug_timing} {
       %p4 = simulation.spawn @reader(%ctx, %net1, %q, %r) : !simulation.context, !simulation.net<!bit>, !byteref, !byteref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -145,7 +145,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -155,7 +155,7 @@ module attributes {native.debug_timing} {
       simulation.driver.drive %driver = %logic : !simulation.driver<!bit>, !bit
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -174,7 +174,7 @@ module attributes {native.debug_timing} {
     // REPORT: talos clocked kernel class 0: once per slot
     // REPORT: talos clocked kernel: __talos_clocked_0_1_0 members=1 eligible=1 retained=0 snapshots=0 deferred=0
     // REPORT-NOT: rejection: root accessed by event activation
-    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -185,7 +185,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !simulation.net<!bit>
@@ -223,7 +223,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "count"
     simulation.code_unit.decl 6 in 0 always_ff hierarchy "reader"
     simulation.code_unit.decl 7 in 0 initial hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %net1 = simulation.context.net %ctx[1] : !simulation.net<!bit>
       %q = simulation.context.storage %ctx[1] : !byteref
@@ -237,7 +237,7 @@ module attributes {native.debug_timing} {
       %p5 = simulation.spawn @report(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -249,7 +249,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -259,7 +259,7 @@ module attributes {native.debug_timing} {
       simulation.driver.drive %driver = %logic : !simulation.driver<!bit>, !bit
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -278,7 +278,7 @@ module attributes {native.debug_timing} {
     // REPORT: talos clocked kernel class 0: once per slot
     // REPORT: talos clocked kernel: __talos_clocked_0_1_0 members=1 eligible=1 retained=0 snapshots=0 deferred=1
     // REPORT-NOT: rejection: root accessed by event activation
-    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -289,7 +289,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !simulation.net<!bit>
@@ -298,7 +298,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %v to %r : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 7 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
       %delay = simulation.time.constant 1000
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -340,7 +340,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 4 in 0 continuous hierarchy "invert"
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "fall"
     simulation.code_unit.decl 6 in 0 always_ff hierarchy "rise"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %c = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %q = simulation.context.storage %ctx[2] : !byteref
@@ -352,7 +352,7 @@ module attributes {native.debug_timing} {
       %p4 = simulation.spawn @rise(%ctx, %c, %q, %r) : !simulation.context, !simulation.net<!bit>, !byteref, !byteref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -364,7 +364,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %nclk = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %true = arith.constant true
@@ -375,7 +375,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %n to %nclk : i1, !simulation.ref<i1>
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %nclk = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -390,7 +390,7 @@ module attributes {native.debug_timing} {
     // CHECK: simulation.nba.enqueue
     // REPORT: talos clocked kernel class 0: once per later slot
     // REPORT: talos clocked kernel rejection: root accessed by event activation = 1
-    simulation.func private @fall(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @fall(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -401,7 +401,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @rise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @rise(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %c to ^body : !simulation.net<!bit>
@@ -439,7 +439,7 @@ module attributes {native.debug_timing} {
     simulation.code_unit.decl 4 in 0 continuous hierarchy "invert"
     simulation.code_unit.decl 5 in 0 always_ff hierarchy "count"
     simulation.code_unit.decl 6 in 0 always_ff hierarchy "reader"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %net0 = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %net1 = simulation.context.net %ctx[1] : !simulation.net<!bit>
@@ -454,7 +454,7 @@ module attributes {native.debug_timing} {
       %p4 = simulation.spawn @reader(%ctx, %net1, %q, %r) : !simulation.context, !simulation.net<!bit>, !byteref, !byteref -> !simulation.process
       simulation.return
     }
-    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %five = simulation.time.constant 5
       %true = arith.constant true
       cf.br ^wait
@@ -466,7 +466,7 @@ module attributes {native.debug_timing} {
       simulation.ref.store %t to %clk : i1, !simulation.ref<i1>
       cf.br ^wait
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!bit>
       cf.br ^copy
@@ -476,7 +476,7 @@ module attributes {native.debug_timing} {
       simulation.driver.drive %driver = %logic : !simulation.driver<!bit>, !bit
       simulation.suspend.change %clk to ^copy : !simulation.ref<i1>
     }
-    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!bit>
       %driver = simulation.context.driver %ctx[1] : !simulation.driver<!bit>
       cf.br ^copy
@@ -494,7 +494,7 @@ module attributes {native.debug_timing} {
     // CHECK: }
     // REPORT: talos clocked kernel class 0: once per slot
     // REPORT-NOT: rejection: root accessed by event activation
-    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !byte
       cf.br ^wait
     ^wait:
@@ -505,7 +505,7 @@ module attributes {native.debug_timing} {
       simulation.nba.enqueue %next to %q : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @reader(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !simulation.net<!bit> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}, %q: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %r: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !simulation.net<!bit>

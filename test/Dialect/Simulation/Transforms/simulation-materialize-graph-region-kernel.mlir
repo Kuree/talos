@@ -19,7 +19,7 @@ module attributes {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %input = simulation.context.storage %ctx[0] :
           !simulation.ref<!simulation.logic<1>>
       %first_driver = simulation.context.driver %ctx[0] :
@@ -45,7 +45,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<1>>
           {simulation.capture_kind = 5 : i32,
            simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input :
@@ -67,7 +67,7 @@ module attributes {
         %driver: !simulation.driver<!simulation.logic<1>>
           {simulation.capture_kind = 5 : i32,
            simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.net.read %input :

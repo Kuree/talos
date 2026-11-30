@@ -15,7 +15,7 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.storage.decl 1 in 0 : i32 design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "break_dispatch"
-    simulation.func @break_dispatch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @break_dispatch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %zero = arith.constant 0 : i32

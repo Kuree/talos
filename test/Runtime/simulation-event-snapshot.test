@@ -28,7 +28,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     simulation.storage.decl 4 in 0 : !simulation.logic<65> design hierarchy "top.saved_x"
     simulation.storage.decl 5 in 0 : i1 design hierarchy "top.enable"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %data = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<65>>
       %saved = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<65>>
       %mask = simulation.context.storage %ctx[2] : !simulation.ref<i64>
@@ -50,7 +50,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
       simulation.return
     }
     simulation.func private @owner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 3 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %data = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<65>>
       %saved = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<65>>
       %mask = simulation.context.storage %ctx[2] : !simulation.ref<i64>
@@ -68,13 +68,13 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     }
     simulation.func private @primary(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 4 : i64, schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
+        <{entry_kind = 14 : i32, code_unit_id = 4 : i64}> attributes {schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
       %value = simulation.ref.load %source : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<194>
-        attributes {entry_kind = 14 : i32, code_unit_id = 5 : i64, schedule.observer_width = 194 : i32, schedule.observer_four_state = true} {
+        <{entry_kind = 14 : i32, code_unit_id = 5 : i64}> attributes {schedule.observer_width = 194 : i32, schedule.observer_four_state = true} {
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
       %mask = simulation.event.snapshot.mask %ctx
       %payload = simulation.call @pack(%ctx, %value, %mask) : (!simulation.context, !simulation.logic<65>, i64) -> !simulation.logic<194>
@@ -83,14 +83,14 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     simulation.func private @pack(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %mask: i64 {simulation.capture_kind = 1 : i32}) -> !simulation.logic<194>
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %high = simulation.logic.from_bits %mask : i64 -> !simulation.logic<64>
       %pair = simulation.logic.concat %value, %value : (!simulation.logic<65>, !simulation.logic<65>) -> !simulation.logic<130>
       %payload = simulation.logic.concat %high, %pair : (!simulation.logic<64>, !simulation.logic<130>) -> !simulation.logic<194>
       simulation.return %payload : !simulation.logic<194>
     }
     simulation.func @main(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^active
     ^active:
@@ -176,7 +176,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     simulation.storage.decl 4 in 0 : !simulation.logic<65> design hierarchy "top.saved_x"
     simulation.storage.decl 5 in 0 : i1 design hierarchy "top.enable"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %data = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<65>>
       %saved = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<65>>
       %mask = simulation.context.storage %ctx[2] : !simulation.ref<i64>
@@ -198,7 +198,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
       simulation.return
     }
     simulation.func private @owner(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64, internal, schedule.detached_controls, schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 3 : i64, internal}> attributes {schedule.detached_controls, schedule.prime_on_spawn} {
       %data = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<65>>
       %saved = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<65>>
       %mask = simulation.context.storage %ctx[2] : !simulation.ref<i64>
@@ -216,13 +216,13 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     }
     simulation.func private @primary(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 4 : i64, schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
+        <{entry_kind = 14 : i32, code_unit_id = 4 : i64}> attributes {schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
       %value = simulation.ref.load %source : !simulation.ref<i1> -> i1
       simulation.return %value : i1
     }
     simulation.func private @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %source: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<194>
-        attributes {entry_kind = 14 : i32, code_unit_id = 5 : i64, schedule.observer_width = 194 : i32, schedule.observer_four_state = true} {
+        <{entry_kind = 14 : i32, code_unit_id = 5 : i64}> attributes {schedule.observer_width = 194 : i32, schedule.observer_four_state = true} {
       %value = simulation.ref.load %source : !simulation.ref<!simulation.logic<65>> -> !simulation.logic<65>
       %mask = simulation.event.snapshot.mask %ctx
       %payload = simulation.call @pack(%ctx, %value, %mask) : (!simulation.context, !simulation.logic<65>, i64) -> !simulation.logic<194>
@@ -231,7 +231,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
     simulation.func private @pack(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %mask: i64 {simulation.capture_kind = 1 : i32}) -> !simulation.logic<194>
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %high = simulation.logic.from_bits %mask : i64 -> !simulation.logic<64>
       %pair = simulation.logic.concat %value, %value : (!simulation.logic<65>, !simulation.logic<65>) -> !simulation.logic<130>
       %payload = simulation.logic.concat %high, %pair : (!simulation.logic<64>, !simulation.logic<130>) -> !simulation.logic<194>
@@ -243,7 +243,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
         %saved: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32},
         %a: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %b: !simulation.logic<65> {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %true = arith.constant true
       simulation.publication.batch_begin %ctx
       simulation.ref.store %a to %data : !simulation.logic<65>, !simulation.ref<!simulation.logic<65>>
@@ -262,12 +262,12 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8-n8:16
         %saved: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32},
         %a: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %b: !simulation.logic<65> {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %ok = simulation.call @drive(%ctx, %data, %save, %saved, %a, %b) : (!simulation.context, !simulation.ref<!simulation.logic<65>>, !simulation.ref<i1>, !simulation.ref<!simulation.logic<65>>, !simulation.logic<65>, !simulation.logic<65>) -> i1
       simulation.return %ok : i1
     }
     simulation.func @main(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^active
     ^active:

@@ -32,7 +32,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 4 in 0 fork hierarchy "edge"
     simulation.code_unit.decl 5 in 0 initial hierarchy "report"
     simulation.code_unit.decl 6 in 0 observer hierarchy "different"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clock = simulation.context.storage %ctx[0] : !clock
       %q = simulation.context.storage %ctx[1] : !wref
       %seen = simulation.context.storage %ctx[2] : !clock
@@ -50,21 +50,21 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %d = simulation.spawn @report(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle {site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}
+      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
     ^toggle:
       %old = simulation.ref.load %clock : !clock -> !bit
       %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
       simulation.ref.store %new to %clock : !bit, !clock
       cf.br ^wait
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clock: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.change %clock to ^write {site = #schedule.continuation<id = 2>} : !clock
+      simulation.suspend.change %clock to ^write <{site = #schedule.continuation<id = 2>}> : !clock
     ^write:
       %raised = simulation.logic.constant 18446744073709551617 : i65, 0 : i65 : !wide
       %zero = simulation.logic.constant 0 : i65, 0 : i65 : !wide
@@ -72,7 +72,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %zero to %q : (!wide, !wref) -> ()
       cf.br ^wait
     }
-    simulation.func private @different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 6 : i64, internal, schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32} {
+    simulation.func private @different(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 6 : i64, internal}> attributes {schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32} {
       %low = simulation.ref.extract %q from 0 : !wref -> !clock
       %high = simulation.ref.extract %q from 64 : !wref -> !clock
       %a = simulation.ref.load %low : !clock -> !bit
@@ -82,18 +82,18 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %different = arith.xori %equal, %yes : i1
       simulation.return %different : i1
     }
-    simulation.func private @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %seen: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64, internal, schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
+    simulation.func private @edge(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %q: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %seen: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
       %no = arith.constant false
       %bound = simulation.observer.bind @different values(%q, %q : !wref, !wref) captures 1 : !simulation.observer<i1>
-      simulation.suspend.observe %bound, %no conditions 0 edges [1] indices [-1] to ^hit {resume_region = 2 : i32, schedule.concurrent_cancel_level_true, site = #schedule.continuation<id = 3>} : !simulation.observer<i1>, i1
+      simulation.suspend.observe %bound, %no conditions 0 edges [1] indices [-1] to ^hit <{resume_region = 2 : i32, site = #schedule.continuation<id = 3>}> {schedule.concurrent_cancel_level_true} : !simulation.observer<i1>, i1
     ^hit:
       %yes = simulation.logic.constant true, false : !bit
       simulation.ref.store %yes to %seen : !bit, !clock
       simulation.return
     }
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %delay = simulation.time.constant 6
-      simulation.suspend.delay %delay to ^report {site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}
+      simulation.suspend.delay %delay to ^report <{site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 1, kind = calendar>}>
     ^report:
       %seen = simulation.context.storage %ctx[2] : !clock
       %q = simulation.context.storage %ctx[1] : !wref
@@ -114,7 +114,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %one = simulation.logic.constant 1 : i65, 0 : i65 : !wide
       simulation.nba.enqueue %one to %q : (!wide, !wref) -> ()
       %later = simulation.time.constant 1
-      simulation.suspend.delay %later to ^after {site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 2, kind = calendar>}
+      simulation.suspend.delay %later to ^after <{site = #schedule.continuation<id = 5>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
     ^after:
       %q2 = simulation.context.storage %ctx[1] : !wref
       %seen2 = simulation.context.storage %ctx[2] : !clock

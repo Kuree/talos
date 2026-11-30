@@ -13,13 +13,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @complete(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @complete(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @complete(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -43,13 +43,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @partial(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -72,7 +72,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %array = simulation.context.storage %ctx[1] : !ref
@@ -80,7 +80,7 @@ module attributes {schedule.native_scheduler = 3 : i32} {
       %process = simulation.spawn @shared(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @shared(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -104,13 +104,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @disjoint_watch(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @disjoint_watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @disjoint_watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -133,13 +133,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @overlap_watch(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @overlap_watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @overlap_watch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>
@@ -162,13 +162,13 @@ module attributes {schedule.native_scheduler = 3 : i32} {
     simulation.storage.decl 0 in 0 : i3 design
     simulation.storage.decl 1 in 0 : !array design
     simulation.storage.decl 2 in 0 : i3 design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %result = simulation.context.storage %ctx[2] : !simulation.ref<i3>
       %observed = simulation.ref.load %result : !simulation.ref<i3> -> i3
       %process = simulation.spawn @bootstrap_live_in(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @bootstrap_live_in(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @bootstrap_live_in(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %input = simulation.context.storage %ctx[0] : !simulation.ref<i3>
       %array = simulation.context.storage %ctx[1] : !ref
       %output = simulation.context.storage %ctx[2] : !simulation.ref<i3>

@@ -99,10 +99,10 @@ module {
     %ctx = llvm.mlir.zero : !llvm.ptr
     %changed = llvm.mlir.addressof @changed : !llvm.ptr
     %status = schedule.nba.batch %ctx, %barrier, %changed {
-      schedule.nba.commit 0 {layout = #root0}
-      schedule.nba.commit 1 {layout = #root1}
-      schedule.nba.commit 2 {layout = #root2}
-      schedule.nba.commit 3 {layout = #root3}
+      schedule.nba.commit 0 <{layout = #root0}>
+      schedule.nba.commit 1 <{layout = #root1}>
+      schedule.nba.commit 2 <{layout = #root2}>
+      schedule.nba.commit 3 <{layout = #root3}>
       schedule.nba.yield
     } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
     llvm.return

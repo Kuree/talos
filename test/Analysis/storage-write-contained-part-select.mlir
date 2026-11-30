@@ -16,7 +16,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "contained"
     simulation.code_unit.decl 2 in 0 function hierarchy "unproved"
     simulation.storage.decl 0 in 0 : i16 design
-    simulation.func @contained(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i3 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @contained(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i3 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %element = simulation.ref.extract %root from 0 : !simulation.ref<i16> -> !simulation.ref<i8>
       %low = arith.extui %index : i3 to i8
@@ -31,7 +31,7 @@ module {
     ^done:
       simulation.return
     }
-    simulation.func @unproved(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i3 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unproved(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i3 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %element = simulation.ref.extract %root from 0 : !simulation.ref<i16> -> !simulation.ref<i8>
       %low = arith.extui %index : i3 to i8

@@ -128,7 +128,7 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
       return WalkResult::advance();
     if (storage &&
         (function.getBody().front().getNumArguments() == 0 ||
-         storage.getContext() != function.getBody().front().getArgument(0)))
+         storage.getExecutionContext() != function.getBody().front().getArgument(0)))
       return WalkResult::advance();
     auto refType = dyn_cast<sim::RefType>(load.getReference().getType());
     Type elementType = refType ? refType.getElementType() : Type{};

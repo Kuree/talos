@@ -13,8 +13,7 @@ module attributes {
     simulation.func @plain_io(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %fd: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32,
-                    simulation.hierarchical_name = "top.plain", code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> attributes {simulation.hierarchical_name = "top.plain"} {
       %format = simulation.bytes.constant "%m %l %0d"
       %path = simulation.bytes.constant "/dev/stdout"
       %mode = simulation.bytes.constant "w"
@@ -23,8 +22,8 @@ module attributes {
            !simulation.bytes) -> i32
       simulation.display %ctx to %fd(%format, %fd) newline = true radix = <decimal>
           flags = [0, 2, 0]
-          {library_cell = "work.plain", scope = "top.plain.named",
-           time_multiplier = 1000 : i64}
+          <{library_cell = "work.plain", scope = "top.plain.named",
+           time_multiplier = 1000 : i64}>
           : !simulation.bytes, i32
           loc("native_io.sv":7:9)
       simulation.file.close %ctx, %opened :
@@ -39,8 +38,7 @@ module attributes {
     simulation.func @suspend_io(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %fd: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32,
-                    simulation.hierarchical_name = "top.suspend", code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> attributes {simulation.hierarchical_name = "top.suspend"} {
       %format = simulation.bytes.constant "value=%0d"
       simulation.display %ctx to %fd(%format, %fd) newline = false radix = <decimal>
           flags = [0, 0] : !simulation.bytes, i32
@@ -55,7 +53,7 @@ module attributes {
         %fd: i32 {simulation.capture_kind = 2 : i32},
         %value: !simulation.packed_array<79 : 0 x !simulation.logic<1>>
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %format = simulation.bytes.constant "%0h"
       %flat = simulation.packed.flatten %value :
           (!simulation.packed_array<79 : 0 x !simulation.logic<1>>) ->

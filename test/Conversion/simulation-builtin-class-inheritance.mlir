@@ -8,26 +8,26 @@ module attributes {
   simulation.design @builtin_inheritance {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "__talos_root"
-    simulation.class.decl @S id 1 {
+    simulation.class.decl @S id 1 <{
       builtin_base = @S_payload,
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @T id 2 extends @S {
+    }>
+    simulation.class.decl @T id 2 extends @S <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @M id 3 {
+    }>
+    simulation.class.decl @M id 3 <{
       builtin_base = @M_payload,
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @S_payload of @S at 0 : !simulation.semaphore {
+    }>
+    simulation.class.field @S_payload of @S at 0 : !simulation.semaphore <{
       is_static = false, is_weak = false
-    }
-    simulation.class.field @M_payload of @M at 0 : !simulation.mailbox<i32> {
+    }>
+    simulation.class.field @M_payload of @M at 0 : !simulation.mailbox<i32> <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@T>
       %semaphore = simulation.class.builtin_upcast %object :

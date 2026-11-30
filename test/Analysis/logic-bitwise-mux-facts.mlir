@@ -13,7 +13,7 @@ module {
   simulation.design @facts {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "facts"
-    simulation.func @facts(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %k: i1 {simulation.capture_kind = 2 : i32}, %p: i8 {simulation.capture_kind = 2 : i32}, %q: i8 {simulation.capture_kind = 2 : i32}, %r: i8 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<5>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @facts(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %k: i1 {simulation.capture_kind = 2 : i32}, %p: i8 {simulation.capture_kind = 2 : i32}, %q: i8 {simulation.capture_kind = 2 : i32}, %r: i8 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<5>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %bit = simulation.logic.from_bits %k : i1 -> !simulation.logic<1>
       %low = simulation.logic.constant 8 : i4, 3 : i4 : !simulation.logic<4>
       %condition = simulation.logic.concat %bit, %low : (!simulation.logic<1>, !simulation.logic<4>) -> !simulation.logic<5>

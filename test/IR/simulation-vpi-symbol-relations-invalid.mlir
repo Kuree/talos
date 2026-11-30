@@ -49,8 +49,8 @@ module {
 module {
   simulation.design @wrong_symbol {
     simulation.scope.decl 0 hierarchy "$root"
-    simulation.class.decl @class id 1 {debug_name = "C",
-      is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @class id 1 <{debug_name = "C",
+      is_abstract = false, is_final = false, is_interface = false}>
     // expected-error @below {{source VPI symbol @class must name an object anchor, typespec, or nettype}}
     simulation.vpi_relation.decl <kind = symbol, symbol = @class>
         selector 727 iterate ordinal 0 to <kind = symbol, symbol = @class>
@@ -155,21 +155,22 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     simulation.net.decl 0 in 1 : !simulation.logic<1> design
-        hierarchy "top.n" debug "n" {
-      vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
-          isFourState = true, range = [0, 0], children = [], childNames = []>,
-      vpi_properties = #simulation.vpi_properties<[
+        hierarchy "top.n" debug "n" <{
+          vpi_type = #simulation.vpi_type<kind = logic, isSigned = false,
+          isFourState = true, range = [0, 0], children = [], childNames = []>
+        }> {
+          vpi_properties = #simulation.vpi_properties<[
         #simulation.vpi_property<selector = 22 : i32, value = 16 : i32>
       ]>
-    }
+        }
     simulation.vpi_object.anchor @net id 1 type 533 in 1 parent @top ordinal 0
-        hierarchy "top.n" debug "n" {
+        hierarchy "top.n" debug "n" <{
       backing = #simulation.vpi_backing<kind = net, id = 0 : i64>
-    }
+    }>
     simulation.statement.decl 1 scope 1 type 8
     simulation.vpi_statement_relation.decl scope 1 type 32 selector 8
         ordinal 0 modes 2 to 1

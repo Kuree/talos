@@ -13,7 +13,7 @@ module {
     // CHECK-NOT: arith.constant 99
     // CHECK-NOT: arith.constant 77
     // CHECK: return
-    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %c0 = arith.constant 0 : i3
       %c2 = arith.constant 2 : i3
       %c4 = arith.constant 4 : i3
@@ -58,7 +58,7 @@ module {
     // CHECK-LABEL: simulation.func @decode
     // CHECK: %[[MULTI:.*]] = arith.cmpi ugt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @decode(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %c0 = arith.constant 0 : i3
       %c2 = arith.constant 2 : i3
       %c6 = arith.constant 6 : i3
@@ -98,7 +98,7 @@ module {
     // CHECK-NOT: arith.constant 77
     // CHECK: arith.constant 30
     // CHECK-NOT: arith.constant 77
-    simulation.func @dispatch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i2 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @dispatch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i2 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %k0 = arith.constant 0 : i2
       %k1 = arith.constant 1 : i2
       %i0 = arith.constant 0 : i8
@@ -145,7 +145,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "views"
     // CHECK-LABEL: simulation.func @views
     // CHECK-NOT: arith.constant 99
-    simulation.func @views(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !simulation.packed_array<1 : 0 x i1> {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @views(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !simulation.packed_array<1 : 0 x i1> {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %k0 = arith.constant 0 : i2
       %k1 = arith.constant 1 : i2
       %one = arith.constant 1 : i8
@@ -180,7 +180,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "wide"
     // CHECK-LABEL: simulation.func @wide
     // CHECK: cf.cond_br %{{[0-9]+}}, ^bb1, ^bb2
-    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i17 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @wide(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i17 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %k0 = arith.constant 0 : i17
       %k1 = arith.constant 1 : i17
       %k2 = arith.constant 2 : i17
@@ -218,7 +218,7 @@ module {
     // CHECK-LABEL: simulation.func @flags
     // CHECK: %[[MULTI:.*]] = arith.cmpi ugt
     // CHECK: cf.cond_br %[[MULTI]]
-    simulation.func @flags(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !bit {simulation.capture_kind = 1 : i32}, %b: !bit {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @flags(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !bit {simulation.capture_kind = 1 : i32}, %b: !bit {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i8
       %ta = simulation.logic.is_true %a : !bit
       %tb = simulation.logic.is_true %b : !bit
@@ -248,7 +248,7 @@ module {
     // CHECK: ^bb1:
     // CHECK-NOT: arith.select
     // CHECK: simulation.return %{{.*}} : i8
-    simulation.func @pick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}, %p: i8 {simulation.capture_kind = 1 : i32}, %q: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @pick(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}, %p: i8 {simulation.capture_kind = 1 : i32}, %q: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       cf.cond_br %x, ^set, ^clear
     ^set:
       %v = arith.select %x, %p, %q : i8
@@ -270,7 +270,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "count"
     // CHECK-LABEL: simulation.func @count
     // CHECK-NOT: arith.constant 99
-    simulation.func @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @count(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %c0 = arith.constant 0 : i2
       %c1 = arith.constant 1 : i2
       %c3 = arith.constant 3 : i2
@@ -305,7 +305,7 @@ module {
     // CHECK-LABEL: simulation.func @join
     // CHECK: ^bb3:
     // CHECK-NEXT: cf.cond_br %arg1
-    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       cf.cond_br %x, ^a, ^b
     ^a:
       cf.br ^join
@@ -323,7 +323,7 @@ module {
     // CHECK-LABEL: simulation.func @same
     // CHECK: ^bb1:
     // CHECK-NEXT: cf.cond_br %arg1
-    simulation.func @same(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @same(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i1 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       cf.cond_br %x, ^d, ^d
     ^d:
       cf.cond_br %x, ^t, ^f
@@ -349,7 +349,7 @@ module {
     simulation.code_unit.decl 2 in 0 function hierarchy "nsw"
     // CHECK-LABEL: simulation.func @shift
     // CHECK: cf.cond_br
-    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i2 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @shift(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i2 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %one = arith.constant 1 : i2
       %zero = arith.constant 0 : i2
       %s = arith.shli %one, %x : i2
@@ -365,7 +365,7 @@ module {
     // CHECK-LABEL: simulation.func @nsw
     // CHECK: ^bb1:
     // CHECK: cf.cond_br
-    simulation.func @nsw(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @nsw(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i3 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %one = arith.constant 1 : i3
       %seven = arith.constant 7 : i3
       %zero = arith.constant 0 : i3
@@ -400,7 +400,7 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "fields"
     // CHECK-LABEL: simulation.func @fields
     // CHECK-NOT: arith.constant 99
-    simulation.func @fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !pair {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @fields(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !pair {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %two = arith.constant 2 : i4
       %flat = simulation.packed.flatten %v : (!pair) -> i4
       %hi = simulation.aggregate.extract %v[0] : (!pair) -> i2

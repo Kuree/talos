@@ -38,7 +38,7 @@ module {
     simulation.func @packed_payload(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %record: !simulation.ref<!packed_record> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> !simulation.packed_array<3 : 0 x i1>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %field = simulation.ref.subelement %record[[0]] : !simulation.ref<!packed_record> -> !simulation.ref<!simulation.packed_array<3 : 0 x i1>>
       %value = simulation.ref.load %field : !simulation.ref<!simulation.packed_array<3 : 0 x i1>> -> !simulation.packed_array<3 : 0 x i1>
       simulation.return %value : !simulation.packed_array<3 : 0 x i1>
@@ -50,7 +50,7 @@ module {
     simulation.func @unpacked_valid(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %record: !simulation.ref<!unpacked_record> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %field = simulation.ref.subelement %record[[1]] : !simulation.ref<!unpacked_record> -> !simulation.ref<i1>
       %value = simulation.ref.load %field : !simulation.ref<i1> -> i1
       simulation.return %value : i1
@@ -62,7 +62,7 @@ module {
     simulation.func @descending_first(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %array: !simulation.ref<!descending> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %field = simulation.ref.subelement %array[[0]] : !simulation.ref<!descending> -> !simulation.ref<i8>
       %value = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %value : i8
@@ -73,7 +73,7 @@ module {
     simulation.func @descending_second(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %array: !simulation.ref<!descending> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000004 : i64}> {
       %field = simulation.ref.subelement %array[[1]] : !simulation.ref<!descending> -> !simulation.ref<i8>
       %value = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %value : i8
@@ -84,7 +84,7 @@ module {
     simulation.func @ascending_last(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %array: !simulation.ref<!ascending> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %field = simulation.ref.subelement %array[[2]] : !simulation.ref<!ascending> -> !simulation.ref<i8>
       %value = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %value : i8
@@ -97,7 +97,7 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %array: !simulation.ref<!descending> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
         %index: i64 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %field = simulation.ref.array_element %array[%index] : (!simulation.ref<!descending>, i64) -> !simulation.ref<i8>
       %value = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %value : i8
@@ -109,7 +109,7 @@ module {
     simulation.func @union_byte(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %choice: !simulation.ref<!choice> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000007 : i64}> {
       %field = simulation.ref.subelement %choice[[0]] : !simulation.ref<!choice> -> !simulation.ref<i8>
       %value = simulation.ref.load %field : !simulation.ref<i8> -> i8
       simulation.return %value : i8
@@ -120,7 +120,7 @@ module {
     simulation.func @union_integer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %choice: !simulation.ref<!choice> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %field = simulation.ref.subelement %choice[[1]] : !simulation.ref<!choice> -> !simulation.ref<i32>
       %value = simulation.ref.load %field : !simulation.ref<i32> -> i32
       simulation.return %value : i32

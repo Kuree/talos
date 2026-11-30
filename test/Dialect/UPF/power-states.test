@@ -19,14 +19,14 @@ module {
   upf.supply @power names ["/top/VDD"] writable = true
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
-  upf.supply_set @SS functions #f required ["power", "ground"] {
+  upf.supply_set @SS functions #f required ["power", "ground"] <{
     associated = [@primary], complete = true,
     states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>,
               #upf.power_state<name = "DRAFT", simstate = unspecified>,
               #upf.power_state<name = "RET", simstate = not_normal, illegal = true>]
-  }
-  upf.supply_set @primary functions #f required ["power", "ground"] {associated = [@SS], owner = @PD}
-  upf.domain @PD elements ["top.dut"] power @power on [] {ground = @ground, primary = @primary, policies = [@SS, @primary]}
+  }>
+  upf.supply_set @primary functions #f required ["power", "ground"] <{associated = [@SS], owner = @PD}>
+  upf.domain @PD elements ["top.dut"] power @power on [] <{ground = @ground, primary = @primary, policies = [@SS, @primary]}>
 }
 
 //--- invalid.mlir
@@ -84,7 +84,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{duplicate power-state name}}
-  upf.supply_set @bad functions #f required [] {states = [#upf.power_state<name = "DRAFT", simstate = unspecified>, #upf.power_state<name = "DRAFT", simstate = unspecified>]}
+  upf.supply_set @bad functions #f required [] <{states = [#upf.power_state<name = "DRAFT", simstate = unspecified>, #upf.power_state<name = "DRAFT", simstate = unspecified>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -95,7 +95,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{predicate references an unknown supply root}}
-  upf.supply_set @bad functions #f required ["power"] {states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}
+  upf.supply_set @bad functions #f required ["power"] <{states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -106,7 +106,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{predicate function origin must match this supply set}}
-  upf.supply_set @bad functions #f required ["power"] {states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}
+  upf.supply_set @bad functions #f required ["power"] <{states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -117,7 +117,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{predicate functions must be required functions}}
-  upf.supply_set @bad functions #f required [] {states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}
+  upf.supply_set @bad functions #f required [] <{states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -129,7 +129,7 @@ module {
   upf.supply @bias names ["/top/BIAS"] writable = true
   // A genuine populated role remains distinguishable from legacy placeholders.
   // expected-error @+1 {{raw predicate references must preserve required function usage}}
-  upf.supply_set @bad functions #f required [] {materialized_functions = ["power"], states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}
+  upf.supply_set @bad functions #f required [] <{materialized_functions = ["power"], states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -140,7 +140,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{predicate must reference this set's power or ground function}}
-  upf.supply_set @bad functions #f required ["nwell"] {states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}
+  upf.supply_set @bad functions #f required ["nwell"] <{states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -149,7 +149,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{references an unknown owning domain}}
-  upf.supply_set @bad functions #f required [] {owner = @missing}
+  upf.supply_set @bad functions #f required [] <{owner = @missing}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -158,7 +158,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{references an unknown associated supply set}}
-  upf.supply_set @bad functions #f required [] {associated = [@missing]}
+  upf.supply_set @bad functions #f required [] <{associated = [@missing]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -168,7 +168,7 @@ module {
   upf.supply @bias names ["/top/BIAS"] writable = true
   upf.supply_set @B functions #f required []
   // expected-error @+1 {{supply-set associations must record reciprocal links}}
-  upf.supply_set @bad functions #f required [] {associated = [@B]}
+  upf.supply_set @bad functions #f required [] <{associated = [@B]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -178,7 +178,7 @@ module {
   upf.supply @bias names ["/top/BIAS"] writable = true
   upf.supply_set @B functions #f required []
   // expected-error @+1 {{associated required functions must propagate to both sets}}
-  upf.supply_set @bad functions #f required ["power"] {associated = [@B]}
+  upf.supply_set @bad functions #f required ["power"] <{associated = [@B]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -187,7 +187,7 @@ module {
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   // expected-error @+1 {{primary policies require a primary supply-set reference}}
-  upf.domain @bad elements ["top.dut"] power @power on [] {policies = [@missing]}
+  upf.domain @bad elements ["top.dut"] power @power on [] <{policies = [@missing]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -197,7 +197,7 @@ module {
   upf.supply @bias names ["/top/BIAS"] writable = true
   upf.supply_set @primary functions #f required ["power", "ground"]
   // expected-error @+1 {{policies must include the primary supply set}}
-  upf.domain @bad elements ["top.dut"] power @power on [] {ground = @ground, primary = @primary, policies = []}
+  upf.domain @bad elements ["top.dut"] power @power on [] <{ground = @ground, primary = @primary, policies = []}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -205,10 +205,10 @@ module {
   upf.supply @power names ["/top/VDD"] writable = true
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
-  upf.supply_set @primary functions #f required ["power", "ground"] {associated = [@SS]}
-  upf.supply_set @SS functions #f required ["power", "ground"] {associated = [@primary]}
+  upf.supply_set @primary functions #f required ["power", "ground"] <{associated = [@SS]}>
+  upf.supply_set @SS functions #f required ["power", "ground"] <{associated = [@primary]}>
   // expected-error @+1 {{primary policies must enumerate the applicable associated sets}}
-  upf.domain @bad elements ["top.dut"] power @power on [] {ground = @ground, primary = @primary, policies = [@primary]}
+  upf.domain @bad elements ["top.dut"] power @power on [] <{ground = @ground, primary = @primary, policies = [@primary]}>
 }
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
@@ -216,8 +216,8 @@ module {
   upf.supply @power names ["/top/VDD"] writable = true
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
-  upf.supply_set @primary functions #f required ["power", "ground"] {owner = @other}
-  upf.domain @other elements ["top.other"] power @power on [] {ground = @ground, primary = @primary}
+  upf.supply_set @primary functions #f required ["power", "ground"] <{owner = @other}>
+  upf.domain @other elements ["top.other"] power @power on [] <{ground = @ground, primary = @primary}>
   // expected-error @+1 {{primary supply handle must be owned by this domain}}
-  upf.domain @bad elements ["top.dut"] power @power on [] {ground = @ground, primary = @primary}
+  upf.domain @bad elements ["top.dut"] power @power on [] <{ground = @ground, primary = @primary}>
 }

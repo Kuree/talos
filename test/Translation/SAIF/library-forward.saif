@@ -17,9 +17,9 @@
          COND B COND C COND_DEFAULT)))
     (MODULE EMPTY (PORT Z) (LEAKAGE))))
 
-// CHECK: saif.header version {qualifier = "LIB", text = "2.0"}
-// CHECK: saif.header divider {text = "."}
-// CHECK: saif.library "cells" attributes {directory = "lib/cells"}
+// CHECK: saif.header version <{qualifier = "LIB", text = "2.0"}>
+// CHECK: saif.header divider <{text = "."}>
+// CHECK: saif.library "cells" <{directory = "lib/cells"}>
 // CHECK: saif.cell #saif.path<[#saif.identifier<name = "AND3">]>
 // CHECK: saif.port_directive
 // CHECK: edge rise_fall

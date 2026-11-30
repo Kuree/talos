@@ -13,7 +13,7 @@ module {
     simulation.code_unit.decl 4 in 0 function hierarchy "mixed"
     simulation.code_unit.decl 5 in 0 function hierarchy "unknown_entry"
     simulation.code_unit.decl 6 in 0 function hierarchy "after_finish"
-    simulation.func @scheduled(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @scheduled(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       cf.br ^body
     ^body:
@@ -29,7 +29,7 @@ module {
     // CHECK: simulation.return
     // OPEN-LABEL: simulation.func private @middle
     // OPEN: simulation.termination.requested
-    simulation.func private @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @middle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %a = simulation.call @leaf(%ctx) : (!simulation.context) -> i1
       %poll = simulation.termination.requested %ctx
       simulation.return %poll : i1
@@ -39,23 +39,23 @@ module {
     // CHECK: simulation.return
     // OPEN-LABEL: simulation.func private @leaf
     // OPEN: simulation.termination.requested
-    simulation.func private @leaf(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @leaf(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %poll = simulation.termination.requested %ctx
       simulation.return %poll : i1
     }
     // CHECK-LABEL: simulation.func private @mixed
     // CHECK: simulation.termination.requested
-    simulation.func private @mixed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @mixed(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %poll = simulation.termination.requested %ctx
       simulation.return %poll : i1
     }
-    simulation.func @unknown_entry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @unknown_entry(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %a = simulation.call @mixed(%ctx) : (!simulation.context) -> i1
       simulation.return
     }
     // CHECK-LABEL: simulation.func private @after_finish
     // CHECK: simulation.termination.requested
-    simulation.func private @after_finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @after_finish(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %poll = simulation.termination.requested %ctx
       simulation.return %poll : i1
     }

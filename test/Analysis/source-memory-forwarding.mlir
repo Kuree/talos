@@ -19,7 +19,7 @@ module {
     // CHECK-NOT: simulation.ref.load
     // CHECK: %[[RESULT:.*]] = simulation.logic.dyn_extract %[[BITS]] from %[[OFFSET]]
     // CHECK: simulation.ref.store %[[RESULT]]
-    simulation.func @forwarded_offset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @forwarded_offset(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %packed = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<16>>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
@@ -38,7 +38,7 @@ module {
     // CHECK-LABEL: simulation.func @alias_kill
     // CHECK: %[[READ:.*]] = simulation.ref.load
     // CHECK: simulation.ref.store %[[READ]]
-    simulation.func @alias_kill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @alias_kill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %packed = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<16>>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
       %bits = simulation.logic.constant 1234 : i16, 80 : i16 : !simulation.logic<16>
@@ -57,7 +57,7 @@ module {
     // CHECK: simulation.suspend.delay
     // CHECK: %[[READ:.*]] = simulation.ref.load
     // CHECK: simulation.ref.store %[[READ]]
-    simulation.func @suspension_kill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+    simulation.func @suspension_kill(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %packed = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<16>>
       %output = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
       %bits = simulation.logic.constant 1234 : i16, 80 : i16 : !simulation.logic<16>
@@ -77,7 +77,7 @@ module {
     // CHECK: %[[READ:.*]] = simulation.ref.load %[[TAGGED]]
     // CHECK: simulation.ref.store %[[READ]]
     simulation.code_unit.decl 4 in 0 function hierarchy "tagged_member"
-    simulation.func @tagged_member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @tagged_member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %parent = simulation.context.storage %ctx[3] : !simulation.ref<!tagged>
       %out = simulation.context.storage %ctx[4] : !simulation.ref<i8>
       %one = arith.constant 1 : i8
@@ -94,7 +94,7 @@ module {
     // CHECK: %[[READ:.*]] = simulation.ref.load
     // CHECK: simulation.ref.store %[[READ]]
     simulation.code_unit.decl 5 in 0 function hierarchy "different_join"
-    simulation.func @different_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @different_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %packed = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<16>>
       %index = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<8>>
@@ -130,7 +130,7 @@ module {
     // CHECK-NEXT: simulation.ref.store %[[NARROW]]
     // CHECK: simulation.return
     simulation.code_unit.decl 6 in 0 function hierarchy "reread_after_join"
-    simulation.func @reread_after_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @reread_after_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i32>
       %copy = simulation.context.storage %ctx[4] : !simulation.ref<i8>
       %zero = arith.constant 0 : i32
@@ -159,7 +159,7 @@ module {
     // CHECK-NOT: simulation.ref.load
     // CHECK: arith.addi %[[V]],
     simulation.code_unit.decl 7 in 0 function hierarchy "loop_invariant"
-    simulation.func @loop_invariant(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @loop_invariant(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %flag = simulation.context.storage %ctx[5] : !simulation.ref<i32>
       %src = simulation.context.storage %ctx[6] : !simulation.ref<i32>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i32>
@@ -186,7 +186,7 @@ module {
     // CHECK-NOT: simulation.ref.load
     // CHECK: arith.trunci %[[V]]
     simulation.code_unit.decl 8 in 0 function hierarchy "store_branch_load_join"
-    simulation.func @store_branch_load_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @store_branch_load_join(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %flag = simulation.context.storage %ctx[5] : !simulation.ref<i32>
       %copy = simulation.context.storage %ctx[4] : !simulation.ref<i8>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<i32>

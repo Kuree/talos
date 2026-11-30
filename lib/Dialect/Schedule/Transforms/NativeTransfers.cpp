@@ -128,9 +128,12 @@ class PlanNativeTransfersPass final
       if (!offsets)
         continue;
       SymbolRefAttr actor = FlatSymbolRefAttr::get(function);
-      if (auto design = function->getParentOfType<sim::SimDesignOp>())
+      if (auto design = function->getParentOfType<sim::SimDesignOp>()) {
+        if (function.isPrivate())
+          function.setNested();
         actor = SymbolRefAttr::get(design.getSymNameAttr(),
                                    {FlatSymbolRefAttr::get(function)});
+      }
       schedule::TransferActivationOp::create(
           builder, function.getLoc(), actor, function.getFunctionType(),
           copy->second.source, copy->second.destination, *offsets,

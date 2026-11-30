@@ -43,7 +43,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.code_unit.decl 5 in 0 initial hierarchy "drive"
     simulation.code_unit.decl 6 in 0 initial hierarchy "check"
     simulation.code_unit.decl 9 in 0 root_initializer hierarchy "root"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 9 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 9 : i64}> {
       %p0 = simulation.spawn @a_implicit(%ctx) : !simulation.context -> !simulation.process
       %p1 = simulation.spawn @b_implicit(%ctx) : !simulation.context -> !simulation.process
       %p2 = simulation.spawn @a_explicit(%ctx) : !simulation.context -> !simulation.process
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       %p5 = simulation.spawn @check(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func @a_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @a_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %d = simulation.context.storage %ctx[1] : !r
       %enable = simulation.context.storage %ctx[2] : !r
@@ -71,7 +71,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %requestValue to %request : i1, !r
       simulation.suspend.any %a, %d, %enable edges [0, 0, 0] to ^body : !r, !r, !r
     }
-    simulation.func @b_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @b_implicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %request = simulation.context.storage %ctx[4] : !r
       %enable = simulation.context.storage %ctx[2] : !r
       %one = arith.constant true
@@ -82,7 +82,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %e to %enable : i1, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @a_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @a_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %d = simulation.context.storage %ctx[1] : !r
       %enable = simulation.context.storage %ctx[5] : !r
@@ -106,7 +106,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %requestValue to %request : i1, !r
       simulation.suspend.any %a, %d, %enable edges [0, 0, 0] to ^body : !r, !r, !r
     }
-    simulation.func @b_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @b_explicit(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %request = simulation.context.storage %ctx[7] : !r
       %enable = simulation.context.storage %ctx[5] : !r
       %one = arith.constant true
@@ -117,7 +117,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %e to %enable : i1, !r
       simulation.suspend.change %request to ^body : !r
     }
-    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 5 : i64} {
+    simulation.func @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
       %a = simulation.context.storage %ctx[0] : !r
       %d = simulation.context.storage %ctx[1] : !r
       %one = arith.constant true
@@ -128,7 +128,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.ref.store %one to %a : i1, !r
       simulation.return
     }
-    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %q = simulation.context.storage %ctx[3] : !r
       %qe = simulation.context.storage %ctx[6] : !r
       %three = simulation.time.constant 3

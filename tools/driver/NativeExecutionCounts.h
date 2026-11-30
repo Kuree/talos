@@ -162,7 +162,7 @@ inline bool addNativeExecutionCounts(llvm::Module &module) {
       BasicBlock *target = dispatch->getSuccessor(successor);
       auto *edge =
           BasicBlock::Create(context, "resume.count", function, target);
-      BranchInst::Create(target, edge);
+      UncondBrInst::Create(target, edge);
       dispatch->setSuccessor(successor, edge);
       for (PHINode &node : target->phis())
         node.setIncomingBlock(node.getBasicBlockIndex(dispatch->getParent()),

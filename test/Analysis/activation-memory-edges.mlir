@@ -16,7 +16,7 @@ module {
     // CHECK-NEXT: may-write s0[0,16)
     // LIMIT: activation @joined_reference valid=0 complete=0
     simulation.code_unit.decl 1 in 0 function hierarchy "joined_reference"
-    simulation.func @joined_reference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @joined_reference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %flag = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %a = simulation.ref.extract %out from 0 : !simulation.ref<i16> -> !simulation.ref<i8>
@@ -37,7 +37,7 @@ module {
     // CHECK-NEXT: may-write{{$}}
     // LIMIT: activation @zero_trip valid=0 complete=0
     simulation.code_unit.decl 2 in 0 function hierarchy "zero_trip"
-    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @zero_trip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %out = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
@@ -63,7 +63,7 @@ module {
     // CHECK-NEXT: repeated{{$}}
     // LIMIT: activation @descending valid=0 complete=0
     simulation.code_unit.decl 3 in 0 function hierarchy "descending"
-    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %out = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.unpacked_array<-1 : -3 x i8>>
       %start = arith.constant -1 : i32
       %limit = arith.constant -3 : i32
@@ -89,7 +89,7 @@ module {
     // CHECK-NEXT: may-write s3[0,8)
     // LIMIT: activation @unknown_index valid=0 complete=0
     simulation.code_unit.decl 4 in 0 function hierarchy "unknown_index"
-    simulation.func @unknown_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @unknown_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %out = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.unpacked_array<0 : 0 x i8>>
       %x = simulation.logic.constant 0 : i65, 1 : i65 : !simulation.logic<65>
       %value = arith.constant 0 : i8
@@ -105,7 +105,7 @@ module {
     // CHECK-NEXT: may-write s3[0,8)
     // LIMIT: activation @wide_invalid_index valid=0 complete=0
     simulation.code_unit.decl 5 in 0 function hierarchy "wide_invalid_index"
-    simulation.func @wide_invalid_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @wide_invalid_index(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %out = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.unpacked_array<0 : 0 x i8>>
       %index = arith.constant 18446744073709551616 : i128
       %value = arith.constant 0 : i8

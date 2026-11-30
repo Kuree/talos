@@ -29,7 +29,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9940000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9940000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -37,7 +37,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9940001 : i64}> {
       %value = simulation.logic.constant 78187493530 : i40, 4294967297 : i40 :
           !simulation.logic<40>
       simulation.task.call @callee(%ctx, %value) arguments 2 to ^done :
@@ -50,7 +50,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<40>
             {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 12 : i32, code_unit_id = 9940002 : i64} {
+        <{entry_kind = 12 : i32, code_unit_id = 9940002 : i64}> {
       %expected = simulation.logic.constant 78187493530 : i40,
           4294967297 : i40 : !simulation.logic<40>
       %ok = simulation.logic.compare case_eq %value, %expected :

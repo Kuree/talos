@@ -5,9 +5,9 @@ module {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
     simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
-        hierarchy "top" debug "top" {
+        hierarchy "top" debug "top" <{
       backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
-    }
+    }>
     // expected-error @+1 {{event must name an unbacked scalar named-event anchor in the same design}}
     simulation.vpi_event_binding @module id 0
   }

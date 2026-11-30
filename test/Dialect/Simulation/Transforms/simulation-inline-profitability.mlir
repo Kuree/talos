@@ -26,7 +26,7 @@ module {
     simulation.func private @cost8(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c0 = arith.constant 0 : i32
@@ -37,7 +37,7 @@ module {
     simulation.func private @cost9(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -47,7 +47,7 @@ module {
     simulation.func private @cost12(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000003 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -58,7 +58,7 @@ module {
     simulation.func private @cost13(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000004 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -70,7 +70,7 @@ module {
     simulation.func private @cost24(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000005 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -85,7 +85,7 @@ module {
     simulation.func private @cost25(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000006 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -103,7 +103,7 @@ module {
     simulation.func private @constant_specialization(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000007 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.constant 2 : i32
@@ -125,7 +125,7 @@ module {
     simulation.func private @descriptor_specialization(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %a = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %b = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %c = simulation.ref.load %ref : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
@@ -137,7 +137,7 @@ module {
     simulation.func @preset_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<!simulation.logic<8>> {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000009 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000009 : i64}> {
       %v8 = simulation.call @cost8(%ctx, %ref) : (!simulation.context, !simulation.ref<!simulation.logic<8>>) -> !simulation.logic<8>
       %v9 = simulation.call @cost9(%ctx, %ref) : (!simulation.context, !simulation.ref<!simulation.logic<8>>) -> !simulation.logic<8>
       %v12 = simulation.call @cost12(%ctx, %ref) : (!simulation.context, !simulation.ref<!simulation.logic<8>>) -> !simulation.logic<8>
@@ -149,7 +149,7 @@ module {
 
     simulation.func @specialization_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000010 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000010 : i64}> {
       %forty_one = arith.constant 41 : i32
       %answer = simulation.call @constant_specialization(%ctx, %forty_one) : (!simulation.context, i32) -> i32
       simulation.return %answer : i32
@@ -157,7 +157,7 @@ module {
 
     simulation.func @descriptor_caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000011 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000011 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %value = simulation.call @descriptor_specialization(%ctx, %ref) : (!simulation.context, !simulation.ref<!simulation.logic<8>>) -> !simulation.logic<8>
       simulation.return %value : !simulation.logic<8>
@@ -170,7 +170,7 @@ module {
     simulation.scope.decl 0
     simulation.func private @cost6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.constant 2 : i32
@@ -181,7 +181,7 @@ module {
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %result = simulation.call @cost6(%ctx) : (!simulation.context) -> i32
       simulation.return %result : i32
     }
@@ -195,7 +195,7 @@ module {
     // with its cost-six body consumes one unit of whole-design budget.
     simulation.func @cost6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.constant 2 : i32
@@ -206,7 +206,7 @@ module {
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %result = simulation.call @cost6(%ctx) : (!simulation.context) -> i32
       simulation.return %result : i32
     }
@@ -220,7 +220,7 @@ module {
     // by the removed call cost and must fit a zero-growth design budget.
     simulation.func private @cost6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.constant 2 : i32
@@ -231,7 +231,7 @@ module {
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %result = simulation.call @cost6(%ctx) : (!simulation.context) -> i32
       simulation.return %result : i32
     }
@@ -243,7 +243,7 @@ module {
     simulation.scope.decl 0
     simulation.func @cost6(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %c0 = arith.constant 0 : i32
       %c1 = arith.constant 1 : i32
       %c2 = arith.constant 2 : i32
@@ -254,7 +254,7 @@ module {
     }
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       %first = simulation.call @cost6(%ctx) : (!simulation.context) -> i32
       %second = simulation.call @cost6(%ctx) : (!simulation.context) -> i32
       %sum = arith.addi %first, %second : i32

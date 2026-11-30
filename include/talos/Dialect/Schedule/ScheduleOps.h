@@ -1,5 +1,6 @@
 #ifndef TALOS_DIALECT_SCHEDULE_SCHEDULEOPS_H
 #define TALOS_DIALECT_SCHEDULE_SCHEDULEOPS_H
+#include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Interfaces/CallInterfaces.h"

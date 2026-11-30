@@ -26,16 +26,16 @@ module procedural_timing_import;
   end
 endmodule
 
-// SLANG: slang.statement.block attributes {{.*}}block_kind = 3 : i32
-// SLANG: slang.expression.assignment attributes {{.*}}assignment_kind = 0 : i32{{.*}}has_timing_control = true
-// SLANG: slang.expression.assignment attributes {{.*}}assignment_kind = 1 : i32{{.*}}has_timing_control = true
-// SLANG: slang.statement.wait_order attributes {{.*}}event_count = 2 : i64{{.*}}has_failure_action = true{{.*}}has_success_action = true
-// SLANG: slang.statement.event_trigger attributes {node_id
-// SLANG: slang.statement.event_trigger attributes {{.*}}has_timing_control = true{{.*}}is_nonblocking = true
+// SLANG: slang.statement.block <{{.*}}block_kind = 3 : i32
+// SLANG: slang.expression.assignment <{{.*}}assignment_kind = 0 : i32{{.*}}has_timing_control = true
+// SLANG: slang.expression.assignment <{{.*}}assignment_kind = 1 : i32{{.*}}has_timing_control = true
+// SLANG: slang.statement.wait_order <{{.*}}event_count = 2 : i64{{.*}}has_failure_action = true{{.*}}has_success_action = true
+// SLANG: slang.statement.event_trigger <{node_id
+// SLANG: slang.statement.event_trigger <{{.*}}has_timing_control = true{{.*}}is_nonblocking = true
 
-// TALOS: talos.sv.statement.block attributes {{.*}}block_kind = 3 : i32
-// TALOS: talos.sv.expression.assignment attributes {{.*}}assignment_kind = 0 : i32{{.*}}has_timing_control = true
-// TALOS: talos.sv.expression.assignment attributes {{.*}}assignment_kind = 1 : i32{{.*}}has_timing_control = true
-// TALOS: talos.sv.statement.wait_order attributes {{.*}}event_count = 2 : i64{{.*}}has_failure_action = true{{.*}}has_success_action = true
-// TALOS: talos.sv.statement.event_trigger attributes {node_id
-// TALOS: talos.sv.statement.event_trigger attributes {{.*}}has_timing_control = true{{.*}}is_nonblocking = true
+// TALOS: talos.sv.statement.block <{{.*}}block_kind = 3 : i32
+// TALOS: talos.sv.expression.assignment <{{.*}}assignment_kind = 0 : i32{{.*}}has_timing_control = true
+// TALOS: talos.sv.expression.assignment <{{.*}}assignment_kind = 1 : i32{{.*}}has_timing_control = true
+// TALOS: talos.sv.statement.wait_order <{{.*}}event_count = 2 : i64{{.*}}has_failure_action = true{{.*}}has_success_action = true
+// TALOS: talos.sv.statement.event_trigger <{node_id
+// TALOS: talos.sv.statement.event_trigger <{{.*}}has_timing_control = true{{.*}}is_nonblocking = true

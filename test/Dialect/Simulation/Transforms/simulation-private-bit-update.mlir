@@ -18,7 +18,7 @@ module {
     // READ-LABEL: simulation.func @copy
     // READ: simulation.ref.store
     // READ: simulation.ref.store
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !simulation.logic<8> {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %one = arith.constant 1 : i32
       %next = arith.addi %index, %one : i32

@@ -18,7 +18,7 @@ module {
             {simulation.capture_kind = 0 : i32},
         %delay: i64
             {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %ticks = simulation.time.constant 7
       %scaled = simulation.time.scale %delay by 4 signed = false : i64
       %sum = simulation.time.add %ticks, %scaled
@@ -41,7 +41,7 @@ module {
         %real: f64
             {simulation.capture_kind = 2 : i32})
         -> (f64, f32, f64, i32)
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %signed = simulation.real.from_integer %integer signed = true
           : i32 -> f64
       %short = simulation.real.from_integer %integer signed = true

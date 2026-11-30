@@ -17,7 +17,7 @@ module {
     // CHECK-COUNT-32: simulation.ref.store
     // CHECK-NOT: simulation.ref.store
     // CHECK: simulation.return
-    simulation.func @zero_trip_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @zero_trip_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %outer_limit = arith.constant 64 : i32
@@ -91,7 +91,7 @@ module {
     // CHECK-LABEL: simulation.func @empty_child(
     // CHECK-NOT: cf.cond_br
     // CHECK: simulation.return
-    simulation.func @empty_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @empty_child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<i32> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
       %outer_limit = arith.constant 64 : i32

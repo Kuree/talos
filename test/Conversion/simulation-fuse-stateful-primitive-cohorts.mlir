@@ -33,7 +33,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %one0 = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %one1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %two0 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<2>>
@@ -54,7 +54,7 @@ module {
       simulation.return
     }
 
-    simulation.func private @one0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 1 : i64, schedule.primitive_name = "one"} {
+    simulation.func private @one0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> attributes {schedule.primitive_name = "one"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -63,7 +63,7 @@ module {
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body(%value : !simulation.logic<1>) : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @one1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64, schedule.primitive_name = "one"} {
+    simulation.func private @one1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> attributes {schedule.primitive_name = "one"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -73,7 +73,7 @@ module {
       simulation.suspend.change %input to ^body(%value : !simulation.logic<1>) : !simulation.ref<!simulation.logic<1>>
     }
 
-    simulation.func private @two0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64, schedule.primitive_name = "two"} {
+    simulation.func private @two0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> attributes {schedule.primitive_name = "two"} {
       %initial = simulation.logic.constant 0 : i2, 3 : i2 : !simulation.logic<2>
       cf.br ^body(%initial : !simulation.logic<2>)
     ^body(%previous: !simulation.logic<2>):
@@ -83,7 +83,7 @@ module {
       simulation.driver.drive %driver = %zero : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body(%value : !simulation.logic<2>) : !simulation.ref<!simulation.logic<2>>
     }
-    simulation.func private @two1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 4 : i64, schedule.primitive_name = "two"} {
+    simulation.func private @two1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> attributes {schedule.primitive_name = "two"} {
       %initial = simulation.logic.constant 0 : i2, 3 : i2 : !simulation.logic<2>
       cf.br ^body(%initial : !simulation.logic<2>)
     ^body(%previous: !simulation.logic<2>):
@@ -94,7 +94,7 @@ module {
       simulation.suspend.change %input to ^body(%value : !simulation.logic<2>) : !simulation.ref<!simulation.logic<2>>
     }
 
-    simulation.func private @ordinary0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @ordinary0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -102,7 +102,7 @@ module {
       simulation.driver.drive_inertial %driver = %value after[%delay, %delay, %delay] site 5 : 0 vector = false : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @ordinary1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @ordinary1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 7 : i32, code_unit_id = 6 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %input : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
@@ -133,7 +133,7 @@ module {
     simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<1> design
     simulation.driver.decl 2 in 0 drives 2 : !simulation.logic<1> design
     simulation.driver.decl 3 in 0 drives 3 : !simulation.logic<1> design
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %i0 = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %i1 = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %i2 = simulation.context.storage %ctx[2] : !simulation.ref<!simulation.logic<1>>
@@ -148,7 +148,7 @@ module {
       %p3 = simulation.spawn @r3(%ctx, %i3, %d3) : !simulation.context, !simulation.ref<!simulation.logic<1>>, !simulation.driver<!simulation.logic<1>> -> !simulation.process
       simulation.return
     }
-    simulation.func private @r0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 20 : i64, schedule.primitive_name = "same"} {
+    simulation.func private @r0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 20 : i64}> attributes {schedule.primitive_name = "same"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -157,7 +157,7 @@ module {
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body(%value : !simulation.logic<1>) : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @r1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 21 : i64, schedule.primitive_name = "same"} {
+    simulation.func private @r1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 21 : i64}> attributes {schedule.primitive_name = "same"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -166,7 +166,7 @@ module {
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body(%value : !simulation.logic<1>) : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @r2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 22 : i64, schedule.primitive_name = "same"} {
+    simulation.func private @r2(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 22 : i64}> attributes {schedule.primitive_name = "same"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -175,7 +175,7 @@ module {
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.suspend.change %input to ^body(%previous : !simulation.logic<1>) : !simulation.ref<!simulation.logic<1>>
     }
-    simulation.func private @r3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 23 : i64, schedule.primitive_name = "same"} {
+    simulation.func private @r3(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %driver: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 23 : i64}> attributes {schedule.primitive_name = "same"} {
       %initial = simulation.logic.constant false, true : !simulation.logic<1>
       cf.br ^body(%initial : !simulation.logic<1>)
     ^body(%previous: !simulation.logic<1>):
@@ -200,10 +200,10 @@ module {
 // CHECK: simulation.func private @ordinary1
 // CHECK: simulation.driver.drive_inertial
 // CHECK-COUNT-2: simulation.call @__talos_region_kernel_{{.*}}.__member
-// CHECK: simulation.func private @__talos_region_kernel_{{.*}}.__member(%[[CTX0:.*]]: !simulation.context{{.*}}, %{{.*}}: !simulation.ref<!simulation.logic<1>>{{.*}}, %{{.*}}: !simulation.logic<1>{{.*}}, %{{.*}}: !simulation.driver<!simulation.logic<1>>{{.*}}) -> (!simulation.logic<1>, i1) attributes
+// CHECK: simulation.func private @__talos_region_kernel_{{.*}}.__member(%[[CTX0:.*]]: !simulation.context{{.*}}, %{{.*}}: !simulation.ref<!simulation.logic<1>>{{.*}}, %{{.*}}: !simulation.logic<1>{{.*}}, %{{.*}}: !simulation.driver<!simulation.logic<1>>{{.*}}) -> (!simulation.logic<1>, i1) <{
 // CHECK-SAME: passthrough = ["noinline"]
 // CHECK-SAME: schedule.outlined_primitive_member
-// CHECK: simulation.func private @__talos_region_kernel_{{.*}}.__member(%[[CTX1:.*]]: !simulation.context{{.*}}, %{{.*}}: !simulation.ref<!simulation.logic<2>>{{.*}}, %{{.*}}: !simulation.logic<2>{{.*}}, %{{.*}}: !simulation.driver<!simulation.logic<1>>{{.*}}) -> (!simulation.logic<2>, i1) attributes
+// CHECK: simulation.func private @__talos_region_kernel_{{.*}}.__member(%[[CTX1:.*]]: !simulation.context{{.*}}, %{{.*}}: !simulation.ref<!simulation.logic<2>>{{.*}}, %{{.*}}: !simulation.logic<2>{{.*}}, %{{.*}}: !simulation.driver<!simulation.logic<1>>{{.*}}) -> (!simulation.logic<2>, i1) <{
 // CHECK-SAME: passthrough = ["noinline"]
 // CHECK-SAME: schedule.outlined_primitive_member
 

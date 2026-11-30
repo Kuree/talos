@@ -28,7 +28,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9980000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9980000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -36,21 +36,21 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9980001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9980001 : i64}> {
       %input = simulation.string.literal "a b cd e"
       %zero = arith.constant 0 : i32
       %x_field, %x_cursor, %x_ok = simulation.string.scan_field
-          %input, %zero {prefix = "", specifier = 99 : i32, width = 0 : i64} :
+          %input, %zero <{prefix = "", specifier = 99 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %x = simulation.string.to_packed %x_field :
           (!simulation.string) -> i8
       %y_field, %y_cursor, %y_ok = simulation.string.scan_field
-          %input, %x_cursor {prefix = " ", specifier = 99 : i32, width = 0 : i64} :
+          %input, %x_cursor <{prefix = " ", specifier = 99 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %y = simulation.string.to_packed %y_field :
           (!simulation.string) -> i8
       %z_field, %z_cursor, %z_ok = simulation.string.scan_field
-          %input, %y_cursor {prefix = " ", specifier = 115 : i32, width = 0 : i64} :
+          %input, %y_cursor <{prefix = " ", specifier = 115 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %z = simulation.string.to_packed %z_field :
           (!simulation.string) -> i24
@@ -66,7 +66,7 @@ module attributes {
 
       %logic_input = simulation.string.literal "01xz"
       %logic_field, %logic_cursor, %logic_ok = simulation.string.scan_field
-          %logic_input, %zero {prefix = "", specifier = 98 : i32, width = 0 : i64} :
+          %logic_input, %zero <{prefix = "", specifier = 98 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %logic = simulation.string.parse_logic %logic_field radix = <binary> :
           !simulation.logic<64>
@@ -81,25 +81,25 @@ module attributes {
       %strength_input = simulation.string.literal "520 65X PuH HiZ"
       %range_field, %range_cursor, %range_ok =
           simulation.string.scan_field %strength_input, %zero
-          {prefix = "", specifier = 118 : i32, width = 0 : i64} :
+          <{prefix = "", specifier = 118 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %range = simulation.string.parse_logic %range_field radix = <binary> :
           !simulation.logic<64>
       %unequal_field, %unequal_cursor, %unequal_ok =
           simulation.string.scan_field %strength_input, %range_cursor
-          {prefix = " ", specifier = 86 : i32, width = 3 : i64} :
+          <{prefix = " ", specifier = 86 : i32, width = 3 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %unequal = simulation.string.parse_logic %unequal_field radix = <binary> :
           !simulation.logic<64>
       %high_field, %high_cursor, %high_ok =
           simulation.string.scan_field %strength_input, %unequal_cursor
-          {prefix = " ", specifier = 118 : i32, width = 0 : i64} :
+          <{prefix = " ", specifier = 118 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %high = simulation.string.parse_logic %high_field radix = <binary> :
           !simulation.logic<64>
       %impedance_field, %impedance_cursor, %impedance_ok =
           simulation.string.scan_field %strength_input, %high_cursor
-          {prefix = " ", specifier = 118 : i32, width = 0 : i64} :
+          <{prefix = " ", specifier = 118 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %impedance = simulation.string.parse_logic %impedance_field radix = <binary> :
           !simulation.logic<64>
@@ -118,16 +118,16 @@ module attributes {
       %hierarchy_input = simulation.string.literal "tag=Q"
       %hierarchy_field, %hierarchy_cursor, %hierarchy_ok =
           simulation.string.scan_field %hierarchy_input, %zero
-          {prefix = "tag=", specifier = 109 : i32, width = 0 : i64} :
+          <{prefix = "tag=", specifier = 109 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %second_hierarchy_field, %second_hierarchy_cursor, %second_hierarchy_ok =
           simulation.string.scan_field %hierarchy_input, %hierarchy_cursor
-          {prefix = "", specifier = 77 : i32, width = 0 : i64} :
+          <{prefix = "", specifier = 77 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %character_field, %character_cursor, %character_ok =
           simulation.string.scan_field %hierarchy_input,
           %second_hierarchy_cursor
-          {prefix = "", specifier = 99 : i32, width = 0 : i64} :
+          <{prefix = "", specifier = 99 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %character = simulation.string.to_packed %character_field :
           (!simulation.string) -> i8
@@ -143,7 +143,7 @@ module attributes {
       %empty_input = simulation.string.literal ""
       %empty_field, %empty_cursor, %empty_ok = simulation.string.scan_field
           %empty_input, %zero
-          {prefix = "", specifier = 109 : i32, width = 0 : i64} :
+          <{prefix = "", specifier = 109 : i32, width = 0 : i64}> :
           (!simulation.string, i32) -> (!simulation.string, i32, i32)
       %empty_format = simulation.bytes.constant "%0d:%0d"
       simulation.display %ctx to %stdout(

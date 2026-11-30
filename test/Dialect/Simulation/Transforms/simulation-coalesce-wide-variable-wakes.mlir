@@ -31,7 +31,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
   simulation.code_unit.decl 2 in 0 continuous hierarchy "low"
   simulation.code_unit.decl 3 in 0 continuous hierarchy "high"
   simulation.code_unit.decl 4 in 0 initial hierarchy "drive"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %src = simulation.context.storage %ctx[0] : !ref
     %dst = simulation.context.storage %ctx[1] : !ref
     %small_src = simulation.context.storage %ctx[2] : !view
@@ -43,7 +43,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     %hi = simulation.spawn @high(%ctx, %src, %dst) : !simulation.context, !ref, !ref -> !simulation.process
     simulation.return
   }
-  simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
     %low = simulation.ref.extract %src from 0 : !ref -> !view
     %high = simulation.ref.extract %src from 128 : !ref -> !view
     %a = simulation.ref.extract %dst from 0 : !ref -> !simulation.ref<!simulation.logic<2>>
@@ -73,7 +73,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.finish %ctx, %exit
     simulation.return
   }
-  simulation.func private @word_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %dst: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 5 : i64} {
+  simulation.func private @word_low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %dst: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 5 : i64}> {
     cf.br ^work
   ^work:
     %input = simulation.ref.extract %src from 0 : !view -> !simulation.ref<!simulation.logic<64>>
@@ -82,7 +82,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.ref.store %bits to %output {simulation.continuous_store} : !simulation.logic<64>, !simulation.ref<!simulation.logic<64>>
     simulation.suspend.change %input to ^work : !simulation.ref<!simulation.logic<64>>
   }
-  simulation.func private @word_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %dst: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 6 : i64} {
+  simulation.func private @word_high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %dst: !view {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 7 : i32, code_unit_id = 6 : i64}> {
     cf.br ^work
   ^work:
     %input = simulation.ref.extract %src from 64 : !view -> !simulation.ref<!simulation.logic<64>>
@@ -91,7 +91,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.ref.store %bits to %output {simulation.continuous_store} : !simulation.logic<64>, !simulation.ref<!simulation.logic<64>>
     simulation.suspend.change %input to ^work : !simulation.ref<!simulation.logic<64>>
   }
-  simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @low(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
     cf.br ^work
   ^work:
     %input = simulation.ref.extract %src from 0 : !ref -> !view
@@ -100,7 +100,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.ref.store %bits to %output {simulation.continuous_store} : !lane, !view
     simulation.suspend.change %input to ^work : !view
   }
-  simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 7 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @high(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dst: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
     cf.br ^work
   ^work:
     %input = simulation.ref.extract %src from 128 {test.upper_input} : !ref -> !view

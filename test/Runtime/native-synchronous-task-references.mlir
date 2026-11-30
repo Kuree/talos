@@ -19,22 +19,22 @@ module attributes {
     simulation.code_unit.decl 2 in 0 initial hierarchy "caller"
     simulation.code_unit.decl 3 in 0 task hierarchy "Base.bump"
     simulation.code_unit.decl 4 in 0 task hierarchy "Base.static_bump"
-    simulation.class.decl @Runner id 1 {is_abstract = true, is_final = false, is_interface = true}
-    simulation.class.decl @Base id 2 implements [@Runner] {is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @Runner id 1 <{is_abstract = true, is_final = false, is_interface = true}>
+    simulation.class.decl @Base id 2 implements [@Runner] <{is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.method @Runner_bump of @Runner slot 4294967295 signature_id 17 interface_ordinal 0 :
-        (!simulation.context, !simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.ref<i9>) -> () {
+        (!simulation.context, !simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.ref<i9>) -> () <{
       is_final = false, is_pure = true, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Base_bump of @Base slot 0 signature_id 17 implemented_by @bump :
-        (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.ref<i9>) -> () {
+        (!simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.ref<i9>) -> () <{
       is_final = false, is_pure = false, is_static = false, is_task = true, is_virtual = true
-    }
+    }>
     simulation.class.method @Base_static of @Base implemented_by @static_bump :
-        (!simulation.context, !simulation.ref<i9>, !simulation.ref<i9>) -> () {
+        (!simulation.context, !simulation.ref<i9>, !simulation.ref<i9>) -> () <{
       is_final = false, is_pure = false, is_static = true, is_task = true, is_virtual = false
-    }
+    }>
     simulation.func @bump(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %this: !simulation.class_handle<@Base> {simulation.capture_kind = 1 : i32}, %first: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %second: !simulation.ref<i9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 12 : i32}> {
       %one = arith.constant 1 : i9
       %a = simulation.ref.load %first : !simulation.ref<i9> -> i9
       %b = arith.addi %a, %one : i9
@@ -46,7 +46,7 @@ module attributes {
       simulation.return
     }
     simulation.func @static_bump(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %first: !simulation.ref<i9> {simulation.capture_kind = 2 : i32}, %second: !simulation.ref<i9> {simulation.capture_kind = 2 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 12 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 12 : i32}> {
       %one = arith.constant 1 : i9
       %a = simulation.ref.load %first : !simulation.ref<i9> -> i9
       %b = arith.addi %a, %one : i9
@@ -58,21 +58,21 @@ module attributes {
       simulation.return
     }
     simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
       %object = simulation.class.alloc %ctx : !simulation.context -> !simulation.class_handle<@Base>
       %five = arith.constant 5 : i9
       %local = simulation.ref.alloc %five : i9 -> !simulation.ref<i9>
-      simulation.task.call @bump(%ctx, %object, %local, %local, %object, %local) arguments 4 to ^virtual {site = #schedule.continuation<id = 101>} :
+      simulation.task.call @bump(%ctx, %object, %local, %local, %object, %local) arguments 4 to ^virtual <{site = #schedule.continuation<id = 101>}> :
           !simulation.context, !simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.ref<i9>, !simulation.class_handle<@Base>, !simulation.ref<i9>
     ^virtual(%next: !simulation.class_handle<@Base>, %reference: !simulation.ref<i9>):
-      simulation.class.virtual_task_call %next[@Base_bump] slot 0 signature_id 17 (%reference, %reference, %next, %reference) arguments 2 to ^interface {site = #schedule.continuation<id = 103>} :
+      simulation.class.virtual_task_call %next[@Base_bump] slot 0 signature_id 17 (%reference, %reference, %next, %reference) arguments 2 to ^interface <{site = #schedule.continuation<id = 103>}> :
           (!simulation.class_handle<@Base>, !simulation.ref<i9>, !simulation.ref<i9>, !simulation.class_handle<@Base>, !simulation.ref<i9>) -> ()
     ^interface(%last: !simulation.class_handle<@Base>, %last_ref: !simulation.ref<i9>):
       %runner = simulation.class.cast %last : !simulation.class_handle<@Base> to !simulation.class_handle<@Runner>
-      simulation.class.virtual_task_call %runner[@Runner_bump] slot 4294967295 signature_id 17 (%last_ref, %last_ref, %last_ref) arguments 2 to ^static {site = #schedule.continuation<id = 107>} :
+      simulation.class.virtual_task_call %runner[@Runner_bump] slot 4294967295 signature_id 17 (%last_ref, %last_ref, %last_ref) arguments 2 to ^static <{site = #schedule.continuation<id = 107>}> :
           (!simulation.class_handle<@Runner>, !simulation.ref<i9>, !simulation.ref<i9>, !simulation.ref<i9>) -> ()
     ^static(%actual: !simulation.ref<i9>):
-      simulation.task.call @static_bump(%ctx, %actual, %actual, %actual) arguments 3 to ^done {site = #schedule.continuation<id = 109>} :
+      simulation.task.call @static_bump(%ctx, %actual, %actual, %actual) arguments 3 to ^done <{site = #schedule.continuation<id = 109>}> :
           !simulation.context, !simulation.ref<i9>, !simulation.ref<i9>, !simulation.ref<i9>
     ^done(%result: !simulation.ref<i9>):
       %value = simulation.ref.load %result : !simulation.ref<i9> -> i9
@@ -82,7 +82,7 @@ module attributes {
       simulation.return
     }
     simulation.func @__talos_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %process = simulation.spawn @caller(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }

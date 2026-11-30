@@ -26,7 +26,7 @@ module attributes {
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.child"
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %dst = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %src = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %bits = simulation.ref.load %src : !simulation.ref<i1> -> i1
@@ -40,7 +40,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<1> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 13 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 13 : i32}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:
@@ -64,7 +64,7 @@ module attributes {
     simulation.code_unit.decl 2 in 0 fork hierarchy "top.child"
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %dst = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %src = simulation.context.storage %ctx[1] : !simulation.ref<i1>
       %bits = simulation.ref.load %src : !simulation.ref<i1> -> i1
@@ -78,7 +78,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %dst: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 1 : i32},
         %value: !simulation.logic<1> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 13 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 13 : i32}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:

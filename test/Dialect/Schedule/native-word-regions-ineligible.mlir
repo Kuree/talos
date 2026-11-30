@@ -7,16 +7,18 @@
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @alias attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @alias <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -27,7 +29,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -63,16 +65,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @observer attributes {
-    schedule.nba.transient_observable = array<i64: 2>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @observer <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64: 2>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -83,7 +87,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -117,16 +121,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @influence attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1>,
+  simulation.design @influence <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -137,7 +143,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -171,16 +177,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @bounds attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @bounds <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -191,7 +199,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -225,16 +233,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @unknown_root attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @unknown_root <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -245,7 +255,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 1 : i32},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -279,16 +289,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @lane_branch attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @lane_branch <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -299,7 +311,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -338,16 +350,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @wrapped_index attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @wrapped_index <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -358,7 +372,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -394,16 +408,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @loop_carried_value attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @loop_carried_value <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -414,7 +430,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero, %zero : i32, i32)
     ^head(%i: i32, %sum: i32):
@@ -452,16 +468,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @vpi attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @vpi <{
     compute_graph = #schedule.graph<version = 1, vpi = full, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -472,7 +490,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -507,16 +525,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @integer_wrap attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @integer_wrap <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<255 : 0 x !simulation.logic<1>> design
@@ -527,7 +547,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<255 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<255 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<255 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i8
       cf.br ^head(%zero : i8)
     ^head(%i: i8):
@@ -563,16 +583,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @guarded_division attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @guarded_division <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -583,7 +605,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -624,16 +646,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @conditional_recurrence attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @conditional_recurrence <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -644,7 +668,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -687,16 +711,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @nested_overlap attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @nested_overlap <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<15 : 0 x !simulation.logic<1>> design
@@ -707,7 +733,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<15 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<15 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<15 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       %yes = arith.constant true
       cf.cond_br %yes, ^head(%zero : i32), ^exit
@@ -758,16 +784,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @ssa_bounds attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @ssa_bounds <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.packed_array<7 : 0 x !simulation.logic<1>> design
@@ -778,7 +806,7 @@ module {
         %a: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.packed_array<8 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):
@@ -809,16 +837,18 @@ module {
 // CHECK: simulation.ref.store
 // CHECK: simulation.return
 module {
-  simulation.design @unpacked_ssa_bounds attributes {
-    schedule.nba.transient_observable = array<i64>,
-    schedule.nba.private_influence = array<i64: 0, 1, 2>,
+  simulation.design @unpacked_ssa_bounds <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>
+  }> attributes {
+    schedule.nba.transient_observable = array<i64>,
+    schedule.nba.private_influence = array<i64: 0, 1, 2>
+  } {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "word"
     simulation.storage.decl 0 in 0 : !simulation.unpacked_array<7 : 0 x !simulation.logic<1>> design
@@ -829,7 +859,7 @@ module {
         %a: !simulation.ref<!simulation.unpacked_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %b: !simulation.ref<!simulation.unpacked_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %out: !simulation.ref<!simulation.unpacked_array<8 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, schedule.eval.raw_captures} {
+        <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.raw_captures} {
       %zero = arith.constant 0 : i32
       cf.br ^head(%zero : i32)
     ^head(%i: i32):

@@ -33,7 +33,7 @@ module attributes {
         %nested: !queue {simulation.capture_kind = 1 : i32},
         %lower: i65 {simulation.capture_kind = 1 : i32},
         %upper: i65 {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %token = simulation.covergroup.prepare %ctx from @cg
         payloads [%lower, %upper] expression_ids [100, 101]
         : (i65, i65) -> i64

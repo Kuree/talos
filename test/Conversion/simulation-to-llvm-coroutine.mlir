@@ -45,7 +45,7 @@ module attributes {
         %bit: !simulation.logic<1> {simulation.capture_kind = 2 : i32},
         %wide: !simulation.logic<65> {simulation.capture_kind = 2 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %delay = simulation.time.constant 5
       cf.br ^dispatch(%capture, %bit, %wide : !simulation.logic<5>, !simulation.logic<1>, !simulation.logic<65>)
     ^dispatch(%value: !simulation.logic<5>, %value_bit: !simulation.logic<1>,
@@ -71,7 +71,7 @@ module attributes {
         %net: !simulation.net<i8> {simulation.capture_kind = 1 : i32},
         %event: !simulation.event {simulation.capture_kind = 1 : i32},
         %process: !simulation.process {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       simulation.suspend.change %ref to ^edge : !simulation.ref<i8>
     ^edge:
       simulation.suspend.edge posedge %net to ^any : !simulation.net<i8>
@@ -90,7 +90,7 @@ module attributes {
     simulation.func @loop_wait(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9000003 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9000003 : i64}> {
       cf.br ^header
     ^header:
       simulation.suspend.change %ref to ^header : !simulation.ref<i8>
@@ -98,9 +98,7 @@ module attributes {
 
     simulation.func private @shared_observer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000018 : i64,
-                    schedule.observer_width = 1 : i32,
-                    schedule.observer_four_state = false} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000018 : i64}> attributes {schedule.observer_width = 1 : i32, schedule.observer_four_state = false} {
       %false = arith.constant false
       simulation.return %false : i1
     }
@@ -110,7 +108,7 @@ module attributes {
     simulation.func @shared_observer_binding(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000019 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000019 : i64}> {
       %bound = simulation.observer.bind @shared_observer values(%ref : !simulation.ref<i8>) captures 0 : !simulation.observer<i1>
       %false = arith.constant false
       simulation.suspend.observe %bound, %bound, %false, %false conditions 0 edges [0, 0] indices [-1, -1] to ^resume : !simulation.observer<i1>, !simulation.observer<i1>, i1, i1
@@ -123,7 +121,7 @@ module attributes {
         %left: i64 {simulation.capture_kind = 2 : i32},
         %right: i64 {simulation.capture_kind = 2 : i32},
         %choose: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000004 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000004 : i64}> {
       %delay = simulation.time.constant 1
       cf.cond_br %choose, ^wait_left, ^wait_right
     ^wait_left:
@@ -138,10 +136,10 @@ module attributes {
 
     simulation.func @maximum_continuation_id(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000005 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000005 : i64}> {
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^second
-          {site = #schedule.continuation<id = 4294967295>}
+          <{site = #schedule.continuation<id = 4294967295>}>
     ^second:
       simulation.suspend.delay %delay to ^done
     ^done:
@@ -151,7 +149,7 @@ module attributes {
     simulation.func @suspension_live_value(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000006 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000006 : i64}> {
       %one = arith.constant 1 : i32
       %live = arith.addi %capture, %one : i32
       %delay = simulation.time.constant 1
@@ -168,7 +166,7 @@ module attributes {
     simulation.func @plain_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000007 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000007 : i64}> {
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
       %loaded = simulation.ref.load %local : !simulation.ref<i64> -> i64
       simulation.return
@@ -177,7 +175,7 @@ module attributes {
     simulation.func @consume_ref(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000008 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000008 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i64> -> i64
       simulation.return
     }
@@ -185,7 +183,7 @@ module attributes {
     simulation.func @capture_ref(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000009 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000009 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i64> -> i64
       simulation.return
     }
@@ -194,7 +192,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32},
         %descriptor: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000010 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000010 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i64> -> i64
       simulation.file.flush %ctx, %descriptor :
           (!simulation.context, i32) -> ()
@@ -204,7 +202,7 @@ module attributes {
     simulation.func @ref_lifetime(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000011 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000011 : i64}> {
       cf.br ^allocate
     ^allocate:
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
@@ -219,7 +217,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32},
         %repeat: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000012 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000012 : i64}> {
       cf.br ^allocate
     ^allocate:
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
@@ -235,7 +233,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %capture: i64 {simulation.capture_kind = 2 : i32},
         %use_reference: i1 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000013 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000013 : i64}> {
       %local = simulation.ref.alloc %capture : i64 -> !simulation.ref<i64>
       cf.cond_br %use_reference, ^use(%local : !simulation.ref<i64>), ^done
     ^use(%reference: !simulation.ref<i64>):
@@ -251,7 +249,7 @@ module attributes {
         %array_ref: !simulation.ref<!handle_words> {simulation.capture_kind = 1 : i32},
         %driver: !simulation.driver<!simulation.logic<8>> {simulation.capture_kind = 1 : i32},
         %array_driver: !simulation.driver<!handle_words> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000014 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000014 : i64}> {
       %wide = arith.constant 18446744073709551616 : i129
       %wide_unknown = simulation.logic.constant 0 : i129, 1 : i129 : !simulation.logic<129>
       %ref_known = simulation.ref.dyn_extract %ref from %wide : (!simulation.ref<!simulation.logic<8>>, i129) -> !simulation.ref<!simulation.logic<4>>
@@ -268,14 +266,14 @@ module attributes {
     simulation.func @ordinary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i64 {simulation.capture_kind = 2 : i32}) -> i64
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000015 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000015 : i64}> {
       simulation.return %value : i64
     }
 
     simulation.func @union_extract(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i16 {simulation.capture_kind = 2 : i32}) -> i8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000016 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000016 : i64}> {
       %union = simulation.union.construct %value as 1 : (i16) -> !choice
       %byte = simulation.union.extract %union[0] : (!choice) -> i8
       simulation.return %byte : i8
@@ -285,7 +283,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: !record {simulation.capture_kind = 2 : i32},
         %replacement: i8 {simulation.capture_kind = 2 : i32}) -> !record
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000017 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000017 : i64}> {
       %updated = simulation.aggregate.insert %replacement into %input[0] : (!record, i8) -> !record
       simulation.return %updated : !record
     }
@@ -373,7 +371,8 @@ module attributes {
 // ADJ: llvm.intr.coro.save
 // ADJ-NEXT: llvm.intr.coro.suspend
 
-// FRAME: %delay_process.__talos_coro_ramp.Frame = type { ptr, ptr, ptr, i2 }
+// FRAME-LABEL: define internal void @delay_process.__talos_coro_ramp.resume(
+// FRAME-SAME: align 8 dereferenceable(32)
 
 // SPLIT-NOT: @llvm.coro.
 // SPLIT: @delay_process.__talos_coro_ramp.resumers = private constant
@@ -387,10 +386,10 @@ module attributes {
 // SPLIT-NEXT: store i64 8, ptr %3
 // SPLIT-NOT: call ptr @malloc
 // SPLIT-NOT: call void @free
-// SPLIT-LABEL: define internal fastcc void @delay_process.__talos_coro_ramp.resume
+// SPLIT-LABEL: define internal void @delay_process.__talos_coro_ramp.resume
 // SPLIT: store i32 2, ptr
 // SPLIT: ret void
-// SPLIT-LABEL: define internal fastcc void @delay_process.__talos_coro_ramp.destroy
+// SPLIT-LABEL: define internal void @delay_process.__talos_coro_ramp.destroy
 // SPLIT-NOT: call ptr @malloc
 // SPLIT-NOT: call void @free
 // SPLIT-NOT: @llvm.coro.

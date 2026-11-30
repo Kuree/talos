@@ -15,7 +15,7 @@ class TalosOp<string mnemonic, list<Trait> traits = []>
   // Every operation has a declarative textual form.  Individual operations
   // override this baseline when domain-specific keywords improve readability.
   let assemblyFormat =
-      "operands attr-dict `:` functional-type(operands, results)";
+      "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 class RefElementTypeMatches<string reference, string value>
@@ -440,7 +440,7 @@ def NBAEnqueueOp : TalosOp<"nba.enqueue", [
     Optional<TimeType>:$delay
   );
   let assemblyFormat = [{
-    $value `to` $destination (`after` $delay^)? attr-dict `:`
+    $value `to` $destination (`after` $delay^)? prop-dict attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -558,7 +558,7 @@ def SuspendConditionOp : TalosOp<"suspend.condition"> {
 def EventCreateOp : TalosOp<"event.create"> {
   let summary = "create a named event object";
   let results = (outs EventType:$event);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def EventTriggerOp : TalosOp<"event.trigger"> {
@@ -589,7 +589,7 @@ def ClassOp : TalosOp<"class", [Symbol, SymbolTable, IsolatedFromAbove]> {
 
 def ClassEndOp : TalosOp<"class.end", [Terminator]> {
   let summary = "terminate a class descriptor body";
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def ClassFieldOp : TalosOp<"class.field", [Symbol]> {
@@ -624,7 +624,7 @@ def ClassMethodReturnOp : TalosOp<"class.method_return", [Terminator]> {
 def ObjectNullOp : TalosOp<"object.null", [Pure, ConstantLike]> {
   let summary = "null class handle";
   let results = (outs ObjectType:$result);
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def ObjectNewOp : TalosOp<"object.new"> {
@@ -897,7 +897,7 @@ def ConstraintSetOp
   let summary = "compiled constraint graph";
   let arguments = (ins SymbolNameAttr:$sym_name);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "$sym_name attr-dict-with-keyword $body";
+  let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
 
 def ConstraintRequireOp : TalosOp<"constraint.require"> {
@@ -908,7 +908,7 @@ def ConstraintRequireOp : TalosOp<"constraint.require"> {
 
 def ConstraintEndOp : TalosOp<"constraint.end", [Terminator]> {
   let summary = "terminate a constraint graph";
-  let assemblyFormat = "attr-dict";
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def ConstraintGetOp : TalosOp<"constraint.get", [Pure]> {

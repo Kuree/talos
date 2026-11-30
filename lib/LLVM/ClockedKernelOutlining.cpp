@@ -53,7 +53,7 @@ static void preserveStorageAssumptions(Function &helper) {
     IRBuilder<> builder(&*helper.getEntryBlock().getFirstInsertionPt());
     SmallVector<OperandBundleDef, 1> bundles;
     bundles.emplace_back("separate_storage", arguments);
-    builder.CreateAssumption(builder.getTrue(), bundles);
+    builder.CreateAssumption(bundles);
   }
 }
 
@@ -216,7 +216,7 @@ static bool outlineUpdates(Function &function, unsigned targetSize,
   CodeExtractorAnalysisCache cache(function);
   for (UpdateGroup &selected : groups) {
     CodeExtractor extractor(selected.blocks, nullptr, false, nullptr, nullptr,
-                            nullptr, false, false, nullptr,
+                            nullptr, false, false, nullptr, {},
                             "__talos_update_group");
     Function *helper = extractor.extractCodeRegion(cache);
     if (!helper)

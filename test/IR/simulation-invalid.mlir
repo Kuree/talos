@@ -55,8 +55,8 @@ module {
 module {
   func.func @bad_dumpports_action(
       %ctx: !simulation.context, %path: !simulation.string, %value: i64) {
-    // expected-error @+1 {{attribute 'action' failed to satisfy constraint: EVCD session control action}}
-    simulation.dump.ports_control %ctx, %path, %value {action = 5 : i32} :
+    // expected-error @+1 {{Invalid attribute `action` in property conversion}}
+    simulation.dump.ports_control %ctx, %path, %value <{action = 5 : i32}> :
         (!simulation.context, !simulation.string, i64) -> ()
     return
   }
@@ -71,8 +71,9 @@ module {
     simulation.code_unit.decl 9100001 in 0 function hierarchy "bad"
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 9100001 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 9100001 : i64
+        }> attributes {
           simulation.bindings = [
             // expected-error @+1 {{descriptor binding path must not be empty}}
             #simulation.descriptor_binding<path = "", descriptor = 0, type = !simulation.ref<i8>>]
@@ -92,8 +93,9 @@ module {
     // expected-error @+1 {{descriptor binding for path 'state' references an unknown or incompatible storage descriptor}}
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 9100002 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 9100002 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.descriptor_binding<path = "state", descriptor = 1, type = !simulation.ref<i8>>]
         } {
@@ -107,7 +109,7 @@ module {
 module {
   simulation.design @missing_implicit_constructor {
     // expected-error @+1 {{implicit constructor references an unknown function}}
-    simulation.class.decl @C id 1 {implicit_constructor = @missing, is_abstract = false, is_final = false, is_interface = false}
+    simulation.class.decl @C id 1 <{implicit_constructor = @missing, is_abstract = false, is_final = false, is_interface = false}>
   }
 }
 
@@ -118,7 +120,7 @@ module {
     simulation.code_unit.decl 9100003 in 0 initial hierarchy "bad"
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9100003 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9100003 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{packed integer items may only carry the signed flag}}
@@ -164,7 +166,7 @@ module {
   func.func @bad_random_cycle(%key: i64, %position: i64) {
     // expected-error @+1 {{width must be between 1 and 32 bits}}
     %next, %value = simulation.random.cycle_next %key, %position
-      {width = 33 : i32} : (i64, i64) -> (i64, i64)
+      <{width = 33 : i32}> : (i64, i64) -> (i64, i64)
     return
   }
 }
@@ -188,13 +190,13 @@ module {
 module {
   func.func @bad_assoc_create() {
     // expected-error @+1 {{element metadata does not match the associative element type}}
-    %array = simulation.assoc.create {
+    %array = simulation.assoc.create <{
       type_id = 42 : i64, element_kind = #simulation.element_kind<real>,
       element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
       alignment = 1 : i64, bit_width = 64 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       key_kind = #simulation.assoc_key_kind<signed>, key_width = 32 : i64
-    } : () -> !simulation.assoc_array<i32, i32, true, false>
+    }> : () -> !simulation.assoc_array<i32, i32, true, false>
     return
   }
 }
@@ -219,13 +221,13 @@ module {
     // An unpacked-structure index is an element key whose width is its value
     // size in bits.
     // expected-error @+1 {{key metadata does not match the associative key type}}
-    %array = simulation.assoc.create {
+    %array = simulation.assoc.create <{
       type_id = 48 : i64, element_kind = #simulation.element_kind<bits>,
       element_flags = #simulation.element_flags<none>, value_size = 4 : i64,
       alignment = 1 : i64, bit_width = 32 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       key_kind = #simulation.assoc_key_kind<unsigned>, key_width = 32 : i64
-    } : () -> !simulation.assoc_array<!simulation.unpacked_struct<[
+    }> : () -> !simulation.assoc_array<!simulation.unpacked_struct<[
       #simulation.field<name = "v", type = i32, ordinal = 0, packedOffset = 0>
     ]>, i32, false, false>
     return
@@ -237,13 +239,13 @@ module {
 module {
   func.func @missing_assoc_aggregate_trace() {
     // expected-error @+1 {{trace inventory does not match the associative element type}}
-    %array = simulation.assoc.create {
+    %array = simulation.assoc.create <{
       type_id = 47 : i64, element_kind = #simulation.element_kind<aggregate>,
       element_flags = #simulation.element_flags<none>, value_size = 16 : i64,
       alignment = 1 : i64, bit_width = 128 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       key_kind = #simulation.assoc_key_kind<signed>, key_width = 32 : i64
-    } : () -> !simulation.assoc_array<i32, !simulation.unpacked_struct<[
+    }> : () -> !simulation.assoc_array<i32, !simulation.unpacked_struct<[
       #simulation.field<name = "number", type = i32, ordinal = 0, packedOffset = 0>,
       #simulation.field<name = "text", type = !simulation.string, ordinal = 1, packedOffset = 0>
     ]>, true, false>
@@ -257,10 +259,10 @@ module {
   func.func @bad_assoc_traversal(
       %array: !simulation.assoc_array<i32, i64, true, false>,
       %key: i32) {
-    // expected-error @+1 {{attribute 'direction' failed to satisfy constraint}}
-    %next, %valid = simulation.assoc.traverse %array, %key {
+    // expected-error @+1 {{Invalid attribute `direction` in property conversion}}
+    %next, %valid = simulation.assoc.traverse %array, %key <{
       direction = 0 : i32, endpoint = false
-    } : (!simulation.assoc_array<i32, i64, true, false>, i32) -> (i32, i1)
+    }> : (!simulation.assoc_array<i32, i64, true, false>, i32) -> (i32, i1)
     return
   }
 }
@@ -270,13 +272,13 @@ module {
 module {
   func.func @bad_typed_container_create(%size: i64) {
     // expected-error @+1 {{element metadata does not match the result container element type}}
-    %array = simulation.container.create %size {
+    %array = simulation.container.create %size <{
       type_id = 42 : i64, element_kind = #simulation.element_kind<real>,
       element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
       alignment = 1 : i64, bit_width = 64 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-    } : (i64) -> !simulation.dynamic_array<i32>
+    }> : (i64) -> !simulation.dynamic_array<i32>
     return
   }
 }
@@ -286,13 +288,13 @@ module {
 module {
   func.func @bad_packed_aggregate_container_create(%size: i64) {
     // expected-error @+1 {{element metadata does not match the result container element type}}
-    %array = simulation.container.create %size {
+    %array = simulation.container.create %size <{
       type_id = 43 : i64, element_kind = #simulation.element_kind<aggregate>,
       element_flags = #simulation.element_flags<none>, value_size = 1 : i64,
       alignment = 1 : i64, bit_width = 8 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-    } : (i64) ->
+    }> : (i64) ->
       !simulation.dynamic_array<!simulation.packed_array<7 : 0 x i1>>
     return
   }
@@ -303,13 +305,13 @@ module {
 module {
   func.func @missing_aggregate_trace(%size: i64) {
     // expected-error @+1 {{trace inventory does not match the result container element type}}
-    %array = simulation.container.create %size {
+    %array = simulation.container.create %size <{
       type_id = 44 : i64, element_kind = #simulation.element_kind<aggregate>,
       element_flags = #simulation.element_flags<none>, value_size = 16 : i64,
       alignment = 1 : i64, bit_width = 128 : i64,
       trace_offsets = array<i64>, trace_kinds = array<i32>,
       container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-    } : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
+    }> : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
       #simulation.field<name = "number", type = i32, ordinal = 0, packedOffset = 0>,
       #simulation.field<name = "text", type = !simulation.string, ordinal = 1, packedOffset = 0>
     ]>>
@@ -322,13 +324,13 @@ module {
 module {
   func.func @wrong_aggregate_trace_kind(%size: i64) {
     // expected-error @+1 {{trace inventory does not match the result container element type}}
-    %array = simulation.container.create %size {
+    %array = simulation.container.create %size <{
       type_id = 45 : i64, element_kind = #simulation.element_kind<aggregate>,
       element_flags = #simulation.element_flags<none>, value_size = 16 : i64,
       alignment = 1 : i64, bit_width = 128 : i64,
       trace_offsets = array<i64: 8>, trace_kinds = array<i32: 1>,
       container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-    } : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
+    }> : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
       #simulation.field<name = "number", type = i32, ordinal = 0, packedOffset = 0>,
       #simulation.field<name = "text", type = !simulation.string, ordinal = 1, packedOffset = 0>
     ]>>
@@ -341,13 +343,13 @@ module {
 module {
   func.func @wrong_aggregate_trace_offset(%size: i64) {
     // expected-error @+1 {{trace inventory does not match the result container element type}}
-    %array = simulation.container.create %size {
+    %array = simulation.container.create %size <{
       type_id = 46 : i64, element_kind = #simulation.element_kind<aggregate>,
       element_flags = #simulation.element_flags<none>, value_size = 16 : i64,
       alignment = 1 : i64, bit_width = 128 : i64,
       trace_offsets = array<i64: 0>, trace_kinds = array<i32: 2>,
       container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-    } : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
+    }> : (i64) -> !simulation.dynamic_array<!simulation.unpacked_struct<[
       #simulation.field<name = "number", type = i32, ordinal = 0, packedOffset = 0>,
       #simulation.field<name = "text", type = !simulation.string, ordinal = 1, packedOffset = 0>
     ]>>
@@ -365,28 +367,28 @@ module {
     simulation.func @first(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %size: i64 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
-      %array = simulation.container.create %size {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
+      %array = simulation.container.create %size <{
         type_id = 99 : i64, element_kind = #simulation.element_kind<bits>,
         element_flags = #simulation.element_flags<none>, value_size = 4 : i64,
         alignment = 1 : i64, bit_width = 32 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<i32>
+      }> : (i64) -> !simulation.dynamic_array<i32>
       simulation.return
     }
     simulation.func @second(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %size: i64 {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       // expected-error @+1 {{element type ID 99 conflicts with another container descriptor}}
-      %array = simulation.container.create %size {
+      %array = simulation.container.create %size <{
         type_id = 99 : i64, element_kind = #simulation.element_kind<real>,
         element_flags = #simulation.element_flags<none>, value_size = 8 : i64,
         alignment = 1 : i64, bit_width = 64 : i64,
         trace_offsets = array<i64>, trace_kinds = array<i32>,
         container_kind = #simulation.container_kind<dynamic_array>, bound = 0 : i64
-      } : (i64) -> !simulation.dynamic_array<f64>
+      }> : (i64) -> !simulation.dynamic_array<f64>
       simulation.return
     }
   }
@@ -400,10 +402,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "dpi_missing_status"
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 1 : i32
       // expected-error @+1 {{must return a trailing runtime status}}
-      %call = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) {abi_signature = [#dpi.abi<kind = int, direction = input, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32} : (i32) -> i32
+      %call = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) <{abi_signature = [#dpi.abi<kind = int, direction = input, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32}> : (i32) -> i32
       simulation.return
     }
   }
@@ -417,10 +419,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "dpi_bad_copyout"
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 0 : i32
       // expected-error @+1 {{DPI formal copy-out must match its input ABI entry}}
-      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) {abi_signature = [#dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = byte, direction = output, width = 8, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = true, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32} : (i32) -> (i8, !runtime.status)
+      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) <{abi_signature = [#dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = byte, direction = output, width = 8, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = true, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32}> : (i32) -> (i8, !runtime.status)
       simulation.return
     }
   }
@@ -434,10 +436,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "dpi_bad_result_order"
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 1 : i32
       // expected-error @+1 {{a DPI function signature must place its result first}}
-      %call:3 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) {abi_signature = [#dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32} : (i32) -> (i32, i32, !runtime.status)
+      %call:3 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) <{abi_signature = [#dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = output, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32}> : (i32) -> (i32, i32, !runtime.status)
       simulation.return
     }
   }
@@ -451,10 +453,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "dpi_bad_logical_width"
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 1 : i16
       // expected-error @+1 {{logical operand or result type disagrees with its DPI ABI entry}}
-      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) {abi_signature = [#dpi.abi<kind = int, direction = input, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32} : (i16) -> (i32, !runtime.status)
+      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) <{abi_signature = [#dpi.abi<kind = int, direction = input, width = 32, fourState = false, isSigned = true>, #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32}> : (i16) -> (i32, !runtime.status)
       simulation.return
     }
   }
@@ -468,10 +470,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "dpi_bad_real_kind"
     simulation.func @caller(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = arith.constant 1.000000e+00 : f64
       // expected-error @+1 {{shortreal DPI ABI entry requires an f32 value}}
-      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) {abi_signature = [#dpi.abi<kind = shortreal, direction = input, width = 32, fourState = false, isSigned = false>, #dpi.abi<kind = real, direction = result, width = 64, fourState = false, isSigned = false>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32} : (f64) -> (f64, !runtime.status)
+      %call:2 = simulation.dpi.call "dpi_bad" id 1 scope 0 context %ctx : !simulation.context(%value) <{abi_signature = [#dpi.abi<kind = shortreal, direction = input, width = 32, fourState = false, isSigned = false>, #dpi.abi<kind = real, direction = result, width = 64, fourState = false, isSigned = false>], is_context = false, is_pure = false, is_task = false, source_column = 1 : i32, source_file = "bad.sv", source_line = 1 : i32}> : (f64) -> (f64, !runtime.status)
       simulation.return
     }
   }
@@ -518,7 +520,7 @@ module {
   simulation.design @mixed_uwire_wrong_dominance {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 2 : i32}
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 2 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -529,8 +531,8 @@ module {
 module {
   simulation.design @mixed_wired_missing_dominance {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {resolution_kind = 3 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 4 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{resolution_kind = 3 : i32}>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 4 : i32}>
     // expected-error @+1 {{must identify the dominant endpoint in mixed net topology}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false
   }
@@ -542,7 +544,7 @@ module {
   simulation.design @wire_wired_wrong_dominance {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 3 : i32}
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 3 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -554,7 +556,7 @@ module {
   simulation.design @wire_tri0_wrong_dominance {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 5 : i32}
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 5 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -565,8 +567,8 @@ module {
 module {
   simulation.design @uwire_supply_wrong_dominance {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {resolution_kind = 2 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 7 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{resolution_kind = 2 : i32}>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 7 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -578,7 +580,7 @@ module {
   simulation.design @wire_trireg_wrong_dominance {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 9 : i32}
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 9 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -589,8 +591,8 @@ module {
 module {
   simulation.design @trireg_pull_wrong_dominance {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {resolution_kind = 9 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 5 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{resolution_kind = 9 : i32}>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 5 : i32}>
     // expected-error @+1 {{identifies the wrong dominant endpoint for these net types}}
     simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 1 reversed = false rhs_dominates = false
   }
@@ -602,7 +604,7 @@ module {
   simulation.design @two_state_trireg {
     simulation.scope.decl 0
     // expected-error @+1 {{trireg nets require an entirely four-state type}}
-    simulation.net.decl 0 in 0 : i1 design {resolution_kind = 9 : i32}
+    simulation.net.decl 0 in 0 : i1 design <{resolution_kind = 9 : i32}>
   }
 }
 
@@ -612,7 +614,7 @@ module {
   simulation.design @charge_strength_on_wire {
     simulation.scope.decl 0
     // expected-error @+1 {{only trireg nets may declare charge strength}}
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {charge_strength = 2 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{charge_strength = 2 : i32}>
   }
 }
 
@@ -622,7 +624,7 @@ module {
   simulation.design @invalid_trireg_charge_strength {
     simulation.scope.decl 0
     // expected-error @+1 {{trireg charge strength must be small, medium, or large}}
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {charge_strength = 6 : i32, resolution_kind = 9 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{charge_strength = 6 : i32, resolution_kind = 9 : i32}>
   }
 }
 
@@ -645,7 +647,7 @@ module {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     // expected-error @+1 {{driven low and width must either both be present or both be absent}}
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design {driven_low = 1 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design <{driven_low = 1 : i64}>
   }
 }
 
@@ -656,7 +658,7 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 initial hierarchy "bad" debug "bad"
     // expected-error @+1 {{program-domain code units must have reactive home region}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {code_unit_id = 1 : i64, domain = 1 : i32, entry_kind = 1 : i32, home_region = 2 : i32} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, domain = 1 : i32, entry_kind = 1 : i32, home_region = 2 : i32}> {
       simulation.return
     }
   }
@@ -669,7 +671,7 @@ module {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<4> design
     // expected-error @+1 {{driven range exceeds the driver type}}
-    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design {driven_low = 3 : i64, driven_width = 2 : i64}
+    simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<4> design <{driven_low = 3 : i64, driven_width = 2 : i64}>
   }
 }
 
@@ -682,7 +684,7 @@ module {
     simulation.scope.decl 0
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %delay = simulation.time.constant 1
       // expected-error @+1 {{is not permitted in a zero-time function entry}}
       simulation.suspend.delay %delay to ^done
@@ -700,7 +702,7 @@ module {
     simulation.scope.decl 0
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{is not permitted in a zero-time function entry}}
       simulation.suspend.children to ^done
     ^done:
@@ -718,7 +720,7 @@ module {
     // expected-error @below {{attribute 'effect_summary' failed to satisfy constraint: compute effect array}}
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, effect_summary = [0 : i32], code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, effect_summary = [0 : i32], code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -749,7 +751,7 @@ module {
 
 module {
   // expected-error @+1 {{time precision must be a positive femtosecond value}}
-  simulation.design @bad_time_precision attributes {time_precision_fs = 0 : i64} {
+  simulation.design @bad_time_precision <{time_precision_fs = 0 : i64}> {
     simulation.scope.decl 0
   }
 }
@@ -761,7 +763,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_capture.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{requires one argument metadata dictionary per argument}}
-    simulation.func @bad(%ctx: !simulation.context) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -774,10 +776,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 function hierarchy "test.bad_call.callee.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.bad_call.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return %value : i8
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{operand and result types must match callee signature}}
       simulation.call @callee(%ctx) : (!simulation.context) -> ()
       simulation.return
@@ -791,7 +793,7 @@ module {
   simulation.design @bad_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{value and unknown planes must match result width}}
       %bad = simulation.logic.constant 0 : i8, 0 : i4 : !simulation.logic<8>
       simulation.return
@@ -805,7 +807,7 @@ module {
   simulation.design @bad_shift_amount {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_shift_amount.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %amount = simulation.time.constant 1
       // expected-error @+1 {{shift amount must be an integer or four-state logic}}
@@ -821,7 +823,7 @@ module {
   simulation.design @bad_dynamic_index {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_dynamic_index.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %index = simulation.time.constant 1
       // expected-error @+1 {{index must be a signless builtin integer or four-state logic}}
@@ -837,7 +839,7 @@ module {
   simulation.design @bad_signed_dynamic_index {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_signed_dynamic_index.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     ^invalid(%index: si32):
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
@@ -854,7 +856,7 @@ module {
   simulation.design @bad_conversion_domain {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_conversion_domain.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{operand type '!simulation.logic<8>' and result type 'si8' are cast incompatible}}
       %bad = simulation.logic.to_bits %value : !simulation.logic<8> -> si8
@@ -869,7 +871,7 @@ module {
   simulation.design @bad_dynamic_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_dynamic_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i4
       %index = arith.constant 0 : i32
       // expected-error @+1 {{result width exceeds input width}}
@@ -885,7 +887,7 @@ module {
   simulation.design @bad_dynamic_domain {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_dynamic_domain.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %ref = simulation.ref.alloc %value : !simulation.logic<8> -> !simulation.ref<!simulation.logic<8>>
       %index = arith.constant 0 : i32
@@ -902,7 +904,7 @@ module {
   simulation.design @bad_dynamic_insert_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_dynamic_insert_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       %replacement = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %index = arith.constant 0 : i32
@@ -919,7 +921,7 @@ module {
   simulation.design @bad_bits_dynamic_insert_domain {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_bits_dynamic_insert_domain.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %raw_value = arith.constant 0 : i8
       %raw_replacement = arith.constant 0 : i4
       %value = builtin.unrealized_conversion_cast %raw_value : i8 to si8
@@ -938,7 +940,7 @@ module {
   simulation.design @bad_logical_not_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_logical_not_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{logical negation must produce !simulation.logic<1>}}
       %bad = simulation.logic.unary logical_not %value : (!simulation.logic<8>) -> !simulation.logic<8>
@@ -953,7 +955,7 @@ module {
   simulation.design @bad_selection_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_selection_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{constant selection is outside the input width}}
       %part = simulation.logic.extract %value from 6 : !simulation.logic<8> -> !simulation.logic<4>
@@ -969,7 +971,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_continuation.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 0 : i8
       // expected-error @+1 {{type mismatch for bb argument #0 of successor #0}}
@@ -995,7 +997,7 @@ module {
   simulation.design @unknown_lookup {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unknown_lookup.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{references an unknown or incompatible storage descriptor}}
       %ref = simulation.context.storage %ctx[7] : !simulation.ref<i8>
       simulation.return
@@ -1011,7 +1013,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     // expected-error @+1 {{argument #1 has an incompatible capture descriptor}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<i16> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1026,7 +1028,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<4>> design
     // Ordinal zero is the high packed element at physical offset four.
     // expected-error @+1 {{argument #1 has an incompatible capture descriptor}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.packed_array<1 : 0 x !simulation.logic<4>>, simulation.descriptor_low = 0 : i64, simulation.descriptor_indices = array<i64: 0>, simulation.descriptor_aggregate_type = !simulation.logic<4>}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<!simulation.logic<4>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.packed_array<1 : 0 x !simulation.logic<4>>, simulation.descriptor_low = 0 : i64, simulation.descriptor_indices = array<i64: 0>, simulation.descriptor_aggregate_type = !simulation.logic<4>}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1040,7 +1042,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.logic<8> design
     // expected-error @+1 {{argument #1 has an incompatible capture descriptor}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.logic<8>, simulation.descriptor_low = 3 : i64, simulation.descriptor_aggregate_type = !simulation.logic<8>, simulation.descriptor_packed_low = 2 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !simulation.logic<8>, simulation.descriptor_low = 3 : i64, simulation.descriptor_aggregate_type = !simulation.logic<8>, simulation.descriptor_packed_low = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1052,7 +1054,7 @@ module {
   simulation.design @blocking_function {
     simulation.code_unit.decl 9000001 in 0 function hierarchy "test.blocking_function.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %delay = simulation.time.constant 1
       // expected-error @+1 {{is not permitted in a zero-time function entry}}
       simulation.suspend.delay %delay to ^next
@@ -1070,7 +1072,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_any.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       // expected-error @+1 {{edge inventory exceeds the operand inventory}}
       simulation.suspend.any %ref edges [0, 1] to ^next : !simulation.ref<i8>
@@ -1088,7 +1090,7 @@ module {
     simulation.scope.decl 0
     %outside = arith.constant 0 : i8
     // expected-note @+1 {{required by region isolation constraints}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{using value defined outside the region}}
       simulation.return %outside : i8
     }
@@ -1112,7 +1114,7 @@ module {
   // expected-error @+1 {{design must contain a root scope descriptor}}
   simulation.design @no_root {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.no_root.bad.9000001"
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1221,7 +1223,7 @@ module {
   simulation.design @unknown_callee {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unknown_callee.caller.9000001"
     simulation.scope.decl 0
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{callee must name a sibling function or observer entry}}
       simulation.call @missing(%ctx) : (!simulation.context) -> ()
       simulation.return
@@ -1236,10 +1238,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.call_targets_process.process.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.call_targets_process.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{callee must name a sibling function or observer entry}}
       simulation.call @process(%ctx) : (!simulation.context) -> ()
       simulation.return
@@ -1254,11 +1256,11 @@ module {
     simulation.code_unit.decl 9000001 in 0 function hierarchy "test.spawn_targets_function.callee.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.spawn_targets_function.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %zero = arith.constant 0 : i8
       simulation.return %zero : i8
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{callee must name a sibling process entry}}
       %process = simulation.spawn @callee(%ctx) : !simulation.context -> !simulation.process
       simulation.return
@@ -1273,10 +1275,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.spawn_signature.process.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.spawn_signature.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @process(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{operands must match the void callee signature}}
       %process = simulation.spawn @process(%ctx) : !simulation.context -> !simulation.process
       simulation.return
@@ -1291,7 +1293,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.missing_context.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{first argument must be !simulation.context}}
-    simulation.func @bad(%value: i8 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%value: i8 {simulation.capture_kind = 2 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1304,7 +1306,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.process_returns_value.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{process and root entries must not return values}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %zero = arith.constant 0 : i8
       simulation.return %zero : i8
     }
@@ -1318,7 +1320,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     // expected-error @+1 {{root initializer accepts only the context argument}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 0 : i32} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 0 : i32}> {
       simulation.return
     }
   }
@@ -1331,7 +1333,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.context_capture_metadata.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{argument #1 cannot have context capture metadata}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1344,7 +1346,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.spurious_descriptor.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{argument #1 must not have descriptor metadata}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 2 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1358,7 +1360,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
     // expected-error @+1 {{argument #1 requires simulation.descriptor_id metadata}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 3 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 3 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
   }
@@ -1370,7 +1372,7 @@ module {
   simulation.design @return_type_mismatch {
     simulation.code_unit.decl 9000001 in 0 function hierarchy "test.return_type_mismatch.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9000001 : i64}> {
       %zero = arith.constant 0 : i16
       // expected-error @+1 {{operand types must match the enclosing function results}}
       simulation.return %zero : i16
@@ -1384,7 +1386,7 @@ module {
   simulation.design @watched_is_value {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.watched_is_value.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       // expected-error @+1 {{watched value must be a ref, net, driver, or managed-watch handle}}
       simulation.suspend.change %value to ^next : i8
@@ -1401,7 +1403,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.any_needs_edges.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       // expected-error @+1 {{requires at least one watched handle}}
       simulation.suspend.any %ref edges [] to ^next : !simulation.ref<i8>
@@ -1418,7 +1420,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.any_bad_edge.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       // expected-error @+1 {{contains an invalid edge kind}}
       simulation.suspend.any %ref edges [9] to ^next : !simulation.ref<i8>
@@ -1434,7 +1436,7 @@ module {
   simulation.design @alloc_mismatch {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.alloc_mismatch.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       // expected-error @+1 {{initial value must match allocated element type}}
       %local = simulation.ref.alloc %value : i8 -> !simulation.ref<i16>
@@ -1449,7 +1451,7 @@ module {
   simulation.design @concat_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.concat_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{result width must equal the sum of input widths}}
       %bad = simulation.logic.concat %value, %value : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<8>
@@ -1464,7 +1466,7 @@ module {
   simulation.design @replicate_width {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.replicate_width.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{result width must equal input width times count}}
       %bad = simulation.logic.replicate %value times 3 : !simulation.logic<8> -> !simulation.logic<16>
@@ -1479,7 +1481,7 @@ module {
   simulation.design @replicate_width_overflow {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.replicate_width_overflow.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       // expected-error @+1 {{replication width overflows uint64_t}}
       %bad = simulation.logic.replicate %value times 4611686018427387905 : !simulation.logic<4> -> !simulation.logic<4>
@@ -1494,7 +1496,7 @@ module {
   simulation.design @insert_range {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.insert_range.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %part = simulation.logic.constant 0 : i4, 0 : i4 : !simulation.logic<4>
       // expected-error @+1 {{replacement is outside the input width}}
@@ -1510,7 +1512,7 @@ module {
   simulation.design @case_compare_result {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.case_compare_result.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{case comparisons must produce i1}}
       %bad = simulation.logic.compare case_eq %value, %value : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<1>
@@ -1525,7 +1527,7 @@ module {
   simulation.design @wild_compare_result {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.wild_compare_result.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{four-state comparisons must produce !simulation.logic<1>}}
       %bad = simulation.logic.compare wild_eq %value, %value : (!simulation.logic<8>, !simulation.logic<8>) -> i1
@@ -1540,7 +1542,7 @@ module {
   simulation.design @casez_compare_result {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.casez_compare_result.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       // expected-error @+1 {{case comparisons must produce i1}}
       %bad = simulation.logic.compare casez_eq %value, %value : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<1>
@@ -1555,7 +1557,7 @@ module {
   simulation.design @union_active_untagged {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.union_active_untagged.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       %union = simulation.union.construct %value as 0 : (i8) -> !simulation.unpacked_union<fields = [#simulation.field<name = "only", type = i8, ordinal = 0, packedOffset = 0>], isTagged = false>
       // expected-error @+1 {{input union must be tagged}}
@@ -1571,7 +1573,7 @@ module {
   simulation.design @union_active_index {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.union_active_index.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       %union = simulation.union.construct %value as 0 : (i8) -> !simulation.packed_union<fields = [#simulation.field<name = "a", type = i8, ordinal = 0, packedOffset = 0>, #simulation.field<name = "b", type = i8, ordinal = 1, packedOffset = 0>], isTagged = true, tagBits = 1>
       // expected-error @+1 {{tagged union member index is out of range}}
@@ -1587,7 +1589,7 @@ module {
   simulation.design @negative_time {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.negative_time.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{simulation time must be nonnegative}}
       %bad = simulation.time.constant -1
       simulation.return
@@ -1602,7 +1604,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.ref_extract_range.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       // expected-error @+1 {{constant selection is outside the input element width}}
       %bad = simulation.ref.extract %ref from 6 : !simulation.ref<i8> -> !simulation.ref<i4>
@@ -1617,7 +1619,7 @@ module {
   simulation.design @bad_time_scale {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_time_scale.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 1 : i64
       // expected-error @+1 {{tick scale must be positive}}
       %bad = simulation.time.scale %value by 0 signed = false : i64
@@ -1632,7 +1634,7 @@ module {
   simulation.design @bad_time_to_real_scale {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_time_to_real_scale.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 1 : i64
       // expected-error @+1 {{tick scale must be positive}}
       %bad = simulation.time.to_real %value by 0
@@ -1647,7 +1649,7 @@ module {
   simulation.design @bad_time_from_real_quantum {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_time_from_real_quantum.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 1.0 : f64
       // expected-error @+1 {{tick quantum must divide the tick scale}}
       %bad = simulation.time.from_real %value by 10 quantum 3
@@ -1663,7 +1665,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_edge_iff_condition.bad.9000001"
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 1 : i8
       // expected-error @+1 {{condition must be a ref or net handle}}
@@ -1680,7 +1682,7 @@ module {
   simulation.design @bad_level_handle {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_level_handle.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 1 : i8
       // expected-error @+1 {{watched value must be a ref or net handle}}
       simulation.suspend.level %value to ^next : i8
@@ -1697,10 +1699,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_join.child.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.bad_join.bad.9000002"
     simulation.scope.decl 0
-    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @child(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %process = simulation.spawn @child(%ctx) : !simulation.context -> !simulation.process
       // expected-error @+1 {{process count exceeds the operand inventory}}
       simulation.suspend.join all %process processes 2 to ^next : !simulation.process
@@ -1716,7 +1718,7 @@ module {
   simulation.design @empty_join {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.empty_join.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       // expected-error @+1 {{requires at least one child process}}
       simulation.suspend.join all %value processes 0 to ^next : i8
@@ -1733,7 +1735,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 task hierarchy "test.task_result.bad.9000001"
     simulation.scope.decl 0
     // expected-error @+1 {{process and root entries must not return values}}
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 12 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 12 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       simulation.return %value : i8
     }
@@ -1747,10 +1749,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.task_call_non_task.callee.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.task_call_non_task.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{callee must name a sibling task entry}}
       simulation.task.call @callee(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
@@ -1766,10 +1768,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 task hierarchy "test.task_call_signature.callee.9000001"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.task_call_signature.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %value: i8 {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{argument types must match the task signature}}
       simulation.task.call @callee(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
@@ -1785,10 +1787,10 @@ module {
     simulation.code_unit.decl 9000001 in 0 task hierarchy "test.task_call_function.callee.9000001"
     simulation.code_unit.decl 9000002 in 0 function hierarchy "test.task_call_function.caller.9000002"
     simulation.scope.decl 0
-    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @caller(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{is not permitted in a zero-time function entry}}
       simulation.task.call @callee(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
@@ -1803,7 +1805,7 @@ module {
   simulation.design @negative_control_enter {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.negative_control_enter.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{control target ID must be positive}}
       %control = simulation.control.enter 0
       simulation.control.leave %control
@@ -1818,7 +1820,7 @@ module {
   simulation.design @negative_control_disable {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.negative_control_disable.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{control target ID must be positive}}
       simulation.control.disable 0
       simulation.return
@@ -1832,10 +1834,10 @@ module {
   simulation.design @hierarchical_activation_disable {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.hierarchical_activation_disable.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %control = simulation.control.enter 1
       // expected-error @+1 {{hierarchical disable must not name one activation token}}
-      simulation.control.disable 1 activation %control {hierarchical = true}
+      simulation.control.disable 1 activation %control <{hierarchical = true}>
       simulation.return
     }
   }
@@ -1847,7 +1849,7 @@ module {
   simulation.design @negative_static_once {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.negative_static_once.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{static initialization ID must be positive}}
       %first = simulation.static.once 0
       simulation.return
@@ -1861,7 +1863,7 @@ module {
   simulation.design @bad_display_radix {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_display_radix.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{expected '<'}}
@@ -1877,7 +1879,7 @@ module {
   simulation.design @bad_display_flags {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_display_flags.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{requires one flag entry per display item}}
@@ -1893,7 +1895,7 @@ module {
   simulation.design @unknown_display_flag {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unknown_display_flag.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{container display flags require a container operand}}
@@ -1909,7 +1911,7 @@ module {
   simulation.design @signed_literal_display {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.signed_literal_display.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %text = simulation.bytes.constant "text"
       // expected-error @+1 {{literal byte items cannot be signed}}
@@ -1925,7 +1927,7 @@ module {
   simulation.design @virtual_interface_flag_on_integer {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.virtual_interface_flag_on_integer.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i64
       // expected-error @+1 {{virtual-interface display flags require a virtual-interface operand}}
@@ -1942,7 +1944,7 @@ module {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unmarked_virtual_interface.bad.9000001"
     simulation.scope.decl 0
     simulation.scope.decl 1 parent 0 interface "@bus"
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = simulation.virtual_interface.null : !simulation.virtual_interface<"@bus", "">
       // expected-error @+1 {{virtual-interface items require only the virtual-interface flag}}
@@ -1958,7 +1960,7 @@ module {
   simulation.design @designated_literal_display {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.designated_literal_display.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %text = simulation.bytes.constant "text"
       // expected-error @+1 {{designated format must be the first string output-format item}}
@@ -1974,7 +1976,7 @@ module {
   simulation.design @late_designated_string_format {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.late_designated_string_format.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %value = arith.constant 0 : i8
       %text = simulation.bytes.constant "%d"
       // expected-error @+1 {{designated format must be the first string output-format item}}
@@ -1990,7 +1992,7 @@ module {
   simulation.design @unsupported_display_item {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unsupported_display_item.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0.0 : f32
       // expected-error @+1 {{items must be literal bytes, packed integers, or f64 reals}}
@@ -2006,7 +2008,7 @@ module {
   simulation.design @unmarked_real_display_item {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.unmarked_real_display_item.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0.0 : f64
       // expected-error @+1 {{f64 display operands must be marked real}}
@@ -2022,7 +2024,7 @@ module {
   simulation.design @signed_real_display_item {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.signed_real_display_item.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0.0 : f64
       // expected-error @+1 {{real display items cannot be marked signed}}
@@ -2038,11 +2040,11 @@ module {
   simulation.design @bad_display_time_multiplier {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.bad_display_time_multiplier.bad.9000001"
     simulation.scope.decl 0
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{time multiplier must be positive}}
-      simulation.display %ctx to %fd(%value) newline = false radix = <decimal> flags = [0] {time_multiplier = 0 : i64} : i8
+      simulation.display %ctx to %fd(%value) newline = false radix = <decimal> flags = [0] <{time_multiplier = 0 : i64}> : i8
       simulation.return
     }
   }
@@ -2077,7 +2079,7 @@ module {
     // expected-error @+1 {{defined non-root function requires a code-unit ID}}
     simulation.func @missing(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 8 : i32} {
+        <{entry_kind = 8 : i32}> {
       simulation.return
     }
   }
@@ -2101,13 +2103,13 @@ module {
     simulation.code_unit.decl 17 in 0 function hierarchy "top.shared"
     simulation.func @first(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 17 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 17 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
     // expected-error @+1 {{code-unit ID 17 is referenced by multiple executable functions}}
     simulation.func @second(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 17 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 17 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
     // expected-remark @-11 {{first executable function is here}}
@@ -2123,7 +2125,7 @@ module {
     // expected-error @+1 {{entry kind does not match its code-unit declaration}}
     simulation.func @function(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 17 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 17 : i64, entry_kind = 8 : i32}> {
       simulation.return
     }
   }
@@ -2136,7 +2138,7 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 observer hierarchy "test.observer_bad_result"
     // expected-error @+1 {{observer entry must return one scalar result}}
-    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.time attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.time <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %zero = simulation.time.constant 0
       simulation.return %zero : !simulation.time
     }
@@ -2149,7 +2151,7 @@ module {
   simulation.design @observer_suspends {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 observer hierarchy "test.observer_suspends"
-    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       // expected-error @+1 {{is not permitted in a zero-time observer entry}}
       simulation.suspend.forever to ^resume
     ^resume:
@@ -2166,10 +2168,10 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 task hierarchy "test.observer_calls_task.callee"
     simulation.code_unit.decl 9000002 in 0 observer hierarchy "test.observer_calls_task.bad"
-    simulation.func private @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func private @callee(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 12 : i32, code_unit_id = 9000001 : i64}> {
       simulation.return
     }
-    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func private @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000002 : i64}> {
       // expected-error @+1 {{task calls are not permitted in an observer entry}}
       simulation.task.call @callee(%ctx) arguments 1 to ^resume : !simulation.context
     ^resume:
@@ -2187,11 +2189,11 @@ module {
     simulation.storage.decl 0 in 0 : i16 design
     simulation.code_unit.decl 9000001 in 0 observer hierarchy "test.observer_bind_signature.evaluator"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.observer_bind_signature.bad"
-    simulation.func private @evaluator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func private @evaluator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 2 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       // expected-error @+1 {{capture types must match evaluator arguments after context}}
       %bound = simulation.observer.bind @evaluator values(%ref, %ref : !simulation.ref<i16>, !simulation.ref<i16>) captures 1 : !simulation.observer<i1>
@@ -2207,11 +2209,11 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 observer hierarchy "test.observer_bind_dependency.evaluator"
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.observer_bind_dependency.bad"
-    simulation.func private @evaluator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func private @evaluator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %value = arith.constant 0 : i8
       // expected-error @+1 {{dependencies must be storage, argument-ref, net, named-event, or managed-watch handles}}
       %bound = simulation.observer.bind @evaluator values(%value : i8) captures 0 : !simulation.observer<i1>
@@ -2226,7 +2228,7 @@ module {
   simulation.design @suspend_observe_primary_type {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.suspend_observe_primary_type.bad"
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       // expected-error @+1 {{primary operands must be observer handles}}
       simulation.suspend.observe %false, %false conditions 0 edges [0] indices [-1] to ^resume : i1, i1
@@ -2242,7 +2244,7 @@ module {
   simulation.design @suspend_observe_clauses {
     simulation.scope.decl 0
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.suspend_observe_clauses.bad"
-    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       // expected-error @+1 {{requires one initial value, edge, and condition index per primary}}
       simulation.suspend.observe %false conditions 0 edges [0, 1] indices [-1, -1] to ^resume : i1
@@ -2263,17 +2265,18 @@ module {
     simulation.func private @evaluator(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 13 : i32,
           code_unit_id = 9000002 : i64,
           home_region = 10 : i32,
-          internal,
+          internal
+        }> attributes {
           schedule.concurrent_cancel,
           schedule.detached_controls
         } {
@@ -2299,17 +2302,18 @@ module {
     simulation.func private @evaluator(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 13 : i32,
           code_unit_id = 9000002 : i64,
           home_region = 10 : i32,
-          internal,
+          internal
+        }> attributes {
           schedule.concurrent_abort,
           schedule.detached_controls
         } {
@@ -2332,18 +2336,19 @@ module {
     simulation.code_unit.decl 9000001 in 0 fork hierarchy "test.suspend_observe_cancel_level_true_empty.bad"
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 13 : i32,
           code_unit_id = 9000001 : i64,
           home_region = 10 : i32,
-          internal,
+          internal
+        }> attributes {
           schedule.concurrent_cancel,
           schedule.detached_controls,
           schedule.priority_signal_resume
         } {
       // Generic syntax is needed for the empty variadic type list.
       // expected-error @+1 {{requires at least one primary observer}}
-      "simulation.suspend.observe"()[^resume] {condition_count = 0 : i32, condition_indices = array<i32>, edges = array<i32>, schedule.concurrent_cancel_level_true} : () -> ()
+      "simulation.suspend.observe"()[^resume] <{condition_count = 0 : i32, condition_indices = array<i32>, edges = array<i32>}> {schedule.concurrent_cancel_level_true} : () -> ()
     ^resume:
       simulation.return
     }
@@ -2360,13 +2365,13 @@ module {
     simulation.func private @evaluator(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %scalar: i8 {simulation.capture_kind = 2 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %scalar = arith.constant 0 : i8
       // expected-error @+1 {{captures must use storage, net, driver, named-event, covergroup, or managed handles}}
       %bound = simulation.observer.bind @evaluator values(%scalar : i8) captures 1 : !simulation.observer<i1>
@@ -2385,13 +2390,13 @@ module {
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.suspend_observe_truncated_condition.bad"
     simulation.func private @primary(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
     }
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
       %dependency = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %primary = simulation.observer.bind @primary values(%dependency : !simulation.ref<!simulation.logic<1>>) captures 0 : !simulation.observer<i1>
       %false = arith.constant false
@@ -2411,8 +2416,9 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "bad"
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             // expected-error @+2 {{two-state frozen constant must have a zero unknown plane}}
             // expected-error @+1 {{failed to parse SimConstantBindingAttr parameter 'value'}}
@@ -2434,8 +2440,9 @@ module {
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32})
-        attributes {
-          entry_kind = 12 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 12 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             // expected-error @below {{skipping copy-in is valid only for a formal-local argument binding}}
             #simulation.argument_binding<path = "value", argument = 1, kind = direct, copyOut = false, copyIn = false>]
@@ -2455,8 +2462,9 @@ module {
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32})
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "value", argument = 1, kind = lvalue_only, copyOut = false>]
         } {
@@ -2473,8 +2481,9 @@ module {
     simulation.code_unit.decl 1 in 0 function hierarchy "bad"
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             // expected-error @+1 {{local binding type must be a normalized simulation value}}
             #simulation.local_binding<path = "local", type = !simulation.ref<i8>, automatic = false, patternVariable = false, isReturn = false>]
@@ -2494,8 +2503,9 @@ module {
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i32 {simulation.capture_kind = 1 : i32})
-        attributes {
-          entry_kind = 1 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 1 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "same", argument = 1, kind = direct, copyOut = false>,
             #simulation.local_binding<path = "same", type = i32, automatic = false, patternVariable = false, isReturn = false>]
@@ -2515,8 +2525,9 @@ module {
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %destination: !simulation.ref<i32> {simulation.capture_kind = 1 : i32})
-        attributes {
-          entry_kind = 12 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 12 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "formal", argument = 1, kind = copy_out_destination, copyOut = false>]
         } {
@@ -2535,8 +2546,9 @@ module {
     simulation.func private @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> i32
-        attributes {
-          entry_kind = 8 : i32, code_unit_id = 1 : i64,
+        <{
+          entry_kind = 8 : i32, code_unit_id = 1 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.local_binding<path = "first", type = i32, automatic = false, patternVariable = false, isReturn = true>,
             #simulation.local_binding<path = "second", type = i32, automatic = false, patternVariable = false, isReturn = true>]
@@ -2555,10 +2567,10 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "bad"
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           entry_kind = 1 : i32, code_unit_id = 1 : i64,
           home_region = 8 : i32
-        } {
+        }> {
       %zero = simulation.time.constant 0
       // expected-error @+1 {{is not permitted in an observed-region code unit}}
       simulation.suspend.delay %zero to ^resume
@@ -2581,10 +2593,10 @@ module {
         %value: !simulation.ref<i8>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 0 : i64})
-        attributes {
+        <{
           entry_kind = 12 : i32, code_unit_id = 1 : i64,
           home_region = 16 : i32
-        } {
+        }> {
       %one = arith.constant 1 : i8
       // expected-error @+1 {{is not permitted in a read-only postponed code unit}}
       simulation.ref.store %one to %value : i8, !simulation.ref<i8>
@@ -2622,7 +2634,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "bad"
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       // expected-error @+1 {{deferred assertion site ID must be positive}}
       %first = simulation.assert.deferred_once 0
       simulation.return

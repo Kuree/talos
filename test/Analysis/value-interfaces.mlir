@@ -10,7 +10,7 @@ module {
   simulation.design @interfaces {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "partial"
-    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %y: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %y: !simulation.logic<16> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<8> <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %false = arith.constant false
       %predicate = arith.xori %choose, %false {test.fact = "predicate"} : i1
       %mask = simulation.logic.constant 65280 : i16, 0 : i16 : !simulation.logic<16>
@@ -29,7 +29,7 @@ module {
     // CHECK: low zero=255 one=0 known=255 demand=255 domain=two-state
 
     simulation.code_unit.decl 2 in 0 function hierarchy "domains"
-    simulation.func @domains(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i8 {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @domains(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: i8 {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %known = simulation.logic.from_bits %input : i8 -> !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %z = simulation.logic.constant -1 : i8, -1 : i8 : !simulation.logic<8>
@@ -45,7 +45,7 @@ module {
     // Known bits also consume the shared constant-propagation lattice. No
     // replicate opcode transfer is needed, including for partially X/Z data.
     simulation.code_unit.decl 3 in 0 function hierarchy "folders"
-    simulation.func @folders(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @folders(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> (!simulation.logic<8>, !simulation.logic<8>) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %word = simulation.logic.constant 1 : i2, 0 : i2 : !simulation.logic<2>
       %unknown = simulation.logic.constant 1 : i2, 2 : i2 : !simulation.logic<2>
       %repeated = simulation.logic.replicate %word times 4 {test.fact = "folded-replicate"} : !simulation.logic<2> -> !simulation.logic<8>
@@ -57,7 +57,7 @@ module {
     // A function-local query must observe returns even for private functions.
     // Demand flows through both structured yields and CFG block arguments.
     simulation.code_unit.decl 4 in 0 function hierarchy "returns"
-    simulation.func private @returns(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.logic<65> {simulation.capture_kind = 2 : i32}, %y: !simulation.logic<65> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<1> attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @returns(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.logic<65> {simulation.capture_kind = 2 : i32}, %y: !simulation.logic<65> {simulation.capture_kind = 2 : i32}, %choose: i1 {simulation.capture_kind = 2 : i32}) -> !simulation.logic<1> <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %a = simulation.logic.unary plus %x {test.fact = "returned-left"} : (!simulation.logic<65>) -> !simulation.logic<65>
       %b = simulation.logic.unary plus %y {test.fact = "returned-right"} : (!simulation.logic<65>) -> !simulation.logic<65>
       %region = scf.if %choose -> (!simulation.logic<65>) {

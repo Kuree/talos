@@ -17,7 +17,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %clock: !simulation.ref<!simulation.logic<65>> {simulation.capture_kind = 1 : i32},
         %condition: !simulation.ref<!simulation.logic<2>> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.suspend.edge change %clock to ^iff : !simulation.ref<!simulation.logic<65>>
     ^iff:
       simulation.suspend.edge_iff change %clock iff %condition to ^positive : !simulation.ref<!simulation.logic<65>>, !simulation.ref<!simulation.logic<2>>

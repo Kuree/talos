@@ -28,7 +28,7 @@ module attributes {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.initial"
     simulation.func @initial(%context: !simulation.context
         {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
   }

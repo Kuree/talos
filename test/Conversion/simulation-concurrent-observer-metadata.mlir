@@ -22,9 +22,10 @@ module {
 
     simulation.func private @requester(
         %context: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {
+        <{
           code_unit_id = 1 : i64,
-          entry_kind = 8 : i32,
+          entry_kind = 8 : i32
+        }> attributes {
           schedule.concurrent_cancel_observer_request = [@first, @second]
         } {
       simulation.return
@@ -32,9 +33,10 @@ module {
 
     simulation.func private @first(
         %context: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> i1 attributes {
+        -> i1 <{
           code_unit_id = 2 : i64,
-          entry_kind = 14 : i32,
+          entry_kind = 14 : i32
+        }> attributes {
           schedule.observer_four_state = false,
           simulation.observer_result = 2 : i32,
           schedule.observer_width = 1 : i32
@@ -45,9 +47,10 @@ module {
 
     simulation.func private @second(
         %context: !simulation.context {simulation.capture_kind = 0 : i32})
-        -> i1 attributes {
+        -> i1 <{
           code_unit_id = 3 : i64,
-          entry_kind = 14 : i32,
+          entry_kind = 14 : i32
+        }> attributes {
           schedule.observer_four_state = false,
           simulation.observer_result = 2 : i32,
           schedule.observer_width = 1 : i32

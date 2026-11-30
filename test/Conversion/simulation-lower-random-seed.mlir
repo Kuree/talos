@@ -22,7 +22,7 @@ module {
     // CHECK: %[[BITS:.*]] = simulation.logic.to_bits %[[OLD]] : !simulation.logic<32> -> i32
     // CHECK-NOT: simulation.random.seed
     // CHECK-NOT: simulation.random.next
-    // CHECK: %[[DRAW:.*]], %[[NEXT_SEED:.*]] = simulation.random.distribution %arg0, %[[BITS]], {{.*}}, {{.*}} {distribution = #simulation.random_distribution<uniform>}
+    // CHECK: %[[DRAW:.*]], %[[NEXT_SEED:.*]] = simulation.random.distribution %arg0, %[[BITS]], {{.*}}, {{.*}} <{distribution = #simulation.random_distribution<uniform>}>
     // CHECK: %[[UPDATED_SEED:.*]] = simulation.logic.from_bits %[[NEXT_SEED]] : i32 -> !simulation.logic<32>
     // CHECK: simulation.ref.store %[[UPDATED_SEED]] to %arg1
     // CHECK: %[[RESULT:.*]] = simulation.logic.from_bits %[[DRAW]] : i32 -> !simulation.logic<32>
@@ -42,8 +42,10 @@ module {
         %default_value: !simulation.ref<!simulation.logic<32>>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 2 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 9940001 : i64
+        }> attributes {
           simulation.bindings = [
             #simulation.argument_binding<path = "top.seed", argument = 1,
                 kind = direct, copyOut = false>,
@@ -51,63 +53,90 @@ module {
                 kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.default_value", argument = 3,
                 kind = direct, copyOut = false>
-          ],
-          code_unit_id = 9940001 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
-            assignment_kind = 0 : i32, is_signed = true, node_id = 2 : i64,
-            semantic_type = !integer} {
-          talos.sv.expression.named_value attributes {
-              is_signed = true, node_id = 3 : i64,
-              referenced_path = "top.value", referenced_symbol = @value,
-              semantic_type = !integer} {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
+          assignment_kind = 0 : i32, node_id = 2 : i64,
+          semantic_type = !integer
+        }> attributes {
+          is_signed = true
+        } {
+          talos.sv.expression.named_value <{
+            node_id = 3 : i64,
+            referenced_path = "top.value", referenced_symbol = @value,
+            semantic_type = !integer
+          }> attributes {
+            is_signed = true
+          } {
           }
-          talos.sv.expression.conversion attributes {
-              is_implicit = true, is_signed = true, node_id = 4 : i64,
-              semantic_type = !integer} {
-            talos.sv.expression.call attributes {
-                argument_count = 1 : i64, callee_name = "$random",
-                constraint_restrictions = [], defaulted_arguments = array<i64: 0>,
-                has_inline_constraints = false, has_iterator_expression = false,
-                has_output_arguments = false, has_this_class = false,
-                is_signed = true, is_super_class = false, is_system_call = true,
-                node_id = 5 : i64, semantic_type = !int,
-                subroutine_kind = 0 : i32} {
-              talos.sv.expression.conversion attributes {
-                  is_implicit = true, is_signed = true, node_id = 6 : i64,
-                  semantic_type = !int} {
-                talos.sv.expression.named_value attributes {
-                    is_signed = true, node_id = 7 : i64,
-                    referenced_path = "top.seed", referenced_symbol = @seed,
-                    semantic_type = !integer} {
+          talos.sv.expression.conversion <{
+            node_id = 4 : i64,
+            semantic_type = !integer
+          }> attributes {
+            is_implicit = true, is_signed = true
+          } {
+            talos.sv.expression.call <{
+              argument_count = 1 : i64, callee_name = "$random",
+              constraint_restrictions = [], defaulted_arguments = array<i64: 0>,
+              has_inline_constraints = false, has_iterator_expression = false,
+              has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true,
+              node_id = 5 : i64, semantic_type = !int,
+              subroutine_kind = 0 : i32
+            }> attributes {
+              is_signed = true
+            } {
+              talos.sv.expression.conversion <{
+                node_id = 6 : i64,
+                semantic_type = !int
+              }> attributes {
+                is_implicit = true, is_signed = true
+              } {
+                talos.sv.expression.named_value <{
+                  node_id = 7 : i64,
+                  referenced_path = "top.seed", referenced_symbol = @seed,
+                  semantic_type = !integer
+                }> attributes {
+                  is_signed = true
+                } {
                 }
               }
             }
           }
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 8 : i64} {
-        talos.sv.expression.assignment attributes {
-            assignment_kind = 0 : i32, is_signed = true, node_id = 9 : i64,
-            semantic_type = !integer} {
-          talos.sv.expression.named_value attributes {
-              is_signed = true, node_id = 10 : i64,
-              referenced_path = "top.default_value",
-              referenced_symbol = @default_value,
-              semantic_type = !integer} {
+      talos.sv.statement.expression_statement <{node_id = 8 : i64}> {
+        talos.sv.expression.assignment <{
+          assignment_kind = 0 : i32, node_id = 9 : i64,
+          semantic_type = !integer
+        }> attributes {
+          is_signed = true
+        } {
+          talos.sv.expression.named_value <{
+            node_id = 10 : i64,
+            referenced_path = "top.default_value",
+            referenced_symbol = @default_value,
+            semantic_type = !integer
+          }> attributes {
+            is_signed = true
+          } {
           }
-          talos.sv.expression.conversion attributes {
-              is_implicit = true, is_signed = true, node_id = 11 : i64,
-              semantic_type = !integer} {
-            talos.sv.expression.call attributes {
-                argument_count = 0 : i64, callee_name = "$random",
-                constraint_restrictions = [], defaulted_arguments = array<i64>,
-                has_inline_constraints = false, has_iterator_expression = false,
-                has_output_arguments = false, has_this_class = false,
-                is_signed = true, is_super_class = false, is_system_call = true,
-                node_id = 12 : i64, semantic_type = !int,
-                subroutine_kind = 0 : i32} {
+          talos.sv.expression.conversion <{
+            node_id = 11 : i64,
+            semantic_type = !integer
+          }> attributes {
+            is_implicit = true, is_signed = true
+          } {
+            talos.sv.expression.call <{
+              argument_count = 0 : i64, callee_name = "$random",
+              constraint_restrictions = [], defaulted_arguments = array<i64>,
+              has_inline_constraints = false, has_iterator_expression = false,
+              has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true,
+              node_id = 12 : i64, semantic_type = !int,
+              subroutine_kind = 0 : i32
+            }> attributes {
+              is_signed = true
+            } {
             }
           }
         }

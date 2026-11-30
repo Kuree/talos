@@ -39,7 +39,7 @@ module attributes {
     simulation.storage.decl 6 in 0 : !simulation.logic<130> static
 
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %xz = simulation.logic.constant 9223372036854775808 : i130, 27670116110564327424 : i130 : !simulation.logic<130>
       %whole = simulation.call @whole(%ctx, %xz) : (!simulation.context, !simulation.logic<130>) -> !simulation.logic<130>
       %whole_ok = simulation.logic.compare case_eq %whole, %xz : (!simulation.logic<130>, !simulation.logic<130>) -> i1
@@ -75,7 +75,7 @@ module attributes {
     // FULL: simulation.ref.load
     simulation.func private @whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<130> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<130>
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %tmp = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<130>>
       simulation.ref.store %value to %tmp : !simulation.logic<130>, !simulation.ref<!simulation.logic<130>>
       cf.br ^read
@@ -89,7 +89,7 @@ module attributes {
     // OFF: simulation.return %arg1
     simulation.func private @wide_bits(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: i130 {simulation.capture_kind = 1 : i32}) -> i130
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %tmp = simulation.context.storage %ctx[1] : !simulation.ref<i130>
       simulation.ref.store %value to %tmp : i130, !simulation.ref<i130>
       %loaded = simulation.ref.load %tmp : !simulation.ref<i130> -> i130
@@ -115,7 +115,7 @@ module attributes {
         %value: !record {simulation.capture_kind = 1 : i32},
         %expected: !simulation.logic<65> {simulation.capture_kind = 1 : i32},
         %tag: i4 {simulation.capture_kind = 1 : i32}) -> i1
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %tmp = simulation.context.storage %ctx[2] : !simulation.ref<!record>
       simulation.ref.store %value to %tmp : !record, !simulation.ref<!record>
       %lanes = simulation.ref.subelement %tmp[[0]] : !simulation.ref<!record> -> !simulation.ref<!lanes>
@@ -135,7 +135,7 @@ module attributes {
     // OFF: simulation.return
     simulation.func private @read_before_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<130> {simulation.capture_kind = 1 : i32}) -> !simulation.logic<130>
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %tmp = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.logic<130>>
       %old = simulation.ref.load %tmp : !simulation.ref<!simulation.logic<130>> -> !simulation.logic<130>
       simulation.ref.store %value to %tmp : !simulation.logic<130>, !simulation.ref<!simulation.logic<130>>
@@ -149,7 +149,7 @@ module attributes {
     simulation.func private @dynamic(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<130> {simulation.capture_kind = 1 : i32},
         %index: i32 {simulation.capture_kind = 1 : i32}) -> !simulation.logic<8>
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %tmp = simulation.context.storage %ctx[4] : !simulation.ref<!simulation.logic<130>>
       simulation.ref.store %value to %tmp : !simulation.logic<130>, !simulation.ref<!simulation.logic<130>>
       %part = simulation.ref.dyn_extract %tmp from %index : (!simulation.ref<!simulation.logic<130>>, i32) -> !simulation.ref<!simulation.logic<8>>
@@ -166,7 +166,7 @@ module attributes {
     simulation.func private @recursive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<130> {simulation.capture_kind = 1 : i32},
         %again: i1 {simulation.capture_kind = 1 : i32}) -> !simulation.logic<130>
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %tmp = simulation.context.storage %ctx[5] : !simulation.ref<!simulation.logic<130>>
       simulation.ref.store %value to %tmp : !simulation.logic<130>, !simulation.ref<!simulation.logic<130>>
       cf.cond_br %again, ^reenter, ^done
@@ -184,7 +184,7 @@ module attributes {
     // times (0 and 1), and both reads occur after the second store (2 and 3).
     // This is race-free and must preserve the update across each suspension.
     simulation.func private @drive(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
       %one = simulation.logic.constant 1 : i130, 0 : i130 : !simulation.logic<130>
       %first = simulation.spawn @suspended(%ctx, %one) : !simulation.context, !simulation.logic<130> -> !simulation.process
       %delay = simulation.time.constant 1
@@ -201,7 +201,7 @@ module attributes {
     // OFF: simulation.ref.load
     simulation.func private @suspended(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<130> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9 : i64}> {
       %tmp = simulation.context.storage %ctx[6] : !simulation.ref<!simulation.logic<130>>
       simulation.ref.store %value to %tmp : !simulation.logic<130>, !simulation.ref<!simulation.logic<130>>
       %delay = simulation.time.constant 2

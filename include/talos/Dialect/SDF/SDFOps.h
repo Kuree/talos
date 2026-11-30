@@ -3,6 +3,7 @@
 #ifndef TALOS_DIALECT_SDF_SDFOPS_H
 #define TALOS_DIALECT_SDF_SDFOPS_H
 
+#include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "talos/Dialect/SDF/SDFAttrs.h"

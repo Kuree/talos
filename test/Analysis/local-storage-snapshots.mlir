@@ -12,7 +12,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "multiple_uses"} : !simulation.ref<i128> -> i128
       %unrelated = arith.addi %input, %input : i128
@@ -28,7 +28,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "live_old_version"} : !simulation.ref<i128> -> i128
       simulation.ref.store %input to %local : i128, !simulation.ref<i128>
@@ -42,7 +42,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "field_clobber"} : !simulation.ref<i128> -> i128
       %field = simulation.ref.extract %local from 64 : !simulation.ref<i128> -> !simulation.ref<i8>
@@ -58,7 +58,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %other = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "diamond_clean"} : !simulation.ref<i128> -> i128
@@ -79,7 +79,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %other = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "diamond_clobber"} : !simulation.ref<i128> -> i128
@@ -100,7 +100,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "dead_clobber"} : !simulation.ref<i128> -> i128
       %false = arith.constant false
@@ -119,7 +119,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "loop_clean"} : !simulation.ref<i128> -> i128
       cf.br ^loop
@@ -137,7 +137,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "loop_clobber"} : !simulation.ref<i128> -> i128
       cf.br ^loop
@@ -155,7 +155,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       cf.br ^loop
       ^loop:
@@ -173,7 +173,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %other = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "region_clean"} : !simulation.ref<i128> -> i128
@@ -190,7 +190,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %other = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "region_clobber"} : !simulation.ref<i128> -> i128
@@ -207,7 +207,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "region_loop_clobber"} : !simulation.ref<i128> -> i128
       scf.while : () -> () {
@@ -226,7 +226,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       scf.while : () -> () {
         scf.condition(%condition)
@@ -245,7 +245,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "private_call"} : !simulation.ref<i128> -> i128
       func.call @external() : () -> ()
@@ -259,7 +259,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "private_opaque"} : !simulation.ref<i128> -> i128
       "test.unknown"() : () -> ()
@@ -273,7 +273,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 16 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %external {test.snapshot = "external_call"} : !simulation.ref<i128> -> i128
       func.call @external() : () -> ()
@@ -287,7 +287,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 17 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %external {test.snapshot = "external_opaque"} : !simulation.ref<i128> -> i128
       "test.unknown"() : () -> ()
@@ -301,7 +301,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 18 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 18 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "self_copy"} : !simulation.ref<i128> -> i128
       simulation.ref.store %old to %local : i128, !simulation.ref<i128>
@@ -314,7 +314,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 19 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 19 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %external {test.snapshot = "external_private_copies"} : !simulation.ref<i128> -> i128
       cf.cond_br %condition, ^left, ^right
@@ -335,7 +335,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 20 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 20 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %external {test.snapshot = "external_possible_alias"} : !simulation.ref<i128> -> i128
       simulation.ref.store %input to %external : i128, !simulation.ref<i128>
@@ -349,7 +349,7 @@ module {
         %input: i128 {simulation.capture_kind = 2 : i32},
         %condition: i1 {simulation.capture_kind = 2 : i32},
         %external: !simulation.ref<i128> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 21 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 21 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "forwarded_private_alias"} : !simulation.ref<i128> -> i128
       cf.br ^next(%local : !simulation.ref<i128>)
@@ -363,7 +363,7 @@ module {
     simulation.func @opaque_region(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %input: i128 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 22 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 22 : i64}> {
       %local = simulation.ref.alloc %input : i128 -> !simulation.ref<i128>
       %old = simulation.ref.load %local {test.snapshot = "opaque_region"} : !simulation.ref<i128> -> i128
       "test.region"() ({

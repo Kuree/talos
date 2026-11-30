@@ -50,8 +50,10 @@ module {
         %result: !simulation.ref<i32>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {
+        <{
           entry_kind = 1 : i32,
+          code_unit_id = 9200001 : i64
+        }> attributes {
           simulation.delay_scale = 1 : i64,
           simulation.hierarchical_name = "top",
           simulation.bindings = [
@@ -59,24 +61,26 @@ module {
                 kind = direct, copyOut = false>,
             #simulation.argument_binding<path = "top.result", argument = 2,
                 kind = direct, copyOut = false>
-          ],
-          code_unit_id = 9200001 : i64
+          ]
         } {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.assignment attributes {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.assignment <{
             node_id = 2 : i64, assignment_kind = 0 : i32,
-            semantic_type = !int} {
-          talos.sv.expression.named_value attributes {
+            semantic_type = !int}> {
+          talos.sv.expression.named_value <{
               node_id = 3 : i64, referenced_path = "top.result",
-              referenced_symbol = @result, semantic_type = !int} {
+              referenced_symbol = @result, semantic_type = !int}> {
           }
-          talos.sv.expression.member_access attributes {
-              node_id = 4 : i64, field_ordinal = 1 : i64,
-              referenced_path = "top.Valid", referenced_symbol = @Valid,
-              semantic_type = !int} {
-            talos.sv.expression.named_value attributes {
+          talos.sv.expression.member_access <{
+            node_id = 4 : i64,
+            referenced_path = "top.Valid", referenced_symbol = @Valid,
+            semantic_type = !int
+          }> attributes {
+            field_ordinal = 1 : i64
+          } {
+            talos.sv.expression.named_value <{
                 node_id = 5 : i64, referenced_path = "top.value",
-                referenced_symbol = @value, semantic_type = !tagged} {
+                referenced_symbol = @value, semantic_type = !tagged}> {
             }
           }
         }

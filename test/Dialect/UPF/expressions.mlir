@@ -16,5 +16,5 @@ module {
   // CHECK-SAME: #upf.token<opcode = and>
   // CHECK-SAME: off = #upf.state<name = "OFF", condition = <
   // CHECK-SAME: fill = true
-  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] {input = @rail, off = #upf.state<name = "OFF", condition = #off>}
+  upf.domain @PD elements ["top.dut"] power @switched on [#upf.state<name = "ON", condition = #on>] <{input = @rail, off = #upf.state<name = "OFF", condition = #off>}>
 }

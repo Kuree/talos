@@ -40,15 +40,15 @@ module attributes {
     simulation.code_unit.decl 5 in 0 function hierarchy "option_reference"
     simulation.code_unit.decl 6 in 0 function hierarchy "type_option_reference"
     simulation.code_unit.decl 7 in 0 function hierarchy "formal_read"
-    simulation.class.decl @Object id 1 {
+    simulation.class.decl @Object id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.covergroup.decl @cg schema 1 debug "cg"
 
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %object = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Object>
       %candidate = simulation.union.construct %object as 0 :
@@ -65,7 +65,7 @@ module attributes {
     simulation.func @bulk(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %null = simulation.class.null : !simulation.class_handle<@Object>
       %many = simulation.aggregate.construct %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null, %null :
           (!simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>, !simulation.class_handle<@Object>) -> !many
@@ -82,7 +82,7 @@ module attributes {
             {simulation.capture_kind = 0 : i32},
         %queue: !cross_queue
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %handle = simulation.covergroup.create %ctx from @cg
         payloads [%queue] argument_count 0 formal_ids [] expression_ids [7]
         : (!cross_queue) -> !simulation.covergroup_handle<@cg>
@@ -93,7 +93,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg> {simulation.capture_kind = 1 : i32},
         %live: !simulation.string {simulation.capture_kind = 1 : i32}) -> !simulation.string
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %snapshot = simulation.covergroup.get_string_option %ctx, %handle item 0 option comment : !simulation.context, !simulation.covergroup_handle<@cg>
       simulation.return %live : !simulation.string
     }
@@ -102,7 +102,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg> {simulation.capture_kind = 1 : i32},
         %live: !simulation.string {simulation.capture_kind = 1 : i32}) -> !simulation.string
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i64
       %mask = arith.constant 4294967295 : i64
       %path = simulation.covergroup.option_reference %ctx, %handle item 0 option weight mask %mask index %zero character false : !simulation.context, !simulation.covergroup_handle<@cg> -> !simulation.reference_path<i64>
@@ -113,7 +113,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32},
         %live: !simulation.string {simulation.capture_kind = 1 : i32}) -> !simulation.string
-        attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i64
       %mask = arith.constant 4294967295 : i64
       %path = simulation.covergroup.type_option_reference %ctx, %ref type 1 item 0 option weight mask %mask index %zero character false : !simulation.context, !simulation.argument_ref<i32> -> !simulation.reference_path<i64>
@@ -124,7 +124,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %handle: !simulation.covergroup_handle<@cg> {simulation.capture_kind = 1 : i32},
         %live: !simulation.string {simulation.capture_kind = 1 : i32}) -> !simulation.string
-        attributes {code_unit_id = 7 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
       %value = simulation.covergroup.formal_read %ctx, %handle[1] : !simulation.context, !simulation.covergroup_handle<@cg> -> !simulation.string
       simulation.return %live : !simulation.string
     }

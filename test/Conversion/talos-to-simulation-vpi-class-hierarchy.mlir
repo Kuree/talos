@@ -12,60 +12,63 @@
 // Class definitions have one lexical identity. Generic specializations are
 // canonical class typespecs, not additional vpiClassDefn declarations.
 module {
-  talos.sv.symbol.root @root attributes {hierarchical_name = "$root", name = "$root", node_id = 0 : i64} {
-    talos.sv.symbol.compilation_unit @cu attributes {hierarchical_name = "$unit", node_id = 1 : i64} {
-      talos.sv.type.class_type @base attributes {bitstream_width = 0 : i64,
+  talos.sv.symbol.root @root <{hierarchical_name = "$root", name = "$root", node_id = 0 : i64}> {
+    talos.sv.symbol.compilation_unit @cu <{hierarchical_name = "$unit", node_id = 1 : i64}> {
+      talos.sv.type.class_type @base <{bitstream_width = 0 : i64,
           declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [],
           has_base_constructor_call = false, has_cycles = false, hierarchical_name = "Base",
           implemented_interfaces = [], is_abstract = true, is_final = false,
           is_interface = false, is_uninstantiated = false, name = "Base",
-          node_id = 2 : i64, semantic_type = !talos.class_handle<@root::@cu::@base>} {
-        talos.sv.symbol.class_property @value attributes {hierarchical_name = "Base::value", name = "value",
-            node_id = 10 : i64, semantic_type = !talos.integral<4, false, true, 3 : 0, logic>} {}
-        talos.sv.symbol.class_property @count attributes {hierarchical_name = "Base::count", name = "count",
-            lifetime = 1 : i32, node_id = 11 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>} {}
-        talos.sv.symbol.class_property @ready attributes {hierarchical_name = "Base::ready", name = "ready",
-            lifetime = 1 : i32, node_id = 12 : i64, semantic_type = !talos.event} {}
-        talos.sv.symbol.subroutine @ping attributes {hierarchical_name = "Base::ping", is_static, name = "ping",
-            node_id = 13 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>,
-            subroutine_kind = 0 : i32, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
+          node_id = 2 : i64, semantic_type = !talos.class_handle<@root::@cu::@base>}> {
+        talos.sv.symbol.class_property @value <{hierarchical_name = "Base::value", name = "value",
+            node_id = 10 : i64, semantic_type = !talos.integral<4, false, true, 3 : 0, logic>}> {}
+        talos.sv.symbol.class_property @count <{hierarchical_name = "Base::count", name = "count",
+            lifetime = 1 : i32, node_id = 11 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {}
+        talos.sv.symbol.class_property @ready <{hierarchical_name = "Base::ready", name = "ready",
+            lifetime = 1 : i32, node_id = 12 : i64, semantic_type = !talos.event}> {}
+        talos.sv.symbol.subroutine @ping <{
+          hierarchical_name = "Base::ping", is_static, name = "ping",
+          node_id = 13 : i64, semantic_type = !talos.subroutine<() -> !talos.void, false>,
+          subroutine_kind = 0 : i32
+        }> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
       }
-      talos.sv.type.class_type @derived attributes {base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
+      talos.sv.type.class_type @derived <{base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
           declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [],
           has_base_constructor_call = false, has_cycles = false, hierarchical_name = "Derived",
           implemented_interfaces = [], is_abstract = false, is_final = false,
           is_interface = false, is_uninstantiated = false, name = "Derived",
-          node_id = 3 : i64, semantic_type = !talos.class_handle<@root::@cu::@derived>} {}
-      talos.sv.type.class_type @deep attributes {base_class = !talos.class_handle<@root::@cu::@derived>, bitstream_width = 0 : i64,
+          node_id = 3 : i64, semantic_type = !talos.class_handle<@root::@cu::@derived>}> {}
+      talos.sv.type.class_type @deep <{base_class = !talos.class_handle<@root::@cu::@derived>, bitstream_width = 0 : i64,
           declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [],
           has_base_constructor_call = false, has_cycles = false, hierarchical_name = "ZDeep",
           implemented_interfaces = [], is_abstract = false, is_final = false,
           is_interface = false, is_uninstantiated = false, name = "ZDeep",
-          node_id = 4 : i64, semantic_type = !talos.class_handle<@root::@cu::@deep>} {}
-      talos.sv.symbol.generic_class_def @generic attributes {
+          node_id = 4 : i64, semantic_type = !talos.class_handle<@root::@cu::@deep>}> {}
+      talos.sv.symbol.generic_class_def @generic <{
           hierarchical_name = "Generic", name = "Generic", node_id = 5 : i64,
-          is_interface = false, specialization_count = 2 : i64} {
-      talos.sv.type.class_type @special_a attributes {base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
+          is_interface = false, specialization_count = 2 : i64}> {
+      talos.sv.type.class_type @special_a <{base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
           declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [],
           has_base_constructor_call = false, has_cycles = false, hierarchical_name = "Generic#(int)",
           implemented_interfaces = [], is_abstract = false, is_final = false,
           is_interface = false, is_uninstantiated = false, name = "Generic",
-          node_id = 6 : i64, semantic_type = !talos.class_handle<@root::@cu::@special_a>} {
-        talos.sv.symbol.class_property @item attributes {hierarchical_name = "Generic#(int)::item", name = "item",
-            node_id = 14 : i64, semantic_type = !talos.integral<8, false, false, 7 : 0, bit>} {}
-        talos.sv.type.type_alias @word attributes {hierarchical_name = "Generic#(int)::word",
-            name = "word", node_id = 8 : i64, semantic_type = !talos.integral<8, false, false, 7 : 0, bit>} {}
-        talos.sv.symbol.subroutine @method attributes {hierarchical_name = "Generic#(int)::method",
-            is_static, name = "method", node_id = 9 : i64,
-            semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32,
-            time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
+          node_id = 6 : i64, semantic_type = !talos.class_handle<@root::@cu::@special_a>}> {
+        talos.sv.symbol.class_property @item <{hierarchical_name = "Generic#(int)::item", name = "item",
+            node_id = 14 : i64, semantic_type = !talos.integral<8, false, false, 7 : 0, bit>}> {}
+        talos.sv.type.type_alias @word <{hierarchical_name = "Generic#(int)::word",
+            name = "word", node_id = 8 : i64, semantic_type = !talos.integral<8, false, false, 7 : 0, bit>}> {}
+        talos.sv.symbol.subroutine @method <{
+          hierarchical_name = "Generic#(int)::method",
+          is_static, name = "method", node_id = 9 : i64,
+          semantic_type = !talos.subroutine<() -> !talos.void, false>, subroutine_kind = 0 : i32
+        }> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
       }
-      talos.sv.type.class_type @special_b attributes {base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
+      talos.sv.type.class_type @special_b <{base_class = !talos.class_handle<@root::@cu::@base>, bitstream_width = 0 : i64,
           declared_interfaces = [], generic_parameter_paths = [], generic_parameter_symbols = [],
           has_base_constructor_call = false, has_cycles = false, hierarchical_name = "Generic#(bit)",
           implemented_interfaces = [], is_abstract = false, is_final = false,
           is_interface = false, is_uninstantiated = false, name = "Generic",
-          node_id = 7 : i64, semantic_type = !talos.class_handle<@root::@cu::@special_b>} {}
+          node_id = 7 : i64, semantic_type = !talos.class_handle<@root::@cu::@special_b>}> {}
       }
     }
   }

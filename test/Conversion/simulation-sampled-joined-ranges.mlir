@@ -11,7 +11,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !array design
     simulation.code_unit.decl 1 in 0 function hierarchy "choose"
-    simulation.func @choose(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) -> !word attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @choose(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) -> !word <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %array = simulation.context.storage %ctx[0] : !aref
       %first = simulation.ref.subelement %array[[0]] : !aref -> !wref
       %third = simulation.ref.subelement %array[[2]] : !aref -> !wref

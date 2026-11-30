@@ -26,11 +26,11 @@ module {
     %two = arith.constant 2 : i64
     %owner = arith.constant 7 : i64
     %known = schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
       %member = llvm.call @__talos_eval_kernel_promotion_ready_v1(%owner) : (i64) -> i1
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
       %group = llvm.call @__talos_eval_group_promotion_ready_v1(%owner) : (i64) -> i1
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = false}>
       %both = arith.andi %member, %group : i1
       schedule.ready.yield %both : i1
     } : i1
@@ -46,10 +46,10 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
       llvm.call @observe() : () -> ()
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = false}>
       schedule.ready.yield
     }
     llvm.return
@@ -68,9 +68,9 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     %now = schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
       %time = llvm.call @talos_rt_v1_scheduler_time(%ctx) : (!llvm.ptr) -> i64
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
       schedule.ready.yield %time : i64
     } : i64
     llvm.return %now : i64
@@ -85,9 +85,9 @@ module {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     %pending = schedule.ready.region {
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one {capacity = 4096 : i64, consume = true}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %one <{capacity = 4096 : i64, consume = true}>
       %handoff = llvm.call @talos_rt_v1_scheduler_handoff_pending(%ctx) : (!llvm.ptr) -> i32
-      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 4096 : i64, consume = false}
+      schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 4096 : i64, consume = false}>
       schedule.ready.yield %handoff : i32
     } : i32
     llvm.return %pending : i32

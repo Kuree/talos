@@ -9,11 +9,11 @@ module attributes {
 } {
   simulation.design @pull_supply_initial {
     simulation.scope.decl 0
-    simulation.net.decl 0 in 0 : !simulation.logic<1> design {resolution_kind = 5 : i32}
-    simulation.net.decl 1 in 0 : !simulation.logic<1> design {resolution_kind = 6 : i32}
-    simulation.net.decl 2 in 0 : !simulation.logic<1> design {resolution_kind = 7 : i32}
-    simulation.net.decl 3 in 0 : !simulation.logic<1> design {resolution_kind = 8 : i32}
-    simulation.net.decl 4 in 0 : !simulation.logic<1> design {resolution_kind = 9 : i32}
+    simulation.net.decl 0 in 0 : !simulation.logic<1> design <{resolution_kind = 5 : i32}>
+    simulation.net.decl 1 in 0 : !simulation.logic<1> design <{resolution_kind = 6 : i32}>
+    simulation.net.decl 2 in 0 : !simulation.logic<1> design <{resolution_kind = 7 : i32}>
+    simulation.net.decl 3 in 0 : !simulation.logic<1> design <{resolution_kind = 8 : i32}>
+    simulation.net.decl 4 in 0 : !simulation.logic<1> design <{resolution_kind = 9 : i32}>
   }
 }
 

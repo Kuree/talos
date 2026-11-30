@@ -36,11 +36,11 @@ module {
     // CHECK-LABEL: simulation.func @static_input(
     // CHECK: %[[BIT:.*]] = simulation.ref.extract %arg1 from 5 : {{.*}} -> !simulation.ref<!simulation.logic<1>>
     // CHECK-NEXT: simulation.suspend.change %[[BIT]] to
-    simulation.func @static_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64, simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
-        talos.sv.expression.element_select attributes {node_id = 2 : i64, semantic_type = !logic} {
-          talos.sv.expression.named_value attributes {node_id = 3 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector} {}
-          talos.sv.expression.integer_literal attributes {node_id = 4 : i64, constant_value = "5", is_signed = true, semantic_type = !index} {}
+    simulation.func @static_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>]} {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
+        talos.sv.expression.element_select <{node_id = 2 : i64, semantic_type = !logic}> {
+          talos.sv.expression.named_value <{node_id = 3 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector}> {}
+          talos.sv.expression.integer_literal <{node_id = 4 : i64, constant_value = "5", semantic_type = !index}> attributes {is_signed = true} {}
         }
       }
       simulation.return
@@ -51,13 +51,13 @@ module {
     // CHECK-LABEL: simulation.func @nested_input(
     // CHECK: %[[NESTED:.*]] = simulation.ref.extract %arg1 from 6 : {{.*}} -> !simulation.ref<!simulation.logic<1>>
     // CHECK-NEXT: simulation.suspend.change %[[NESTED]] to
-    simulation.func @nested_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %record: !rec_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64, simulation.bindings = [#simulation.argument_binding<path = "top.record", argument = 1, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement attributes {node_id = 15 : i64} {
-        talos.sv.expression.element_select attributes {node_id = 16 : i64, semantic_type = !logic} {
-          talos.sv.expression.member_access attributes {node_id = 17 : i64, field_ordinal = 0 : i64, referenced_path = "top.record.high", referenced_symbol = @high, semantic_type = !nibble} {
-            talos.sv.expression.named_value attributes {node_id = 18 : i64, referenced_path = "top.record", referenced_symbol = @record, semantic_type = !record} {}
+    simulation.func @nested_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %record: !rec_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.record", argument = 1, kind = direct, copyOut = false>]} {
+      talos.sv.statement.expression_statement <{node_id = 15 : i64}> {
+        talos.sv.expression.element_select <{node_id = 16 : i64, semantic_type = !logic}> {
+          talos.sv.expression.member_access <{node_id = 17 : i64, referenced_path = "top.record.high", referenced_symbol = @high, semantic_type = !nibble}> attributes {field_ordinal = 0 : i64} {
+            talos.sv.expression.named_value <{node_id = 18 : i64, referenced_path = "top.record", referenced_symbol = @record, semantic_type = !record}> {}
           }
-          talos.sv.expression.integer_literal attributes {node_id = 19 : i64, constant_value = "2", is_signed = true, semantic_type = !index} {}
+          talos.sv.expression.integer_literal <{node_id = 19 : i64, constant_value = "2", semantic_type = !index}> attributes {is_signed = true} {}
         }
       }
       simulation.return
@@ -68,13 +68,13 @@ module {
     // CHECK-LABEL: simulation.func @dynamic_member(
     // CHECK: %[[FIELD:.*]] = simulation.ref.extract %arg1 from 4 : {{.*}} -> !simulation.ref<!simulation.logic<4>>
     // CHECK-NEXT: simulation.suspend.any %arg2, %[[FIELD]] edges [0, 0] to
-    simulation.func @dynamic_member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %record: !rec_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %index: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 6 : i32, code_unit_id = 5 : i64, simulation.bindings = [#simulation.argument_binding<path = "top.record", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.index", argument = 2, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement attributes {node_id = 20 : i64} {
-        talos.sv.expression.element_select attributes {node_id = 21 : i64, semantic_type = !logic} {
-          talos.sv.expression.member_access attributes {node_id = 22 : i64, field_ordinal = 0 : i64, referenced_path = "top.record.high", referenced_symbol = @high, semantic_type = !nibble} {
-            talos.sv.expression.named_value attributes {node_id = 23 : i64, referenced_path = "top.record", referenced_symbol = @record, semantic_type = !record} {}
+    simulation.func @dynamic_member(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %record: !rec_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %index: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 6 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.record", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.index", argument = 2, kind = direct, copyOut = false>]} {
+      talos.sv.statement.expression_statement <{node_id = 20 : i64}> {
+        talos.sv.expression.element_select <{node_id = 21 : i64, semantic_type = !logic}> {
+          talos.sv.expression.member_access <{node_id = 22 : i64, referenced_path = "top.record.high", referenced_symbol = @high, semantic_type = !nibble}> attributes {field_ordinal = 0 : i64} {
+            talos.sv.expression.named_value <{node_id = 23 : i64, referenced_path = "top.record", referenced_symbol = @record, semantic_type = !record}> {}
           }
-          talos.sv.expression.named_value attributes {node_id = 24 : i64, referenced_path = "top.index", referenced_symbol = @index, semantic_type = !index} {}
+          talos.sv.expression.named_value <{node_id = 24 : i64, referenced_path = "top.index", referenced_symbol = @index, semantic_type = !index}> {}
         }
       }
       simulation.return
@@ -83,11 +83,11 @@ module {
     // source[index] watches the whole source and the index.
     // CHECK-LABEL: simulation.func @dynamic_input(
     // CHECK: simulation.suspend.any %arg1, %arg2 edges [0, 0] to
-    simulation.func @dynamic_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64, simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.index", argument = 2, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement attributes {node_id = 5 : i64} {
-        talos.sv.expression.element_select attributes {node_id = 6 : i64, semantic_type = !logic} {
-          talos.sv.expression.named_value attributes {node_id = 7 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector} {}
-          talos.sv.expression.named_value attributes {node_id = 8 : i64, referenced_path = "top.index", referenced_symbol = @index, semantic_type = !index} {}
+    simulation.func @dynamic_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %index: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.index", argument = 2, kind = direct, copyOut = false>]} {
+      talos.sv.statement.expression_statement <{node_id = 5 : i64}> {
+        talos.sv.expression.element_select <{node_id = 6 : i64, semantic_type = !logic}> {
+          talos.sv.expression.named_value <{node_id = 7 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector}> {}
+          talos.sv.expression.named_value <{node_id = 8 : i64, referenced_path = "top.index", referenced_symbol = @index, semantic_type = !index}> {}
         }
       }
       simulation.return
@@ -97,15 +97,15 @@ module {
     // source watch rather than narrowing it to the bit.
     // CHECK-LABEL: simulation.func @whole_input(
     // CHECK: simulation.suspend.change %arg1 to
-    simulation.func @whole_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64, simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement attributes {node_id = 9 : i64} {
-        talos.sv.expression.element_select attributes {node_id = 10 : i64, semantic_type = !logic} {
-          talos.sv.expression.named_value attributes {node_id = 11 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector} {}
-          talos.sv.expression.integer_literal attributes {node_id = 12 : i64, constant_value = "5", is_signed = true, semantic_type = !index} {}
+    simulation.func @whole_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %source: !src_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.source", argument = 1, kind = direct, copyOut = false>]} {
+      talos.sv.statement.expression_statement <{node_id = 9 : i64}> {
+        talos.sv.expression.element_select <{node_id = 10 : i64, semantic_type = !logic}> {
+          talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector}> {}
+          talos.sv.expression.integer_literal <{node_id = 12 : i64, constant_value = "5", semantic_type = !index}> attributes {is_signed = true} {}
         }
       }
-      talos.sv.statement.expression_statement attributes {node_id = 13 : i64} {
-        talos.sv.expression.named_value attributes {node_id = 14 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector} {}
+      talos.sv.statement.expression_statement <{node_id = 13 : i64}> {
+        talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "top.source", referenced_symbol = @source, semantic_type = !vector}> {}
       }
       simulation.return
     }

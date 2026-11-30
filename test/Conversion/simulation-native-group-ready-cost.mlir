@@ -17,7 +17,7 @@ module {
   llvm.mlir.global internal @observed(0 : i32) : i32
   llvm.func @producer() attributes {schedule.eval.infallible} {
     %two = llvm.mlir.constant(2 : i64) : i64
-    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two {capacity = 64 : i64, consume = false}
+    schedule.ready.update @__talos_aot_model_ingress_v1[0], %two <{capacity = 64 : i64, consume = false}>
     llvm.return
   }
   llvm.func @consumer() attributes {schedule.eval.infallible} {

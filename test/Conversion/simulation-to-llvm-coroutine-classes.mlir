@@ -13,60 +13,60 @@ module attributes {
     simulation.code_unit.decl 2 in 0 function hierarchy "Base.get"
     simulation.code_unit.decl 3 in 0 function hierarchy "Base.tag"
 
-    simulation.class.decl @I id 1 {
+    simulation.class.decl @I id 1 <{
       is_abstract = true, is_final = false, is_interface = true
-    }
-    simulation.class.decl @J id 4 implements [@I] {
+    }>
+    simulation.class.decl @J id 4 implements [@I] <{
       is_abstract = true, is_final = false, is_interface = true
-    }
+    }>
     // Deliberately precede the base declaration. Native descriptor emission
     // must still share the base's managed trace layout.
-    simulation.class.decl @Derived id 3 extends @Base implements [@J] {
+    simulation.class.decl @Derived id 3 extends @Base implements [@J] <{
       is_abstract = false, is_final = true, is_interface = false
-    }
-    simulation.class.decl @Base id 2 {
+    }>
+    simulation.class.decl @Base id 2 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @Base_value of @Base at 0 : i64 {
+    }>
+    simulation.class.field @Base_value of @Base at 0 : i64 <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.field @Base_next of @Base at 1 :
-        !simulation.class_handle<@Base> {
+        !simulation.class_handle<@Base> <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.field @Base_bits of @Base at 2 :
-        !simulation.packed_array<32767 : 0 x i1> {
+        !simulation.packed_array<32767 : 0 x i1> <{
       is_static = false, is_weak = false
-    }
+    }>
     simulation.class.method @I_get of @I slot 4294967295 signature_id 17
         interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@I>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@I>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @J_tag of @J slot 4294967295 signature_id 18
         interface_ordinal 0 :
-      (!simulation.context, !simulation.class_handle<@J>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@J>) -> i64 <{
         is_final = false, is_pure = true, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_get of @Base slot 0 signature_id 17 implemented_by @base_get :
-      (!simulation.context, !simulation.class_handle<@Base>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @Base_tag of @Base slot 1 signature_id 18
         implemented_by @base_tag :
-      (!simulation.context, !simulation.class_handle<@Base>) -> i64 {
+      (!simulation.context, !simulation.class_handle<@Base>) -> i64 <{
         is_final = false, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
 
     simulation.func @base_get(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %field = simulation.class.field_ref %this[@Base_value] :
         !simulation.class_handle<@Base> ->
         !simulation.managed_ref<i64, @Base>
@@ -79,14 +79,14 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@Base>
           {simulation.capture_kind = 1 : i32}) -> i64
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i64
       simulation.return %zero : i64
     }
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %null = simulation.class.null :
         !simulation.class_handle<@Derived>
       %object = simulation.class.alloc %ctx :

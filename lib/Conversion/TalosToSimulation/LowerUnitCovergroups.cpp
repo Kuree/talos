@@ -1840,7 +1840,7 @@ LogicalResult materializeCovergroupClockingSamplers(
       return failure();
     }
 
-    SmallVector<Value> spawnOperands{plan.getContext(), plan.getHandle()};
+    SmallVector<Value> spawnOperands{plan.getExecutionContext(), plan.getHandle()};
     llvm::append_range(spawnOperands, plan.getCaptures());
     const int32_t classOwnerCapture = plan.getClassOwnerCapture();
     if (classOwnerCapture < -1 ||
@@ -2114,7 +2114,7 @@ LogicalResult materializeCovergroupClockingSamplers(
       plan.emitError("block-event sampler class-owner capture is invalid");
       return failure();
     }
-    SmallVector<Value> evaluatorOperands{plan.getContext(), plan.getHandle()};
+    SmallVector<Value> evaluatorOperands{plan.getExecutionContext(), plan.getHandle()};
     llvm::append_range(evaluatorOperands, evaluatorCaptures);
     SmallVector<Type> inputs;
     llvm::transform(evaluatorOperands, std::back_inserter(inputs),
@@ -2202,7 +2202,7 @@ LogicalResult materializeCovergroupClockingSamplers(
         evaluator.getSymNameAttr(), observerCaptures,
         static_cast<uint32_t>(observerCaptures.size()));
     sim::SimCovergroupBlockEventRegisterOp::create(
-        registrationBuilder, plan.getLoc(), plan.getContext(), plan.getHandle(),
+        registrationBuilder, plan.getLoc(), plan.getExecutionContext(), plan.getHandle(),
         receiver, observer, plan.getTargetIdsAttr(), plan.getEventKindsAttr());
     plan.erase();
   }

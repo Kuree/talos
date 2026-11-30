@@ -62,7 +62,7 @@ def UPFRetentionElementsOp : Op<UPFDialect, "retention_elements", [Symbol]> {
       OptionalAttr<UPFRetentionFilter>:$applies_to,
       DefaultValuedAttr<UPFRetentionPurpose, "::talos::upf::RetentionPurpose::Required">:$purpose,
       DefaultValuedAttr<BoolAttr, "true">:$transitive);
-  let assemblyFormat = "$sym_name `scope` $scope `elements` $elements attr-dict";
+  let assemblyFormat = "$sym_name `scope` $scope `elements` $elements prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def UPFModelAttributesOp : Op<UPFDialect, "model_attributes", []> {
@@ -73,9 +73,9 @@ def UPFModelAttributesOp : Op<UPFDialect, "model_attributes", []> {
     must not be reapplied against later hierarchy or macro classifications.
     Both annotations are compiler-only and consumed by UPF elaboration.
   }];
-  let arguments = (ins StrAttr:$model, DictionaryAttr:$properties,
+  let arguments = (ins StrAttr:$model, DictionaryAttr:$upf_properties,
       StrAttr:$scope, StrAttr:$top);
-  let assemblyFormat = "$model `properties` $properties `scope` $scope `top` $top attr-dict";
+  let assemblyFormat = "$model `properties` $upf_properties `scope` $scope `top` $top attr-dict";
   let hasVerifier = 1;
 }
 def UPFDesignAttributesOp : Op<UPFDialect, "design_attributes", []> {
@@ -90,10 +90,10 @@ def UPFDesignAttributesOp : Op<UPFDialect, "design_attributes", []> {
       OptionalAttr<UPFRetentionPurpose>:$retention,
       DefaultValuedAttr<BoolAttr, "false">:$hard_macro,
       DefaultValuedAttr<BoolAttr, "false">:$soft_macro,
-      OptionalAttr<DictionaryAttr>:$properties,
+      OptionalAttr<DictionaryAttr>:$upf_properties,
       OptionalAttr<StrAttr>:$scope,
       OptionalAttr<StrAttr>:$top);
-  let assemblyFormat = "$element attr-dict";
+  let assemblyFormat = "$element prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def UPFPortAttributesOp : Op<UPFDialect, "port_attributes", [
@@ -110,12 +110,12 @@ def UPFPortAttributesOp : Op<UPFDialect, "port_attributes", [
     These compiler-only annotations retain explicit values, including FALSE.
   }];
   let arguments = (ins StrAttr:$port, I64Attr:$offset, I64Attr:$width,
-      I64Attr:$source_width, DictionaryAttr:$properties,
+      I64Attr:$source_width, DictionaryAttr:$upf_properties,
       StrAttr:$scope, StrAttr:$top,
       OptionalAttr<StrAttr>:$model,
       OptionalAttr<FlatSymbolRefAttr>:$driver_supply,
       OptionalAttr<FlatSymbolRefAttr>:$receiver_supply);
-  let assemblyFormat = "$port `at` $offset `width` $width `of` $source_width `properties` $properties `scope` $scope `top` $top attr-dict";
+  let assemblyFormat = "$port `at` $offset `width` $width `of` $source_width `properties` $upf_properties `scope` $scope `top` $top prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def UPFPortBindingOp : Op<UPFDialect, "port_binding", []> {
@@ -128,7 +128,7 @@ def UPFPortBindingOp : Op<UPFDialect, "port_binding", []> {
   }];
   let arguments = (ins I64Attr:$scope, I64Attr:$ordinal, I64Attr:$actor,
       DefaultValuedAttr<BoolAttr, "false">:$opaque);
-  let assemblyFormat = "`scope` $scope `ordinal` $ordinal `actor` $actor attr-dict";
+  let assemblyFormat = "`scope` $scope `ordinal` $ordinal `actor` $actor prop-dict attr-dict";
 }
 def UPFPortValueOp : Op<UPFDialect, "port_value", [Pure, SameOperandsAndResultType]> {
   let summary = "identity of a logical output connection's published value";
@@ -154,7 +154,7 @@ def UPFSupplyOp : Op<UPFDialect, "supply", [Symbol]> {
   let arguments = (ins SymbolNameAttr:$sym_name, StrArrayAttr:$names,
       BoolAttr:$writable, DefaultValuedAttr<I64Attr, "0">:$initial_value,
       DefaultValuedAttr<BoolAttr, "false">:$always_on);
-  let assemblyFormat = "$sym_name `names` $names `writable` `=` $writable attr-dict";
+  let assemblyFormat = "$sym_name `names` $names `writable` `=` $writable prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def UPFSupplySetOp : Op<UPFDialect, "supply_set", [Symbol,
@@ -181,7 +181,7 @@ def UPFSupplySetOp : Op<UPFDialect, "supply_set", [Symbol,
       OptionalAttr<StrAttr>:$strategy,
       OptionalAttr<FlatSymbolRefAttr>:$binding,
       OptionalAttr<StrArrayAttr>:$materialized_functions);
-  let assemblyFormat = "$sym_name `functions` $functions `required` $required attr-dict";
+  let assemblyFormat = "$sym_name `functions` $functions `required` $required prop-dict attr-dict";
   let hasVerifier = 1;
   let extraClassDeclaration = [{
     /// Actual bound/abstract identities, independently of usage requirements.
@@ -235,7 +235,7 @@ def UPFDomainOp : Op<UPFDialect, "domain", [Symbol,
       // supply and policies, without copying its strategies or switch.
       OptionalAttr<FlatSymbolRefAttr>:$anonymous_parent,
       DefaultValuedAttr<BoolAttr, "true">:$isolation_use_functional_equivalence);
-  let assemblyFormat = "$sym_name `elements` $elements `power` $power `on` $on attr-dict";
+  let assemblyFormat = "$sym_name `elements` $elements `power` $power `on` $on prop-dict attr-dict";
   let hasVerifier = 1;
   let extraClassDeclaration = [{
     /// Membership after global extent resolution, or in the local effective

@@ -16,7 +16,7 @@ simulation.design @two_state {
   simulation.code_unit.decl 2 in 0 always hierarchy "clock"
   simulation.code_unit.decl 3 in 0 always_ff hierarchy "first"
   simulation.code_unit.decl 4 in 0 always_ff hierarchy "second"
-  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
     %clk = simulation.context.storage %ctx[0] : !r
     %q0 = simulation.context.storage %ctx[1] : !r
     %q1 = simulation.context.storage %ctx[2] : !r
@@ -26,7 +26,7 @@ simulation.design @two_state {
     %p2 = simulation.spawn @second(%ctx, %clk, %rst, %q1) : !simulation.context, !r, !r, !r -> !simulation.process
     simulation.return
   }
-  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 2 : i64} {
+  simulation.func private @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
     %d = simulation.time.constant 5
     simulation.suspend.delay %d to ^toggle
   ^toggle:
@@ -36,7 +36,7 @@ simulation.design @two_state {
     simulation.ref.store %n to %clk : !b, !r
     simulation.suspend.delay %d to ^toggle
   }
-  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 3 : i64} {
+  simulation.func private @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.any %clk, %rst edges [1, 2] to ^body : !r, !r
@@ -55,7 +55,7 @@ simulation.design @two_state {
     simulation.nba.enqueue %next to %q : (!b, !r) -> ()
     cf.br ^wait
   }
-  simulation.func private @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+  simulation.func private @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %rst: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %q: !r {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
     cf.br ^wait
   ^wait:
     simulation.suspend.any %rst, %clk edges [2, 1] to ^body : !r, !r

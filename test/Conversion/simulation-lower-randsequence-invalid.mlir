@@ -9,26 +9,33 @@ module {
     simulation.scope.decl 0
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32,
-                    simulation.bindings = []} {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @p, node_id = 1 : i64,
-          production_count = 1 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 1 : i64,
-            formal_arguments = [{default_operand_count = 0 : i64,
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> attributes {simulation.bindings = []} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @p,
+        production_count = 1 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 1 : i64,
+          formal_arguments = [{default_operand_count = 0 : i64,
               direction = 3 : i32, referenced_path = "p.x",
               semantic_type = !talos.integral<32, true, false, 31 : 0, int>}],
-            node_id = 2 : i64, referenced_path = "p", referenced_symbol = @p,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 3 : i64, target = @p} {
+          node_id = 2 : i64, referenced_path = "p", referenced_symbol = @p,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.item <{
+            node_id = 3 : i64
+          }> attributes {
+            argument_count = 0 : i64, target = @p
+          } {
           }
         }
       }
@@ -49,21 +56,25 @@ module {
     simulation.scope.decl 0
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32,
-                    simulation.bindings = []} {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @p, node_id = 1 : i64,
-          production_count = 1 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
-            referenced_path = "p", referenced_symbol = @p,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>,
-            rule_is_rand_join = array<i64: 1>,
-            rule_item_counts = array<i64: 0>, rule_variables = [[]],
-            semantic_type = !talos.void} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> attributes {simulation.bindings = []} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @p,
+        production_count = 1 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
+          referenced_path = "p", referenced_symbol = @p,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>,
+          rule_is_rand_join = array<i64: 1>,
+          rule_item_counts = array<i64: 0>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
         }
       }
       simulation.return
@@ -85,23 +96,30 @@ module {
     simulation.scope.decl 0
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32,
-                    simulation.bindings = []} {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @p, node_id = 1 : i64,
-          production_count = 1 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
-            referenced_path = "p", referenced_symbol = @p,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !int} {
-          talos.sv.rand_seq.code_block attributes {
-              block_path = "p", node_id = 3 : i64} {
-            talos.sv.statement.return attributes {node_id = 4 : i64} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> attributes {simulation.bindings = []} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @p,
+        production_count = 1 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
+          referenced_path = "p", referenced_symbol = @p,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !int
+        } {
+          talos.sv.rand_seq.code_block <{
+            node_id = 3 : i64
+          }> attributes {
+            block_path = "p"
+          } {
+            talos.sv.statement.return <{node_id = 4 : i64}> {
             }
           }
         }
@@ -123,38 +141,50 @@ module {
     simulation.scope.decl 0
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32,
-                    simulation.bindings = []} {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @main, node_id = 1 : i64,
-          production_count = 2 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
-            referenced_path = "main", referenced_symbol = @main,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 2>,
-            rule_variables = [[{name = "leaf", referenced_path = "main.leaf",
-                semantic_type = !talos.ranged_unpacked_array<0 : 1 x !int>}]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 3 : i64, target = @leaf} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> attributes {simulation.bindings = []} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @main,
+        production_count = 2 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
+          referenced_path = "main", referenced_symbol = @main,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 2>,
+          rule_variables = [[{name = "leaf", referenced_path = "main.leaf",
+                semantic_type = !talos.ranged_unpacked_array<0 : 1 x !int>}]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.item <{
+            node_id = 3 : i64
+          }> attributes {
+            argument_count = 0 : i64, target = @leaf
+          } {
           }
-          talos.sv.rand_seq.item attributes {
-              argument_count = 0 : i64, node_id = 4 : i64, target = @leaf} {
+          talos.sv.rand_seq.item <{
+            node_id = 4 : i64
+          }> attributes {
+            argument_count = 0 : i64, target = @leaf
+          } {
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 5 : i64,
-            referenced_path = "leaf", referenced_symbol = @leaf,
-            rule_count = 0 : i64,
-            rule_has_rand_join_expressions = array<i64>,
-            rule_has_weight_code_blocks = array<i64>,
-            rule_has_weights = array<i64>, rule_is_rand_join = array<i64>,
-            rule_item_counts = array<i64>, rule_variables = [],
-            semantic_type = !int} {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 5 : i64,
+          referenced_path = "leaf", referenced_symbol = @leaf,
+          rule_count = 0 : i64,
+          rule_has_rand_join_expressions = array<i64>,
+          rule_has_weight_code_blocks = array<i64>,
+          rule_has_weights = array<i64>, rule_is_rand_join = array<i64>,
+          rule_item_counts = array<i64>, rule_variables = []
+        }> attributes {
+          semantic_type = !int
+        } {
         }
       }
       simulation.return
@@ -173,40 +203,52 @@ module {
     simulation.scope.decl 0
     simulation.func @test(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32,
-                    simulation.bindings = []} {
-      talos.sv.statement.rand_sequence attributes {
-          first_production = @main, node_id = 1 : i64,
-          production_count = 2 : i64} {
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
-            referenced_path = "main", referenced_symbol = @main,
-            rule_count = 1 : i64,
-            rule_has_rand_join_expressions = array<i64: 0>,
-            rule_has_weight_code_blocks = array<i64: 0>,
-            rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
-            rule_item_counts = array<i64: 1>, rule_variables = [[]],
-            semantic_type = !talos.void} {
-          talos.sv.rand_seq.item attributes {
-              argument_count = 1 : i64, node_id = 3 : i64, target = @leaf} {
-            talos.sv.expression.integer_literal attributes {
-                constant_value = "1", is_signed = true, node_id = 4 : i64,
-                semantic_type = !int} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> attributes {simulation.bindings = []} {
+      talos.sv.statement.rand_sequence <{
+        node_id = 1 : i64
+      }> attributes {
+        first_production = @main,
+        production_count = 2 : i64
+      } {
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 0 : i64, formal_arguments = [], node_id = 2 : i64,
+          referenced_path = "main", referenced_symbol = @main,
+          rule_count = 1 : i64,
+          rule_has_rand_join_expressions = array<i64: 0>,
+          rule_has_weight_code_blocks = array<i64: 0>,
+          rule_has_weights = array<i64: 0>, rule_is_rand_join = array<i64: 0>,
+          rule_item_counts = array<i64: 1>, rule_variables = [[]]
+        }> attributes {
+          semantic_type = !talos.void
+        } {
+          talos.sv.rand_seq.item <{
+            node_id = 3 : i64
+          }> attributes {
+            argument_count = 1 : i64, target = @leaf
+          } {
+            talos.sv.expression.integer_literal <{
+              constant_value = "1", node_id = 4 : i64,
+              semantic_type = !int
+            }> attributes {
+              is_signed = true
+            } {
             }
           }
         }
-        talos.sv.rand_seq.frozen_production attributes {
-            argument_count = 1 : i64,
-            formal_arguments = [{default_operand_count = 0 : i64,
+        talos.sv.rand_seq.frozen_production <{
+          argument_count = 1 : i64,
+          formal_arguments = [{default_operand_count = 0 : i64,
                 direction = 3 : i32, referenced_path = "leaf.r",
                 semantic_type = !int}], node_id = 5 : i64,
-            referenced_path = "leaf", referenced_symbol = @leaf,
-            rule_count = 0 : i64,
-            rule_has_rand_join_expressions = array<i64>,
-            rule_has_weight_code_blocks = array<i64>,
-            rule_has_weights = array<i64>, rule_is_rand_join = array<i64>,
-            rule_item_counts = array<i64>, rule_variables = [],
-            semantic_type = !talos.void} {
+          referenced_path = "leaf", referenced_symbol = @leaf,
+          rule_count = 0 : i64,
+          rule_has_rand_join_expressions = array<i64>,
+          rule_has_weight_code_blocks = array<i64>,
+          rule_has_weights = array<i64>, rule_is_rand_join = array<i64>,
+          rule_item_counts = array<i64>, rule_variables = []
+        }> attributes {
+          semantic_type = !talos.void
+        } {
         }
       }
       simulation.return

@@ -16,7 +16,7 @@ module {
     simulation.func @public_result(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i8 {test.result = "public"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 1 : i8
       simulation.ref.store %value to %storage : i8, !simulation.ref<i8>
@@ -28,7 +28,7 @@ module {
     simulation.func nested @nested_result(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i8 {test.result = "nested"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 2 : i8
       simulation.ref.store %value to %storage : i8, !simulation.ref<i8>
@@ -40,7 +40,7 @@ module {
     simulation.func private @address_result(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i8 {test.result = "address"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 3 : i8
       simulation.ref.store %value to %storage : i8, !simulation.ref<i8>
@@ -52,8 +52,7 @@ module {
     simulation.func private @metadata_result(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i8 {test.result = "metadata"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64,
-                    simulation.timing_check_coordinator} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {simulation.timing_check_coordinator} {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %value = arith.constant 4 : i8
       simulation.ref.store %value to %storage : i8, !simulation.ref<i8>
@@ -61,26 +60,26 @@ module {
     }
 
     // CHECK-LABEL: simulation.func @root(
-    // CHECK: %{{.*}} = simulation.call @public_result(%arg0) {res_attrs = [{test.call_result = "public"}]} : (!simulation.context) -> i8
-    // CHECK: %{{.*}} = simulation.call @nested_result(%arg0) {res_attrs = [{test.call_result = "nested"}]} : (!simulation.context) -> i8
-    // CHECK: %{{.*}} = simulation.call @address_result(%arg0) {res_attrs = [{test.call_result = "address"}]} : (!simulation.context) -> i8
-    // CHECK: %{{.*}} = simulation.call @metadata_result(%arg0) {res_attrs = [{test.call_result = "metadata"}]} : (!simulation.context) -> i8
+    // CHECK: %{{.*}} = simulation.call @public_result(%arg0) <{res_attrs = [{test.call_result = "public"}]}> : (!simulation.context) -> i8
+    // CHECK: %{{.*}} = simulation.call @nested_result(%arg0) <{res_attrs = [{test.call_result = "nested"}]}> : (!simulation.context) -> i8
+    // CHECK: %{{.*}} = simulation.call @address_result(%arg0) <{res_attrs = [{test.call_result = "address"}]}> : (!simulation.context) -> i8
+    // CHECK: %{{.*}} = simulation.call @metadata_result(%arg0) <{res_attrs = [{test.call_result = "metadata"}]}> : (!simulation.context) -> i8
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       %address = "arith.constant"()
           {test.address = @address_result, value = 0 : i8} : () -> i8
       %public = simulation.call @public_result(%ctx)
-          {res_attrs = [{test.call_result = "public"}]}
+          <{res_attrs = [{test.call_result = "public"}]}>
           : (!simulation.context) -> i8
       %nested = simulation.call @nested_result(%ctx)
-          {res_attrs = [{test.call_result = "nested"}]}
+          <{res_attrs = [{test.call_result = "nested"}]}>
           : (!simulation.context) -> i8
       %taken = simulation.call @address_result(%ctx)
-          {res_attrs = [{test.call_result = "address"}]}
+          <{res_attrs = [{test.call_result = "address"}]}>
           : (!simulation.context) -> i8
       %metadata = simulation.call @metadata_result(%ctx)
-          {res_attrs = [{test.call_result = "metadata"}]}
+          <{res_attrs = [{test.call_result = "metadata"}]}>
           : (!simulation.context) -> i8
       simulation.return
     }
@@ -103,7 +102,7 @@ module {
     simulation.func private @target(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> (i16 {test.result = "unresolved"})
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %storage = simulation.context.storage %ctx[0] : !simulation.ref<i16>
       %value = arith.constant 5 : i16
       simulation.ref.store %value to %storage : i16, !simulation.ref<i16>
@@ -111,14 +110,14 @@ module {
     }
 
     // CHECK-LABEL: simulation.func @root(
-    // CHECK: %{{.*}} = simulation.call @target(%arg0) {res_attrs = [{test.call_result = "unresolved"}]} : (!simulation.context) -> i16
+    // CHECK: %{{.*}} = simulation.call @target(%arg0) <{res_attrs = [{test.call_result = "unresolved"}]}> : (!simulation.context) -> i16
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       "mystery.scope"() ({
       }) : () -> ()
       %result = simulation.call @target(%ctx)
-          {res_attrs = [{test.call_result = "unresolved"}]}
+          <{res_attrs = [{test.call_result = "unresolved"}]}>
           : (!simulation.context) -> i16
       simulation.return
     }

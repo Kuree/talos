@@ -26,22 +26,22 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       simulation.return
     }
 
     simulation.func @other(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
 
     simulation.func @"p.$clocking_output.9"(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 3 : i64}> {
       %value = arith.constant 1 : i8
-      simulation.nba.enqueue %value to %target {clocking_output = 7 : i64} :
+      simulation.nba.enqueue %value to %target <{clocking_output = 7 : i64}> :
           (i8, !simulation.ref<i8>) -> ()
       simulation.return
     }
@@ -49,9 +49,9 @@ module {
     simulation.func @"p.$clocking_output.10"(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %target: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 13 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 13 : i32, code_unit_id = 4 : i64}> {
       %value = arith.constant 2 : i8
-      simulation.nba.enqueue %value to %target {clocking_output = 7 : i64} :
+      simulation.nba.enqueue %value to %target <{clocking_output = 7 : i64}> :
           (i8, !simulation.ref<i8>) -> ()
       simulation.return
     }

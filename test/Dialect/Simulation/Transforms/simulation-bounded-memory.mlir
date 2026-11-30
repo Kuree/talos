@@ -15,7 +15,7 @@ module {
     // CHECK: simulation.return %arg2
     // FULL-LABEL: simulation.func @bounded
     // FULL: simulation.ref.load
-    simulation.func @bounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: i32 {simulation.capture_kind = 2 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @bounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: i32 {simulation.capture_kind = 2 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %three = arith.constant 3 : i32
       %index = arith.andi %selector, %three : i32
@@ -28,7 +28,7 @@ module {
     // CHECK-LABEL: simulation.func @invalid
     // CHECK: simulation.ref.store
     // CHECK: simulation.ref.load
-    simulation.func @invalid(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: i32 {simulation.capture_kind = 2 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @invalid(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: i32 {simulation.capture_kind = 2 : i32}, %value: i16 {simulation.capture_kind = 2 : i32}) -> i16 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!array>
       %cell = simulation.ref.array_element %root[%selector] : (!simulation.ref<!array>, i32) -> !simulation.ref<i16>
       simulation.ref.store %value to %cell : i16, !simulation.ref<i16>

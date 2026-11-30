@@ -26,14 +26,14 @@
 
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "aarch64-unknown-linux-gnu"} {
-  simulation.design @real_coordinates attributes {
+  simulation.design @real_coordinates <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [], edges = [], regions = [
         #schedule.region<kind = active, groups = []>,
         #schedule.region<kind = nba, groups = []>,
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
-        #schedule.region<kind = postponed, groups = []>]>} {
+        #schedule.region<kind = postponed, groups = []>]>}> {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 function hierarchy "check32"
@@ -41,7 +41,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 4 in 0 function hierarchy "density32"
     simulation.code_unit.decl 5 in 0 function hierarchy "density64"
     simulation.code_unit.decl 6 in 0 function hierarchy "verdict"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %six = arith.constant 6 : i64
@@ -106,7 +106,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.display %ctx to %channel(%fmt, %checked, %density) newline = true radix = <decimal> flags = [0, 0, 0] : !simulation.bytes, i1, i1
       simulation.return
     }
-    simulation.func @check32(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %raw: i64 {simulation.capture_kind = 1 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %reverse: i64 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @check32(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %raw: i64 {simulation.capture_kind = 1 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %reverse: i64 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %seed = arith.constant 13 : i64
@@ -228,7 +228,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ok = arith.andi %ok0, %verdict : i1
       simulation.return %ok : i1
     }
-    simulation.func @check64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %raw: i64 {simulation.capture_kind = 1 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %reverse: i64 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @check64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %raw: i64 {simulation.capture_kind = 1 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %reverse: i64 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %seed = arith.constant 13 : i64
@@ -345,7 +345,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ok = arith.andi %ok0, %verdict : i1
       simulation.return %ok : i1
     }
-    simulation.func @verdict(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %value: f64 {simulation.capture_kind = 1 : i32}, %rhs: f64 {simulation.capture_kind = 1 : i32}, %base: f64 {simulation.capture_kind = 1 : i32}, %maximum: f64 {simulation.capture_kind = 1 : i32}, %minimum: f64 {simulation.capture_kind = 1 : i32}, %rhs_finite: i1 {simulation.capture_kind = 1 : i32}, %success: i1 {simulation.capture_kind = 1 : i32}, %was_fixed: i1 {simulation.capture_kind = 1 : i32}, %extreme: i1 {simulation.capture_kind = 1 : i32}, %unchanged: i1 {simulation.capture_kind = 1 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @verdict(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %kind: i64 {simulation.capture_kind = 1 : i32}, %freeze: i64 {simulation.capture_kind = 1 : i32}, %disabled: i64 {simulation.capture_kind = 1 : i32}, %value: f64 {simulation.capture_kind = 1 : i32}, %rhs: f64 {simulation.capture_kind = 1 : i32}, %base: f64 {simulation.capture_kind = 1 : i32}, %maximum: f64 {simulation.capture_kind = 1 : i32}, %minimum: f64 {simulation.capture_kind = 1 : i32}, %rhs_finite: i1 {simulation.capture_kind = 1 : i32}, %success: i1 {simulation.capture_kind = 1 : i32}, %was_fixed: i1 {simulation.capture_kind = 1 : i32}, %extreme: i1 {simulation.capture_kind = 1 : i32}, %unchanged: i1 {simulation.capture_kind = 1 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %two = arith.constant 2 : i64
@@ -413,7 +413,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %ok = arith.andi %ok1, %ok2 : i1
       simulation.return %ok : i1
     }
-    simulation.func @density32(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @density32(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %count = arith.constant 512 : i64
@@ -466,7 +466,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %final_ok = arith.andi %density, %loop_valid : i1
       simulation.return %final_ok : i1
     }
-    simulation.func @density64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @density64(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1 <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %zero = arith.constant 0 : i64
       %one = arith.constant 1 : i64
       %count = arith.constant 512 : i64

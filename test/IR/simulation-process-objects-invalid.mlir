@@ -48,7 +48,7 @@ module {
     simulation.code_unit.decl 1 in 0 observer hierarchy "top.observer"
     simulation.func @observer(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i1
-        attributes {entry_kind = 14 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> {
       %current = simulation.process.current
       // expected-error @below {{'simulation.process.control' op is not permitted in an observer entry}}
       simulation.process.control suspend %current to ^continued
@@ -67,8 +67,8 @@ module {
     simulation.code_unit.decl 1 in 0 task hierarchy "top.postponed"
     simulation.func @postponed(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, home_region = 16 : i32,
-                    code_unit_id = 1 : i64} {
+        <{entry_kind = 12 : i32, home_region = 16 : i32,
+                    code_unit_id = 1 : i64}> {
       %current = simulation.process.current
       // expected-error @below {{'simulation.process.control' op is not permitted in a read-only postponed code unit}}
       simulation.process.control resume %current to ^continued
@@ -86,7 +86,7 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.bad"
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %current = simulation.process.current
       %value = arith.constant 1 : i32
       // expected-error @below {{type mismatch for bb argument #0 of successor #0}}
@@ -105,8 +105,8 @@ module {
     simulation.code_unit.decl 1 in 0 task hierarchy "top.postponed_rng"
     simulation.func @postponed(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 12 : i32, home_region = 16 : i32,
-                    code_unit_id = 1 : i64} {
+        <{entry_kind = 12 : i32, home_region = 16 : i32,
+                    code_unit_id = 1 : i64}> {
       %current = simulation.process.current
       %seed = arith.constant 1 : i64
       // expected-error @below {{'simulation.process.set_random_state' op is not permitted in a read-only postponed code unit}}

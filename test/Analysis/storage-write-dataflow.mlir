@@ -26,7 +26,7 @@ module {
     simulation.code_unit.decl 13 in 0 function hierarchy "loop_handle"
     simulation.code_unit.decl 14 in 0 function hierarchy "capture_handle"
     simulation.code_unit.decl 15 in 0 function hierarchy "join_nested_view"
-    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @diamond(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i8
       cf.cond_br %condition, ^left, ^right
@@ -41,7 +41,7 @@ module {
     ^exit:
       simulation.return
     }
-    simulation.func @structured(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @structured(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       scf.if %condition {
@@ -51,14 +51,14 @@ module {
       }
       simulation.return
     }
-    simulation.func @sequential(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @sequential(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       simulation.ref.store %one to %root : i64, !simulation.ref<i64>
       simulation.ref.store %one to %root : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @join_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @join_root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       cf.cond_br %condition, ^join(%root : !simulation.ref<i64>), ^forward
     ^forward:
@@ -69,7 +69,7 @@ module {
       simulation.ref.store %one to %a : i8, !simulation.ref<i8>
       simulation.return
     }
-    simulation.func @join_alias(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @join_alias(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %other = simulation.context.storage %ctx[1] : !simulation.ref<i64>
       cf.cond_br %condition, ^join(%root : !simulation.ref<i64>), ^join(%other : !simulation.ref<i64>)
@@ -78,7 +78,7 @@ module {
       simulation.ref.store %one to %unknown : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @zero_time_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @zero_time_loop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       cf.br ^loop
@@ -86,7 +86,7 @@ module {
       simulation.ref.store %one to %root : i64, !simulation.ref<i64>
       cf.br ^loop
     }
-    simulation.func @positive_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 7 : i64} {
+    simulation.func @positive_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 7 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       %delay = simulation.time.constant 1
@@ -95,7 +95,7 @@ module {
       simulation.nba.enqueue %one to %root : (i64, !simulation.ref<i64>) -> ()
       simulation.suspend.delay %delay to ^loop
     }
-    simulation.func @zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 8 : i64} {
+    simulation.func @zero_delay(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 8 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       %delay = simulation.time.constant 0
@@ -104,7 +104,7 @@ module {
       simulation.nba.enqueue %one to %root : (i64, !simulation.ref<i64>) -> ()
       simulation.suspend.delay %delay to ^loop
     }
-    simulation.func @array_lanes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @array_lanes(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %index: i32 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %root = simulation.context.storage %ctx[2] : !simulation.ref<!array>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!array>, i32) -> !simulation.ref<i16>
       %high = simulation.ref.extract %element from 8 : !simulation.ref<i16> -> !simulation.ref<i8>
@@ -115,7 +115,7 @@ module {
       simulation.ref.store %two to %fixed : i16, !simulation.ref<i16>
       simulation.return
     }
-    simulation.func @event_wait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 10 : i64} {
+    simulation.func @event_wait(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 10 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       cf.br ^loop
@@ -123,7 +123,7 @@ module {
       simulation.nba.enqueue %one to %root : (i64, !simulation.ref<i64>) -> ()
       simulation.suspend.change %root to ^loop : !simulation.ref<i64>
     }
-    simulation.func @join_view(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @join_view(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %low = simulation.ref.extract %root from 0 : !simulation.ref<i64> -> !simulation.ref<i8>
       %high = simulation.ref.extract %root from 56 : !simulation.ref<i64> -> !simulation.ref<i8>
@@ -133,7 +133,7 @@ module {
       simulation.ref.store %one to %view : i8, !simulation.ref<i8>
       simulation.return
     }
-    simulation.func @region_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @region_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %a = simulation.ref.extract %root from 8 : !simulation.ref<i64> -> !simulation.ref<i8>
       %b = simulation.ref.extract %root from 8 : !simulation.ref<i64> -> !simulation.ref<i8>
@@ -146,7 +146,7 @@ module {
       simulation.ref.store %one to %selected : i8, !simulation.ref<i8>
       simulation.return
     }
-    simulation.func @loop_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 13 : i64} {
+    simulation.func @loop_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 13 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %one = arith.constant 1 : i64
       cf.br ^loop(%root : !simulation.ref<i64>)
@@ -156,12 +156,12 @@ module {
     ^exit:
       simulation.return
     }
-    simulation.func @capture_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 8 : i32, code_unit_id = 14 : i64} {
+    simulation.func @capture_handle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %capture: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
       %one = arith.constant 1 : i64
       simulation.ref.store %one to %capture : i64, !simulation.ref<i64>
       simulation.return
     }
-    simulation.func @join_nested_view(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 15 : i64} {
+    simulation.func @join_nested_view(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %condition: i1 {simulation.capture_kind = 2 : i32}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %low = simulation.ref.extract %root from 0 : !simulation.ref<i64> -> !simulation.ref<i8>
       %high = simulation.ref.extract %root from 56 : !simulation.ref<i64> -> !simulation.ref<i8>

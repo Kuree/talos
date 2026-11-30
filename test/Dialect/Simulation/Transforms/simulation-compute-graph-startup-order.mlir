@@ -20,9 +20,9 @@ module {
     simulation.code_unit.decl 9700003 in 0 always
         hierarchy "z_always"
     simulation.code_unit.decl 9700004 in 0 port_initialize
-        hierarchy "z_port_initialize" {internal}
+        hierarchy "z_port_initialize" <{internal}>
     simulation.code_unit.decl 9700005 in 0 port_input
-        hierarchy "z_port_input" {internal}
+        hierarchy "z_port_input" <{internal}>
     simulation.scope.decl 0
 
     // SUPERSTEP: schedule.static_superstep = #schedule.static_superstep<version = 1
@@ -45,7 +45,7 @@ module {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9700001 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9700001 : i64}> {
       %always = simulation.spawn @z_always(%ctx) :
           !simulation.context -> !simulation.process
       %initial = simulation.spawn @a_initial(%ctx) :
@@ -60,30 +60,30 @@ module {
     simulation.func @a_initial(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9700002 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9700002 : i64}> {
       simulation.return
     }
 
     simulation.func @z_always(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 9700003 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 9700003 : i64}> {
       simulation.return
     }
 
     simulation.func @z_port_initialize(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 11 : i32, code_unit_id = 9700004 : i64,
-                    internal} {
+        <{entry_kind = 11 : i32, code_unit_id = 9700004 : i64,
+                    internal}> {
       simulation.return
     }
 
     simulation.func @z_port_input(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 9 : i32, code_unit_id = 9700005 : i64,
-                    internal} {
+        <{entry_kind = 9 : i32, code_unit_id = 9700005 : i64,
+                    internal}> {
       simulation.return
     }
   }

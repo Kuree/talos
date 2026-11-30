@@ -25,14 +25,14 @@ module {
 //--- disabled.mlir
 #rtc = #upf.expression<[#upf.token<opcode = control, control = "top.rtc">]>
 module {
-  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] {excluded = []}
-  upf.supply @p names ["/top/P"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/G"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] <{excluded = []}>
+  upf.supply @p names ["/top/P"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/G"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @primary functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, associated = [@local]}
   upf.supply_set @local functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP", associated = [@primary]}
   upf.supply_set @ret functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP"}
-  upf.domain @PD elements ["top.cluster"] power @p on [] {ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}
-  upf.design_attributes <path = "top.cluster", kind = instance> {properties = {UPF_simstate_behavior = "DISABLE"}}
+  upf.domain @PD elements ["top.cluster"] power @p on [] <{ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}>
+  upf.design_attributes <path = "top.cluster", kind = instance> <{upf_properties = {UPF_simstate_behavior = "DISABLE"}}>
   simulation.design @nested {
     simulation.scope.decl 1 parent 0 hierarchy "top.padding1" source_definition "empty"
     simulation.scope.decl 2 parent 0 hierarchy "top.padding2" source_definition "empty"
@@ -57,11 +57,11 @@ module {
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.rtc"
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 55 in 15 always hierarchy "top.cluster.middle.leaf.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 55 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 55 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %r = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %s = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -83,14 +83,14 @@ module {
 //--- aware.mlir
 #rtc = #upf.expression<[#upf.token<opcode = control, control = "top.rtc">]>
 module {
-  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] {excluded = []}
-  upf.supply @p names ["/top/P"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/G"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] <{excluded = []}>
+  upf.supply @p names ["/top/P"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/G"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @primary functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, associated = [@local]}
   upf.supply_set @local functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP", associated = [@primary]}
   upf.supply_set @ret functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP"}
-  upf.domain @PD elements ["top.cluster"] power @p on [] {ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}
-  upf.design_attributes <path = "top.cluster", kind = instance> {properties = {UPF_is_power_aware_model = "TRUE"}}
+  upf.domain @PD elements ["top.cluster"] power @p on [] <{ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}>
+  upf.design_attributes <path = "top.cluster", kind = instance> <{upf_properties = {UPF_is_power_aware_model = "TRUE"}}>
   simulation.design @nested {
     simulation.scope.decl 1 parent 0 hierarchy "top.padding1" source_definition "empty"
     simulation.scope.decl 2 parent 0 hierarchy "top.padding2" source_definition "empty"
@@ -115,11 +115,11 @@ module {
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.rtc"
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 55 in 15 always hierarchy "top.cluster.middle.leaf.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 55 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 55 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %r = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %s = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -141,14 +141,14 @@ module {
 //--- ancestor.mlir
 #rtc = #upf.expression<[#upf.token<opcode = control, control = "top.rtc">]>
 module {
-  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] {excluded = []}
-  upf.supply @p names ["/top/P"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/G"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] <{excluded = []}>
+  upf.supply @p names ["/top/P"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/G"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @primary functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, associated = [@local]}
   upf.supply_set @local functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP", associated = [@primary]}
   upf.supply_set @ret functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP"}
-  upf.domain @PD elements ["top.cluster"] power @p on [] {ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}
-  upf.design_attributes <path = "top.cluster", kind = instance> {soft_macro = true}
+  upf.domain @PD elements ["top.cluster"] power @p on [] <{ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}>
+  upf.design_attributes <path = "top.cluster", kind = instance> <{soft_macro = true}>
   simulation.design @nested {
     simulation.scope.decl 1 parent 0 hierarchy "top.padding1" source_definition "empty"
     simulation.scope.decl 2 parent 0 hierarchy "top.padding2" source_definition "empty"
@@ -173,11 +173,11 @@ module {
     simulation.storage.decl 4 in 0 : i1 design hierarchy "top.rtc"
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 55 in 15 always hierarchy "top.cluster.middle.leaf.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 55 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 55 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %r = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %s = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -199,14 +199,14 @@ module {
 //--- local.mlir
 #rtc = #upf.expression<[#upf.token<opcode = control, control = "top.cluster.rtc">]>
 module {
-  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] {excluded = []}
-  upf.supply @p names ["/top/P"] writable = false {always_on = true, initial_value = 4000001 : i64}
-  upf.supply @g names ["/top/G"] writable = false {always_on = true, initial_value = 1 : i64}
+  upf.retention_elements @G scope "top" elements [#upf.retention_element<path = "top.cluster", kind = instance>] <{excluded = []}>
+  upf.supply @p names ["/top/P"] writable = false <{always_on = true, initial_value = 4000001 : i64}>
+  upf.supply @g names ["/top/G"] writable = false <{always_on = true, initial_value = 1 : i64}>
   upf.supply_set @primary functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, associated = [@local]}
   upf.supply_set @local functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP", associated = [@primary]}
   upf.supply_set @ret functions {power = @p, ground = @g, nwell = @g, pwell = @g, deepnwell = @g, deeppwell = @g} required ["power", "ground"] {owner = @PD, strategy = "KEEP"}
-  upf.domain @PD elements ["top.cluster"] power @p on [] {ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top.cluster", top = "top.cluster", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}
-  upf.design_attributes <path = "top.cluster", kind = instance> {soft_macro = true}
+  upf.domain @PD elements ["top.cluster"] power @p on [] <{ground = @g, primary = @primary, policies = [@primary], retentions = [#upf.retention<name = "KEEP", scope = "top.cluster", top = "top.cluster", elements = [], domainDefault = true, excluded = [], retentionSupply = @ret, primarySupply = @local, condition = #rtc>]}>
+  upf.design_attributes <path = "top.cluster", kind = instance> <{soft_macro = true}>
   simulation.design @nested {
     simulation.scope.decl 1 parent 0 hierarchy "top.padding1" source_definition "empty"
     simulation.scope.decl 2 parent 0 hierarchy "top.padding2" source_definition "empty"
@@ -231,11 +231,11 @@ module {
     simulation.storage.decl 4 in 13 : i1 design hierarchy "top.cluster.rtc"
     simulation.code_unit.decl 8 in 0 root_initializer hierarchy "top.root"
     simulation.code_unit.decl 55 in 15 always hierarchy "top.cluster.middle.leaf.writer"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 8 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 8 : i64}> {
       %process = simulation.spawn @writer(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 55 : i64} {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 3 : i32, code_unit_id = 55 : i64}> {
       %q = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %r = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %s = simulation.context.storage %ctx[2] : !simulation.ref<i8>

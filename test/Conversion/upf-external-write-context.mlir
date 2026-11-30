@@ -38,7 +38,7 @@
 !n = !simulation.ref<i4>
 !clk = !simulation.ref<i1>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-  upf.supply @p names ["/top/P"] writable = true {initial_value = 1 : i64}
+  upf.supply @p names ["/top/P"] writable = true <{initial_value = 1 : i64}>
   upf.domain @PD elements ["top.dut"] power @p on []
   simulation.design @external_windows {
     simulation.scope.decl 0 hierarchy "top"
@@ -52,7 +52,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 102 in 0 always hierarchy "top.writer_b"
     simulation.code_unit.decl 103 in 0 function hierarchy "top.issue"
     simulation.code_unit.decl 104 in 0 function hierarchy "top.forward"
-    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 2 : i64} {
+    simulation.func @root(%ctx: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 2 : i64}> {
       %q = simulation.context.storage %ctx[0] : !r
       %outside = simulation.context.storage %ctx[1] : !r
       %clk = simulation.context.storage %ctx[2] : !clk
@@ -92,7 +92,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.finish %ctx, %success
       simulation.return
     }
-    simulation.func private @issue(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 103 : i64} {
+    simulation.func private @issue(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 103 : i64}> {
       %six = arith.constant 6 : i64
       %minus_two = arith.constant -2 : i64
       %a = simulation.ref.dyn_extract %q from %six : (!b, i64) -> !n
@@ -107,11 +107,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.nba.enqueue %thirteen to %d : (i4, !n) -> ()
       simulation.return
     }
-    simulation.func private @forward(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 104 : i64} {
+    simulation.func private @forward(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 104 : i64}> {
       simulation.call @issue(%ctx, %q, %outside) : (!c, !b, !b) -> ()
       simulation.return
     }
-    simulation.func private @writer_a(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 101 : i64} {
+    simulation.func private @writer_a(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 101 : i64}> {
       %clk = simulation.context.storage %ctx[2] : !clk
       cf.br ^wait
     ^wait:
@@ -120,7 +120,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.call @forward(%ctx, %q, %outside) : (!c, !b, !b) -> ()
       cf.br ^wait
     }
-    simulation.func private @writer_b(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 102 : i64} {
+    simulation.func private @writer_b(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 102 : i64}> {
       %clk = simulation.context.storage %ctx[2] : !clk
       cf.br ^wait
     ^wait:
@@ -129,7 +129,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.call @forward(%ctx, %q, %outside) : (!c, !b, !b) -> ()
       cf.br ^wait
     }
-    simulation.func private @writer_owned(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 3 : i32, code_unit_id = 55 : i64} {
+    simulation.func private @writer_owned(%ctx: !c {simulation.capture_kind = 0 : i32}, %q: !b {simulation.capture_kind = 1 : i32}, %outside: !b {simulation.capture_kind = 1 : i32}) <{entry_kind = 3 : i32, code_unit_id = 55 : i64}> {
       %clk = simulation.context.storage %ctx[2] : !clk
       cf.br ^wait
     ^wait:

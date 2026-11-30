@@ -22,7 +22,7 @@ module {
     simulation.storage.decl 0 in 0 : !simulation.logic<1> design
     simulation.storage.decl 1 in 0 : !simulation.logic<1> design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<1>>
       %b = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
       %p = simulation.spawn @multiple(%ctx, %a) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
@@ -33,7 +33,7 @@ module {
     }
     simulation.func @multiple(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                               %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %n = arith.constant 10 : i64
       simulation.suspend.edge posedge %clock to ^resume(%n : i64) : !simulation.ref<!simulation.logic<1>>
     ^resume(%left: i64):
@@ -42,7 +42,7 @@ module {
     simulation.func @mixed_clocks(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                                   %a: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
                                   %b: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       simulation.suspend.edge posedge %a to ^resume : !simulation.ref<!simulation.logic<1>>
     ^resume:
       simulation.suspend.edge posedge %b to ^done : !simulation.ref<!simulation.logic<1>>
@@ -51,7 +51,7 @@ module {
     }
     simulation.func @live_ref(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
                               %clock: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       simulation.suspend.edge posedge %clock to ^resume(%clock : !simulation.ref<!simulation.logic<1>>) : !simulation.ref<!simulation.logic<1>>
     ^resume(%reference: !simulation.ref<!simulation.logic<1>>):
       simulation.return

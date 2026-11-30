@@ -13,24 +13,24 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 function hierarchy "C.method"
     simulation.code_unit.decl 2 in 0 function hierarchy "top.call"
-    simulation.class.decl @C id 1 {
+    simulation.class.decl @C id 1 <{
       is_abstract = false, is_final = true, is_interface = false
-    }
+    }>
     simulation.class.method @C_method of @C slot 0 signature_id 17
         implemented_by @method :
       (!simulation.context, !simulation.class_handle<@C>, i9,
        !simulation.logic<65>, !simulation.class_handle<@C>, f32, f64)
-      -> (i9, !simulation.logic<65>, !simulation.class_handle<@C>, f32, f64) {
+      -> (i9, !simulation.logic<65>, !simulation.class_handle<@C>, f32, f64) <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.class.method @C_reference of @C slot 1 signature_id 18
         implemented_by @reference_method :
       (!simulation.context, !simulation.class_handle<@C>, !simulation.ref<i9>, !simulation.ref<i9>)
-      -> i9 {
+      -> i9 <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.func @method(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
@@ -40,7 +40,7 @@ module attributes {
         %d: f32 {simulation.capture_kind = 1 : i32},
         %e: f64 {simulation.capture_kind = 1 : i32})
         -> (i9, !simulation.logic<65>, !simulation.class_handle<@C>, f32, f64)
-        attributes {code_unit_id = 1 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
       simulation.return %a, %b, %c, %d, %e :
         i9, !simulation.logic<65>, !simulation.class_handle<@C>, f32, f64
     }
@@ -52,7 +52,7 @@ module attributes {
         %c: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
         %d: f32 {simulation.capture_kind = 1 : i32},
         %e: f64 {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 2 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
       %r:5 = simulation.class.virtual_call
         %this[@C_method] slot 0 signature_id 17(%a, %b, %c, %d, %e) :
         (!simulation.class_handle<@C>, i9, !simulation.logic<65>,
@@ -68,7 +68,7 @@ module attributes {
         %text: !simulation.ref<i9> {simulation.capture_kind = 1 : i32},
         %other: !simulation.ref<i9> {simulation.capture_kind = 1 : i32})
         -> i9
-        attributes {code_unit_id = 3 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
       %value = simulation.ref.load %text : !simulation.ref<i9> -> i9
       simulation.return %value : i9
     }
@@ -76,7 +76,7 @@ module attributes {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
         %text: !simulation.ref<i9> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 4 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
       %result = simulation.class.virtual_call
         %this[@C_reference] slot 1 signature_id 18(%text, %text) :
         (!simulation.class_handle<@C>, !simulation.ref<i9>, !simulation.ref<i9>) -> i9
@@ -90,10 +90,10 @@ module attributes {
        !simulation.packed_array<8 : 0 x i1>,
        !simulation.packed_array<64 : 0 x !simulation.logic<1>>)
       -> (!simulation.packed_array<8 : 0 x i1>,
-          !simulation.packed_array<64 : 0 x !simulation.logic<1>>) {
+          !simulation.packed_array<64 : 0 x !simulation.logic<1>>) <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.func @packed_method(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32},
@@ -103,7 +103,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32})
         -> (!simulation.packed_array<8 : 0 x i1>,
             !simulation.packed_array<64 : 0 x !simulation.logic<1>>)
-        attributes {code_unit_id = 5 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       simulation.return %a, %b : !simulation.packed_array<8 : 0 x i1>,
         !simulation.packed_array<64 : 0 x !simulation.logic<1>>
     }
@@ -114,7 +114,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %b: !simulation.packed_array<64 : 0 x !simulation.logic<1>>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 6 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
       %r:2 = simulation.class.virtual_call
         %this[@C_packed] slot 2 signature_id 19(%a, %b) :
         (!simulation.class_handle<@C>, !simulation.packed_array<8 : 0 x i1>,
@@ -128,14 +128,14 @@ module attributes {
     simulation.code_unit.decl 9 in 0 function hierarchy "top.call_controlled"
     simulation.class.method @C_controlled of @C slot 3 signature_id 20
         implemented_by @controlled_method :
-      (!simulation.context, !simulation.class_handle<@C>) -> () {
+      (!simulation.context, !simulation.class_handle<@C>) -> () <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.func @control_helper(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 7 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
       %never = arith.constant false
       cf.cond_br %never, ^recurse, ^kill
     ^recurse:
@@ -151,7 +151,7 @@ module attributes {
     simulation.func @controlled_method(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 8 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 8 : i64, entry_kind = 8 : i32}> {
       simulation.call @control_helper(%ctx, %this) :
         (!simulation.context, !simulation.class_handle<@C>) -> ()
       simulation.return
@@ -159,7 +159,7 @@ module attributes {
     simulation.func @call_controlled(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 9 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 9 : i64, entry_kind = 8 : i32}> {
       simulation.class.virtual_call
         %this[@C_controlled] slot 3 signature_id 20() :
         (!simulation.class_handle<@C>) -> ()
@@ -169,14 +169,14 @@ module attributes {
     simulation.code_unit.decl 11 in 0 function hierarchy "top.call_finishing"
     simulation.class.method @C_finishing of @C slot 4 signature_id 21
         implemented_by @finishing_method :
-      (!simulation.context, !simulation.class_handle<@C>) -> () {
+      (!simulation.context, !simulation.class_handle<@C>) -> () <{
         is_final = true, is_pure = false, is_static = false,
         is_task = false, is_virtual = true
-      }
+      }>
     simulation.func @finishing_method(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 10 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 10 : i64, entry_kind = 8 : i32}> {
       %zero = arith.constant 0 : i32
       simulation.finish %ctx, %zero
       simulation.return
@@ -184,7 +184,7 @@ module attributes {
     simulation.func @call_finishing(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %this: !simulation.class_handle<@C> {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 11 : i64, entry_kind = 8 : i32} {
+        <{code_unit_id = 11 : i64, entry_kind = 8 : i32}> {
       simulation.class.virtual_call
         %this[@C_finishing] slot 4 signature_id 21() :
         (!simulation.class_handle<@C>) -> ()

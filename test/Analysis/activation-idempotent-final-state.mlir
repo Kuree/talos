@@ -43,7 +43,7 @@ module {
     // CHECK: final-input s0[0,16) s1[0,8) s2[0,8){{$}}
     // CHECK-NEXT: final-state-input s0[0,16) s1[0,8){{$}}
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "retained_scratch"
-    simulation.func @retained_scratch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 1 : i64} {
+    simulation.func @retained_scratch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[2] : !simulation.ref<i8>
@@ -87,7 +87,7 @@ module {
     // CHECK: final-state-input s0[0,16) s1[0,8) s4[0,8){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 4; owner=accumulate
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "accumulate"
-    simulation.func @accumulate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+    simulation.func @accumulate(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[4] : !simulation.ref<i8>
@@ -130,7 +130,7 @@ module {
     // CHECK: final-state-input s0[0,16) s6[0,8){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 6; owner=state_control
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "state_control"
-    simulation.func @state_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @state_control(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[6] : !simulation.ref<i8>
@@ -171,7 +171,7 @@ module {
     // CHECK: final-state-input s0[0,16) s1[0,8) s8[0,8){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 8; owner=invert
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "invert"
-    simulation.func @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @invert(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[8] : !simulation.ref<i8>
@@ -210,7 +210,7 @@ module {
     // CHECK: final-state-input s0[0,16) s1[0,8) s9[0,4){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 9; owner=shift_self
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "shift_self"
-    simulation.func @shift_self(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @shift_self(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[9] : !simulation.ref<i8>
@@ -249,7 +249,7 @@ module {
     // CHECK: final-state-input s1[0,8) s10[0,8){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 10; owner=copy_other
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "copy_other"
-    simulation.func @copy_other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @copy_other(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %x = simulation.context.storage %ctx[10] : !simulation.ref<i8>
       %y = simulation.context.storage %ctx[11] : !simulation.ref<i8>
@@ -269,7 +269,7 @@ module {
     // CHECK-NEXT: final-state-idempotent=1
     // CHECK: final-state-input s0[0,16) s1[0,8){{$}}
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "conditional_input"
-    simulation.func @conditional_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @conditional_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[12] : !simulation.ref<i8>
@@ -305,7 +305,7 @@ module {
     // CHECK: final-state-input s0[0,16) s13[0,8){{$}}
     // PLAN-DAG: rejected: incomplete writes; owner=conditional_state
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "conditional_state"
-    simulation.func @conditional_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 8 : i64} {
+    simulation.func @conditional_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %scratch = simulation.context.storage %ctx[13] : !simulation.ref<i8>
       %c0 = arith.constant 0 : i32
@@ -341,7 +341,7 @@ module {
     // CHECK-NEXT: final-state-idempotent=1
     // CHECK: final-state-input s1[0,8){{$}}
     simulation.code_unit.decl 9 in 0 always_comb hierarchy "dynamic_input"
-    simulation.func @dynamic_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 9 : i64} {
+    simulation.func @dynamic_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 9 : i64}> {
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %table = simulation.context.storage %ctx[16] : !simulation.ref<!entries>
       cf.br ^body
@@ -361,7 +361,7 @@ module {
     // CHECK: final-state-input s1[0,8) s17[0,1){{$}}
     // PLAN-DAG: rejected: incomplete writes; owner=dynamic_state
     simulation.code_unit.decl 10 in 0 always_comb hierarchy "dynamic_state"
-    simulation.func @dynamic_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 10 : i64} {
+    simulation.func @dynamic_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 10 : i64}> {
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %table = simulation.context.storage %ctx[17] : !simulation.ref<!entries>
       %c0 = arith.constant 0 : i32
@@ -385,7 +385,7 @@ module {
     // CHECK: final-state-input s0[0,16) s1[0,8) s18[0,8){{$}}
     // PLAN-DAG: rejected: unwatched live-in on storage 18; owner=two_state_roundtrip
     simulation.code_unit.decl 11 in 0 always_comb hierarchy "two_state_roundtrip"
-    simulation.func @two_state_roundtrip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 11 : i64} {
+    simulation.func @two_state_roundtrip(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 11 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[18] : !simulation.ref<!simulation.logic<8>>
@@ -424,7 +424,7 @@ module {
     // CHECK-NEXT: final-state-idempotent=0
     // PLAN-DAG: rejected: unwatched live-in on storage 19; owner=or_input
     simulation.code_unit.decl 12 in 0 always_comb hierarchy "or_input"
-    simulation.func @or_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 12 : i64} {
+    simulation.func @or_input(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 12 : i64}> {
       %entries = simulation.context.storage %ctx[0] : !simulation.ref<!entries>
       %key = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %scratch = simulation.context.storage %ctx[19] : !simulation.ref<i8>

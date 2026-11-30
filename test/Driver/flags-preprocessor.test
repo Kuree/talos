@@ -6,7 +6,7 @@
 // RUN: talos -emit-slang --max-include-depth=3 -I%S/Inputs/depth %S/Inputs/depth/main.sv | FileCheck %s --check-prefix=DEPTH
 // RUN: not talos -emit-slang --max-include-depth=1 -I%S/Inputs/depth %S/Inputs/depth/main.sv 2>&1 | FileCheck %s --check-prefix=DEPTH-ERROR
 
-// INCLUDE: slang.symbol.instance @{{[^ ]+}} attributes {{.*}}hierarchical_name = "include_user"
+// INCLUDE: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "include_user"
 // INCLUDE: !slang.packed_array<6 : 0 x
 // SYSTEM-INCLUDE: hierarchical_name = "macro_was_undefined"
 // MACRO-DEFINED: hierarchical_name = "macro_was_defined"

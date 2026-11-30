@@ -34,7 +34,7 @@ module {
     simulation.code_unit.decl 4 in 0 always hierarchy "always0"
     simulation.code_unit.decl 5 in 0 always hierarchy "always1"
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %p_initial0 = simulation.spawn @initial0(%ctx) :
           !simulation.context -> !simulation.process
       %p_always0 = simulation.spawn @always0(%ctx) :
@@ -46,28 +46,28 @@ module {
       simulation.return
     }
     simulation.func @initial0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %one = arith.constant true
       simulation.ref.store %one to %ref : i1, !simulation.ref<i1>
       simulation.return
     }
     simulation.func @initial1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       %one = arith.constant true
       simulation.ref.store %one to %ref : i1, !simulation.ref<i1>
       simulation.return
     }
     simulation.func @always0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       simulation.suspend.change %ref to ^done : !simulation.ref<i1>
     ^done:
       simulation.return
     }
     simulation.func @always1(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 5 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
       simulation.suspend.change %ref to ^done : !simulation.ref<i1>
     ^done:

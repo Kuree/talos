@@ -105,7 +105,7 @@ LogicalResult validateUPFDesignAttributeBehavior(ModuleOp module) {
     }
   }
   for (auto annotation : module.getOps<upf::UPFDesignAttributesOp>()) {
-    auto values = annotation.getPropertiesAttr();
+    auto values = annotation.getUpfPropertiesAttr();
     auto string = [&](StringRef name) {
       return values ? values.getAs<StringAttr>(name) : StringAttr{};
     };

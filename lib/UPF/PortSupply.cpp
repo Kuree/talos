@@ -443,7 +443,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
     if (auto top = domain.getIsolationTop())
       contexts.insert(*top);
   for (auto annotation : ports) {
-    if (!charge(annotation.getProperties().size() + 1))
+    if (!charge(annotation.getUpfProperties().size() + 1))
       return annotation.emitError(
           "port attribute checks exceed 1048576 work units");
     if (annotation.getModel())
@@ -472,7 +472,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
       return annotation.emitError("port attribute geometry disagrees with its "
                                   "logical declaration or physical source");
     auto &properties = annotations[port.getHierarchicalName()];
-    for (auto property : annotation.getProperties())
+    for (auto property : annotation.getUpfProperties())
       properties[property.getName().str()].push_back(annotation);
     if (!supply)
       continue;

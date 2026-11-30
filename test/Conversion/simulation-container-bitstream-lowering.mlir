@@ -19,7 +19,7 @@ module attributes {
             {simulation.capture_kind = 1 : i32},
         %bits: !simulation.dynamic_array<i8>
             {simulation.capture_kind = 1 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %result = simulation.container.export_bitstream %source :
           (!simulation.dynamic_array<!simulation.logic<8>>) ->
           !simulation.logic<24>

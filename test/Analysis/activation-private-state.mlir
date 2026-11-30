@@ -31,14 +31,14 @@ module {
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "flushed_slot"
 
     // A function of its arguments only, with a private slot of its own.
-    simulation.func @twice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i8 {simulation.capture_kind = 2 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @twice(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i8 {simulation.capture_kind = 2 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %slot = simulation.ref.alloc %x : i8 -> !simulation.ref<i8>
       %v = simulation.ref.load %slot : !simulation.ref<i8> -> i8
       %y = arith.addi %v, %v : i8
       simulation.return %y : i8
     }
     // A read-only capture contributes a design read at the call site.
-    simulation.func @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %ref = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %v = simulation.ref.load %ref : !simulation.ref<i8> -> i8
       simulation.return %v : i8
@@ -48,7 +48,7 @@ module {
     // CHECK-LABEL: regions @pure_call valid=1
     // CHECK-NEXT: node simulation.ref.load read:s0[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
-    simulation.func @pure_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 3 : i64} {
+    simulation.func @pure_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %x = simulation.ref.load %in : !simulation.ref<i8> -> i8
@@ -60,7 +60,7 @@ module {
     // CHECK-LABEL: regions @captured_read valid=1
     // CHECK-NEXT: node simulation.call read:s0[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
-    simulation.func @captured_read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 4 : i64} {
+    simulation.func @captured_read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> {
       cf.br ^body
     ^body:
       %y = simulation.call @peek(%ctx) : (!simulation.context) -> i8
@@ -74,7 +74,7 @@ module {
     // CHECK-NEXT: node simulation.ref.load read:s0[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
     // CHECK-NOT: node
-    simulation.func @local_slot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 5 : i64} {
+    simulation.func @local_slot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> {
       cf.br ^body
     ^body:
       %zero = arith.constant 0 : i8
@@ -92,7 +92,7 @@ module {
     // CHECK-NEXT: node simulation.ref.load read:s3[0,1)
     // CHECK-NEXT: node simulation.ref.load read:s0[0,8) read:s2[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
-    simulation.func @merged_reference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %sel: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 6 : i64} {
+    simulation.func @merged_reference(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %b: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %sel: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> {
       cf.br ^body
     ^body:
       %s = simulation.ref.load %sel : !simulation.ref<i1> -> i1
@@ -110,7 +110,7 @@ module {
     // CHECK-NEXT: node simulation.ref.load read:s4[0,16)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s4[0,16)
-    simulation.func @flushed_slot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %root: !simulation.ref<!pair> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @flushed_slot(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %root: !simulation.ref<!pair> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       %initial = simulation.ref.load %root : !simulation.ref<!pair> -> !pair
       %slot = simulation.ref.alloc %initial {simulation.flushed_private_slot} : !pair -> !simulation.ref<!pair>
       cf.br ^body(%slot : !simulation.ref<!pair>)
@@ -133,18 +133,18 @@ module {
       cf.br ^body(%carried : !simulation.ref<!pair>)
     }
     simulation.code_unit.decl 8 in 0 function hierarchy "read_formal"
-    simulation.func @read_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @read_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %v = simulation.ref.load %ref : !simulation.ref<i8> -> i8
       simulation.return %v : i8
     }
     simulation.code_unit.decl 9 in 0 function hierarchy "write_formal"
-    simulation.func @write_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @write_formal(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %v = arith.constant 1 : i8
       simulation.ref.store %v to %ref : i8, !simulation.ref<i8>
       simulation.return %v : i8
     }
     simulation.code_unit.decl 10 in 0 function hierarchy "unbounded"
-    simulation.func @unbounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @unbounded(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %ref: !simulation.ref<i8> {simulation.capture_kind = 1 : i32}) -> i8 <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       cf.br ^loop
     ^loop:
       cf.br ^loop
@@ -153,7 +153,7 @@ module {
     // CHECK-NEXT: node simulation.call read:s0[0,8)
     // CHECK-NEXT: node simulation.ref.store write:s1[0,8)
     simulation.code_unit.decl 11 in 0 always_comb hierarchy "formal_read"
-    simulation.func @formal_read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 11 : i64} {
+    simulation.func @formal_read(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 11 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.call @read_formal(%ctx, %in) : (!simulation.context, !simulation.ref<i8>) -> i8
@@ -162,7 +162,7 @@ module {
     }
     // CHECK-LABEL: regions @call_store_rejected valid=0 reason=memory effects
     simulation.code_unit.decl 12 in 0 always_comb hierarchy "call_store_rejected"
-    simulation.func @call_store_rejected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 12 : i64} {
+    simulation.func @call_store_rejected(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 12 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.call @write_formal(%ctx, %in) : (!simulation.context, !simulation.ref<i8>) -> i8
@@ -171,7 +171,7 @@ module {
     }
     // CHECK-LABEL: regions @nonterminating_call valid=0 reason=memory effects
     simulation.code_unit.decl 13 in 0 always_comb hierarchy "nonterminating_call"
-    simulation.func @nonterminating_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 13 : i64} {
+    simulation.func @nonterminating_call(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %in: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %out: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 13 : i64}> {
       cf.br ^body
     ^body:
       %v = simulation.call @unbounded(%ctx, %in) : (!simulation.context, !simulation.ref<i8>) -> i8
@@ -182,7 +182,7 @@ module {
     // when recreating several scratch slots at a suspension boundary.
     // CHECK-LABEL: regions @default_slots valid=1
     simulation.code_unit.decl 14 in 0 always_comb hierarchy "default_slots"
-    simulation.func @default_slots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 4 : i32, code_unit_id = 14 : i64} {
+    simulation.func @default_slots(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 14 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %out = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %a = simulation.aggregate.default : !pair

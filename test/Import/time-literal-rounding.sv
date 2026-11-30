@@ -11,8 +11,8 @@ module top;
   realtime half = 0.5ns;
 endmodule
 
-// IEEE2017: slang.expression.time_literal attributes {constant_value = "0.20000000000000001"
-// IEEE2017: slang.expression.time_literal attributes {constant_value = "0.10000000000000001"
+// IEEE2017: slang.expression.time_literal <{constant_value = "0.20000000000000001"
+// IEEE2017: slang.expression.time_literal <{constant_value = "0.10000000000000001"
 
-// IEEE2023: slang.expression.time_literal attributes {constant_value = "0.21000000000000002"
-// IEEE2023: slang.expression.time_literal attributes {constant_value = "0.050000000000000003"
+// IEEE2023: slang.expression.time_literal <{constant_value = "0.21000000000000002"
+// IEEE2023: slang.expression.time_literal <{constant_value = "0.050000000000000003"

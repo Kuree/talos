@@ -11,12 +11,12 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.process"
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
         // CHECK: error: invalid decimal X/Z integer literal '8'd1x'
-        talos.sv.expression.integer_literal attributes {
+        talos.sv.expression.integer_literal <{
             constant_value = "8'd1x", node_id = 2 : i64,
-            semantic_type = !logic8} {
+            semantic_type = !logic8}> {
         }
       }
       simulation.return
@@ -37,12 +37,12 @@ module {
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.process"
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
-      talos.sv.statement.expression_statement attributes {node_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
+      talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
         // CHECK: error: invalid decimal X/Z integer literal 'x'
-        talos.sv.expression.integer_literal attributes {
+        talos.sv.expression.integer_literal <{
             constant_value = "x", node_id = 2 : i64,
-            semantic_type = !logic8_bare} {
+            semantic_type = !logic8_bare}> {
         }
       }
       simulation.return

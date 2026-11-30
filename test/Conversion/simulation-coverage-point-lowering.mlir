@@ -12,7 +12,7 @@ module attributes {
     simulation.func @unit(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 1 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
       %true = arith.constant true
       simulation.coverage.point_hit %ctx if %true[9] : !simulation.context
       simulation.return

@@ -25,7 +25,7 @@ module {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %in = simulation.context.storage %ctx[0] : !simulation.ref<i8>
       %work = simulation.context.storage %ctx[1] : !simulation.ref<i8>
       %process = simulation.spawn @shift(%ctx, %in, %work) :
@@ -43,7 +43,7 @@ module {
         %work: !simulation.ref<i8>
             {simulation.capture_kind = 3 : i32,
              simulation.descriptor_id = 1 : i64})
-        attributes {entry_kind = 4 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
       cf.br ^activation
     ^activation:
       %seed = simulation.ref.load %in : !simulation.ref<i8> -> i8

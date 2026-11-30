@@ -23,7 +23,6 @@ def TalosRuntimeDialect : Dialect {
   }];
   let useDefaultAttributePrinterParser = 1;
   let useDefaultTypePrinterParser = 1;
-  let usePropertiesForAttributes = 0;
   let hasConstantMaterializer = 1;
   let hasOperationAttrVerify = 1;
   // The executable image a compilation hands to the runtime, attached to

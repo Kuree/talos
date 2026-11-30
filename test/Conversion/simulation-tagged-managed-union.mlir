@@ -20,19 +20,19 @@ module attributes {
     simulation.scope.decl 0 hierarchy "top"
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "__talos_root"
 
-    simulation.class.decl @Node id 1 {
+    simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.decl @Holder id 2 {
+    }>
+    simulation.class.decl @Holder id 2 <{
       is_abstract = false, is_final = false, is_interface = false
-    }
-    simulation.class.field @Holder_value of @Holder at 0 : !tagged {
+    }>
+    simulation.class.field @Holder_value of @Holder at 0 : !tagged <{
       is_static = false, is_weak = false
-    }
+    }>
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {code_unit_id = 1 : i64, entry_kind = 0 : i32} {
+        <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
       %holder = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Holder>
       %node = simulation.class.alloc %ctx :

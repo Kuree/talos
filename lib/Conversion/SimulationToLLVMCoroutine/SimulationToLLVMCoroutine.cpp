@@ -2812,9 +2812,13 @@ LogicalResult NativePipelineAnalysis::materialize() {
         continue;
       }
       operation->moveBefore(design);
-      if (auto symbol = dyn_cast<SymbolOpInterface>(operation))
+      if (auto symbol = dyn_cast<SymbolOpInterface>(operation)) {
+        // Qualified wrapper calls have become flat calls in this module.
+        if (symbol.isNested())
+          symbol.setPrivate();
         if (!flattenedSymbols.lookup(symbol.getName()))
           flattenedSymbols.insert(operation);
+      }
     }
     flattenedSymbols.remove(design);
     design.erase();
@@ -2862,9 +2866,9 @@ LogicalResult NativePipelineAnalysis::materialize() {
   SmallVector<schedule::NativeContextOp> projections =
       analysis::collectInWalkOrder<schedule::NativeContextOp>(module);
   for (auto projection : projections) {
-    if (projection.getContext().getType() != projection.getResult().getType())
+    if (projection.getExecutionContext().getType() != projection.getResult().getType())
       return projection.emitError("native function context was not converted");
-    projection.getResult().replaceAllUsesWith(projection.getContext());
+    projection.getResult().replaceAllUsesWith(projection.getExecutionContext());
     projection.erase();
   }
   return success();

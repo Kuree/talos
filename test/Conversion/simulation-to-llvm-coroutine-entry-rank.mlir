@@ -43,7 +43,7 @@ module attributes {
   llvm.target_triple = "x86_64-unknown-linux-gnu",
   schedule.native_scheduler = 2 : i32
 } {
-  simulation.design @schedule attributes {
+  simulation.design @schedule <{
     compute_graph = #schedule.graph<version = 1, vpi = off, workers = 1,
       nodes = [
         #schedule.fragment<id = 0, function = @root, block = 0,
@@ -63,7 +63,7 @@ module attributes {
         #schedule.region<kind = observed, groups = []>,
         #schedule.region<kind = reactive, groups = []>,
         #schedule.region<kind = postponed, groups = []>]>
-  } {
+  }> {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 initial hierarchy "a_initial"
     simulation.code_unit.decl 3 in 0 always hierarchy "z_always"
@@ -72,7 +72,7 @@ module attributes {
     simulation.func @root(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %always = simulation.spawn @z_always(%ctx, %value) :
           !simulation.context, !simulation.logic<8> -> !simulation.process
@@ -85,7 +85,7 @@ module attributes {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %capture: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       simulation.return
     }
 
@@ -93,7 +93,7 @@ module attributes {
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},
         %capture: !simulation.logic<8> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 3 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
   }

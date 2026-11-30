@@ -53,7 +53,7 @@ static void collapseConvergentBranches(Operation *operation) {
   for (Region &region : operation->getRegions()) {
     if (region.empty())
       continue;
-    SmallVector<Block *> order(llvm::post_order(&region.front()));
+    auto order = llvm::to_vector(llvm::post_order(&region.front()));
     for (Block *block : order) {
       Operation *terminator = block->getTerminator();
       SmallVector<std::pair<Block *, SmallVector<Value>>> targets;

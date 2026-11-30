@@ -15,13 +15,13 @@ module attributes {
     simulation.func @child(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %ref: !simulation.ref<i64> {simulation.capture_kind = 1 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.ref.load %ref : !simulation.ref<i64> -> i64
       simulation.return
     }
     simulation.func @static_parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
       %global = simulation.context.storage %ctx[0] : !simulation.ref<i64>
       %child = simulation.spawn @child(%ctx, %global) :
           !simulation.context, !simulation.ref<i64> -> !simulation.process
@@ -31,7 +31,7 @@ module attributes {
     simulation.func @parent(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %initial: i64 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %local = simulation.ref.alloc %initial :
           i64 -> !simulation.ref<i64>
       %child = simulation.spawn @child(%ctx, %local) :

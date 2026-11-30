@@ -30,7 +30,7 @@ module {
     // MARK-LABEL: simulation.func @unknown_init
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @unknown_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+    simulation.func @unknown_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %start = simulation.logic.constant 0 : i8, 1 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -55,7 +55,7 @@ module {
     // MARK-LABEL: simulation.func @unknown_bound
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @unknown_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+    simulation.func @unknown_bound(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -80,7 +80,7 @@ module {
     // MARK-LABEL: simulation.func @unknown_step
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @unknown_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+    simulation.func @unknown_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -106,7 +106,7 @@ module {
     // MARK-LABEL: simulation.func @signed_wrap
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @signed_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func @signed_wrap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %start = simulation.logic.constant 126 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -131,7 +131,7 @@ module {
     // MARK-LABEL: simulation.func @zero_step
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @zero_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func @zero_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -158,7 +158,7 @@ module {
     // MARK-LABEL: simulation.func @signed_widened_test
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @signed_widened_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 6 : i64} {
+    simulation.func @signed_widened_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 6 : i64}> {
       %start = simulation.logic.constant -2 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -186,7 +186,7 @@ module {
     // MARK-LABEL: simulation.func @unsigned_widened_test
     // MARK: schedule.bounded_loop_header
     // MARK: schedule.bounded_loop_latch
-    simulation.func @unsigned_widened_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func @unsigned_widened_test(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -212,7 +212,7 @@ module {
     // MARK-LABEL: simulation.func @signed_widened_step
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @signed_widened_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 8 : i64} {
+    simulation.func @signed_widened_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 8 : i64}> {
       %start = simulation.logic.constant -2 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -239,7 +239,7 @@ module {
     // MARK-LABEL: simulation.func @unsigned_widened_step
     // MARK: schedule.bounded_loop_header
     // MARK: schedule.bounded_loop_latch
-    simulation.func @unsigned_widened_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 9 : i64} {
+    simulation.func @unsigned_widened_step(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -267,7 +267,7 @@ module {
     // MARK-LABEL: simulation.func @escaping_induction
     // MARK: schedule.bounded_loop_header
     // MARK: schedule.bounded_loop_latch
-    simulation.func @escaping_induction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 10 : i64} {
+    simulation.func @escaping_induction(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -293,7 +293,7 @@ module {
     // MARK-LABEL: simulation.func @header_observer
     // MARK: schedule.bounded_loop_header
     // MARK: schedule.bounded_loop_latch
-    simulation.func @header_observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 11 : i64} {
+    simulation.func @header_observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 11 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):
@@ -319,7 +319,7 @@ module {
     // MARK-LABEL: simulation.func @different_entries
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @different_entries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}, %select: i1 {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 12 : i64} {
+    simulation.func @different_entries(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}, %select: i1 {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 12 : i64}> {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !counter
       cf.cond_br %select, ^head(%zero : !counter), ^head(%one : !counter)
@@ -345,7 +345,7 @@ module {
     // MARK-LABEL: simulation.func @suspension
     // MARK-NOT: schedule.bounded_loop_
     // MARK: simulation.return
-    simulation.func @suspension(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) attributes {entry_kind = 12 : i32, code_unit_id = 13 : i64} {
+    simulation.func @suspension(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 13 : i64}> {
       %start = simulation.logic.constant 0 : i8, 0 : i8 : !counter
       cf.br ^head(%start : !counter)
     ^head(%i: !counter):

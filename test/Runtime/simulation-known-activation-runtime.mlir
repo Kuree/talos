@@ -54,7 +54,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9940000 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 9940000 : i64}> {
       %process = simulation.spawn @initial(%ctx) :
           !simulation.context -> !simulation.process
       simulation.return
@@ -62,7 +62,7 @@ module attributes {
 
     simulation.func private @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9940001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9940001 : i64}> {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %count = simulation.context.storage %ctx[2] : !simulation.ref<!logic8>
@@ -114,8 +114,7 @@ module attributes {
     simulation.func private @step(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !logic8
-        attributes {entry_kind = 8 : i32, code_unit_id = 9940002 : i64,
-                    schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 9940002 : i64}> attributes {schedule.eval.inductive_two_state} {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %a = simulation.context.storage %ctx[1] : !simulation.ref<!logic8>
       %count = simulation.context.storage %ctx[2] : !simulation.ref<!logic8>

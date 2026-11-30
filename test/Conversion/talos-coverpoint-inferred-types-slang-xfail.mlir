@@ -7,9 +7,9 @@
 // Expression::bindImplicitParam, which forces four-state flat vectors and
 // discards declared ranges and packed dimensions. Keep the legal implicit
 // declarations as a failing probe; coverage lowering does not repair its AST.
-// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cu attributes {{.*}}semantic_type = !talos.ranged_packed_array<0 : 64 x !talos.integral<1, false, false, 0 : 0, bit>>
-// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cn attributes {{.*}}semantic_type = !talos.ranged_packed_array<6 : -58 x !talos.integral<1, false, false, 0 : 0, bit>>
-// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cp attributes {{.*}}semantic_type = !talos.ranged_packed_array<1 : 0 x !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>>
+// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cu <{{.*}}semantic_type = !talos.ranged_packed_array<0 : 64 x !talos.integral<1, false, false, 0 : 0, bit>>
+// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cn <{{.*}}semantic_type = !talos.ranged_packed_array<6 : -58 x !talos.integral<1, false, false, 0 : 0, bit>>
+// CHECK-DAG: talos.sv.symbol.iterator @{{[^ ]*}}cp <{{.*}}semantic_type = !talos.ranged_packed_array<1 : 0 x !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>>
 
 //--- input.sv
 module inferred_types;

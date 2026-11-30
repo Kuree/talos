@@ -53,7 +53,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.code_unit.decl 5 in 0 always hierarchy "copy"
     simulation.code_unit.decl 6 in 0 initial hierarchy "stop"
     simulation.code_unit.decl 7 in 0 function hierarchy "finish_on_third"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clock
       %copy = simulation.context.storage %ctx[1] : !clock
       %low = simulation.logic.constant false, false {test.initial_level} : !bit4
@@ -67,7 +67,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       %t = simulation.spawn @stop(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
-    simulation.func private @generator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func private @generator(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       cf.br ^wait
     ^wait:
       %delay = simulation.time.constant 5 {test.period}
@@ -78,17 +78,17 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.ref.store %next to %clk : !bit4, !clock
       cf.br ^wait
     }
-    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dest: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func private @port(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %dest: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       cf.br ^loop
     ^loop:
       %v = simulation.ref.load %clk : !clock -> !bit4
       simulation.ref.store %v to %dest : !bit4, !clock
       simulation.suspend.change %clk to ^loop : !clock
     }
-    simulation.func private @direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @direct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clock
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clock
     ^body:
       simulation.call @finish_on_third(%ctx) : (!simulation.context) -> ()
       %finished = simulation.termination.requested %ctx
@@ -106,10 +106,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.display %ctx to %fd(%text, %prior, %sampled) newline = true radix = <decimal> flags = [0, 0, 0] : !simulation.bytes, !bit4, !bit4
       cf.br ^wait
     }
-    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, home_region = 8 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
-      simulation.suspend.edge posedge %clk to ^body {resume_region = 8 : i32} : !clock
+      simulation.suspend.edge posedge %clk to ^body <{resume_region = 8 : i32}> : !clock
     ^body:
       simulation.call @finish_on_third(%ctx) : (!simulation.context) -> ()
       %finished = simulation.termination.requested %ctx
@@ -127,7 +127,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.display %ctx to %fd(%text, %prior, %sampled) newline = true radix = <decimal> flags = [0, 0, 0] : !simulation.bytes, !bit4, !bit4
       cf.br ^wait
     }
-    simulation.func private @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
       %first = simulation.time.constant 10
       simulation.suspend.delay %first to ^change
     ^change:
@@ -141,7 +141,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.finish %ctx, %zero
       simulation.return
     }
-    simulation.func private @finish_on_third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 8 : i32, code_unit_id = 7 : i64} {
+    simulation.func private @finish_on_third(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 8 : i32, code_unit_id = 7 : i64}> {
       %now = simulation.time.now %ctx
       %third = arith.constant 25 : i64
       %last = arith.cmpi eq, %now, %third : i64

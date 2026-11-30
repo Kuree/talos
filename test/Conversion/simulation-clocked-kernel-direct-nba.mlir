@@ -38,7 +38,7 @@ module attributes {
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "sum"
     simulation.code_unit.decl 8 in 0 always hierarchy "observer"
     simulation.code_unit.decl 9 in 0 initial hierarchy "report"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 0 : i32, code_unit_id = 1 : i64} {
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !bitref
       %port = simulation.context.storage %ctx[1] : !bitref
       %a = simulation.context.storage %ctx[2] : !byteref
@@ -61,7 +61,7 @@ module attributes {
       simulation.return
     }
     // The clock changes only in the NBA region.
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) attributes {entry_kind = 1 : i32, code_unit_id = 2 : i64} {
+    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
       %delay = simulation.time.constant 5
       %one = simulation.logic.constant true, false : !bit
       %zero = simulation.logic.constant false, false : !bit
@@ -75,7 +75,7 @@ module attributes {
       simulation.nba.enqueue %zero to %clk : (!bit, !bitref) -> ()
       cf.br ^low
     }
-    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) attributes {entry_kind = 9 : i32, code_unit_id = 3 : i64} {
+    simulation.func @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %port: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 9 : i32, code_unit_id = 3 : i64}> {
       cf.br ^body
     ^body:
       %value = simulation.ref.load %clk : !bitref -> !bit
@@ -100,7 +100,7 @@ module attributes {
     // MEMBERS-NOT: simulation.func private @swap
     // MEMBERS-NOT: simulation.func private @sample
     // MEMBERS-NOT: simulation.func private @mirror
-    simulation.func private @swap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %b: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 4 : i64} {
+    simulation.func private @swap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %b: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 5 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !bitref
@@ -113,7 +113,7 @@ module attributes {
       simulation.nba.enqueue %av to %b : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %port: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %s: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %c: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 5 : i64} {
+    simulation.func private @sample(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %port: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %s: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}, %c: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 5 : i32, code_unit_id = 5 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %port to ^body : !bitref
@@ -122,7 +122,7 @@ module attributes {
       simulation.nba.enqueue %sv to %c : (!byte, !byteref) -> ()
       cf.br ^wait
     }
-    simulation.func private @mirror(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %d: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) attributes {entry_kind = 5 : i32, code_unit_id = 6 : i64} {
+    simulation.func private @mirror(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %d: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}) <{entry_kind = 5 : i32, code_unit_id = 6 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !bitref
@@ -132,7 +132,7 @@ module attributes {
       simulation.nba.enqueue %low to %d : (!bit, !bitref) -> ()
       cf.br ^wait
     }
-    simulation.func @sum(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %b: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %s: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) attributes {entry_kind = 4 : i32, code_unit_id = 7 : i64} {
+    simulation.func @sum(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %b: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %s: !byteref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> {
       cf.br ^body
     ^body:
       %av = simulation.ref.load %a : !byteref -> !byte
@@ -142,7 +142,7 @@ module attributes {
       simulation.suspend.any %a, %b edges [0, 0] to ^body : !byteref, !byteref
     }
     // An edge observer of `d` keeps the NBA of `d`.
-    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %seen: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) attributes {entry_kind = 3 : i32, code_unit_id = 8 : i64} {
+    simulation.func @observer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 6 : i64}, %seen: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 7 : i64}) <{entry_kind = 3 : i32, code_unit_id = 8 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %d to ^body : !bitref
@@ -153,7 +153,7 @@ module attributes {
     }
     // Activations resumed by a positive delay finish before the slot's first
     // NBA region, so they never see a direct store early.
-    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 9 : i64} {
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9 : i64}> {
       %delay = simulation.time.constant 100
       simulation.suspend.delay %delay to ^done
     ^done:

@@ -648,7 +648,7 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimFileScanFieldOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getContext().size() != 1 ||
+    if (adaptor.getExecutionContext().size() != 1 ||
         adaptor.getDescriptor().size() != 1 || adaptor.getEnabled().size() != 1)
       return failure();
     Type i64 = rewriter.getI64Type();

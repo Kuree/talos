@@ -20,13 +20,13 @@ module attributes {
     simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<32> design
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 0 : i32, code_unit_id = 3 : i64}> {
       %process = simulation.spawn @initial(%ctx) : !simulation.context -> !simulation.process
       simulation.return
     }
     simulation.func @initial(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
       %zero = simulation.logic.constant 0 : i32, 0 : i32 : !simulation.logic<32>
       simulation.call @drive_net(%ctx, %zero) : (!simulation.context, !simulation.logic<32>) -> ()
       %value = simulation.call @read_net(%ctx) : (!simulation.context) -> !simulation.logic<32>
@@ -35,7 +35,7 @@ module attributes {
     simulation.func @read_net(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         -> !simulation.logic<32>
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %net = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<32>>
       %value = simulation.net.read %net : !simulation.net<!simulation.logic<32>> -> !simulation.logic<32>
       simulation.return %value : !simulation.logic<32>
@@ -43,7 +43,7 @@ module attributes {
     simulation.func @drive_net(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %value: !simulation.logic<32> {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %driver = simulation.context.driver %ctx[0] : !simulation.driver<!simulation.logic<32>>
       simulation.driver.drive %driver = %value : !simulation.driver<!simulation.logic<32>>, !simulation.logic<32>
       simulation.return

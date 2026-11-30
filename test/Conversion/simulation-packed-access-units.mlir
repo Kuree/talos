@@ -38,7 +38,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %a: i32 {simulation.capture_kind = 2 : i32},
         %b: i19 {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 1 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!record>
       %ra = simulation.ref.subelement %root[[4]] : !simulation.ref<!record> -> !simulation.ref<i32>
       %rb = simulation.ref.subelement %root[[3]] : !simulation.ref<!record> -> !simulation.ref<i19>
@@ -51,7 +51,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32},
         %value: i32 {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 4 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> {
       %root = simulation.context.storage %ctx[2] : !simulation.ref<!words>
       %element = simulation.ref.array_element %root[%index] : (!simulation.ref<!words>, i64) -> !simulation.ref<i32>
       simulation.ref.store %value to %element : i32, !simulation.ref<i32>
@@ -64,7 +64,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %index: i64 {simulation.capture_kind = 2 : i32},
         %a: i32 {simulation.capture_kind = 2 : i32},
         %b: i19 {simulation.capture_kind = 2 : i32}) -> !array
-        attributes {entry_kind = 8 : i32, code_unit_id = 2 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
       %local = simulation.ref.alloc %input : !array -> !simulation.ref<!array>
       %element = simulation.ref.array_element %local[%index] : (!simulation.ref<!array>, i64) -> !simulation.ref<!record>
       %ra = simulation.ref.subelement %element[[4]] : !simulation.ref<!record> -> !simulation.ref<i32>
@@ -78,7 +78,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %index: i64 {simulation.capture_kind = 2 : i32},
         %a: i32 {simulation.capture_kind = 2 : i32}) -> i32
-        attributes {entry_kind = 8 : i32, code_unit_id = 3 : i64} {
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       %root = simulation.context.storage %ctx[1] : !simulation.ref<!aligned_array>
       %mask = arith.constant 1 : i64
       %i = arith.andi %index, %mask : i64

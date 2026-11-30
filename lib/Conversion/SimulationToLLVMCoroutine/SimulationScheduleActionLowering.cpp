@@ -320,7 +320,7 @@ void lowerNBABatches(Operation *operation, SymbolTableCollection *cache) {
         builder, loc, TypeRange{i32},
         getNativeRuntimeCallee(builder.getContext(),
                                NativeRuntimeEntry::StaticNbaCommitBatch),
-        ValueRange{batch.getContext(), address,
+        ValueRange{batch.getExecutionContext(), address,
                    detail::llvmConstant(builder, loc, i32, roots.size()),
                    batch.getBarrier(), batch.getChanged()});
     batch.replaceAllUsesWith(call.getResult());
@@ -418,7 +418,7 @@ bool materializeLocalScheduleActions(
         builder, transition.getLoc(), TypeRange{},
         getNativeRuntimeCallee(builder.getContext(),
                                NativeRuntimeEntry::SchedulerStaticTransition),
-        ValueRange{transition.getContext(),
+        ValueRange{transition.getExecutionContext(),
                    detail::llvmConstant(builder, transition.getLoc(),
                                         builder.getI32Type(),
                                         transition.getStaticState()),

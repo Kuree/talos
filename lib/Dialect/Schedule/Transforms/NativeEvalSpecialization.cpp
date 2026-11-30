@@ -1357,7 +1357,7 @@ LogicalResult materializeEvalTwoStateVariants(
       }
       auto argument = dyn_cast<BlockArgument>(reference);
       auto storage = reference.getDefiningOp<sim::SimContextStorageOp>();
-      auto context = storage ? dyn_cast<BlockArgument>(storage.getContext())
+      auto context = storage ? dyn_cast<BlockArgument>(storage.getExecutionContext())
                              : BlockArgument{};
       auto written = rangeFor(reference);
       Type cellType = cast<sim::RefType>(reference.getType()).getElementType();

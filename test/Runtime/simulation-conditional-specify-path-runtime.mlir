@@ -45,8 +45,7 @@ module attributes {
 
     simulation.func @__talos_root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32, code_unit_id = 9921000 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 0 : i32, code_unit_id = 9921000 : i64}> attributes {simulation.lowered} {
       %source_driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<1>>
       %c0_driver = simulation.context.driver %ctx[1] :
@@ -89,8 +88,7 @@ module attributes {
             {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64},
         %output: !simulation.driver<!simulation.logic<1>>
             {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 7 : i32, code_unit_id = 9921001 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 7 : i32, code_unit_id = 9921001 : i64}> attributes {simulation.lowered} {
       cf.br ^evaluate
     ^evaluate:
       %value = simulation.net.read %source :
@@ -130,8 +128,7 @@ module attributes {
             {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64},
         %output: !simulation.net<!simulation.logic<1>>
             {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9921002 : i64,
-                    simulation.lowered} {
+        <{entry_kind = 1 : i32, code_unit_id = 9921002 : i64}> attributes {simulation.lowered} {
       %zero = simulation.logic.constant false, false : !simulation.logic<1>
       %one = simulation.logic.constant true, false : !simulation.logic<1>
       simulation.driver.drive %source = %zero :

@@ -26,7 +26,7 @@ module {
 
     simulation.func @root(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        attributes {entry_kind = 0 : i32} {
+        <{entry_kind = 0 : i32}> {
       simulation.return
     }
 
@@ -35,7 +35,7 @@ module {
         %record_ref: !simulation.ref<!record> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %driver: !simulation.driver<!words> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64},
         %index: i32 {simulation.capture_kind = 2 : i32})
-        attributes {entry_kind = 1 : i32, code_unit_id = 9000001 : i64} {
+        <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
       %zero = arith.constant 0 : i8
       %one = arith.constant 1 : i8
       %true = arith.constant true

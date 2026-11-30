@@ -231,8 +231,8 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
   simulation.design @repeated {
     simulation.scope.decl 0 hierarchy "$root"
     simulation.vpi_definition.decl @cell type 32 name "cell"
-    simulation.vpi_definition_member.decl @T of @cell type 609 ordinal 0 name "T" {has_original_default}
-    simulation.vpi_definition_member.decl @U of @cell type 609 ordinal 1 name "U" {has_original_default}
+    simulation.vpi_definition_member.decl @T of @cell type 609 ordinal 0 name "T" <{has_original_default}>
+    simulation.vpi_definition_member.decl @U of @cell type 609 ordinal 1 name "U" <{has_original_default}>
     simulation.vpi_definition_type_default @T type #int loc(unknown)
     simulation.vpi_relation.decl <kind = symbol, symbol = @U> selector 102 handle ordinal 0 to <kind = symbol, symbol = @T>
     simulation.vpi_definition_specialization.decl @same of @cell
@@ -245,7 +245,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
               "\" vpi_kind 32 definition @cell specialization @same\n";
     text += R"mlir(
     simulation.code_unit.decl 1 in 1 initial hierarchy "i0.initial"
-    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) attributes {entry_kind = 1 : i32, code_unit_id = 1 : i64} { simulation.return }
+    simulation.func @initial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> { simulation.return }
   } }
 )mlir";
     auto module = mlir::parseSourceString<mlir::ModuleOp>(text, &context);
