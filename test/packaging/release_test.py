@@ -1,3 +1,4 @@
+import hashlib
 import json
 from io import BytesIO
 from pathlib import Path
@@ -18,6 +19,95 @@ def wheels(version="0.1.0.dev12"):
             for arch in ("x86_64", "aarch64")]
 
 
+class DevReleaseRepository:
+    endpoint = "repos/owner/repo/releases"
+    ref_endpoint = "repos/owner/repo/git/refs/tags/dev"
+
+    def __init__(self, tag_commit=None):
+        self.tag_commit = tag_commit
+        self.releases = {}
+        self.assets = {}
+        self.contents = {}
+        self.calls = []
+        self.next_id = 1
+
+    def release(self, tag, commit, draft=False, name="Development binaries"):
+        release_id = self.next_id
+        self.next_id += 1
+        self.releases[release_id] = {
+            "id": release_id, "tag_name": tag, "target_commitish": commit,
+            "draft": draft, "prerelease": True, "name": name,
+        }
+        self.assets[release_id] = {}
+        return release_id
+
+    def attach(self, release, name, data=b"binary", label=""):
+        asset_id = self.next_id
+        self.next_id += 1
+        self.contents[asset_id] = data
+        self.assets[release][name] = {
+            "id": asset_id, "name": name, "label": label, "state": "uploaded",
+            "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+        }
+
+    def __call__(self, *args, output=None):
+        self.calls.append(args)
+        if args[:3] == ("api", "--paginate", "--slurp"):
+            if args[3] == self.endpoint:
+                items = self.releases.values()
+            else:
+                release_id = int(args[3].split("/")[-2])
+                items = self.assets[release_id].values()
+            return json.dumps([list(items)])
+        if args == ("api", "repos/owner/repo/git/matching-refs/tags/dev"):
+            return json.dumps([{"ref": "refs/tags/dev", "object": {"sha": self.tag_commit}}]
+                              if self.tag_commit else [])
+        if output:
+            output.write_bytes(self.contents[int(args[1].split("/")[-1])])
+            return ""
+        if args[:2] == ("release", "upload"):
+            tag, *files = args[2:args.index("--repo")]
+            release = next(item for item in self.releases.values() if item["tag_name"] == tag)
+            assert release["draft"] and tag == "dev-staging"
+            for file in files:
+                name, _, label = str(file).partition("#")
+                path = Path(name)
+                self.attach(release["id"], path.name, path.read_bytes(), label)
+            return ""
+        method, url = args[2:4]
+        if method == "DELETE":
+            resource_id = int(url.split("/")[-1])
+            if "/assets/" in url:
+                for assets in self.assets.values():
+                    for name, asset in list(assets.items()):
+                        if asset["id"] == resource_id:
+                            del assets[name]
+            else:
+                del self.releases[resource_id]
+                del self.assets[resource_id]
+            return ""
+        fields = dict(value.split("=", 1) for value in args[5::2])
+        if method == "POST" and url == self.endpoint:
+            assert fields["draft"] == fields["prerelease"] == "true"
+            release_id = self.release(fields["tag_name"], fields["target_commitish"],
+                                      draft=True, name=fields["name"])
+            return json.dumps(self.releases[release_id])
+        if method == "PATCH" and url == self.ref_endpoint:
+            assert self.tag_commit is not None
+            self.tag_commit = fields["sha"]
+            return ""
+        if method == "PATCH" and url.startswith(self.endpoint + "/"):
+            release = self.releases[int(url.split("/")[-1])]
+            assert release["draft"] and fields["draft"] == "false"
+            assert fields["prerelease"] == "true" and fields["make_latest"] == "false"
+            assert all(item["tag_name"] != fields["tag_name"] for item in self.releases.values())
+            assert self.tag_commit in (None, fields["target_commitish"])
+            self.tag_commit = fields["target_commitish"]
+            release.update(fields, draft=False, prerelease=True)
+            return json.dumps(release)
+        raise AssertionError(f"Unexpected GitHub call {args!r}")
+
+
 class VersionTest(unittest.TestCase):
     def test_bump_and_rerun(self):
         self.assertEqual(development_version("0.1.0\n", 1793232000), "0.1.0.dev1793232000")
@@ -32,6 +122,14 @@ class VersionTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def local_files(self, paths):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        files = [Path(temporary.name) / path.name for path in paths]
+        for file in files:
+            file.write_bytes(file.name.encode())
+        return files
+
     def test_windows_packages_reject_icu_dlls(self):
         check_windows_dlls(["bin/libxml2.dll", "bin/iconv.dll", "bin/vcruntime140.dll"])
         for name in ("talos_sv/bin/icudt78.dll", "bin/ICUUC78.DLL"):
@@ -81,12 +179,13 @@ class ReleaseTest(unittest.TestCase):
                 check_binary(BytesIO(executable), platform)
 
     def test_old_rerun_cannot_roll_back_newer_release(self):
-        current = {"tag_name": "dev", "prerelease": True,
-                   "assets": [{"name": wheels("0.1.0.dev13")[0].name}]}
-        with patch("utils.packaging.publish_dev.gh", return_value=json.dumps([[current]])) as remote:
+        repo = DevReleaseRepository("new")
+        current = repo.release("dev", "new")
+        repo.attach(current, wheels("0.1.0.dev13")[0].name)
+        with patch("utils.packaging.publish_dev.gh", side_effect=repo) as remote:
             with self.assertRaisesRegex(ValueError, "newer development release"):
                 publish("owner/repo", "abc123", wheels())
-            self.assertEqual(remote.call_count, 1)
+            self.assertEqual(remote.call_count, 2)
 
     def test_archive_platform_formats_and_versions(self):
         archives = [Path("talos-sv-0.1.0.dev12-x86_64-pc-windows-msvc.zip"),
@@ -111,47 +210,62 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(suffix=suffix), self.assertRaises(ValueError):
                 validate_wheels([Path("talos_sv-0.1.0.dev12-" + suffix + ".whl")], [])
 
-    def test_publish_replaces_and_prunes_only_talos_assets(self):
-        calls = []
-        old = wheels("0.1.0.dev11")[0].name
-        old_archive = "talos-sv-0.1.0.dev11-x86_64-pc-windows-msvc.zip"
-        archive = Path("talos-sv-0.1.0.dev12-x86_64-pc-windows-msvc.zip")
-
-        def fake_gh(*args):
-            calls.append(args)
-            if args[:2] == ("api", "--paginate"):
-                return json.dumps([[{"tag_name": "dev", "prerelease": True}]])
-            if args[:2] == ("release", "view"):
-                return json.dumps({"assets": [{"name": name} for name in
-                                  [old, old_archive, archive.name, wheels()[0].name,
-                                   wheels()[1].name, "unrelated.zip"]]})
-            return ""
-
-        with patch("utils.packaging.publish_dev.gh", side_effect=fake_gh):
-            publish("owner/repo", "abc123", wheels(), archives=[archive])
-        operations = [call[:2] for call in calls]
-        self.assertLess(operations.index(("release", "upload")),
-                        operations.index(("release", "delete-asset")))
-        upload = next(call for call in calls if call[:2] == ("release", "upload"))
-        self.assertIn("--clobber", upload)
-        self.assertIn(archive, upload)
-        deletes = [call[3] for call in calls if call[:2] == ("release", "delete-asset")]
-        self.assertEqual(deletes, [old, old_archive])
-        edit = next(call for call in calls if call[:2] == ("release", "edit"))
-        self.assertIn("--prerelease", edit)
-        self.assertIn("--latest=false", edit)
+    def test_replacement_stages_all_assets_before_deleting_current_release(self):
+        repo = DevReleaseRepository("previous")
+        current = repo.release("dev", "previous")
+        repo.attach(current, wheels("0.1.0.dev11")[0].name)
+        repo.attach(current, "unrelated.zip", b"attachment", "Useful attachment")
+        first, second, archive = self.local_files(
+            wheels() + [Path("talos-sv-0.1.0.dev12-x86_64-pc-windows-msvc.zip")])
+        with patch("utils.packaging.publish_dev.gh", side_effect=repo):
+            publish("owner/repo", "abc123", [first, second], archives=[archive])
+        self.assertEqual(len(repo.releases), 1)
+        replacement = next(iter(repo.releases.values()))
+        self.assertNotEqual(replacement["id"], current)
+        self.assertEqual(replacement["tag_name"], "dev")
+        self.assertFalse(replacement["draft"])
+        self.assertEqual(repo.tag_commit, "abc123")
+        assets = repo.assets[replacement["id"]]
+        self.assertEqual(set(assets), {first.name, second.name, archive.name, "unrelated.zip"})
+        self.assertEqual(repo.contents[assets["unrelated.zip"]["id"]], b"attachment")
+        self.assertEqual(assets["unrelated.zip"]["label"], "Useful attachment")
+        verify = ("api", "--paginate", "--slurp", f"{repo.endpoint}/{replacement['id']}/assets")
+        delete = ("api", "--method", "DELETE", f"{repo.endpoint}/{current}")
+        self.assertLess(repo.calls.index(verify), repo.calls.index(delete))
 
     def test_failed_upload_preserves_previous_assets(self):
-        def fake_gh(*args):
-            if args[:2] == ("api", "--paginate"):
-                return json.dumps([[{"tag_name": "dev", "prerelease": True}]])
+        repo = DevReleaseRepository("previous")
+        current = repo.release("dev", "previous")
+        files = self.local_files(wheels())
+
+        def fail_upload(*args):
             if args[:2] == ("release", "upload"):
                 raise subprocess.CalledProcessError(1, "gh release upload")
-            self.fail("Release was changed after an upload failure: " + str(args))
+            return repo(*args)
 
-        with patch("utils.packaging.publish_dev.gh", side_effect=fake_gh):
+        with patch("utils.packaging.publish_dev.gh", side_effect=fail_upload):
             with self.assertRaises(subprocess.CalledProcessError):
-                publish("owner/repo", "abc123", wheels())
+                publish("owner/repo", "abc123", files)
+        self.assertIn(current, repo.releases)
+        self.assertEqual(repo.tag_commit, "previous")
+
+    def test_bad_staged_digest_preserves_previous_release(self):
+        repo = DevReleaseRepository("previous")
+        current = repo.release("dev", "previous")
+        files = self.local_files(wheels())
+
+        def corrupt_upload(*args):
+            result = repo(*args)
+            if args[:2] == ("release", "upload"):
+                draft = next(item for item in repo.releases.values() if item["draft"])
+                repo.assets[draft["id"]][files[0].name]["digest"] = "sha256:wrong"
+            return result
+
+        with patch("utils.packaging.publish_dev.gh", side_effect=corrupt_upload):
+            with self.assertRaisesRegex(ValueError, "expected uploaded assets"):
+                publish("owner/repo", "abc123", files)
+        self.assertIn(current, repo.releases)
+        self.assertEqual(repo.tag_commit, "previous")
 
     def test_missing_archive_prevents_all_remote_changes(self):
         with patch("utils.packaging.publish_dev.gh") as remote:
@@ -161,21 +275,54 @@ class ReleaseTest(unittest.TestCase):
             remote.assert_not_called()
 
     def test_first_publish_uploads_to_draft_before_publishing(self):
-        calls = []
+        repo = DevReleaseRepository()
+        with patch("utils.packaging.publish_dev.gh", side_effect=repo):
+            publish("owner/repo", "abc123", self.local_files(wheels()))
+        release = next(iter(repo.releases.values()))
+        self.assertEqual(release["tag_name"], "dev")
+        self.assertFalse(release["draft"])
+        self.assertEqual(repo.tag_commit, "abc123")
+        self.assertIn("draft=false", repo.calls[-1])
 
-        def fake_gh(*args):
-            calls.append(args)
-            if args[:2] == ("api", "--paginate"):
-                return "[[]]"
-            if args[:2] == ("release", "view"):
-                return '{"assets": []}'
-            return ""
+    def test_retry_resumes_staged_release_after_promotion_failure(self):
+        repo = DevReleaseRepository("previous")
+        current = repo.release("dev", "previous")
+        repo.attach(current, "unrelated.zip")
+        files = self.local_files(wheels())
 
-        with patch("utils.packaging.publish_dev.gh", side_effect=fake_gh):
-            publish("owner/repo", "abc123", wheels())
-        self.assertIn("--draft", calls[1])
-        self.assertEqual(calls[2][:2], ("release", "upload"))
-        self.assertIn("--draft=false", calls[-1])
+        def fail_promotion(*args, **kwargs):
+            if args[:3] == ("api", "--method", "PATCH") and args[3].startswith(repo.endpoint):
+                raise subprocess.CalledProcessError(1, "gh api PATCH release")
+            return repo(*args, **kwargs)
+
+        with patch("utils.packaging.publish_dev.gh", side_effect=fail_promotion):
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish("owner/repo", "abc123", files)
+        self.assertEqual(len(repo.releases), 1)
+        staged_id = next(iter(repo.releases))
+        self.assertTrue(repo.releases[staged_id]["draft"])
+        repo.calls.clear()
+        with patch("utils.packaging.publish_dev.gh", side_effect=repo):
+            # A rerun for an older build must also be rejected during the gap
+            # after the public release has been deleted.
+            with self.assertRaisesRegex(ValueError, "newer development release"):
+                publish("owner/repo", "previous", wheels("0.1.0.dev11"))
+            publish("owner/repo", "abc123", files)
+        self.assertEqual(list(repo.releases), [staged_id])
+        self.assertFalse(repo.releases[staged_id]["draft"])
+        self.assertIn("unrelated.zip", repo.assets[staged_id])
+        self.assertFalse(any(call[:2] == ("release", "upload") for call in repo.calls))
+
+    def test_rerun_with_same_binaries_leaves_published_release_in_place(self):
+        files = self.local_files(wheels())
+        repo = DevReleaseRepository("abc123")
+        current = repo.release("dev", "abc123")
+        for file in files:
+            repo.attach(current, file.name, file.read_bytes())
+        with patch("utils.packaging.publish_dev.gh", side_effect=repo):
+            publish("owner/repo", "abc123", files)
+        self.assertEqual(list(repo.releases), [current])
+        self.assertEqual(len(repo.calls), 3)
 
 
 if __name__ == "__main__":
