@@ -396,10 +396,14 @@ if(WIN32)
 endif()
 
 # Keep generators and libraries on the same prebuilt distribution even when a
-# build directory was previously configured against another SDK.
-set(LLVM_TABLEGEN_EXE "${TALOS_LLVM_TOOLS_DIR}/llvm-tblgen${_talos_host_executable_suffix}"
+# build directory was previously configured against another SDK. MLIRConfig
+# sets a normal variable to the bare tool name, which shadows the cache under
+# CMP0126. Cross SDKs supply a host executable at the absolute path below.
+set(LLVM_TABLEGEN_EXE "${TALOS_LLVM_TOOLS_DIR}/llvm-tblgen${_talos_host_executable_suffix}")
+set(MLIR_TABLEGEN_EXE "${TALOS_LLVM_TOOLS_DIR}/mlir-tblgen${_talos_host_executable_suffix}")
+set(LLVM_TABLEGEN_EXE "${LLVM_TABLEGEN_EXE}"
     CACHE FILEPATH "Matching LLVM TableGen executable" FORCE)
-set(MLIR_TABLEGEN_EXE "${TALOS_LLVM_TOOLS_DIR}/mlir-tblgen${_talos_host_executable_suffix}"
+set(MLIR_TABLEGEN_EXE "${MLIR_TABLEGEN_EXE}"
     CACHE FILEPATH "Matching MLIR TableGen executable" FORCE)
 
 list(APPEND CMAKE_MODULE_PATH "${MLIR_CMAKE_DIR}" "${LLVM_CMAKE_DIR}")
