@@ -6,9 +6,14 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_wasm_sdk:
+        description: "Test and publish the Linux x86-64 wasm SDK to GHCR"
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.publish_wasm_sdk && '-publish-sdk' || '' }}
   # A main-branch run may be publishing the rolling release. Let it finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -69,6 +74,7 @@ jobs:
 
   # Every host is required; a new host stays advisory until green.
   build-and-test:
+    if: ${{ !inputs.publish_wasm_sdk }}
     name: ${{ matrix.name }}
     needs: version
     strategy:
@@ -482,6 +488,7 @@ jobs:
           context: docker
           file: docker/Dockerfile.llvm-wasm
           target: toolchain
+          platforms: linux/amd64
           tags: ${{ env.WASM_IMAGE }}
           build-args: JOBS=${{ env.CMAKE_BUILD_PARALLEL_LEVEL }}
           load: true
@@ -649,6 +656,62 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+      - name: Export tested SDK image
+        if: inputs.publish_wasm_sdk
+        run: |
+          docker save "$WASM_IMAGE" | zstd -T2 -3 -o "$RUNNER_TEMP/wasm-sdk.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.publish_wasm_sdk
+        with:
+          name: tested-wasm-sdk-linux-amd64
+          path: ${{ runner.temp }}/wasm-sdk.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish-wasm-sdk:
+    name: Publish tested Linux x86-64 wasm SDK
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_wasm_sdk
+    needs: wasm-build-and-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: publish-wasm-sdk
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-wasm-sdk-linux-amd64
+          path: ${{ runner.temp }}/sdk
+      - name: Publish release and latest tags
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zstd -dc "$RUNNER_TEMP/sdk/wasm-sdk.tar.zst" | docker load
+          test "$(docker inspect --format '{{.Os}}/{{.Architecture}}' "$WASM_IMAGE")" = linux/amd64
+          version=$(sed -n 's/^set(TALOS_LLVM_VERSION "\([0-9.]*\)")$/\1/p' cmake/LLVMVersion.cmake)
+          test -n "$version"
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/obelisk-llvm-wasm32"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$WASM_IMAGE" "$repo:$version"
+          docker push "$repo:$version"
+          docker pull --platform linux/amd64 "$repo:$version"
+          test "$(docker inspect --format '{{.Id}}' "$repo:$version")" = \
+               "$(docker inspect --format '{{.Id}}' "$WASM_IMAGE")"
+          docker run --rm --platform linux/amd64 -e SDK_VERSION="$version" "$repo:$version" sh -ec '
+            cd /tmp
+            tar -xf "$OBELISK_LLVM_WASM_SDK" llvm-wasm32/bin/mlir-tblgen
+            ./llvm-wasm32/bin/mlir-tblgen --version | grep -F "LLVM version $SDK_VERSION"
+          '
+          docker tag "$repo:$version" "$repo:latest"
+          docker push "$repo:latest"
 
   # Building wasm can overlap native tests; publication still requires both.
   deploy-cloudflare:
