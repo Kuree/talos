@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.20)
 project(talos-host-tools LANGUAGES C CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/LLVMVersion.cmake")
+if(WIN32)
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/WindowsVisualStudio.cmake")
+endif()
 find_package(LLVM ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
 find_package(MLIR ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
 

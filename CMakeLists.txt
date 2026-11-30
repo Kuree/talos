@@ -320,17 +320,8 @@ set(CMAKE_CXX_MODULE_STD OFF)
 set(MLIR_DIR "${TALOS_LLVM_DIST_DIR}/lib/cmake/mlir")
 set(LLVM_DIR "${TALOS_LLVM_DIST_DIR}/lib/cmake/llvm")
 list(PREPEND CMAKE_PREFIX_PATH "${TALOS_LLVM_DIST_DIR}")
-if(WIN32 AND NOT DEFINED ENV{VSINSTALLDIR})
-  find_program(_talos_vswhere vswhere
-    HINTS "$ENV{ProgramFiles\(x86\)}/Microsoft Visual Studio/Installer")
-  if(_talos_vswhere)
-    execute_process(COMMAND "${_talos_vswhere}" -latest -products "*"
-      -property installationPath
-      OUTPUT_VARIABLE _talos_visual_studio OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(_talos_visual_studio)
-      set(ENV{VSINSTALLDIR} "${_talos_visual_studio}")
-    endif()
-  endif()
+if(WIN32)
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/WindowsVisualStudio.cmake")
 endif()
 
 find_package(LLVM ${TALOS_LLVM_VERSION} EXACT REQUIRED CONFIG)
