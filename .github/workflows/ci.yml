@@ -480,20 +480,18 @@ jobs:
           name: talos-generated-files
           path: build-host-generated
 
-      # The image ID pins the configuration and root filesystem tested at release.
+      # Pull the exact registry manifest that passed the release tests.
       # A changed recipe or a new release still runs through the build below.
       - name: Reuse the released x86-64 wasm SDK
         id: released_sdk
         if: ${{ !inputs.publish_wasm_sdk }}
         env:
-          RELEASED_IMAGE: ghcr.io/kuree/obelisk-llvm-wasm32:23.1.6
-          RELEASED_IMAGE_ID: sha256:f4d5c018840df8dc8419c8e13c6723b33f6b1a7ff2dbe3a922a949f502c7bfa1
+          RELEASED_IMAGE: ghcr.io/kuree/obelisk-llvm-wasm32:23.1.6@sha256:62c4d1a1f1121ccc8c142f41499290b9b6b7a0a67f9d209cb46f1761d551f489
           RELEASED_RECIPE_SHA256: f14a614fd822fe00d1b37a25a21a594d4d3f65ffeaf9852a5ae2854a0ed20d7d
         run: |
           if echo "$RELEASED_RECIPE_SHA256  docker/Dockerfile.llvm-wasm" | sha256sum --check --status &&
              docker pull --platform linux/amd64 "$RELEASED_IMAGE"; then
-            test "$(docker inspect --format '{{.Id}}' "$RELEASED_IMAGE")" = "$RELEASED_IMAGE_ID"
-            docker tag "$RELEASED_IMAGE_ID" "$WASM_IMAGE"
+            echo "WASM_IMAGE=$RELEASED_IMAGE" >> "$GITHUB_ENV"
             echo "loaded=true" >> "$GITHUB_OUTPUT"
           fi
 
