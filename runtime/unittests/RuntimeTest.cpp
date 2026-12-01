@@ -21,8 +21,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iterator>
+#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
@@ -8364,25 +8366,25 @@ TEST(FlatU64Table, OversizedReservationPreservesEntries) {
 // still excludes every other thread until the outermost unlock.
 TEST(ContextMutex, ReentersOnOwnerAndExcludesOtherThreads) {
   TalosContextMutex mutex;
-  mutex.lock();
-  mutex.lock();
-  EXPECT_TRUE(mutex.try_lock());
-  std::atomic<bool> acquired{false};
+  std::unique_lock<TalosContextMutex> owner(mutex);
+  {
+    std::lock_guard<TalosContextMutex> nested(mutex);
+    std::unique_lock<TalosContextMutex> reentrant(mutex, std::try_to_lock);
+    ASSERT_TRUE(reentrant.owns_lock());
+  }
+
+  std::promise<bool> firstAttempt;
+  auto result = firstAttempt.get_future();
   std::thread other([&] {
-    EXPECT_FALSE(mutex.try_lock());
-    mutex.lock();
-    acquired = true;
-    mutex.unlock();
+    {
+      std::unique_lock<TalosContextMutex> attempt(mutex, std::try_to_lock);
+      firstAttempt.set_value(attempt.owns_lock());
+    }
+    std::lock_guard<TalosContextMutex> acquired(mutex);
   });
-  // Two of three levels released: still held.
-  mutex.unlock();
-  mutex.unlock();
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  EXPECT_FALSE(acquired.load());
-  mutex.unlock();
+  // Keep the outermost lock until the other thread has tried to acquire it.
+  EXPECT_FALSE(result.get());
+  owner.unlock();
   other.join();
-  EXPECT_TRUE(acquired.load());
-  // Free again: this thread re-acquires through try_lock.
-  EXPECT_TRUE(mutex.try_lock());
-  mutex.unlock();
+  EXPECT_TRUE(owner.try_lock());
 }
