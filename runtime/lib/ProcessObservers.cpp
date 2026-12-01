@@ -714,17 +714,24 @@ ScheduledProcess *findScheduledProcess(talos_rt_context *context,
   // Native tokens start at one and new processes append to the scheduler.
   // A rollback or compaction can break that correspondence. The token in
   // the candidate slot is authoritative before using the positional lookup.
-  if (token - 1 < context->scheduledProcesses.size()) {
-    auto &process = context->scheduledProcesses[token - 1];
-    if (process.token == token)
-      return &process;
-  }
+  auto &processes = context->scheduledProcesses;
+  if (token - 1 < processes.size() && processes[token - 1].token == token)
+    return &processes[token - 1];
+  // Compaction shifts the processes started after a finished one. The few
+  // that keep waking hit the rank hints the scheduler already keeps.
+  size_t &hint =
+      context
+          ->nativeRankIndexHints[token % context->nativeRankIndexHints.size()];
+  if (hint < processes.size() && processes[hint].token == token)
+    return &processes[hint];
   if (auto indexed = context->scheduledProcessIndices.find(token);
       indexed != context->scheduledProcessIndices.end() &&
-      indexed->second < context->scheduledProcesses.size()) {
-    ScheduledProcess &process = context->scheduledProcesses[indexed->second];
-    if (process.token == token)
+      indexed->second < processes.size()) {
+    ScheduledProcess &process = processes[indexed->second];
+    if (process.token == token) {
+      hint = indexed->second;
       return &process;
+    }
   }
   for (ScheduledProcess &process : context->scheduledProcesses)
     if (process.token == token)

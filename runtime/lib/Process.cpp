@@ -201,7 +201,7 @@ struct ProcessAllocationMetadata {
     if (virtualOwner)
       std::destroy_at(virtualOwner);
   }
-  // The last suspension validateAction accepted (two-tier B2 Q6), allocated
+  // Recent suspensions validateAction accepted (two-tier B2 Q6), allocated
   // on the first cacheable suspension.
   std::unique_ptr<talos::process::ValidatedSuspension> validatedSuspension;
 };

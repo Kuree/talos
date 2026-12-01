@@ -8049,11 +8049,12 @@ TEST(Scheduler, AOTDelayIndexStaysBoundedWithoutGenericCalendarQueries) {
   talos_rt_v1_context_destroy(context);
 }
 
-// Two-tier B2 Q6: a process that suspends again at the same wait with a
-// byte-identical record reuses its last validation; any change to the record
-// bytes or to the action's fields validates in full again, and the legacy
-// bytecode rewrite of the action is reproduced on a reuse.
+// Two-tier B2 Q6: a process that suspends again at a cached wait with a
+// byte-identical record reuses its validation; any change to the record bytes
+// or to the action's fields validates in full again, and the legacy bytecode
+// rewrite of the action is reproduced on a reuse.
 TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
+  using Cache = talos::process::ValidatedSuspension;
   Fixture fixture;
   talos_rt_process_instance_v1 *instance = nullptr;
   ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
@@ -8061,7 +8062,7 @@ TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
   auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(
       static_cast<uint8_t *>(instance->frame) + 8);
   *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 0, 0};
-  std::unique_ptr<talos::process::ValidatedSuspension> cache;
+  std::unique_ptr<Cache> cache;
   auto validate = [&](talos_rt_fragment_action_v1 action, bool bytecode,
                       talos_rt_fragment_action_v1 *out = nullptr) {
     talos_rt_status status =
@@ -8070,6 +8071,16 @@ TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
       *out = action;
     return status;
   };
+  // The native-tier entry caching the frame's current record for this
+  // continuation.
+  auto entryFor = [&](uint32_t continuation) -> Cache::Entry * {
+    for (Cache::Entry &entry : cache->entries)
+      if (entry.valid && !entry.bytecode &&
+          entry.continuation == continuation &&
+          std::memcmp(entry.record, wait, sizeof(*wait)) == 0)
+        return &entry;
+    return nullptr;
+  };
   const talos_rt_fragment_action_v1 suspend{TALOS_RT_FRAGMENT_SUSPEND,
                                             TALOS_RT_SUSPEND_DELAY,
                                             1,
@@ -8077,29 +8088,30 @@ TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
                                             8,
                                             32};
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
-  ASSERT_TRUE(cache && cache->valid);
+  ASSERT_TRUE(cache && entryFor(1));
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   // A reuse skips validation entirely: with the cached key pointing at a
   // continuation outside the layout, the same suspension is still accepted.
   talos_rt_fragment_action_v1 elsewhere = suspend;
   elsewhere.continuation = 7;
-  cache->continuation = 7;
+  entryFor(1)->continuation = 7;
   EXPECT_EQ(validate(elsewhere, false), TALOS_RT_OK);
-  cache->continuation = 1;
+  entryFor(7)->continuation = 1;
   // A delay wait has no entries: a changed count is invalid, also after a
-  // validation of the same action was cached.
+  // validation of the same action was cached, and is not cached.
   wait->count = 1;
   EXPECT_EQ(validate(suspend, false), TALOS_RT_INVALID_FRAME);
-  EXPECT_FALSE(cache->valid);
+  EXPECT_EQ(entryFor(1), nullptr);
+  // The failed validation left the earlier entry in place.
   wait->count = 0;
+  EXPECT_NE(entryFor(1), nullptr);
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   // Same bytes, another continuation (not in the layout).
   EXPECT_EQ(validate(elsewhere, false), TALOS_RT_INVALID_CONTINUATION);
-  EXPECT_FALSE(cache->valid);
+  EXPECT_EQ(entryFor(7), nullptr);
   // Same bytes, another kind than the record's.
   talos_rt_fragment_action_v1 changeKind = suspend;
   changeKind.suspend_kind = TALOS_RT_SUSPEND_CHANGE;
-  EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   EXPECT_EQ(validate(changeKind, false), TALOS_RT_INVALID_FRAME);
   // A legacy bytecode suspension (no record flag) is rewritten to the frame
   // record form, by the full validation and by a reuse alike.
@@ -8117,20 +8129,40 @@ TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
   // The same action outside the legacy tier is not the cached one.
   EXPECT_EQ(validate(legacy, false), TALOS_RT_INVALID_FRAME);
   // A valid change of the record's bytes (a delay record's payload is not
-  // checked) misses and refills the copy.
+  // checked) misses and fills another entry.
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   wait->payload = 5;
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
-  EXPECT_EQ(std::memcmp(cache->record, wait, sizeof(*wait)), 0);
+  EXPECT_NE(entryFor(1), nullptr);
+  // A loop that alternates between two waits (here two delay records) keeps
+  // both cached: once each is filled, neither suspension fills again.
+  wait->payload = 6;
+  EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
+  uint8_t nextFill = cache->nextFill;
+  for (uint64_t round = 0; round != 3; ++round)
+    for (uint64_t payload : {UINT64_C(5), UINT64_C(6)}) {
+      wait->payload = payload;
+      EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
+    }
+  EXPECT_EQ(cache->nextFill, nextFill);
+  EXPECT_EQ(cache->fillsWithoutHit, 0);
+  // All entries are in use, so a fifth wait replaces the first one filled.
+  wait->payload = 0;
+  ASSERT_NE(entryFor(1), nullptr);
+  wait->payload = 7;
+  EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
+  EXPECT_NE(entryFor(1), nullptr);
+  wait->payload = 0;
+  EXPECT_EQ(entryFor(1), nullptr);
+  wait->payload = 5;
+  EXPECT_NE(entryFor(1), nullptr);
   // A process whose record changes at every suspension stops filling after
   // kMissLimit fills in a row and validates in full from then on.
-  for (uint64_t round = 0;
-       round != talos::process::ValidatedSuspension::kMissLimit + 1; ++round) {
+  for (uint64_t round = 0; round != Cache::kMissLimit + 1; ++round) {
     wait->payload = 100 + round;
     EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   }
   EXPECT_TRUE(cache->disabled);
-  EXPECT_FALSE(cache->valid);
   EXPECT_EQ(validate(suspend, false), TALOS_RT_OK);
   wait->count = 1;
   EXPECT_EQ(validate(suspend, false), TALOS_RT_INVALID_FRAME);

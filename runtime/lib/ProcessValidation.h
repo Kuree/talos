@@ -31,26 +31,35 @@ validateDescriptor(const talos_rt_process_descriptor_v1 &descriptor,
                    talos_rt_context *context, uint64_t &nativeSize,
                    uint64_t &nativeAlignment, uint64_t &scratchOffset,
                    uint64_t &scratchSize);
-/// The last suspension validateAction accepted for one process instance
-/// (two-tier B2 Q6). Wait validation is a pure function of the action, the
-/// wait record's bytes in the frame and the instance's immutable descriptor,
-/// so a process that suspends again at the same wait with a byte-identical
-/// record skips it. Observer waits and records above kMaxBytes always
-/// validate in full. A process that keeps missing (it alternates waits, or
-/// its record changes each time) stops filling after kMissLimit fills in a
-/// row, so it pays only one test per suspension.
+/// Up to kEntries recent suspensions validateAction accepted for one process
+/// instance, replaced in fill order (two-tier B2 Q6). Wait validation is a
+/// pure function of the action, the wait record's bytes in the frame and the
+/// instance's immutable descriptor, so a process that suspends again at a
+/// cached wait with a byte-identical record skips it. A loop body usually
+/// suspends at a few fixed waits, such as an event control followed by a delay
+/// (IEEE 1800-2023 9.4), so each wait keeps its own entry. Observer waits and
+/// records above kMaxBytes always validate in full. A process that keeps
+/// missing (its records change each time, or it cycles through more waits than
+/// there are entries) stops filling after kMissLimit fills in a row and then
+/// skips the lookup.
 struct ValidatedSuspension {
   static constexpr uint64_t kMaxBytes = 96;
-  static constexpr uint8_t kMissLimit = 4;
-  bool valid = false;
-  bool bytecode = false;
-  bool disabled = false;
+  static constexpr unsigned kEntries = 4;
+  // Filling every entry once must not disable the cache.
+  static constexpr uint8_t kMissLimit = 2 * kEntries;
+  struct Entry {
+    bool valid = false;
+    bool bytecode = false;
+    talos_rt_suspend_kind kind = TALOS_RT_SUSPEND_NONE;
+    uint32_t continuation = 0;
+    uint32_t flags = 0, validatedFlags = 0;
+    uint64_t payload = 0, auxiliary = 0, validatedAuxiliary = 0;
+    uint8_t record[kMaxBytes] = {};
+  };
+  Entry entries[kEntries];
+  uint8_t nextFill = 0;
   uint8_t fillsWithoutHit = 0;
-  talos_rt_suspend_kind kind = TALOS_RT_SUSPEND_NONE;
-  uint32_t continuation = 0;
-  uint32_t flags = 0, validatedFlags = 0;
-  uint64_t payload = 0, auxiliary = 0, validatedAuxiliary = 0;
-  uint8_t record[kMaxBytes] = {};
+  bool disabled = false;
 };
 /// `cache` (optional) holds the instance's ValidatedSuspension, allocated on
 /// its first cacheable suspension; an allocation failure only skips caching.
