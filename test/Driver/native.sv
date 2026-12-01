@@ -53,9 +53,9 @@ endmodule
 // THREADS: native executable generation currently requires --threads=1
 // SYSROOT: --sysroot is only valid with --target=wasm32
 
-// HOST-DISCOVERY-ERROR: host link job has no usable dynamic linker
+// HOST-DISCOVERY-ERROR: host dynamic linker is missing
 // HOST-DISCOVERY-ERROR: host C runtime is missing Scrt1.o
-// HOST-DISCOVERY-ERROR: clang searched:
+// HOST-DISCOVERY-ERROR: searched:
 
 // The discovered host C-runtime inputs are absolute paths that exist; discovery
 // rejects anything else before printing.

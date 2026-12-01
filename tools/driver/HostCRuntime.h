@@ -5,16 +5,17 @@
 
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/VirtualFileSystem.h"
 
 #include <string>
 
+namespace llvm::vfs {
+class FileSystem;
+}
+
 namespace talos::driver {
 
-/// Host C-runtime link inputs, discovered from clang's Driver by filesystem
-/// inspection only. The constructed Compilation's jobs are read, never run.
+/// ELF interpreter and development files for the host glibc ABI.
 struct HostCRuntimeInputs {
   std::string dynamicLinker;
   std::string crt1;
@@ -24,9 +25,10 @@ struct HostCRuntimeInputs {
   std::string libm;
 };
 
-mlir::FailureOr<HostCRuntimeInputs> discoverHostCRuntime(
-    llvm::StringRef triple, llvm::StringRef driverExecutablePath,
-    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> vfs = nullptr);
+mlir::FailureOr<HostCRuntimeInputs> discoverHostCRuntime();
+mlir::FailureOr<HostCRuntimeInputs>
+findHostCRuntime(llvm::StringRef interpreter, llvm::StringRef multiarch,
+                 llvm::StringRef libcPath, llvm::vfs::FileSystem &fs);
 
 } // namespace talos::driver
 

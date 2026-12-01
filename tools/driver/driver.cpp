@@ -1882,8 +1882,7 @@ int talos::driver::runTalosDriver(int argc, char **argv,
   if (args.hasArg(OPT_print_host_c_runtime)) {
 #if TALOS_HAS_HOST_C_RUNTIME
     FailureOr<talos::driver::HostCRuntimeInputs> inputs =
-        talos::driver::discoverHostCRuntime(TALOS_NATIVE_TARGET_TRIPLE,
-                                            driverExecutablePath);
+        talos::driver::discoverHostCRuntime();
     if (failed(inputs))
       return 1;
     outs() << "dynamic-linker=" << inputs->dynamicLinker << '\n'

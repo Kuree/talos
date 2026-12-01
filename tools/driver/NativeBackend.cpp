@@ -136,17 +136,17 @@ LogicalResult checkUnifiedLTOInputs(ArrayRef<NativeLinkInput> inputs) {
   return success();
 }
 
-LogicalResult linkELFExecutable(
-    ArrayRef<std::string> modulePaths, StringRef outputPath,
-    StringRef supportRoot, StringRef driverExecutablePath,
-    StringRef thinLTOCacheDir, ArrayRef<NativeLinkInput> nativeLinkInputs,
-    ArrayRef<SharedLibraryInput> sharedLibraryInputs, uint32_t optLevel,
-    bool noLTO, uint32_t linkThreads, bool thinLTO, bool dpi, bool vpiEnabled) {
+LogicalResult
+linkELFExecutable(ArrayRef<std::string> modulePaths, StringRef outputPath,
+                  StringRef supportRoot, StringRef thinLTOCacheDir,
+                  ArrayRef<NativeLinkInput> nativeLinkInputs,
+                  ArrayRef<SharedLibraryInput> sharedLibraryInputs,
+                  uint32_t optLevel, bool noLTO, uint32_t linkThreads,
+                  bool thinLTO, bool dpi, bool vpiEnabled) {
   bool fullLTO = optLevel != 0 && !noLTO && !thinLTO;
   if ((fullLTO || thinLTO) && failed(checkUnifiedLTOInputs(nativeLinkInputs)))
     return failure();
-  FailureOr<HostCRuntimeInputs> hostRuntime =
-      discoverHostCRuntime(kTargetTriple, driverExecutablePath);
+  FailureOr<HostCRuntimeInputs> hostRuntime = discoverHostCRuntime();
   if (failed(hostRuntime))
     return failure();
 
@@ -386,11 +386,11 @@ public:
                                StringRef outputPath, StringRef supportRoot,
                                const NativeOutputOptions &options,
                                bool thinLTO) override {
-    return linkELFExecutable(
-        modulePaths, outputPath, supportRoot, options.executablePath,
-        options.thinLTOCacheDir, options.nativeLinkInputs,
-        options.sharedLibraryInputs, options.optLevel, options.noLTO,
-        options.compileThreads, thinLTO, options.dpi, options.vpi != "off");
+    return linkELFExecutable(modulePaths, outputPath, supportRoot,
+                             options.thinLTOCacheDir, options.nativeLinkInputs,
+                             options.sharedLibraryInputs, options.optLevel,
+                             options.noLTO, options.compileThreads, thinLTO,
+                             options.dpi, options.vpi != "off");
   }
 };
 

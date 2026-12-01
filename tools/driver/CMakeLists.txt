@@ -71,15 +71,15 @@ list(APPEND TALOS_BACKEND_SOURCES WasmBackend.cpp)
 set(TALOS_HAS_WASM_BACKEND 1)
 
 if(NOT EMSCRIPTEN)
-  set(Clang_DIR "${TALOS_LLVM_DIST_DIR}/lib/cmake/clang" CACHE PATH
-    "Matching Clang CMake package" FORCE)
-  find_package(Clang REQUIRED CONFIG NO_DEFAULT_PATH)
   if(TALOS_NATIVE_PLATFORM STREQUAL "linux")
     list(APPEND LLVM_LINK_COMPONENTS nativecodegen)
     list(APPEND TALOS_BACKEND_SOURCES NativeBackend.cpp HostCRuntime.cpp)
     set(TALOS_NATIVE_INPUTS_SOURCE NativeInputs.cpp)
     set(TALOS_HAS_HOST_C_RUNTIME 1)
   elseif(TALOS_NATIVE_PLATFORM STREQUAL "windows")
+    set(Clang_DIR "${TALOS_LLVM_DIST_DIR}/lib/cmake/clang" CACHE PATH
+      "Matching Clang CMake package" FORCE)
+    find_package(Clang REQUIRED CONFIG NO_DEFAULT_PATH)
     list(APPEND LLVM_LINK_COMPONENTS nativecodegen)
     list(APPEND TALOS_BACKEND_SOURCES WindowsBackend.cpp)
     set(TALOS_NATIVE_INPUTS_SOURCE NativeInputs.cpp)
@@ -112,6 +112,12 @@ set(TALOS_DRIVER_COMMON_SOURCES
   ${TALOS_NATIVE_INPUTS_SOURCE}
   Options.cpp
 )
+
+if(TALOS_HAS_HOST_C_RUNTIME)
+  set_property(SOURCE HostCRuntime.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    TALOS_ELF_INTERPRETER="${TALOS_ELF_INTERPRETER}"
+    TALOS_LIBC_MULTIARCH="${CMAKE_LIBRARY_ARCHITECTURE}")
+endif()
 
 function(talos_configure_driver target)
   add_dependencies(${target}
@@ -166,8 +172,10 @@ function(talos_configure_driver target)
     $<$<STREQUAL:${TALOS_NATIVE_PLATFORM},windows>:lldCOFF>
     $<$<STREQUAL:${TALOS_NATIVE_PLATFORM},macos>:lldMachO>
   )
-  if(NOT EMSCRIPTEN)
+  if(TALOS_NATIVE_PLATFORM STREQUAL "windows")
     target_link_libraries(${target} PRIVATE clangDriver clangBasic)
+  elseif(TALOS_HAS_HOST_C_RUNTIME)
+    target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
   endif()
   if(TALOS_HAS_NATIVE_BACKEND)
     # Validates closed native executables' embedded design databases at
@@ -216,8 +224,8 @@ if(TALOS_INCLUDE_TESTS AND TALOS_NATIVE_PLATFORM STREQUAL "linux")
   )
   llvm_update_compile_flags(talos-host-c-runtime-test)
   target_link_libraries(talos-host-c-runtime-test PRIVATE
-    clangDriver
-    clangBasic
+    LLVMSupport
+    ${CMAKE_DL_LIBS}
   )
 endif()
 

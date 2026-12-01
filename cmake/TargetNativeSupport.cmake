@@ -90,6 +90,20 @@ foreach(tool clang++ ld.lld llvm-ar llvm-ranlib)
   endif()
 endforeach()
 
+# PT_INTERP is part of the target ABI. Ask the SDK once, so the installed
+# executable can discover glibc files without linking the Clang frontend.
+execute_process(
+  COMMAND "${TALOS_LLVM_DIST_DIR}/bin/clang++" --no-default-config
+    --target=${TALOS_TARGET_TRIPLE} "-###" -pie -nostdlib -x c /dev/null
+  RESULT_VARIABLE _talos_link_status ERROR_VARIABLE _talos_link_job)
+if(NOT _talos_link_status EQUAL 0 OR
+   NOT _talos_link_job MATCHES "\"-dynamic-linker\" \"(/[^\"\n]+)\"")
+  message(FATAL_ERROR
+    "Could not determine the ELF interpreter for ${TALOS_TARGET_TRIPLE}: "
+    "${_talos_link_job}")
+endif()
+set(TALOS_ELF_INTERPRETER "${CMAKE_MATCH_1}")
+
 # Fail at configure time so missing host libc headers cannot silently skip the
 # native link-and-run coverage.
 set(_talos_preflight_key
