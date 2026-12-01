@@ -1815,7 +1815,8 @@ static bool staticSignalObjectWatched(const talos_rt_context *context,
     return false;
   // Many static descriptors share a counting-filter bucket. The existing
   // per-object page index covers every subscription to an indexed descriptor,
-  // including a watch spanning multiple pages (1800-2023 9.4.2).
+  // including a watch spanning multiple pages (1800-2023 9.4.2), except those
+  // parked through their process's delay, which cannot be woken.
   const auto *pages = talos_rt_static_signal_bucket_pages(context, kind, state);
   return !pages || !pages->empty();
 }

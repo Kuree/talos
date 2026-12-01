@@ -3545,6 +3545,265 @@ TEST(Scheduler, SignalWaitsAreSelectiveAndEdgeAware) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A process that suspends on a delay keeps its source event control's
+// subscriptions parked: disarmed and out of the static watched index, so a
+// publication meanwhile wakes nobody, as after a removal (IEEE 1800-2023
+// 9.4.2). A bucket is listed while it holds an entry that is not parked, and
+// a wait whose removal would release more than its subscriptions is removed.
+TEST(RuntimeInternals, DelayParksSourceEventControlSubscriptions) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  constexpr uint32_t object = 5;
+  uint64_t clock =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, object, 0);
+  ASSERT_NE(clock, UINT64_MAX);
+  auto indexedPages = [&] {
+    const auto *pages = talos_rt_static_signal_bucket_pages(
+        context, TALOS_RT_STABLE_HANDLE_STATIC, object);
+    return pages ? pages->size() : size_t{0};
+  };
+  auto publishPosedge = [&] {
+    ASSERT_TRUE(talos_rt_publish_signal_occurrence_unlocked(
+        context, clock, 1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE));
+  };
+  struct EdgeWait {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  };
+  EdgeWait source{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE,
+                   TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF, 1, 0, 0},
+                  {clock, TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
+  EdgeWait internal{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+                    {clock, TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
+  auto waitOn = [&](ScheduledProcess &process, uint64_t token,
+                    EdgeWait &record) {
+    process.token = token;
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, process.signalSubscriptions, process.signalLatch,
+        token, false));
+  };
+  // What adoptScheduledSuspendUnlocked does at the identical event control.
+  auto rearm = [&](ScheduledProcess &process, EdgeWait &record) {
+    ASSERT_TRUE(hasSameDirectSignalWait(process, &record.wait));
+    unparkSignalWait(context, process);
+    process.signalLatch->armed = true;
+  };
+
+  ScheduledProcess looping;
+  waitOn(looping, 7, source);
+  ASSERT_EQ(looping.signalSubscriptions.size(), 1u);
+  SignalSubscription *subscription = looping.signalSubscriptions.front().get();
+  EXPECT_EQ(indexedPages(), 1u);
+  releaseSignalWaitForDelay(context, looping);
+  ASSERT_EQ(looping.signalSubscriptions.size(), 1u);
+  EXPECT_EQ(looping.signalSubscriptions.front().get(), subscription);
+  EXPECT_TRUE(looping.signalLatch->parked);
+  EXPECT_FALSE(looping.signalLatch->armed);
+  EXPECT_EQ(indexedPages(), 0u);
+  publishPosedge();
+  EXPECT_FALSE(looping.signalLatch->triggered);
+  EXPECT_EQ(context->nativePollCandidates.count(7), 0u);
+
+  // Another waiter lists the bucket again; only it wakes. Once it parks too,
+  // the bucket is unlisted, and unparking either lists it again.
+  ScheduledProcess other;
+  waitOn(other, 8, source);
+  EXPECT_EQ(indexedPages(), 1u);
+  publishPosedge();
+  EXPECT_TRUE(other.signalLatch->triggered);
+  EXPECT_FALSE(looping.signalLatch->triggered);
+  EXPECT_EQ(context->nativePollCandidates.count(7), 0u);
+  other.signalLatch->triggered = false;
+  context->nativePollCandidates.clear();
+  releaseSignalWaitForDelay(context, other);
+  EXPECT_EQ(indexedPages(), 0u);
+  rearm(looping, source);
+  EXPECT_FALSE(subscription->parked);
+  EXPECT_FALSE(looping.signalLatch->parked);
+  EXPECT_EQ(indexedPages(), 1u);
+  publishPosedge();
+  EXPECT_TRUE(looping.signalLatch->triggered);
+  EXPECT_FALSE(other.signalLatch->triggered);
+  EXPECT_EQ(context->nativePollCandidates.count(8), 0u);
+
+  // Removal also releases a wait that keeps latching while its process runs
+  // and a subscription counted outside the static fanout.
+  ScheduledProcess latching;
+  waitOn(latching, 9, internal);
+  releaseSignalWaitForDelay(context, latching);
+  EXPECT_TRUE(latching.signalSubscriptions.empty());
+  EXPECT_FALSE(latching.signalLatch->parked);
+  ScheduledProcess dynamic;
+  waitOn(dynamic, 10, source);
+  dynamic.signalSubscriptions.front()->outsideStaticFanout = true;
+  releaseSignalWaitForDelay(context, dynamic);
+  EXPECT_TRUE(dynamic.signalSubscriptions.empty());
+
+  // A bucket too large for the bounded scan stays listed after every entry
+  // parks; its parked entries still wake nobody.
+  talos_rt_unregister_signal_wait_unlocked(context, looping.signalSubscriptions,
+                                           looping.token, false);
+  talos_rt_unregister_signal_wait_unlocked(context, other.signalSubscriptions,
+                                           other.token, false);
+  EXPECT_EQ(indexedPages(), 0u);
+  std::vector<ScheduledProcess> many(9);
+  for (size_t index = 0; index != many.size(); ++index)
+    waitOn(many[index], 20 + index, source);
+  for (ScheduledProcess &process : many)
+    releaseSignalWaitForDelay(context, process);
+  EXPECT_EQ(indexedPages(), 1u);
+  publishPosedge();
+  for (ScheduledProcess &process : many) {
+    EXPECT_FALSE(process.signalLatch->triggered);
+    EXPECT_EQ(context->nativePollCandidates.count(process.token), 0u);
+    talos_rt_unregister_signal_wait_unlocked(
+        context, process.signalSubscriptions, process.token, false);
+  }
+  EXPECT_EQ(indexedPages(), 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
+uint32_t parkingWaitFlags;
+std::vector<std::pair<uint32_t, uint64_t>> parkingResumes;
+const SignalSubscription *parkingFirstSubscription;
+bool parkingReusedSubscription;
+
+struct ParkingFixture {
+  std::array<talos_rt_frame_field_v1, 2> fields{{
+      {TALOS_RT_FRAME_WAIT, TALOS_RT_FRAME_FIELD_FLAGS_NONE, 0, 48, 8, 0},
+      {TALOS_RT_FRAME_WAIT, TALOS_RT_FRAME_FIELD_FLAGS_NONE, 48, 48, 8, 0},
+  }};
+  std::array<uint32_t, 3> continuations{{0, 1, 2}};
+  talos_rt_frame_layout_v1 layout{};
+  talos_rt_process_descriptor_v1 descriptor{};
+
+  ParkingFixture(uint64_t id, talos_rt_native_process_execute_v1 execute) {
+    layout = {TALOS_RT_VERSION,
+              0,
+              96,
+              8,
+              fields.data(),
+              static_cast<uint32_t>(fields.size()),
+              static_cast<uint32_t>(continuations.size()),
+              continuations.data(),
+              0};
+    layout.checksum = checksum(layout);
+    descriptor = {{TALOS_RT_DESCRIPTOR_PROCESS, 0, id},
+                  TALOS_RT_VERSION,
+                  0,
+                  TALOS_RT_TIER_MASK_NATIVE,
+                  0,
+                  &layout,
+                  schedulerRequirements,
+                  execute,
+                  schedulerDestroy,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+  }
+};
+
+void suspendAt(talos_rt_process_instance_v1 *instance, uint32_t kind,
+               uint64_t offset, uint32_t continuation) {
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,         kind,   continuation,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD, offset, 48};
+}
+
+// `forever begin @(posedge bit16); #10; end`, logging each resumption.
+talos_rt_status parkingLoopExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->context || !instance->action || !instance->frame)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  talos_rt_context *context = instance->context;
+  ScheduledProcess *self = findScheduledProcessByInstance(context, instance);
+  if (!self)
+    return TALOS_RT_INVALID_ARGUMENT;
+  auto *frame = static_cast<uint8_t *>(instance->frame);
+  if (instance->continuation != 0)
+    parkingResumes.push_back(
+        {instance->continuation, talos_rt_v1_scheduler_time(context)});
+  if (instance->continuation == 1) {
+    parkingFirstSubscription = self->signalSubscriptions.empty()
+                                   ? nullptr
+                                   : self->signalSubscriptions.front().get();
+    auto *delay = reinterpret_cast<talos_rt_wait_record_v1 *>(frame + 48);
+    *delay = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 10, 0};
+    suspendAt(instance, TALOS_RT_SUSPEND_DELAY, 48, 2);
+    return TALOS_RT_OK;
+  }
+  if (instance->continuation == 2)
+    parkingReusedSubscription =
+        !self->signalSubscriptions.empty() &&
+        self->signalSubscriptions.front().get() == parkingFirstSubscription;
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(frame);
+  *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, parkingWaitFlags, 1, 0, 0};
+  *reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1) = {
+      16, TALOS_RT_WAIT_EDGE_POSEDGE, 1};
+  suspendAt(instance, TALOS_RT_SUSPEND_EDGE, 0, 1);
+  return TALOS_RT_OK;
+}
+
+// Raises bit 16 at times 5 and 10.
+talos_rt_status parkingEdgeExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->context || !instance->action || !instance->frame)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  if (instance->continuation != 0)
+    talos_rt_v1_scheduler_signal(instance->context, 16, 1,
+                                 TALOS_RT_SIGNAL_CHANGE |
+                                     TALOS_RT_SIGNAL_POSEDGE);
+  if (instance->continuation == 2) {
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  auto *delay = reinterpret_cast<talos_rt_wait_record_v1 *>(
+      static_cast<uint8_t *>(instance->frame) + 48);
+  *delay = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 5, 0};
+  suspendAt(instance, TALOS_RT_SUSPEND_DELAY, 48, instance->continuation + 1);
+  return TALOS_RT_OK;
+}
+
+// An edge raised while the loop sits in its delay must not resume it early,
+// whether its event control was parked (a source event control) or removed
+// (a wait that keeps latching while its process runs); the parked one is
+// re-armed in place at the next event control (IEEE 1800-2023 9.4.1, 9.4.2).
+TEST(Scheduler, EventControlParkedThroughDelayIgnoresEdgesUntilRearmed) {
+  for (uint32_t flags :
+       {uint32_t{TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF}, uint32_t{0}}) {
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    parkingWaitFlags = flags;
+    parkingResumes.clear();
+    parkingFirstSubscription = nullptr;
+    parkingReusedSubscription = false;
+    ParkingFixture loop(1, parkingLoopExecute);
+    ParkingFixture edges(2, parkingEdgeExecute);
+    talos_rt_process_instance_v1 *loopInstance = nullptr;
+    talos_rt_process_instance_v1 *edgeInstance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&loop.descriptor, &loopInstance),
+        TALOS_RT_OK);
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&edges.descriptor, &edgeInstance),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, loopInstance, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, edgeInstance, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    using Resume = std::pair<uint32_t, uint64_t>;
+    EXPECT_EQ(parkingResumes, (std::vector<Resume>{{1, 5}, {2, 15}}));
+    EXPECT_EQ(parkingReusedSubscription,
+              flags == TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF);
+
+    talos_rt_v1_scheduler_signal(
+        context, 16, 1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(parkingResumes,
+              (std::vector<Resume>{{1, 5}, {2, 15}, {1, 15}, {2, 25}}));
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(Scheduler, ClockOccurrenceWaitExitReclaimsFeatureState) {
   for (bool changesWait : {false, true}) {
     talos_rt_context *context = nullptr;

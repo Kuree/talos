@@ -139,8 +139,9 @@ bool appendSignalSubscriptionUnlocked(
       auto &bucket = found != context->signalSubscriptionBuckets.end()
                          ? found->second
                          : context->signalSubscriptionBuckets[key];
-      if (created)
-        talos_rt_index_static_signal_bucket(context, key, &bucket);
+      // A bucket left holding only parked entries is out of the static index;
+      // this entry lists it again. Indexing an indexed bucket keeps it once.
+      talos_rt_index_static_signal_bucket(context, key, &bucket);
       bucket.push_back({&stored, slotIndex});
       bucketEntryAppended = true;
       ++context->signalSubscriptionObjectFilter
@@ -1595,6 +1596,53 @@ void talos_rt_unregister_signal_wait_unlocked(
   subscriptions.clear();
 }
 
+/// Parking takes a bucket out of the static index only when a bounded scan
+/// finds every entry parked. A larger bucket stays listed, which is only
+/// slower: the walk passes over its disarmed entries.
+constexpr size_t kParkedBucketScanLimit = 8;
+
+void talos_rt_park_signal_wait_unlocked(
+    talos_rt_context *context,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
+  for (const std::unique_ptr<SignalSubscription> &owned : subscriptions)
+    if (owned)
+      owned->parked = true;
+  auto onlyParked =
+      [](const std::vector<SignalSubscriptionBucketEntry> &bucket) {
+        return bucket.size() <= kParkedBucketScanLimit &&
+               std::all_of(bucket.begin(), bucket.end(), [](const auto &entry) {
+                 return !entry.subscription || entry.subscription->parked;
+               });
+      };
+  for (const std::unique_ptr<SignalSubscription> &owned : subscriptions) {
+    if (!owned)
+      continue;
+    for (const SignalSubscriptionBucketSlot &slot : owned->bucketSlots) {
+      auto bucket = context->signalSubscriptionBuckets.find(slot.key);
+      if (bucket != context->signalSubscriptionBuckets.end() &&
+          onlyParked(bucket->second))
+        talos_rt_unindex_static_signal_bucket(context, slot.key);
+    }
+  }
+}
+
+void talos_rt_unpark_signal_wait_unlocked(
+    talos_rt_context *context,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
+  for (const std::unique_ptr<SignalSubscription> &owned : subscriptions) {
+    if (!owned || !owned->parked)
+      continue;
+    // List every bucket before the entry counts as unparked: indexing may
+    // throw, and a parked entry may sit in an unlisted bucket.
+    for (const SignalSubscriptionBucketSlot &slot : owned->bucketSlots) {
+      auto bucket = context->signalSubscriptionBuckets.find(slot.key);
+      if (bucket != context->signalSubscriptionBuckets.end())
+        talos_rt_index_static_signal_bucket(context, slot.key, &bucket->second);
+    }
+    owned->parked = false;
+  }
+}
+
 bool talos_rt_register_signal_wait_unlocked(
     talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
@@ -1610,6 +1658,7 @@ bool talos_rt_register_signal_wait_unlocked(
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+    latch->parked = false;
   }
   if (wait->kind != TALOS_RT_SUSPEND_CHANGE &&
       wait->kind != TALOS_RT_SUSPEND_EDGE)
@@ -1998,6 +2047,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+    latch->parked = false;
     const auto *dependencies =
         reinterpret_cast<const talos_rt_computed_dependency_v1 *>(
             reinterpret_cast<const uint8_t *>(wait) +

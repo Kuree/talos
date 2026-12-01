@@ -386,6 +386,14 @@ talos_rt_status nextSchedulerCohortUnlocked(talos_rt_context *context,
                                             uint32_t region);
 bool hasSameDirectSignalWait(const ScheduledProcess &scheduled,
                              const talos_rt_wait_record_v1 *wait);
+/// Ends a process's signal wait as it suspends on a delay. Plain source event
+/// control subscriptions stay registered but disarmed for the next identical
+/// event control to re-arm; any other registration is removed.
+void releaseSignalWaitForDelay(talos_rt_context *context,
+                               ScheduledProcess &scheduled);
+/// Lists the subscriptions releaseSignalWaitForDelay parked again, when the
+/// process reaches the identical event control (hasSameDirectSignalWait).
+void unparkSignalWait(talos_rt_context *context, ScheduledProcess &scheduled);
 uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
                                          bool includeGenerated = true);
 

@@ -4470,6 +4470,56 @@ bool hasSameDirectSignalWait(const ScheduledProcess &scheduled,
   return true;
 }
 
+void releaseSignalWaitForDelay(talos_rt_context *context,
+                               ScheduledProcess &scheduled) {
+  // A source event control waits only while its process is suspended at it
+  // and stays disarmed while the process runs (IEEE 1800-2023 9.4.2). Parked
+  // through a delay, its subscriptions are disarmed and out of the static
+  // watched index, which publications treat as after a removal. A loop that
+  // alternates the event control with a delay, `@(posedge clk); #d;`, then
+  // re-arms them (unparkSignalWait) instead of rebuilding them each
+  // iteration, and any other wait replaces them. Park only plain
+  // subscriptions whose removal releases nothing else: no computed,
+  // conditional or postponed observer wait, no per-token clock-occurrence or
+  // no-change-check records (feature state that removal would erase), and no
+  // subscription counted outside the static fanout (its counter and the
+  // specialization guard it reset are restored only by a removal).
+  bool parkable =
+      scheduled.signalLatch && scheduled.signalLatch->disarmWhileRunning &&
+      !scheduled.computedObserverWaitRegistered &&
+      !scheduled.postponedObserverWait && !context->clockOccurrences &&
+      !context->noChangeChecks &&
+      std::all_of(scheduled.signalSubscriptions.begin(),
+                  scheduled.signalSubscriptions.end(),
+                  [](const auto &owned) {
+                    return !owned ||
+                           (owned->target ==
+                                SignalSubscription::NativeDirectWait &&
+                            !owned->outsideStaticFanout);
+                  }) &&
+      !talos_rt_conditional_waiter_registered(context, scheduled.token, false);
+  if (parkable) {
+    scheduled.signalLatch->armed = false;
+    scheduled.signalLatch->triggered = false;
+    scheduled.signalLatch->affected = false;
+    scheduled.signalLatch->parked = true;
+    talos_rt_park_signal_wait_unlocked(context, scheduled.signalSubscriptions);
+    return;
+  }
+  if (!scheduled.signalSubscriptions.empty() ||
+      scheduled.computedObserverWaitRegistered ||
+      talos_rt_conditional_waiter_registered(context, scheduled.token, false))
+    talos_rt_unregister_signal_wait_unlocked(
+        context, scheduled.signalSubscriptions, scheduled.token, false);
+}
+
+void unparkSignalWait(talos_rt_context *context, ScheduledProcess &scheduled) {
+  if (!scheduled.signalLatch || !scheduled.signalLatch->parked)
+    return;
+  talos_rt_unpark_signal_wait_unlocked(context, scheduled.signalSubscriptions);
+  scheduled.signalLatch->parked = false;
+}
+
 template <typename Scheduled>
 static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
                             const talos_rt_wait_record_v1 *wait) {
@@ -4654,10 +4704,12 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     noteNativeSlotFinalWait(context, wait);
   bool directSignalSuspend = action.suspend_kind == TALOS_RT_SUSPEND_CHANGE ||
                              action.suspend_kind == TALOS_RT_SUSPEND_EDGE;
-  if (scheduled.computedObserverWaitRegistered ||
-      (!directSignalSuspend && (!scheduled.signalSubscriptions.empty() ||
-                                talos_rt_conditional_waiter_registered(
-                                    context, scheduled.token, false))))
+  if (action.suspend_kind == TALOS_RT_SUSPEND_DELAY)
+    releaseSignalWaitForDelay(context, scheduled);
+  else if (scheduled.computedObserverWaitRegistered ||
+           (!directSignalSuspend && (!scheduled.signalSubscriptions.empty() ||
+                                     talos_rt_conditional_waiter_registered(
+                                         context, scheduled.token, false))))
     talos_rt_unregister_signal_wait_unlocked(
         context, scheduled.signalSubscriptions, scheduled.token, false);
   uint64_t delayPayload =
@@ -4704,6 +4756,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
           context, wait, scheduled.signalSubscriptions, scheduled.signalLatch,
           scheduled.token, false))
     return context->schedulerStatus;
+  if (directSignalSuspend && sameSignalWait)
+    unparkSignalWait(context, scheduled);
   if (directSignalSuspend && scheduled.signalLatch)
     scheduled.signalLatch->armed = true;
   return TALOS_RT_OK;

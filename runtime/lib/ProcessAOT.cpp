@@ -1752,12 +1752,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                    scheduled.token);
       if (action.suspend_kind == TALOS_RT_SUSPEND_DELAY) {
-        if (!scheduled.signalSubscriptions.empty() ||
-            scheduled.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                   false))
-          talos_rt_unregister_signal_wait_unlocked(
-              context, scheduled.signalSubscriptions, scheduled.token, false);
+        releaseSignalWaitForDelay(context, scheduled);
         scheduled.wakeTime = wait->payload > UINT64_MAX - context->schedulerTime
                                  ? UINT64_MAX
                                  : context->schedulerTime + wait->payload;
@@ -1799,6 +1794,8 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                 scheduled.signalLatch, scheduled.token, false)) {
           return context->schedulerStatus;
         }
+        if (sameSignalWait)
+          unparkSignalWait(context, scheduled);
         // Registration storage may be reused, but encountering the event
         // control arms a new wait. The latch was disarmed while this body ran.
         if (scheduled.signalLatch)

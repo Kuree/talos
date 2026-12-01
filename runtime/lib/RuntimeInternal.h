@@ -161,6 +161,9 @@ struct SignalWaitLatch {
   // their process runs. Internal waits, such as IEEE 1801-2018 9.7.3
   // retention handlers querying process.event_pending, keep latching.
   bool disarmWhileRunning = false;
+  // Its subscriptions are parked through a delay of the process
+  // (talos_rt_park_signal_wait_unlocked) until an identical wait re-arms them.
+  bool parked = false;
 };
 
 struct SignalSubscription;
@@ -1315,6 +1318,10 @@ struct SignalSubscription {
   Target target = NativeDirectWait;
   bool suppressActiveSelf = false;
   bool outsideStaticFanout = false;
+  // Kept through a delay of its process (releaseSignalWaitForDelay): its latch
+  // is disarmed and a bucket holding only parked entries is left out of the
+  // static watched index until the next identical event control re-arms it.
+  bool parked = false;
   SignalWaitLatch *latch = nullptr;
   std::vector<SignalSubscriptionBucketSlot> bucketSlots;
 };
@@ -4704,6 +4711,17 @@ void talos_rt_unregister_signal_wait_unlocked(
     talos_rt_context *context,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
     uint64_t waiterToken = 0, bool designWaiter = false);
+/// Parks the direct subscriptions of a process that suspends on a delay: they
+/// stay in their buckets, and a bucket holding only parked entries leaves the
+/// static watched index, so publications treat it as after a removal.
+void talos_rt_park_signal_wait_unlocked(
+    talos_rt_context *context,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
+/// Returns parked subscriptions to their buckets' watched index for the
+/// process's next identical event control. Does nothing to unparked ones.
+void talos_rt_unpark_signal_wait_unlocked(
+    talos_rt_context *context,
+    std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
@@ -4976,7 +4994,8 @@ inline const std::vector<talos_rt_context::StaticSignalBucketPage>
     kNoStaticSignalBucketPages;
 /// The static-object bucket pages of (kind, id), or null when the object has
 /// no index (not static or beyond the indexed ids); then the bucket map
-/// answers. An indexed object's pages are every bucket it has.
+/// answers. An indexed object's pages are every bucket it has that holds an
+/// entry not parked (talos_rt_park_signal_wait_unlocked).
 inline const std::vector<talos_rt_context::StaticSignalBucketPage> *
 talos_rt_static_signal_bucket_pages(const talos_rt_context *context,
                                     uint32_t kind, uint32_t id) {
@@ -4987,8 +5006,8 @@ talos_rt_static_signal_bucket_pages(const talos_rt_context *context,
              ? &context->staticSignalBucketPages[id]
              : &kNoStaticSignalBucketPages;
 }
-// Keep the index in step with bucket creation and removal. Indexing may throw
-// bad_alloc; removal never throws.
+// Keep the index in step with bucket creation and removal, and with parking.
+// Indexing may throw bad_alloc; removal never throws.
 void talos_rt_index_static_signal_bucket(
     talos_rt_context *context, const SignalSubscriptionBucketKey &key,
     std::vector<SignalSubscriptionBucketEntry> *bucket);
