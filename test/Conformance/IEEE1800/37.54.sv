@@ -1,6 +1,5 @@
 // CLAUSE: Sequence expression: operations give their type and operands in the clause's order, and a sequence inst gives its decl and arguments
-// XFAIL: *
-// sequence expression objects report top=null
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.54/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
@@ -18,6 +17,11 @@
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operand 3
 // CHECK-NEXT: repeat operands=2
+// CHECK: named kind=vpiSequenceInst decl=named_args instance=1
+// CHECK-NEXT: named args=1,1,1,1 end=1
+// CHECK: grouped event_or=1 members=1,1 end=1
+// CHECK: unbounded decl=range_arg default=$ actual=$ end=1
+// CHECK: strength kinds=1,1 strong=1 weak=0
 
 // Details 1 and 3: ## with a range lists both sequences then both bounds; [*3] has one bound as its right bound equals its left.
 module top;
@@ -27,6 +31,20 @@ module top;
   endsequence
   c_int: cover sequence (@(posedge clk) s(a, b) intersect (a ##[1:2] b));
   c_rep: cover sequence (@(posedge clk) a[*3]);
+  event pulse, other;
+  real measure = 1.5;
+  sequence named_args(event x = pulse, y = pulse, untyped data = a,
+                      real amount = measure);
+    data;
+  endsequence
+  c_named: cover sequence (@(posedge clk) named_args(.data(b), .y(pulse)));
+  c_group: cover sequence (@(posedge clk) named_args(pulse or other));
+  sequence range_arg(untyped limit = $);
+    a ##[1:limit] b;
+  endsequence
+  c_range: cover sequence (@(posedge clk) range_arg());
+  p_strong: assert property (@(posedge clk) strong(s(a, b)));
+  p_weak: assert property (@(posedge clk) weak(s(a, b)));
   import "DPI-C" context function void probe();
   initial begin probe(); $finish; end
 endmodule

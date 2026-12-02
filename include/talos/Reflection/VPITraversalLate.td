@@ -123,7 +123,9 @@ def LateExprOperandTargets : VPIObjectSet<"LateExprOperandTargets",
    LetExpr, AnyPattern, TaggedPattern, StructPattern, SequenceInst,
    Distribution, PropertyExpr, MulticlockSequenceExpr, PropertyInst,
    ClockedProp, CaseProperty], [NetFamily, VariableFamily],
-  [NamedEvent, NamedEventArray]>;
+  // 9.4.2.1 and Annex K: only event-or and event-side iff operands may be
+  // NamedEvent. Compact expression validation enforces those slots.
+  [NamedEventArray]>;
 def LateTypespecExpressionSource : VPIObjectSet<
   "LateTypespecExpressionSource", [], [ExpressionFamily],
   [RefObj, VarSelect, BitSelect, PartSelect, IndexedPartSelect, EnumConst]>;

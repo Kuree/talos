@@ -6,8 +6,8 @@
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
-#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -338,6 +338,48 @@ static Operation *undelayedFirstSequence(Operation *source, unsigned count) {
              ? children.front()
              : nullptr;
 }
+
+struct AssertionActual {
+  Operation *expression;
+  bool event;
+};
+
+// Slang retains the bound default as an actual and identifies its formal
+// independently of the call's written (possibly named) argument order.
+static std::optional<SmallVector<AssertionActual>>
+orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
+                        ArrayAttr declarationSlots) {
+  auto children = getChildren(call);
+  size_t first = call.getHasExpandedBody() ? 1 : 0;
+  auto formalSlots = call.getArgumentFormalSymbolsAttr();
+  auto kinds = call.getArgumentKinds();
+  size_t count = declarationSlots.size();
+  if (call.getArgumentCount() != count || formalSlots.size() != count ||
+      kinds.size() != count || children.size() < first ||
+      count > children.size() - first)
+    return std::nullopt;
+  auto actualAt = [&](size_t index) {
+    return AssertionActual{children[first + index], kinds[index] == 2};
+  };
+  SmallVector<AssertionActual> actuals;
+  actuals.reserve(count);
+  if (formalSlots == declarationSlots) {
+    for (size_t index = 0; index != count; ++index)
+      actuals.push_back(actualAt(index));
+    return actuals;
+  }
+  llvm::DenseMap<Attribute, size_t> byFormal;
+  for (auto [index, formal] : llvm::enumerate(formalSlots))
+    if (!byFormal.try_emplace(formal, index).second)
+      return std::nullopt;
+  for (Attribute formal : declarationSlots) {
+    auto index = byFormal.find(formal);
+    if (index == byFormal.end())
+      return std::nullopt;
+    actuals.push_back(actualAt(index->second));
+  }
+  return actuals;
+}
 } // namespace
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -480,8 +522,19 @@ VPIExpressionMaterializer::resolveImpl(
       if (plan[index].sequenceStrength)
         return unsupported(); // A shared declaration has no sequence strength.
       auto type = source->getAttrOfType<TypeAttr>("semantic_type");
-      if (index != 0 && (!type || !integral(type.getValue())))
-        return unsupported();
+      if (index != 0 && (!type || !integral(type.getValue()))) {
+        const auto &parent = plan[plan[index].parent];
+        bool argument =
+            parent.kind == uint32_t(Kind::SequenceInst) &&
+            reflection::isVPISequenceArgumentDeclaration(endpoint->kind);
+        bool event = endpoint->kind == uint32_t(Kind::NamedEvent) &&
+                     parent.kind == uint32_t(Kind::Operation) &&
+                     parent.sourceOnly && !parent.sourceFlags &&
+                     reflection::vpiClockOperandPermitsEvent(
+                         parent.code, parent.children.front() == index ? 0 : 1);
+        if (!argument && !event)
+          return unsupported();
+      }
       plan[index].endpoint = endpoint;
       plan[index].kind = endpoint->kind;
       if (isa<semantic::SVNamedValueExpressionOp>(source)) {
@@ -509,6 +562,42 @@ VPIExpressionMaterializer::resolveImpl(
     SmallVector<Operation *> children;
     uint32_t kind = 0, code = 0;
     bool sourceOnly = false;
+    if (auto call =
+            dyn_cast<semantic::SVAssertionInstanceExpressionOp>(source)) {
+      auto module = call->getParentOfType<ModuleOp>();
+      auto callee = dyn_cast_or_null<semantic::SVSequenceSymbolOp>(
+          module ? sourceSymbols.lookupSymbolIn(module,
+                                                call.getReferencedSymbolAttr())
+                 : nullptr);
+      auto anchor = callee ? sim::get<sim::metadata::VpiAnchor>(callee)
+                           : FlatSymbolRefAttr{};
+      if (!anchor)
+        return unsupported();
+      auto actuals = orderedAssertionActuals(call, callee.getPortSymbolsAttr());
+      if (!actuals)
+        return unsupported();
+      plan[index].kind = uint32_t(Kind::SequenceInst);
+      plan[index].sourceOnly = true;
+      if (auto strength = plan[index].sequenceStrength)
+        plan[index].sourceFlags =
+            reflection::expressionStrengthKnown |
+            (*strength ? reflection::expressionStrong : 0);
+      Planned declaration{
+          source, VPIExpressionEndpoint{
+                      sim::VPIObjectRefAttr::get(builder.getContext(), anchor),
+                      uint32_t(Kind::SequenceDecl)}};
+      declaration.kind = uint32_t(Kind::SequenceDecl);
+      if (failed(appendChild(index, std::move(declaration))))
+        return failure();
+      for (auto [actual, event] : *actuals) {
+        Planned operand{actual, {}};
+        operand.sequenceOnly = true;
+        operand.clockEvent = event;
+        if (failed(appendChild(index, std::move(operand))))
+          return failure();
+      }
+      continue;
+    }
     if (auto caseProperty = dyn_cast<semantic::SVCaseAssertionExprOp>(source)) {
       if (plan[index].sequenceOnly || plan[index].sequenceStrength)
         return unsupported();
@@ -616,6 +705,9 @@ VPIExpressionMaterializer::resolveImpl(
       children = getChildren(source);
       if (children.size() < 2)
         return unsupported();
+    } else if (isa<semantic::SVUnboundedLiteralOp>(source)) {
+      kind = uint32_t(Kind::Constant);
+      sourceOnly = true;
     } else if (isa<semantic::SVIntegerLiteralOp,
                    semantic::SVUnbasedUnsizedIntegerLiteralOp>(source)) {
       auto value = source->getAttrOfType<StringAttr>("constant_value");
@@ -812,15 +904,15 @@ VPIExpressionMaterializer::resolveImpl(
     uint64_t ordinal;
   };
   auto childSlot = [&](const Planned &node, unsigned child) -> ChildSlot {
-    if (reflection::isVPIPropertyStructure(node.kind)) {
-      for (auto range : reflection::vpiPropertyOperandRanges(
+    if (reflection::isVPIStructuredAssertionExpression(node.kind)) {
+      for (auto range : reflection::vpiAssertionOperandRanges(
                node.kind, node.children.size()))
         if (child >= range.first && child - range.first < range.count)
           return {range.selector,
                   range.iterate ? sim::VPIRelationMode::Iterate
                                 : sim::VPIRelationMode::Handle,
                   child - range.first};
-      llvm_unreachable("property expression has no operand slot");
+      llvm_unreachable("assertion expression has no operand slot");
     }
     bool operation = node.kind == uint32_t(Kind::Operation);
     return {childSelector(node, child),
@@ -1191,31 +1283,15 @@ static LogicalResult materializeAssertionExpressions(
     auto callee = dyn_cast_or_null<semantic::SVPropertySymbolOp>(
         module ? symbols.lookupSymbolIn(module, call.getReferencedSymbolAttr())
                : nullptr);
-    auto children = getChildren(call);
-    size_t first = call.getHasExpandedBody() ? 1 : 0;
-    if (!callee || children.size() < first ||
-        call.getArgumentCount() > children.size() - first ||
-        call.getArgumentCount() != callee.getPortCount())
+    if (!callee)
       return success();
-    auto actuals = ArrayRef(children).slice(first, call.getArgumentCount());
-    auto formalSlots = call.getArgumentFormalSymbolsAttr();
     auto declarationSlots = callee.getPortSymbolsAttr();
+    auto actuals = orderedAssertionActuals(call, declarationSlots);
+    if (!actuals)
+      return success();
     SmallVector<Operation *> operands;
-    if (formalSlots == declarationSlots) {
-      for (Operation *operand : actuals)
-        operands.push_back(simplePropertyOperand(operand));
-    } else {
-      llvm::DenseMap<Attribute, Operation *> byFormal;
-      for (auto [formal, operand] : llvm::zip_equal(formalSlots, actuals))
-        if (!byFormal.try_emplace(formal, operand).second)
-          return success();
-      for (Attribute formal : declarationSlots) {
-        Operation *operand = byFormal.lookup(formal);
-        if (!operand)
-          return success();
-        operands.push_back(simplePropertyOperand(operand));
-      }
-    }
+    for (const auto &actual : *actuals)
+      operands.push_back(simplePropertyOperand(actual.expression));
 
     auto ownerRef = reference(instance);
     uint32_t argument = uint32_t(Rel::ArgumentRel);

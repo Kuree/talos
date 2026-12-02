@@ -1797,10 +1797,12 @@ add("37.54", S({vpiSequenceInst}), vpiArgument, Mode::Iterate,
        vpiPackedArrayNet,
        vpiLetExpr}),
     Order::Declaration);
+// 9.4.2.1 and Annex K also admit named events in event-operation slots.
 add("37.52/37.54/37.59", S({vpiOperation}), vpiOperand, Mode::Iterate,
     S({vpiConstant,
        vpiFuncCall,
        vpiIntegerVar,
+       vpiNamedEvent,
        vpiNet,
        vpiNetBit,
        vpiOperation,

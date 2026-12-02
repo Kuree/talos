@@ -15,7 +15,7 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: let, clocking IO declarations, sequence instances, and multiclock
+// Today: let, clocking IO declarations, and multiclock
 // sequence expressions remain pending. The five concurrent
 // directives still contribute five synthetic vpiAlways and five named-block
 // occurrences. Immediate labels and timing flags are carried by their assertion
@@ -23,7 +23,7 @@
 // assertion directives return their enclosing instance. Static directives
 // expose their source actions, resolved clocks, assertion flags, and property
 // specifications or instances. Sequence declarations expose formals and
-// written local variables.
+// written local variables. Sequence instances expose declarations and arguments.
 
 // IEEE 1800-2023 37.48-37.57: clocking blocks, immediate and concurrent
 // assertions, property and sequence declarations, multiclock sequences, let.
@@ -100,9 +100,10 @@ endmodule
 // CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
-// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=33
+// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=34
 // CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=4/6 answers=13
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=3/5 answers=10
+// CHECK-NEXT: vpiSequenceInst objects=1 properties=3/11 relations=3/6 answers=6
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
 // CHECK-NEXT: vpiSeqFormalDecl objects=2 properties=7/7 relations=0/2 answers=14
 // CHECK-NEXT: vpiAssert objects=3 properties=12/12 relations=5/8 answers=49

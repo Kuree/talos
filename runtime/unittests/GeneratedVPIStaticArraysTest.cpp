@@ -1741,6 +1741,119 @@ TEST(GeneratedVPIStaticArrays, ReadsTheLexicalBodyOfASequenceWithoutFormals) {
     EXPECT_EQ(vpi_release_handle(handle), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsNestedSequenceCallsAndTheirExactArguments) {
+  VPIContext fixture;
+  fixture.start();
+  char callerName[] = "standalone.calls";
+  char scopeName[] = "standalone";
+  char calleeName[] = "top.callee";
+  char plainName[] = "top.plain_seq";
+  char eventName[] = "top.event";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle caller = vpi_handle_by_name(callerName, nullptr);
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  vpiHandle callee = vpi_handle_by_name(calleeName, nullptr);
+  vpiHandle plain = vpi_handle_by_name(plainName, nullptr);
+  vpiHandle event = vpi_handle_by_name(eventName, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(caller, nullptr);
+  ASSERT_NE(scope, nullptr);
+  ASSERT_NE(callee, nullptr);
+  ASSERT_NE(plain, nullptr);
+  ASSERT_NE(event, nullptr);
+  ASSERT_NE(signal, nullptr);
+  vpiHandle intersection = vpi_handle(vpiExpr, caller);
+  ASSERT_NE(intersection, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, intersection), vpiIntersectOp);
+  vpiHandle operands = vpi_iterate(vpiOperand, intersection);
+  ASSERT_NE(operands, nullptr);
+  vpiHandle call = vpi_scan(operands);
+  vpiHandle empty = vpi_scan(operands);
+  ASSERT_NE(call, nullptr);
+  ASSERT_NE(empty, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  EXPECT_EQ(vpi_get(vpiType, call), vpiSequenceInst);
+  EXPECT_EQ(vpi_get(vpiType, empty), vpiSequenceInst);
+  EXPECT_EQ(vpi_get(vpiOpStrong, call), vpiUndefined);
+  EXPECT_EQ(vpi_compare_objects(call, empty), 0);
+  EXPECT_EQ(vpi_iterate(vpiOperand, call), nullptr);
+  EXPECT_EQ(vpi_iterate(vpiArgument, empty), nullptr);
+  vpiHandle target = vpi_handle(vpiSequenceDecl, call);
+  vpiHandle emptyTarget = vpi_handle(vpiSequenceDecl, empty);
+  vpiHandle instance = vpi_handle(vpiInstance, call);
+  ASSERT_NE(target, nullptr);
+  ASSERT_NE(emptyTarget, nullptr);
+  ASSERT_NE(instance, nullptr);
+  EXPECT_EQ(vpi_compare_objects(target, callee), 1);
+  EXPECT_EQ(vpi_compare_objects(emptyTarget, plain), 1);
+  EXPECT_EQ(vpi_compare_objects(instance, scope), 1);
+  vpiHandle arguments = vpi_iterate(vpiArgument, call);
+  ASSERT_NE(arguments, nullptr);
+  for (vpiHandle expected : {event, event, signal, signal}) {
+    vpiHandle argument = vpi_scan(arguments);
+    ASSERT_NE(argument, nullptr);
+    EXPECT_EQ(vpi_compare_objects(argument, expected), 1);
+    EXPECT_EQ(vpi_release_handle(argument), 1);
+  }
+  EXPECT_EQ(vpi_scan(arguments), nullptr);
+  for (vpiHandle handle :
+       {caller, scope, callee, plain, event, signal, intersection, call, empty,
+        target, emptyTarget, instance})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsSequenceCallWithWrongFormalCount) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionRootBindingCount();
+       ++index) {
+    ExpressionRootBindingView root(image.bytes.data() +
+                                   directory.getExpressionRootBindingOffset() +
+                                   index * ExpressionRootBindingLayout.size);
+    if (root.getTemplateIndex() >= directory.getExpressionTemplateCount())
+      continue;
+    ExpressionTemplateView recipe(
+        image.bytes.data() + directory.getExpressionTemplateOffset() +
+        root.getTemplateIndex() * ExpressionTemplateLayout.size);
+    uint8_t *emptyDeclaration = nullptr, *argumentDeclaration = nullptr;
+    for (uint32_t ordinal = 0; ordinal != recipe.getNodeCount(); ++ordinal) {
+      ExpressionNodeView node(
+          image.bytes.data() + directory.getExpressionNodeOffset() +
+          (recipe.getFirstNode() + ordinal) * ExpressionNodeLayout.size);
+      if (node.getKind() != vpiSequenceInst)
+        continue;
+      ExpressionOperandView operand(
+          image.bytes.data() + directory.getExpressionOperandOffset() +
+          (recipe.getFirstOperand() + node.getFirstOperand()) *
+              ExpressionOperandLayout.size);
+      constexpr uint32_t leafFlag = UINT32_C(1) << 31;
+      ASSERT_NE(operand.getTarget() & leafFlag, 0u);
+      uint32_t leaf = operand.getTarget() & ~leafFlag;
+      ASSERT_LT(leaf, recipe.getLeafCount());
+      uint8_t *target =
+          image.bytes.data() + directory.getExpressionLeafOffset() +
+          (root.getFirstLeaf() + leaf) * ExpressionLeafLayout.size;
+      if (node.getOperandCount() == 1)
+        emptyDeclaration = target;
+      else
+        argumentDeclaration = target;
+    }
+    if (!emptyDeclaration || !argumentDeclaration)
+      continue;
+    // Both targets are valid SequenceDecls, but only one has four formals.
+    ExpressionLeafWriter(argumentDeclaration)
+        .setTarget(ExpressionLeafView(emptyDeclaration).getTarget());
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing nested sequence call fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsSequenceDirectionOnPropertyFormal) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

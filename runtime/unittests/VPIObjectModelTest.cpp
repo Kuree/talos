@@ -79,7 +79,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
 constexpr size_t kExpectedTraversalCount = 1956;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
-constexpr size_t kExpectedPropertyCount = 2341;
+constexpr size_t kExpectedPropertyCount = 2342;
 static_assert(sizeof(vpiProperties) / sizeof(vpiProperties[0]) ==
               kExpectedPropertyCount);
 constexpr size_t kExpectedValuePolicyCount = 57;
@@ -640,7 +640,7 @@ std::map<uint32_t, KindSet> buildReadPropertyApplicabilityOracle() {
   add({vpiIf, vpiIfElse, vpiCase}, {vpiQualifier});
   add({vpiClockingBlock, vpiClockingIODecl}, {vpiInputEdge, vpiOutputEdge});
   add({vpiRefObj}, {vpiGeneric});
-  add({vpiOperation}, {vpiOpStrong});
+  add({vpiOperation, vpiSequenceInst}, {vpiOpStrong});
   add({vpiImmediateAssert, vpiImmediateAssume, vpiImmediateCover},
       {vpiIsDeferred, vpiIsFinal});
   add({vpiCover}, {vpiIsCoverSequence});
@@ -3865,8 +3865,8 @@ TEST(VPIObjectModel, ImmediateAssertionsAndExpressionNodesStayDistinct) {
                        {vpiNamedEvent});
   expectContains(vpiOperation, vpiOperand, Mode::Iterate,
                  {vpiConstant, vpiOperation, vpiInterface, vpiModport,
-                  vpiSequenceInst, vpiPropertyInst},
-                 {vpiNamedEvent, vpiNamedEventArray});
+                  vpiSequenceInst, vpiPropertyInst, vpiNamedEvent},
+                 {vpiNamedEventArray});
   EXPECT_NE(findVPITraversal(vpiRefObj, vpiUse, Mode::Iterate), nullptr);
   expectAbsent(vpiOperation, vpiUse, Mode::Iterate);
 }

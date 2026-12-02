@@ -6262,6 +6262,14 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (*sourceKind == uint32_t(Kind::Operation) &&
+        *targetKind == uint32_t(Kind::NamedEvent) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::OperandRel) &&
+        !isa_and_nonnull<SimVPIExpressionDeclOp>(
+            symbolDeclaration(relation.getSource())))
+      return relation.emitOpError(
+          "named event operands require a compact event operation");
     if (relation.getSelector() ==
             static_cast<uint32_t>(reflection::VPIRelationKind::VariablesRel) &&
         (*sourceKind == uint32_t(Kind::PropertyDecl) ||
@@ -6374,15 +6382,16 @@ LogicalResult SimDesignOp::verifyRegions() {
         mode == reflection::VPITraversalMode::Iterate && use &&
         reflection::vpiObjectSetContains(use->targets, *sourceKind);
     bool repeatedPropertyActual = false;
-    bool propertyArguments =
-        *sourceKind == uint32_t(ExpressionKind::PropertyInst) &&
+    bool assertionArguments =
+        (*sourceKind == uint32_t(ExpressionKind::PropertyInst) ||
+         *sourceKind == uint32_t(ExpressionKind::SequenceInst)) &&
         relation.getSelector() ==
             uint32_t(reflection::VPIRelationKind::ArgumentRel);
     bool propertyCaseLabels =
         *sourceKind == uint32_t(ExpressionKind::CasePropertyItem) &&
         relation.getSelector() ==
             uint32_t(reflection::VPIRelationKind::ExprRel);
-    if ((propertyArguments || propertyCaseLabels) &&
+    if ((assertionArguments || propertyCaseLabels) &&
         mode == reflection::VPITraversalMode::Iterate) {
       auto *targetDescriptor = reflection::findVPIObjectKind(*targetKind);
       constexpr auto declarationFamilies =

@@ -12,8 +12,8 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
-#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -5564,11 +5564,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
       Operation *identity = object->table == TableKind::Object
                                 ? objects[object->index].identity
                                 : staticObjects[object->index].identity;
-      auto semantic = semanticForObject(identity);
-      auto type = semantic ? addSemanticType(semantic) : std::nullopt;
-      if (!type)
-        return std::nullopt;
-      shape = {*type, uint16_t(object->vpiKind)};
+      uint32_t type = UINT32_MAX;
+      if (object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
+        auto semantic = semanticForObject(identity);
+        auto index = semantic ? addSemanticType(semantic) : std::nullopt;
+        if (!index)
+          return std::nullopt;
+        type = *index;
+      }
+      shape = {type, uint16_t(object->vpiKind)};
       return ((object->table == TableKind::Object ? uint32_t{1} : uint32_t{3})
               << 30) |
              object->index;
@@ -5628,14 +5632,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
           ordinals[node] = static_cast<uint32_t>(order.size());
           order.push_back(node);
           auto &children = expressionChildren[node];
-          auto propertySlots =
-              vpiPropertyOperandRanges(node.getVpiKind(), children.size());
+          auto assertionSlots =
+              vpiAssertionOperandRanges(node.getVpiKind(), children.size());
           auto rank = [&](sim::SimVPIRelationDeclOp child) {
             uint32_t selector = child.getSelector();
-            if (propertySlots[0].count)
-              return uint64_t{selector == propertySlots[0].selector
-                                  ? propertySlots[0].first
-                                  : propertySlots[1].first} +
+            if (assertionSlots[0].count)
+              return uint64_t{selector == assertionSlots[0].selector
+                                  ? assertionSlots[0].first
+                                  : assertionSlots[1].first} +
                      child.getOrdinal();
             if (node.getVpiKind() == uint32_t(VPIObjectKind::Operation))
               return uint64_t(child.getOrdinal());
@@ -5650,7 +5654,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
           auto before = [&](auto left, auto right) {
             return rank(left) < rank(right);
           };
-          if (!propertySlots[0].count || !llvm::is_sorted(children, before))
+          if (!assertionSlots[0].count || !llvm::is_sorted(children, before))
             llvm::sort(children, before);
           for (auto child : llvm::reverse(children))
             if (child.getSelector() != uint32_t(VPIRelationKind::UseRel))

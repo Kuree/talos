@@ -530,6 +530,46 @@ module attributes {
     simulation.vpi_relation.decl <kind = symbol, symbol = @seq_expr>
         selector 97 iterate ordinal 2 to <kind = symbol, symbol = @seq_delay>
 
+    simulation.vpi_object.anchor @callee_seq id 75 type 661 in 1
+        parent @top ordinal 19 hierarchy "top.callee" debug "callee"
+    simulation.vpi_object.anchor @event_0 id 76 type 679 in 1
+        parent @callee_seq ordinal 0 hierarchy "" debug "first_event"
+    simulation.vpi_object.anchor @event_1 id 77 type 679 in 1
+        parent @callee_seq ordinal 1 hierarchy "" debug "second_event"
+    simulation.vpi_object.anchor @sample_0 id 78 type 679 in 1
+        parent @callee_seq ordinal 2 hierarchy "" debug "first_sample"
+    simulation.vpi_object.anchor @sample_1 id 79 type 679 in 1
+        parent @callee_seq ordinal 3 hierarchy "" debug "second_sample"
+    simulation.vpi_object.anchor @caller_seq id 80 type 661 in 10
+        parent @standalone ordinal 2 hierarchy "standalone.calls" debug "calls"
+    simulation.vpi_expression.decl @seq_intersect id 19 type 39 in 10
+        owned_by <kind = symbol, symbol = @caller_seq> selector 102 handle ordinal 0
+        <{op_type = 55 : i32, source_only, source_flags = 1 : i32}>
+    simulation.vpi_expression.decl @seq_call id 20 type 664 in 10
+        owned_by <kind = symbol, symbol = @seq_intersect> selector 97 iterate ordinal 0
+        <{source_only}>
+    simulation.vpi_expression.decl @seq_empty_call id 21 type 664 in 10
+        owned_by <kind = symbol, symbol = @seq_intersect> selector 97 iterate ordinal 1
+        <{source_only}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @caller_seq>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @seq_intersect>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_intersect>
+        selector 97 iterate ordinal 0 to <kind = symbol, symbol = @seq_call>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_intersect>
+        selector 97 iterate ordinal 1 to <kind = symbol, symbol = @seq_empty_call>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
+        selector 661 handle ordinal 0 to <kind = symbol, symbol = @callee_seq>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_empty_call>
+        selector 661 handle ordinal 0 to <kind = symbol, symbol = @plain_seq>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
+        selector 89 iterate ordinal 0 to <kind = symbol, symbol = @event>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
+        selector 89 iterate ordinal 1 to <kind = symbol, symbol = @event>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
+        selector 89 iterate ordinal 2 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
+        selector 89 iterate ordinal 3 to <kind = storage, id = 0 : i64>
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

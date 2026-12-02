@@ -16,7 +16,8 @@
 // to see which query moved.
 
 // Today: the object counts below reflect the runtime's current statement and
-// call inventory (IEEE 1800-2023 37.60-37.79).
+// call inventory (IEEE 1800-2023 37.60-37.79). Event OR exposes its named
+// event operands.
 
 // IEEE 1800-2023 37.27, 37.41-37.44, 37.60-37.80: statements, timing controls,
 // tasks, functions, calls, named blocks and named events.
@@ -102,7 +103,7 @@ endmodule
 // CHECK-NEXT: vpiDeassign objects=1 properties=5/6 relations=1/4 answers=6
 // CHECK-NEXT: vpiDelayControl objects=9 properties=5/6 relations=2/5 answers=61
 // CHECK-NEXT: vpiDisable objects=1 properties=5/6 relations=1/4 answers=6
-// CHECK-NEXT: vpiEventControl objects=2 properties=5/6 relations=2/5 answers=13
+// CHECK-NEXT: vpiEventControl objects=2 properties=5/6 relations=2/5 answers=14
 // CHECK-NEXT: vpiEventStmt objects=4 properties=5/7 relations=1/4 answers=24
 // CHECK-NEXT: vpiFor objects=1 properties=6/8 relations=3/26 answers=9
 // CHECK-NEXT: vpiForce objects=1 properties=5/6 relations=1/5 answers=6
@@ -120,7 +121,7 @@ endmodule
 // CHECK-NEXT: vpiNet objects=1 properties=25/28 relations=8/24 answers=33
 // CHECK-NEXT: vpiNetBit objects=4 properties=25/28 relations=7/21 answers=128
 // CHECK-NEXT: vpiNullStmt objects=4 properties=5/6 relations=1/3 answers=24
-// CHECK-NEXT: vpiOperation objects=6 properties=7/11 relations=4/7 answers=65
+// CHECK-NEXT: vpiOperation objects=7 properties=7/11 relations=4/7 answers=73
 // CHECK-NEXT: vpiReg objects=2 properties=21/24 relations=9/24 answers=60
 // CHECK-NEXT: vpiRegBit objects=8 properties=21/24 relations=8/20 answers=232
 // CHECK-NEXT: vpiRelease objects=1 properties=5/6 relations=1/4 answers=6

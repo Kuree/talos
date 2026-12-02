@@ -6,8 +6,8 @@
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
-#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "talos/Reflection/VPITemporalBounds.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -362,12 +362,13 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
-  bool property = reflection::isVPIPropertyStructure(getVpiKind());
-  if (property && (!sourceOnly || getDefinitionAttr()))
+  bool assertionStructure =
+      reflection::isVPIStructuredAssertionExpression(getVpiKind());
+  if (assertionStructure && (!sourceOnly || getDefinitionAttr()))
     return emitOpError(
-        "property structure requires source-only instance metadata");
+        "assertion structure requires source-only instance metadata");
   if (sourceOnly) {
-    if ((!unbounded && !property &&
+    if ((!unbounded && !assertionStructure &&
          getVpiKind() != uint32_t(Kind::Operation)) ||
         getTypeAttr() || getVpiTypeAttr() || getImmutableValueAttr() ||
         (unbounded && getDefinitionAttr()))
@@ -387,7 +388,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   auto kind = static_cast<Kind>(getVpiKind());
   if (kind != Kind::Constant && kind != Kind::Operation &&
       kind != Kind::PartSelect && kind != Kind::IndexedPartSelect &&
-      !reflection::isVPIBitSelection(getVpiKind()) && !property)
+      !reflection::isVPIBitSelection(getVpiKind()) && !assertionStructure)
     return emitOpError("unsupported exact expression kind");
   if ((kind == Kind::Constant && !unbounded) != bool(getImmutableValueAttr()) ||
       (kind == Kind::Operation) != bool(getOpTypeAttr()) ||
@@ -404,9 +405,12 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
-  if (flags && (!sourceOnly || kind != Kind::Operation || getDefinitionAttr() ||
-                !reflection::validExpressionSourceFlags(flags)))
-    return emitOpError("temporal flags require source-only assertion syntax");
+  if (flags && (!sourceOnly || getDefinitionAttr() ||
+                !(kind == Kind::Operation
+                      ? reflection::validExpressionSourceFlags(flags)
+                      : kind == Kind::SequenceInst &&
+                            reflection::validVPISequenceInstanceFlags(flags))))
+    return emitOpError("invalid source flags on assertion expression");
   if (flags & reflection::expressionTemporal) {
     uint32_t code = *getOpType();
     const bool strength = flags & reflection::expressionStrengthKnown;
@@ -508,6 +512,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     return success();
   }
   Builder builder(design.getContext());
+  DenseMap<Attribute, size_t> sequenceFormalCounts;
+  for (auto anchor : design.getOps<SimVPIObjectAnchorOp>())
+    if (anchor.getVpiKind() == uint32_t(Kind::SeqFormalDecl))
+      ++sequenceFormalCounts[anchor.getParentAttr()];
   DenseMap<Attribute, Endpoint> endpoints;
   DenseMap<uint64_t, SimScopeDeclOp> scopes;
   DenseSet<uint64_t> ids;
@@ -570,6 +578,22 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           expression.getImmutableValueAttr()};
     }
   }
+  auto hasBorrowedLeafType = [&](const Endpoint &target) {
+    if (target.semantic || target.kind == uint32_t(Kind::SequenceDecl) ||
+        target.kind == uint32_t(Kind::NamedEvent))
+      return true;
+    auto anchor = dyn_cast_if_present<SimVPIObjectAnchorOp>(target.operation);
+    auto backing = anchor ? anchor.getBackingAttr() : VPIObjectBackingAttr{};
+    if (!backing || (backing.getKind() != VPIObjectBackingKind::Storage &&
+                     backing.getKind() != VPIObjectBackingKind::Net))
+      return false;
+    auto physical = endpoints.find(
+        numeric(backing.getKind() == VPIObjectBackingKind::Storage
+                    ? VPIObjectRefKind::Storage
+                    : VPIObjectRefKind::Net,
+                backing.getId()));
+    return physical != endpoints.end() && bool(physical->second.semantic);
+  };
   // Definition members retain their shared declaration and exact instance
   // specialization. Never substitute the source default for the effective
   // parameter value or allocate a duplicate per-instance declaration.
@@ -849,7 +873,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
              std::tuple(right.getSelector(), right.getMode(),
                         right.getOrdinal());
     });
-    bool property = reflection::isVPIPropertyStructure(expression.getVpiKind());
+    bool assertionStructure =
+        reflection::isVPIStructuredAssertionExpression(expression.getVpiKind());
     uint32_t code = expression.getOpType().value_or(0);
     bool plainOperator = expression.getSourceOnly() &&
                          expression.getVpiKind() == uint32_t(Kind::Operation) &&
@@ -864,35 +889,49 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
           cast<SimVPIExpressionDeclOp>(target->second.operation)
               .getSourceOnly();
+      bool sequenceLeaf = target != endpoints.end() &&
+                          reflection::isVPISequenceInstanceLeaf(
+                              expression.getVpiKind(), relation.getSelector(),
+                              target->second.kind);
+      if (sequenceLeaf && !hasBorrowedLeafType(target->second))
+        return expression.emitOpError(
+            "sequence argument declaration requires exact type metadata");
+      uint32_t selector = relation.getSelector();
+      bool propertyClock = assertionStructure &&
+                           selector == uint32_t(Relation::ClockingEventRel);
+      bool eventOperand =
+          plainOperator &&
+          reflection::vpiClockOperandPermitsEvent(code, relation.getOrdinal());
+      bool namedEvent = target != endpoints.end() &&
+                        target->second.kind == uint32_t(Kind::NamedEvent);
+      if (namedEvent && !sequenceLeaf && !eventOperand)
+        return expression.emitOpError(
+            "named event requires an event operand slot");
+      bool borrowed = sequenceLeaf || namedEvent;
       if (target == endpoints.end() ||
-          ((!isIntegral(target->second.semantic) || !target->second.width) &&
+          (!borrowed &&
+           (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
                                       "integral value or source-only syntax");
-      uint32_t selector = relation.getSelector();
-      bool propertyClock =
-          property && selector == uint32_t(Relation::ClockingEventRel);
       bool propertyValue =
-          property && (selector == uint32_t(Relation::ConditionRel) ||
-                       selector == uint32_t(Relation::ExprRel));
+          assertionStructure && (selector == uint32_t(Relation::ConditionRel) ||
+                                 selector == uint32_t(Relation::ExprRel));
       if (sourceOnlyChild &&
           (plainOperator || propertyClock || propertyValue)) {
         auto child = cast<SimVPIExpressionDeclOp>(target->second.operation);
-        bool eventSlot =
-            propertyClock ||
-            (plainOperator && reflection::vpiClockOperandPermitsEvent(
-                                  code, relation.getOrdinal()));
-        if (child.getVpiKind() != uint32_t(Kind::Operation) ||
-            child.getSourceFlags().value_or(0) ||
-            (!eventSlot &&
-             reflection::isVPIClockSyntax(child.getOpType().value_or(0))))
+        if (!reflection::isVPISourceControlOperand(
+                child.getVpiKind(), child.getOpType().value_or(0),
+                child.getSourceFlags().value_or(0) != 0,
+                propertyClock || eventOperand))
           return expression.emitOpError(
               "control slot requires an ordinary value or clock expression");
       }
       bool operand =
           relation.getSelector() == uint32_t(Relation::OperandRel) ||
-          (property &&
+          (assertionStructure &&
            (relation.getSelector() == uint32_t(Relation::ExprRel) ||
+            relation.getSelector() == uint32_t(Relation::ArgumentRel) ||
             relation.getSelector() == uint32_t(Kind::CasePropertyItem)));
       if (relation.getMode() !=
           (operand ? VPIRelationMode::Iterate : VPIRelationMode::Handle))
@@ -911,20 +950,30 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
-      if (property) {
+      if (assertionStructure) {
         uint32_t count = 0;
         for (const auto &group : children)
           count += group.second.size();
-        if (!reflection::validVPIPropertyStructureArity(expression.getVpiKind(),
-                                                        count))
-          return expression.emitOpError("invalid property structure arity");
-        for (auto range : reflection::vpiPropertyOperandRanges(
+        if (!reflection::validVPIAssertionExpressionArity(
+                expression.getVpiKind(), count))
+          return expression.emitOpError("invalid assertion structure arity");
+        for (auto range : reflection::vpiAssertionOperandRanges(
                  expression.getVpiKind(), count)) {
           auto group = children.find(range.selector);
           size_t size = group == children.end() ? 0 : group->second.size();
           if (size != range.count)
             return expression.emitOpError(
-                "property structure requires its exact child slots");
+                "assertion structure requires its exact child slots");
+        }
+        if (expression.getVpiKind() == uint32_t(Kind::SequenceInst)) {
+          const auto &target = children[uint32_t(Kind::SequenceDecl)].front();
+          auto declaration =
+              dyn_cast_if_present<SimVPIObjectAnchorOp>(target.operation);
+          if (!declaration ||
+              sequenceFormalCounts.lookup(
+                  FlatSymbolRefAttr::get(declaration)) != count - 1)
+            return expression.emitOpError(
+                "sequence arguments must match the exact declaration formals");
         }
         if (expression.getVpiKind() == uint32_t(Kind::CaseProperty)) {
           bool seenDefault = false;

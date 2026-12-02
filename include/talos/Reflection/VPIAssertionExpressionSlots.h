@@ -1,0 +1,131 @@
+//===- VPIAssertionExpressionSlots.h - Compact assertion slots -*- C++ -*-===//
+
+#ifndef TALOS_REFLECTION_VPIASSERTIONEXPRESSIONSLOTS_H
+#define TALOS_REFLECTION_VPIASSERTIONEXPRESSIONSLOTS_H
+
+#include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIObjectModel.h"
+
+#include <array>
+#include <cstdint>
+
+namespace talos::reflection {
+
+inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::CaseProperty) ||
+         kind == uint32_t(VPIObjectKind::CasePropertyItem) ||
+         kind == uint32_t(VPIObjectKind::ClockedProp) ||
+         kind == uint32_t(VPIObjectKind::SequenceInst);
+}
+
+inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
+                                                       uint32_t count) {
+  switch (static_cast<VPIObjectKind>(kind)) {
+  case VPIObjectKind::CaseProperty:
+    return count >= 2;
+  case VPIObjectKind::CasePropertyItem:
+  case VPIObjectKind::SequenceInst:
+    return count >= 1;
+  case VPIObjectKind::ClockedProp:
+    return count == 2;
+  default:
+    return false;
+  }
+}
+
+inline constexpr bool isVPIClockSyntax(uint32_t code) {
+  switch (code) {
+  case 35: // vpiEventOrOp
+  case 39: // vpiPosedgeOp
+  case 40: // vpiNegedgeOp
+  case 68: // vpiIffOp
+    return true;
+  default:
+    return false;
+  }
+}
+
+inline constexpr bool vpiClockOperandPermitsEvent(uint32_t code,
+                                                  uint64_t ordinal) {
+  return code == 35 || (code == 68 && ordinal == 0);
+}
+
+inline constexpr bool isVPISourceControlOperand(uint32_t kind, uint32_t code,
+                                                bool hasFlags, bool eventSlot) {
+  if (kind == uint32_t(VPIObjectKind::SequenceInst))
+    return eventSlot && !hasFlags; // IEEE 1800-2023 9.4.2.4.
+  return kind == uint32_t(VPIObjectKind::Operation) && !hasFlags &&
+         (eventSlot || !isVPIClockSyntax(code));
+}
+
+struct VPIAssertionOperandRange {
+  uint32_t selector = 0;
+  uint32_t first = 0;
+  uint32_t count = 0;
+  bool iterate = false;
+};
+
+// IEEE 1800-2023 37.52–37.54. Each structure stores a single edge followed
+// by another edge or a dense group. Default case arms have no labels.
+inline constexpr std::array<VPIAssertionOperandRange, 2>
+vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  if (!validVPIAssertionExpressionArity(kind, count))
+    return {};
+  switch (static_cast<Kind>(kind)) {
+  case Kind::CaseProperty:
+    return {{{uint32_t(Rel::ConditionRel), 0, 1, false},
+             {uint32_t(Kind::CasePropertyItem), 1, count - 1, true}}};
+  case Kind::CasePropertyItem:
+    return {{{uint32_t(Kind::PropertyExpr), 0, 1, false},
+             {uint32_t(Rel::ExprRel), 1, count - 1, true}}};
+  case Kind::ClockedProp:
+    return {{{uint32_t(Rel::ClockingEventRel), 0, 1, false},
+             {uint32_t(Kind::PropertyExpr), 1, 1, false}}};
+  case Kind::SequenceInst:
+    return {{{uint32_t(Kind::SequenceDecl), 0, 1, false},
+             {uint32_t(Rel::ArgumentRel), 1, count - 1, true}}};
+  default:
+    return {};
+  }
+}
+
+inline constexpr bool isVPISequenceArgumentDeclaration(uint32_t kind) {
+  const auto *descriptor = findVPIObjectKind(kind);
+  return descriptor &&
+         (descriptor->families & (vpiFamilyMask(VPIObjectFamily::Variable) |
+                                  vpiFamilyMask(VPIObjectFamily::Net)));
+}
+
+// Declaration leaves preserve exact identity without synthesizing a value.
+inline constexpr bool isVPISequenceInstanceLeaf(uint32_t kind,
+                                                uint32_t selector,
+                                                uint32_t targetKind) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  return kind == uint32_t(Kind::SequenceInst) &&
+         ((selector == uint32_t(Kind::SequenceDecl) &&
+           targetKind == uint32_t(Kind::SequenceDecl)) ||
+          (selector == uint32_t(Rel::ArgumentRel) &&
+           isVPISequenceArgumentDeclaration(targetKind)));
+}
+
+inline constexpr bool validVPISequenceInstanceFlags(uint32_t flags) {
+  return flags == expressionStrengthKnown ||
+         flags == (expressionStrengthKnown | expressionStrong);
+}
+
+inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
+                                                 uint32_t selector) {
+  if (!isVPIStructuredAssertionExpression(kind))
+    return isVPIExpressionChildRelation(selector);
+  for (auto range : vpiAssertionOperandRanges(kind, 2))
+    if (range.selector == selector)
+      return true;
+  return false;
+}
+
+} // namespace talos::reflection
+
+#endif // TALOS_REFLECTION_VPIASSERTIONEXPRESSIONSLOTS_H
