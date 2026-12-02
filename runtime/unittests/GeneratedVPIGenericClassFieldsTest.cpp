@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -71,15 +73,16 @@ TEST(GeneratedDesignDatabase, GenericClassFields) {
       handles.push_back(handle);
     return handle;
   };
-  auto lookup = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto lookup = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
   };
   auto notice = [] {
     s_vpi_error_info error{};
     EXPECT_EQ(vpi_chk_error(&error), vpiNotice);
     EXPECT_EQ(error.level, vpiNotice);
   };
-  vpiHandle definition = lookup("G");
+  vpiHandle definition =
+      keep(talos::test::findVPIUnitMember(vpiClassDefn, "G"));
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(vpi_get(vpiType, definition), vpiClassDefn);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, definition), nullptr);
@@ -123,10 +126,8 @@ TEST(GeneratedDesignDatabase, GenericClassFields) {
   EXPECT_EQ(vpi_get(vpiConstantVariable, escaped), 1);
   EXPECT_EQ(vpi_get(vpiRandType, escaped), vpiNotRand);
   EXPECT_EQ(vpi_get(vpiVisibility, escaped), vpiLocalVis);
-  EXPECT_STREQ(vpi_get_str(vpiFullName, escaped), "G::E.p");
-  auto byName = lookup("G::E.p");
-  EXPECT_EQ(vpi_compare_objects(byName, escaped), 1);
-  EXPECT_EQ(vpi_get(vpiHasActual, byName), 0);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, escaped), "$unit::G::E.p");
+  EXPECT_EQ(lookup("$unit::G::E.p"), nullptr);
   EXPECT_EQ(vpi_get(vpiType, flag), vpiBitVar);
   EXPECT_EQ(vpi_get(vpiSize, flag), 1);
   EXPECT_EQ(vpi_get(vpiVisibility, flag), vpiProtectedVis);
@@ -165,9 +166,12 @@ TEST(GeneratedDesignDatabase, GenericClassFields) {
   EXPECT_EQ(vpi_scan(iterator), nullptr);
   EXPECT_EQ(lookup("G::dependent"), nullptr);
 
-  auto staticMethod = lookup("G::static_method");
-  auto virtualMethod = lookup("G::virtual_method");
-  auto unknownMethod = lookup("G::unknown_method");
+  auto method = [&](const char *name) {
+    return keep(talos::test::findVPINamedMember(definition, vpiMethods, name));
+  };
+  auto staticMethod = method("static_method");
+  auto virtualMethod = method("virtual_method");
+  auto unknownMethod = method("unknown_method");
   ASSERT_NE(staticMethod, nullptr);
   ASSERT_NE(virtualMethod, nullptr);
   ASSERT_NE(unknownMethod, nullptr);
@@ -180,12 +184,8 @@ TEST(GeneratedDesignDatabase, GenericClassFields) {
   EXPECT_EQ(vpi_get(vpiAccessType, unknownMethod), vpiUndefined);
   notice();
 
-  talos_rt_design_cursor_v1 xCursor{};
-  constexpr char xName[] = "G::x";
-  ASSERT_EQ(talos_rt_cached_design_lookup(
-                runtime, reinterpret_cast<const uint8_t *>(xName),
-                sizeof(xName) - 1, &xCursor),
-            TALOS_RT_OK);
+  auto xCursor = talos::test::findVPIUnitImageRecord(execution, "G::x");
+  ASSERT_NE(xCursor.offset, 0u);
   for (auto handle : handles)
     EXPECT_EQ(vpi_release_handle(handle), 1);
   talos_rt_v1_context_destroy(runtime);

@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -79,8 +81,8 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
       handles.push_back(handle);
     return handle;
   };
-  auto named = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto unitClass = [&](const char *name) {
+    return keep(talos::test::findVPIUnitMember(vpiClassDefn, name));
   };
   auto integer = [&](vpiHandle handle) {
     s_vpi_value value{};
@@ -113,7 +115,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
     return value ? std::string(value) : std::string{};
   };
-  auto generic = named("G");
+  auto generic = unitClass("G");
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, generic), nullptr);
   auto iterator = vpi_iterate(vpiParameter, generic);
   ASSERT_NE(iterator, nullptr);
@@ -160,11 +162,15 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
   EXPECT_EQ(integer(sourceOperands[1]), 2);
   EXPECT_EQ(decompile(sourceAdd), "\\N + " + binary(2));
 
-  auto conditionalClass = named("H");
+  auto conditionalClass = unitClass("H");
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, conditionalClass), nullptr);
-  auto conditionParameter = named("H::N");
-  const std::array<const char *, 4> conditionalNames{
-      "H::Simple", "H::Condition", "H::Left", "H::Right"};
+  auto parameterOfH = [&](const char *name) {
+    return keep(
+        talos::test::findVPINamedMember(conditionalClass, vpiParameter, name));
+  };
+  auto conditionParameter = parameterOfH("N");
+  const std::array<const char *, 4> conditionalNames{"Simple", "Condition",
+                                                     "Left", "Right"};
   const std::array<std::string, 4> conditionalText{
       "\\N ? " + binary(2) + " : " + binary(3),
       "(\\N ? " + binary(4) + " : " + binary(5) + ") ? " + binary(6) + " : " +
@@ -173,7 +179,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
       "\\N ? " + binary(11) + " : \\N ? " + binary(12) + " : " + binary(13)};
   for (size_t index = 0; index != conditionalNames.size(); ++index) {
     SCOPED_TRACE(conditionalNames[index]);
-    auto parameter = named(conditionalNames[index]);
+    auto parameter = parameterOfH(conditionalNames[index]);
     auto expression = keep(vpi_handle(vpiExpr, parameter));
     EXPECT_EQ(vpi_get(vpiOpType, expression), vpiConditionOp);
     auto children = operands(expression);
@@ -197,7 +203,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
     EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
   }
 
-  auto definition = named("C");
+  auto definition = unitClass("C");
   iterator = vpi_iterate(vpiClassTypespec, definition);
   ASSERT_NE(iterator, nullptr);
   auto canonical = keep(vpi_scan(iterator));
@@ -260,11 +266,8 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
   }
 
   auto cursor = [&](const char *name) {
-    talos_rt_design_cursor_v1 result{};
-    EXPECT_EQ(talos_rt_cached_design_lookup(
-                  runtime, reinterpret_cast<const uint8_t *>(name),
-                  std::strlen(name), &result),
-              TALOS_RT_OK);
+    auto result = talos::test::findVPIUnitImageRecord(execution, name);
+    EXPECT_NE(result.offset, 0u) << name;
     return result;
   };
   auto expression = [&](talos_rt_design_cursor_v1 parameter) {

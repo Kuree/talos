@@ -10,6 +10,14 @@
 
 namespace talos::reflection {
 
+inline constexpr std::string_view compilationUnitName = "$unit";
+inline constexpr std::string_view compilationUnitPrefix = "$unit::";
+
+constexpr bool isVPICompilationUnitName(std::string_view name) {
+  return name == compilationUnitName ||
+         name.substr(0, compilationUnitPrefix.size()) == compilationUnitPrefix;
+}
+
 // CallSiteBinding.Flags. The call was written in a sequence_match_item slot
 // (IEEE 1800-2023 16.11) and may be borrowed by its operand projection.
 inline constexpr uint32_t callSiteSequenceMatchItem = UINT32_C(1) << 3;

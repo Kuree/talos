@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 
 TEST(GeneratedDesignDatabase, SourceClassConstraints) {
@@ -86,7 +88,8 @@ TEST(GeneratedDesignDatabase, SourceClassConstraints) {
       result.push_back(constraint);
       EXPECT_EQ(vpi_get(vpiType, constraint), vpiConstraint);
       EXPECT_STREQ(vpi_get_str(vpiName, constraint), entry.name);
-      std::string fullName = std::string(hierarchy) + "::" + entry.name;
+      std::string fullName =
+          std::string("$unit::") + hierarchy + "::" + entry.name;
       EXPECT_STREQ(vpi_get_str(vpiFullName, constraint), fullName.c_str());
       EXPECT_EQ(vpi_get(vpiAutomatic, constraint), entry.automatic);
       EXPECT_EQ(vpi_get(vpiAccessType, constraint), entry.access);
@@ -95,8 +98,7 @@ TEST(GeneratedDesignDatabase, SourceClassConstraints) {
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
     return result;
   };
-  char genericName[] = "G";
-  vpiHandle generic = vpi_handle_by_name(genericName, nullptr);
+  vpiHandle generic = talos::test::findVPIUnitMember(vpiClassDefn, "G");
   ASSERT_NE(generic, nullptr);
   EXPECT_EQ(vpi_get(vpiType, generic), vpiClassDefn);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, generic), nullptr);
@@ -115,15 +117,14 @@ TEST(GeneratedDesignDatabase, SourceClassConstraints) {
   EXPECT_STREQ(vpi_get_str(vpiName, parameter), "T");
   EXPECT_EQ(vpi_scan(parameters), nullptr);
   EXPECT_EQ(vpi_release_handle(parameter), 1);
-  char nestedName[] = "G::Nested";
-  vpiHandle nested = vpi_handle_by_name(nestedName, nullptr);
+  auto nested =
+      talos::test::findVPINamedMember(generic, vpiInternalScope, "Nested");
   ASSERT_NE(nested, nullptr);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, nested), nullptr);
-  auto nestedConstraints = constraints(nested, nestedName, {{"own", true, 0}});
+  auto nestedConstraints = constraints(nested, "G::Nested", {{"own", true, 0}});
   ASSERT_EQ(nestedConstraints.size(), 1u);
 
-  char realizedName[] = "H";
-  vpiHandle realized = vpi_handle_by_name(realizedName, nullptr);
+  vpiHandle realized = talos::test::findVPIUnitMember(vpiClassDefn, "H");
   ASSERT_NE(realized, nullptr);
   auto lexicalConstraints = constraints(realized, "H", {{"own", true, 0}});
   ASSERT_EQ(lexicalConstraints.size(), 1u);

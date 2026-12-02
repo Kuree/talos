@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -71,8 +73,8 @@ TEST(GeneratedDesignDatabase, ClassActuals) {
       handles.push_back(handle);
     return handle;
   };
-  auto lookup = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto unitClass = [&](const char *name) {
+    return keep(talos::test::findVPIUnitMember(vpiClassDefn, name));
   };
   auto notice = [] {
     s_vpi_error_info error{};
@@ -83,12 +85,12 @@ TEST(GeneratedDesignDatabase, ClassActuals) {
     return keep(vpi_handle(selector, from));
   };
   auto classType = [&](const char *name) {
-    auto definition = lookup(name);
+    auto definition = unitClass(name);
     EXPECT_NE(definition, nullptr);
     EXPECT_EQ(vpi_iterate(vpiClassTypespec, definition), nullptr);
     return relation(vpiClassTypespec, relation(vpiExtends, definition));
   };
-  auto base = lookup("Base");
+  auto base = unitClass("Base");
   ASSERT_NE(base, nullptr);
   std::map<std::string, vpiHandle> formals;
   auto iterator = vpi_iterate(vpiParameter, base);
@@ -133,7 +135,9 @@ TEST(GeneratedDesignDatabase, ClassActuals) {
     EXPECT_EQ(vpi_get(vpiConnByName, ordered[index]), 0);
     EXPECT_EQ(vpi_get(vpiConnByName, unsupported[index]), index == 1);
   }
-  auto u = lookup("Derived::U"), n = lookup("Derived::N");
+  auto derived = unitClass("Derived");
+  auto u = keep(talos::test::findVPINamedMember(derived, vpiParameter, "U"));
+  auto n = keep(talos::test::findVPINamedMember(derived, vpiParameter, "N"));
   ASSERT_NE(u, nullptr);
   ASSERT_NE(n, nullptr);
   EXPECT_EQ(vpi_compare_objects(relation(vpiRhs, named[0]), u), 1);
@@ -175,11 +179,16 @@ TEST(GeneratedDesignDatabase, ClassActuals) {
   notice();
 
   auto cursor = [&](const char *name) {
-    talos_rt_design_cursor_v1 result{};
-    EXPECT_EQ(talos_rt_v1_design_lookup(
-                  &execution, reinterpret_cast<const uint8_t *>(name),
-                  std::char_traits<char>::length(name), &result),
-              TALOS_RT_OK);
+    if (std::string_view(name) == "unrelated") {
+      talos_rt_design_cursor_v1 result{};
+      EXPECT_EQ(talos_rt_v1_design_lookup(
+                    &execution, reinterpret_cast<const uint8_t *>(name),
+                    std::char_traits<char>::length(name), &result),
+                TALOS_RT_OK);
+      return result;
+    }
+    auto result = talos::test::findVPIUnitImageRecord(execution, name);
+    EXPECT_NE(result.offset, 0u) << name;
     return result;
   };
   auto target = [&](talos_rt_design_cursor_v1 source, uint32_t selector,

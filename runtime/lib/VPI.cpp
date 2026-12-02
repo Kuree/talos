@@ -3127,7 +3127,10 @@ bool fullNameForStatement(__vpiHandle *handle, std::string &name) {
     bool first = true;
     for (auto component = components.rbegin(); component != components.rend();
          ++component) {
-      name.append(first && namespaceBase ? "::" : ".");
+      if (!first || !namespaceBase)
+        name.push_back('.');
+      else if (name.size() < 2 || name.compare(name.size() - 2, 2, "::") != 0)
+        name.append("::");
       name.append(*component);
       first = false;
     }
@@ -11911,22 +11914,26 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
   bool absolute = requested.rfind("$root.", 0) == 0;
   if (absolute)
     requested.erase(0, 6);
-  if (base && !absolute &&
-      (vpiTypeForHandle(base) == vpiClassObj ||
-       vpiTypeForHandle(base) == vpiClassVar ||
-       vpiTypeForHandle(base) == vpiClassDefn ||
-       vpiTypeForHandle(base) == vpiClassTypespec ||
-       vpiTypeForHandle(base) == vpiFrame))
-    return classPathByName(base, requested);
+  // IEEE 1800-2023 37.10 detail 6. A unit member's displayed full name
+  // cannot be used for lookup, including relative lookup with a unit handle.
+  if (talos::reflection::isVPICompilationUnitName(requested))
+    return nullptr;
   uint32_t sourceType = 0;
   bool sourceClassDefinitionOrigin = false;
   std::string compatibilityName;
   if (scope && !absolute) {
     sourceType = static_cast<uint32_t>(vpiTypeForHandle(base));
+    if (sourceType == vpiClassObj || sourceType == vpiClassVar ||
+        sourceType == vpiFrame)
+      return classPathByName(base, requested);
     sourceClassDefinitionOrigin = base->classDefinitionOrigin;
     std::string prefix;
     if (!nameFor(base, prefix))
       return nullptr;
+    if (talos::reflection::isVPICompilationUnitName(prefix))
+      return nullptr;
+    if (sourceType == vpiClassDefn || sourceType == vpiClassTypespec)
+      return classPathByName(base, requested);
     if (prefix != "$root" && prefix != "\\$root ") {
       if (sourceType == vpiPackage) {
         if (prefix.size() < 2 ||

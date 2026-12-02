@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -71,17 +73,17 @@ TEST(GeneratedDesignDatabase, LexicalInheritance) {
       handles.push_back(handle);
     return handle;
   };
-  auto lookup = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto unitClass = [&](const char *name) {
+    return keep(talos::test::findVPIUnitMember(vpiClassDefn, name));
   };
   auto notice = [] {
     s_vpi_error_info error{};
     EXPECT_EQ(vpi_chk_error(&error), vpiNotice);
     EXPECT_EQ(error.level, vpiNotice);
   };
-  auto base = lookup("Base"), mid = lookup("Mid"), derived = lookup("Derived"),
-       explicitClass = lookup("Explicit"), unknown = lookup("Unknown"),
-       constructor = lookup("Constructor");
+  auto base = unitClass("Base"), mid = unitClass("Mid"),
+       derived = unitClass("Derived"), explicitClass = unitClass("Explicit"),
+       unknown = unitClass("Unknown"), constructor = unitClass("Constructor");
   for (auto definition :
        {base, mid, derived, explicitClass, unknown, constructor}) {
     ASSERT_NE(definition, nullptr);
@@ -207,11 +209,8 @@ TEST(GeneratedDesignDatabase, LexicalInheritance) {
   notice();
 
   auto cursor = [&](const char *name) {
-    talos_rt_design_cursor_v1 result{};
-    EXPECT_EQ(talos_rt_cached_design_lookup(
-                  runtime, reinterpret_cast<const uint8_t *>(name),
-                  std::char_traits<char>::length(name), &result),
-              TALOS_RT_OK);
+    auto result = talos::test::findVPIUnitImageRecord(execution, name);
+    EXPECT_NE(result.offset, 0u) << name;
     return result;
   };
   auto target = [&](talos_rt_design_cursor_v1 from, uint32_t selector,

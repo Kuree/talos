@@ -5606,6 +5606,7 @@ bool validateDatabaseImpl(const Database &database) {
   // every VPI query can use a zero-allocation binary search.
   std::unordered_set<uint32_t> voidFunctions;
   std::unordered_map<uint32_t, uint32_t> functionReturns;
+  std::unordered_map<uint32_t, bool> compilationUnits;
   bool havePreviousFixedProperty = false;
   uint32_t previousFixedSource = 0;
   uint16_t previousFixedSelector = 0;
@@ -5755,6 +5756,17 @@ bool validateDatabaseImpl(const Database &database) {
       if (payload != 0)
         return false;
       voidFunctions.insert(packedSource);
+    }
+    if (selector == 602) { // vpiUnit
+      using namespace talos::reflection;
+      uint64_t offset = 0;
+      if (exactKind != uint32_t(VPIObjectKind::Package) ||
+          (table != TableKind::Object && table != TableKind::StaticObject) ||
+          !packedObjectReferenceOffset(database, packedSource, offset) ||
+          recordedScopeOffset(database, table, database.data + offset) !=
+              database.root)
+        return false;
+      compilationUnits.try_emplace(packedSource, false);
     }
     if (selector == 33)
       primitiveTypes.emplace(packedSource, static_cast<uint32_t>(payload));
@@ -9395,6 +9407,15 @@ bool validateDatabaseImpl(const Database &database) {
         return false;
       lastRootAssertion = packedTarget;
     }
+    if (rootSource && iterate &&
+        selector == uint32_t(talos::reflection::VPIRelationKind::InstanceRel)) {
+      auto unit = compilationUnits.find(packedTarget);
+      if (unit != compilationUnits.end()) {
+        if (unit->second)
+          return false;
+        unit->second = true;
+      }
+    }
     // Canonical builtin identity must not name a typedef declaration, whose
     // independent source identity is encoded by its intrinsic inventory edge.
     if (iterate &&
@@ -10333,6 +10354,9 @@ bool validateDatabaseImpl(const Database &database) {
       ownedAssertionOccurrences != assertionOccurrenceCount ||
       propertyDeclarationLinks != propertyInstanceCount)
     return false;
+  if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
+                  [](const auto &unit) { return !unit.second; }))
+    return false;
   for (auto [owner, local] : matchOwners) {
     using Kind = talos::reflection::VPIObjectKind;
     Kind kind = static_cast<Kind>(objectReferenceVPIKind(database, owner));
@@ -11078,8 +11102,19 @@ bool validateDatabaseImpl(const Database &database) {
             uint32_t(talos::reflection::VPIObjectKind::Attribute) ||
         (read16(database.data + offset + 30) &
          TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
-    if ((name != 0 && !localName) != indexed)
+    // A compilation-unit name can be shared by multiple objects. New images
+    // omit these index entries. Older images may still contain one.
+    bool hasName = name != 0 && !localName;
+    if (indexed && !hasName)
       return false;
+    if (!indexed && hasName) {
+      std::string_view displayName;
+      uint32_t scope = read32(database.data + offset + 8);
+      if (database.scopes + uint64_t{scope} * kScopeSize != database.root ||
+          !getRelativeString(name, displayName) ||
+          !talos::reflection::isVPICompilationUnitName(displayName))
+        return false;
+    }
     if (indexed)
       reachableStatic[index] = true;
   }
@@ -11161,8 +11196,8 @@ bool validateDatabaseImpl(const Database &database) {
       frozenEnumInventories != frozenEnumOwners)
     return false;
   // Whole-source ports require an exact generated vpiLowConn relation.
-  // Same-name ports are the only objects intentionally omitted from name
-  // lookup; explicitly renamed whole ports remain ordinary indexed records.
+  // A same-name port is omitted from the index. Explicitly renamed whole
+  // ports remain ordinary indexed records.
   for (uint64_t index = 0; index != database.objectCount; ++index) {
     uint64_t offset = database.objects + index * kObjectSize;
     const uint8_t *port = database.data + offset;
@@ -11213,6 +11248,12 @@ bool validateDatabaseImpl(const Database &database) {
         (recordKind(port) == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
          (caps & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) == 0))
       continue;
+    if (read64(port + 16) == database.root) {
+      std::string_view name;
+      if (getString(database, read64(port + 40), name) &&
+          talos::reflection::isVPICompilationUnitName(name))
+        continue;
+    }
     if (recordKind(port) != TALOS_RT_DESIGN_RECORD_PORT)
       return false;
     auto canonicalName = indexedNames.find(read64(port + 40));

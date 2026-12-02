@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -71,15 +73,15 @@ TEST(GeneratedDesignDatabase, DependentTypeAliases) {
       handles.push_back(handle);
     return handle;
   };
-  auto lookup = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto lookup = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
   };
   auto notice = [] {
     s_vpi_error_info error{};
     EXPECT_EQ(vpi_chk_error(&error), vpiNotice);
     EXPECT_EQ(error.level, vpiNotice);
   };
-  auto definition = lookup("G");
+  auto definition = keep(talos::test::findVPIUnitMember(vpiClassDefn, "G"));
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, definition), nullptr);
   EXPECT_EQ(vpi_iterate(vpiVariables, definition), nullptr);
@@ -121,17 +123,22 @@ TEST(GeneratedDesignDatabase, DependentTypeAliases) {
   EXPECT_EQ(
       vpi_compare_objects(keep(vpi_handle(vpiTypedefAlias, a)), parameter), 1);
   EXPECT_EQ(vpi_compare_objects(keep(vpi_handle(vpiTypedefAlias, b)), a), 1);
-  EXPECT_EQ(vpi_compare_objects(lookup("G::B.alias"), b), 1);
-  EXPECT_STREQ(vpi_get_str(vpiFullName, b), "G::B.alias");
+  EXPECT_EQ(lookup("$unit::G::B.alias"), nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, b), "$unit::G::B.alias");
   EXPECT_EQ(vpi_get(vpiType, aliases.at("Word")), vpiIntTypespec);
   EXPECT_EQ(vpi_chk_error(nullptr), 0);
 
   auto cursor = [&](const char *name) {
-    talos_rt_design_cursor_v1 result{};
-    EXPECT_EQ(talos_rt_cached_design_lookup(
-                  runtime, reinterpret_cast<const uint8_t *>(name),
-                  std::char_traits<char>::length(name), &result),
-              TALOS_RT_OK);
+    if (std::string_view(name) == "host") {
+      talos_rt_design_cursor_v1 result{};
+      EXPECT_EQ(talos_rt_cached_design_lookup(
+                    runtime, reinterpret_cast<const uint8_t *>(name),
+                    std::char_traits<char>::length(name), &result),
+                TALOS_RT_OK);
+      return result;
+    }
+    auto result = talos::test::findVPIUnitImageRecord(execution, name);
+    EXPECT_NE(result.offset, 0u) << name;
     return result;
   };
   const auto aCursor = cursor("G::A"), bCursor = cursor("G::B.alias"),

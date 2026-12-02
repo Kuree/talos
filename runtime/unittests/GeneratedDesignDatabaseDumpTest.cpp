@@ -29,12 +29,15 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "VPITestSupport.h"
 
 namespace {
 
@@ -2575,7 +2578,8 @@ TEST(GeneratedDesignDatabase, ClassConstraints) {
       ASSERT_NE(constraint, nullptr);
       EXPECT_EQ(vpi_get(vpiType, constraint), vpiConstraint);
       EXPECT_STREQ(vpi_get_str(vpiName, constraint), entry.name);
-      std::string fullName = std::string(className) + "::" + entry.name;
+      std::string fullName =
+          "$unit::" + std::string(className) + "::" + entry.name;
       EXPECT_STREQ(vpi_get_str(vpiFullName, constraint), fullName.c_str());
       EXPECT_EQ(vpi_get(vpiAutomatic, constraint), entry.automatic);
       EXPECT_EQ(vpi_get(vpiAccessType, constraint), entry.access);
@@ -2593,7 +2597,7 @@ TEST(GeneratedDesignDatabase, ClassConstraints) {
   vpiHandle baseTypespec = nullptr;
   for (const char *name : {"Base", "Derived", "Generic"}) {
     std::string lookupName(name);
-    vpiHandle definition = vpi_handle_by_name(lookupName.data(), nullptr);
+    vpiHandle definition = talos::test::findVPIUnitMember(vpiClassDefn, name);
     ASSERT_NE(definition, nullptr);
     vpiHandle iterator = vpi_iterate(vpiClassTypespec, definition);
     ASSERT_NE(iterator, nullptr);
@@ -2623,6 +2627,211 @@ TEST(GeneratedDesignDatabase, ClassConstraints) {
   }
   EXPECT_EQ(vpi_free_object(baseTypespec), 1);
   talos_rt_v1_context_destroy(runtime);
+}
+
+static void checkCompilationUnits(bool joined, bool writable) {
+  const char *input = std::getenv("TALOS_TEST_INPUT");
+  ASSERT_NE(input, nullptr);
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::sim::TalosSimulationDialect>();
+  mlir::MLIRContext context(registry);
+  auto module = mlir::parseSourceFile<mlir::ModuleOp>(input, &context);
+  ASSERT_TRUE(module);
+  (*module)->setAttr("llvm.data_layout",
+                     mlir::StringAttr::get(&context, "e-p:64:64-i64:64"));
+  talos::SimulationBytecodeOptions options;
+  options.vpi = writable ? "full" : "read";
+  auto encoded = talos::encodeSimulationDesign(
+      *module->getOps<talos::sim::SimDesignOp>().begin(), options);
+  ASSERT_TRUE(mlir::succeeded(encoded));
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.flags = encoded->executionFlags;
+  execution.bytecode = encoded->bytecode.data();
+  execution.bytecode_size = encoded->bytecode.size();
+  execution.design_database = encoded->designDatabase.data();
+  execution.design_database_size = encoded->designDatabase.size();
+  execution.state_bit_count = encoded->stateBitCount;
+  for (unsigned byte = 0; byte != 8; ++byte)
+    execution.checksum |= uint64_t{encoded->bytecode[32 + byte]} << (byte * 8);
+  ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+
+  HeaderView header(encoded->designDatabase.data());
+  SemanticDirectoryView directory(encoded->designDatabase.data() +
+                                  header.getReserved());
+  std::vector<uint32_t> compactUnits;
+  for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
+    StaticObjectView object(encoded->designDatabase.data() +
+                            directory.getStaticObjectOffset() +
+                            i * StaticObjectLayout.size);
+    if (object.getVPIKind() != vpiPackage)
+      continue;
+    std::string name;
+    ASSERT_TRUE(stringAt(encoded->designDatabase.data(),
+                         header.getStringOffset(), header.getStringSize(),
+                         header.getStringOffset() + object.getName(), name));
+    if (name == "$unit::") {
+      uint32_t packed = 0;
+      ASSERT_TRUE(tryPackTableIndex(TableKind::StaticObject, i, packed));
+      compactUnits.push_back(packed);
+    }
+  }
+  ASSERT_EQ(compactUnits.size(), joined ? 1u : 2u);
+  for (uint64_t i = 0; i != header.getIndexCount(); ++i) {
+    IndexView entry(encoded->designDatabase.data() + header.getIndexOffset() +
+                    i * IndexLayout.size);
+    std::string name;
+    ASSERT_TRUE(stringAt(encoded->designDatabase.data(),
+                         header.getStringOffset(), header.getStringSize(),
+                         entry.getName(), name));
+    EXPECT_FALSE(isVPICompilationUnitName(name));
+  }
+  if (!joined) {
+    std::vector<uint8_t> duplicate(encoded->designDatabase.begin(),
+                                   encoded->designDatabase.end());
+    bool replaced = false;
+    for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+      uint8_t *row = duplicate.data() + header.getRelationOffset() +
+                     i * RelationLayout.size;
+      RelationView relation(row);
+      if (unpackRelationSourceKind(relation.getSourceKindAndTable()) == 0 &&
+          relation.getSelector() == vpiInstance &&
+          relation.getTargetIndexAndTable() == compactUnits.back()) {
+        RelationWriter(row).setTargetIndexAndTable(compactUnits.front());
+        replaced = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(replaced);
+    HeaderWriter(duplicate.data()).setChecksum(imageChecksum(duplicate));
+    auto corrupt = execution;
+    corrupt.design_database = duplicate.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  }
+
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto lookup = [](const char *name, vpiHandle scope = nullptr) {
+    return vpi_handle_by_name(const_cast<char *>(name), scope);
+  };
+  vpiHandle packageMember = lookup("p::same");
+  ASSERT_NE(packageMember, nullptr);
+  EXPECT_NE(lookup("p::imported"), nullptr);
+  EXPECT_NE(lookup("top"), nullptr);
+  for (const char *name :
+       {"$unit", "$unit::", "$unit::same", "same", "same.$shadow.0",
+        "$unit::items[0]", "items[0]", "Word", "WHICH", "LocalClass",
+        "local_fn", "local_fn.local_fn", "$root.$unit::same", "imported"})
+    EXPECT_EQ(lookup(name), nullptr) << name;
+
+  vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(instances, nullptr);
+  std::vector<vpiHandle> units, variables, typespecs;
+  std::vector<int> parameters;
+  unsigned included = 0, other = 0;
+  while (vpiHandle instance = vpi_scan(instances)) {
+    if (vpi_get(vpiType, instance) != vpiPackage || !vpi_get(vpiUnit, instance))
+      continue;
+    units.push_back(instance);
+    EXPECT_EQ(lookup("same", instance), nullptr);
+    EXPECT_EQ(lookup("items[0]", instance), nullptr);
+    EXPECT_EQ(lookup("imported", instance), nullptr);
+    EXPECT_NE(lookup("$root.top", instance), nullptr);
+
+    auto checkOwner = [&](vpiHandle member) {
+      vpiHandle owner = vpi_handle(vpiInstance, member);
+      ASSERT_NE(owner, nullptr);
+      EXPECT_EQ(vpi_compare_objects(instance, owner), 1);
+      EXPECT_EQ(vpi_handle(vpiModule, member), nullptr);
+      vpi_release_handle(owner);
+    };
+    vpiHandle members = vpi_iterate(vpiVariables, instance);
+    ASSERT_NE(members, nullptr);
+    while (vpiHandle member = vpi_scan(members)) {
+      const char *name = vpi_get_str(vpiName, member);
+      ASSERT_NE(name, nullptr);
+      const std::string local(name);
+      EXPECT_EQ(vpi_get_str(vpiFullName, member), "$unit::" + local);
+      checkOwner(member);
+      if (local == "same")
+        variables.push_back(member);
+      included += local == "included";
+      other += local == "other";
+      EXPECT_NE(local, "imported");
+    }
+    vpiHandle parameter = vpi_iterate(vpiParameter, instance);
+    ASSERT_NE(parameter, nullptr);
+    vpiHandle which = vpi_scan(parameter);
+    ASSERT_NE(which, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, which), "$unit::WHICH");
+    checkOwner(which);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(which, &value);
+    parameters.push_back(value.value.integer);
+    EXPECT_EQ(vpi_scan(parameter), nullptr);
+    vpiHandle aliases = vpi_iterate(vpiTypedef, instance);
+    ASSERT_NE(aliases, nullptr);
+    vpiHandle word = vpi_scan(aliases);
+    ASSERT_NE(word, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiName, word), "Word");
+    checkOwner(word);
+    typespecs.push_back(word);
+    EXPECT_EQ(vpi_scan(aliases), nullptr);
+  }
+  const size_t unitCount = joined ? 1 : 2;
+  ASSERT_EQ(units.size(), unitCount);
+  ASSERT_EQ(variables.size(), unitCount);
+  ASSERT_EQ(typespecs.size(), unitCount);
+  EXPECT_EQ(included, 1u);
+  EXPECT_EQ(other, joined ? 1u : 0u);
+  llvm::sort(parameters);
+  EXPECT_EQ(parameters,
+            joined ? (std::vector<int>{11}) : (std::vector<int>{11, 22}));
+  EXPECT_EQ(vpi_compare_objects(variables.front(), packageMember), 0);
+  if (!joined) {
+    EXPECT_EQ(vpi_compare_objects(units[0], units[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(variables[0], variables[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(typespecs[0], typespecs[1]), 0);
+  }
+  if (writable) {
+    for (auto [ordinal, variable] : llvm::enumerate(variables)) {
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      value.value.integer = 42 + ordinal;
+      vpi_put_value(variable, &value, nullptr, vpiNoDelay);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    }
+    for (auto [ordinal, variable] : llvm::enumerate(variables)) {
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(variable, &value);
+      EXPECT_EQ(value.value.integer, 42 + static_cast<int>(ordinal));
+    }
+  }
+  vpiHandle klass = talos::test::findVPIUnitMember(vpiClassDefn, "LocalClass");
+  ASSERT_NE(klass, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, klass), "$unit::LocalClass");
+  EXPECT_EQ(lookup("property_value", klass), nullptr);
+  vpiHandle function = talos::test::findVPIUnitMember(vpiTaskFunc, "local_fn");
+  ASSERT_NE(function, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, function), "$unit::local_fn");
+}
+
+TEST(GeneratedDesignDatabase, SeparateCompilationUnits) {
+  checkCompilationUnits(false, false);
+  checkCompilationUnits(false, true);
+}
+
+TEST(GeneratedDesignDatabase, JoinedCompilationUnit) {
+  checkCompilationUnits(true, true);
 }
 
 TEST(GeneratedDesignDatabase, ClassParameters) {
@@ -2666,10 +2875,8 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
   ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
-  char className[] = "C";
-  char aliasName[] = "$unit::word";
-  vpiHandle definition = vpi_handle_by_name(className, nullptr);
-  vpiHandle alias = vpi_handle_by_name(aliasName, nullptr);
+  vpiHandle definition = talos::test::findVPIUnitMember(vpiClassDefn, "C");
+  vpiHandle alias = talos::test::findVPIUnitMember(vpiTypedef, "word");
   ASSERT_NE(definition, nullptr);
   ASSERT_NE(alias, nullptr);
   vpiHandle types = vpi_iterate(vpiClassTypespec, definition);
@@ -2690,7 +2897,7 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
     EXPECT_EQ(vpi_get(vpiType, type), vpiTypeParameter);
     EXPECT_STREQ(vpi_get_str(vpiName, value), "P");
     EXPECT_STREQ(vpi_get_str(vpiName, type), "T");
-    EXPECT_STREQ(vpi_get_str(vpiFullName, type), "C::T");
+    EXPECT_STREQ(vpi_get_str(vpiFullName, type), "$unit::C::T");
     EXPECT_EQ(vpi_get(vpiLocalParam, value), 1);
     EXPECT_EQ(vpi_get(vpiLocalParam, type), 1);
     s_vpi_value actual{};
@@ -2711,8 +2918,7 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
   }
   EXPECT_EQ(vpi_compare_objects(parameters[0], parameters[2]), 0);
   EXPECT_EQ(vpi_compare_objects(parameters[1], parameters[3]), 0);
-  char genericName[] = "G";
-  vpiHandle generic = vpi_handle_by_name(genericName, nullptr);
+  vpiHandle generic = talos::test::findVPIUnitMember(vpiClassDefn, "G");
   ASSERT_NE(generic, nullptr);
   vpiHandle specializations = vpi_iterate(vpiClassTypespec, generic);
   ASSERT_NE(specializations, nullptr);
@@ -2730,8 +2936,9 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
     ASSERT_NE(declared, nullptr);
     int effectiveKind = vpi_get(vpiType, declared);
     effectiveKinds.push_back(effectiveKind);
-    EXPECT_STREQ(vpi_get_str(vpiFullName, type),
-                 effectiveKind == vpiIntTypespec ? "G#(int)::T" : "G#(bit)::T");
+    EXPECT_STREQ(vpi_get_str(vpiFullName, type), effectiveKind == vpiIntTypespec
+                                                     ? "$unit::G#(int)::T"
+                                                     : "$unit::G#(bit)::T");
     vpiHandle scope = vpi_handle(vpiScope, type);
     ASSERT_NE(scope, nullptr);
     EXPECT_EQ(vpi_compare_objects(scope, specialization), 1);
@@ -4763,8 +4970,7 @@ TEST(GeneratedDesignDatabase, BuiltinClassAliases) {
       EXPECT_EQ(vpi_compare_objects(owner, type), 1);
       vpiHandle actual = vpi_handle(vpiTypespec, parameter);
       ASSERT_NE(actual, nullptr);
-      char wordName[] = "$unit::Word";
-      vpiHandle word = vpi_handle_by_name(wordName, nullptr);
+      vpiHandle word = talos::test::findVPIUnitMember(vpiTypedef, "Word");
       ASSERT_NE(word, nullptr);
       EXPECT_EQ(vpi_compare_objects(actual, word), 1);
       talos_rt_gc_lane_v1 *lane = nullptr;
@@ -4859,8 +5065,7 @@ TEST(GeneratedDesignDatabase, SourceTypeParameters) {
   ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
-  char className[] = "G";
-  vpiHandle definition = vpi_handle_by_name(className, nullptr);
+  vpiHandle definition = talos::test::findVPIUnitMember(vpiClassDefn, "G");
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, definition), nullptr);
   vpiHandle iterator = vpi_iterate(vpiParameter, definition);
@@ -4919,7 +5124,7 @@ TEST(GeneratedDesignDatabase, SourceTypeParameters) {
     ASSERT_TRUE(relativeStringAt(
         encoded->designDatabase.data(), header.getStringOffset(),
         header.getStringSize(), object.getName(), name));
-    if (name == "G::T") {
+    if (name == "$unit::G::T") {
       parameterRow = row;
       parameterIndex = index;
     }

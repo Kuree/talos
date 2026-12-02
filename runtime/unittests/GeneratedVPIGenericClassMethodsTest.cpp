@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <string>
 
+#include "VPITestSupport.h"
+
 namespace {
 
 TEST(GeneratedDesignDatabase, GenericClassMethods) {
@@ -62,8 +64,7 @@ TEST(GeneratedDesignDatabase, GenericClassMethods) {
   ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
-  char className[] = "G";
-  vpiHandle definition = vpi_handle_by_name(className, nullptr);
+  vpiHandle definition = talos::test::findVPIUnitMember(vpiClassDefn, "G");
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(vpi_get(vpiType, definition), vpiClassDefn);
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, definition), nullptr);
@@ -86,7 +87,7 @@ TEST(GeneratedDesignDatabase, GenericClassMethods) {
     ASSERT_NE(method, nullptr);
     EXPECT_EQ(vpi_get(vpiType, method), kinds[index]);
     EXPECT_STREQ(vpi_get_str(vpiName, method), names[index]);
-    const std::string fullName = std::string("G::") + names[index];
+    const std::string fullName = std::string("$unit::G::") + names[index];
     EXPECT_STREQ(vpi_get_str(vpiFullName, method), fullName.c_str());
     EXPECT_EQ(vpi_get(vpiMethod, method), 1);
     EXPECT_EQ(vpi_get(vpiVisibility, method), visibility[index]);
@@ -95,11 +96,9 @@ TEST(GeneratedDesignDatabase, GenericClassMethods) {
     vpiHandle scope = vpi_handle(vpiScope, method);
     ASSERT_NE(scope, nullptr);
     EXPECT_EQ(vpi_compare_objects(scope, definition), 1);
-    vpiHandle byName =
-        vpi_handle_by_name(const_cast<char *>(fullName.c_str()), nullptr);
-    ASSERT_NE(byName, nullptr);
-    EXPECT_EQ(vpi_compare_objects(byName, method), 1);
-    for (auto handle : {scope, byName, method})
+    EXPECT_EQ(vpi_handle_by_name(const_cast<char *>(fullName.c_str()), nullptr),
+              nullptr);
+    for (auto handle : {scope, method})
       EXPECT_EQ(vpi_release_handle(handle), 1);
   }
   EXPECT_EQ(vpi_scan(methods), nullptr);

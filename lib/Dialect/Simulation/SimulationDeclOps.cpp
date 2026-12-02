@@ -6958,6 +6958,9 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
     if (!scopeIds.count(anchor.getEnclosingScopeId()))
       return anchor.emitOpError("references an unknown enclosing scope ID");
+    if (anchor.getIsCompilationUnitAttr() &&
+        scopes.lookup(anchor.getEnclosingScopeId()).getParentAttr())
+      return anchor.emitOpError("compilation unit must use the design root");
     if (anchor.getVpiKind() == uint32_t(reflection::VPIObjectKind::Attribute))
       continue; // The exact Attribute relation supplies the owner's ordinals.
     Attribute parent = anchor.getParentAttr();

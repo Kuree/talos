@@ -1350,11 +1350,109 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+  // IEEE 1800-2023 37.10 details 5 and 6. Authored unit members can have
+  // identical display names. Use exact lexical ownership to qualify their
+  // names, and leave them out of the lookup index. The physical root also
+  // stores named packages, which form their own namespace.
+  auto firstUnit = llvm::find_if(anchors, [](sim::SimVPIObjectAnchorOp anchor) {
+    return anchor.getIsCompilationUnitAttr();
+  });
+  if (firstUnit != anchors.end()) {
+    uint64_t unitScope = firstUnit->getEnclosingScopeId();
+    DenseMap<Operation *, bool> unitDeclarations;
+    DenseMap<uint64_t, sim::SimVPIObjectAnchorOp> unitStorage, unitCodeUnits;
+    std::function<bool(Operation *)> belongsToUnit = [&](Operation *op) {
+      auto [entry, inserted] = unitDeclarations.try_emplace(op, false);
+      if (!inserted)
+        return entry->second;
+      FlatSymbolRefAttr owner;
+      if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(op)) {
+        if (anchor.getIsCompilationUnitAttr())
+          return entry->second = true;
+        if (vpiObjectSetContains(VPIObjectSetID::InstanceObjects,
+                                 anchor.getVpiKind()))
+          return false;
+        owner = anchor.getParentAttr();
+      } else if (auto constant = dyn_cast<sim::SimVPIEnumConstDeclOp>(op)) {
+        owner = constant.getEnumTypespecAttr();
+      } else {
+        owner = op->getAttrOfType<FlatSymbolRefAttr>("owner");
+      }
+      if (!owner)
+        return false;
+      Operation *parent = anchorsBySymbol.lookup(owner.getValue());
+      if (!parent)
+        parent = typespecsBySymbol.lookup(owner.getValue());
+      if (!parent)
+        return false;
+      // Resolving the parent can grow the cache.
+      bool inUnit = belongsToUnit(parent);
+      unitDeclarations[op] = inUnit;
+      return inUnit;
+    };
+    for (auto anchor : anchors) {
+      auto backing = anchor.getBackingAttr();
+      if (!backing || !backing.getId() ||
+          anchor.getEnclosingScopeId() != unitScope || !belongsToUnit(anchor))
+        continue;
+      if (backing.getKind() == sim::VPIObjectBackingKind::Storage)
+        unitStorage.try_emplace(backing.getId().getInt(), anchor);
+      else if (backing.getKind() == sim::VPIObjectBackingKind::CodeUnit)
+        unitCodeUnits.try_emplace(backing.getId().getInt(), anchor);
+    }
+    auto qualify = [](std::string &name) {
+      if (StringRef(name).starts_with("$unit."))
+        name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
+      else if (!name.empty() && !isVPICompilationUnitName(name))
+        name.insert(0, compilationUnitPrefix);
+    };
+    for (Record &object : objects) {
+      if (!object.identity || object.scope != unitScope ||
+          isa<sim::SimVPILexicalClassTypespecDeclOp>(object.identity))
+        continue;
+      sim::SimVPIObjectAnchorOp source;
+      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(object.identity)) {
+        source = unitStorage.lookup(storage.getId());
+        if (!source)
+          if (auto binding = staticLocalBindings.lookup(storage.getId());
+              binding && unitCodeUnits.contains(binding.getCodeUnitId())) {
+            qualify(object.name);
+            object.indexName = false;
+            continue;
+          }
+      } else if (auto codeUnit =
+                     dyn_cast<sim::SimCodeUnitDeclOp>(object.identity))
+        source = unitCodeUnits.lookup(codeUnit.getId());
+      else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity);
+               local && unitCodeUnits.contains(local.getCodeUnitId())) {
+        qualify(object.name);
+        continue;
+      }
+      if (!source && !belongsToUnit(object.identity))
+        continue;
+      if (source && source.getParentAttr() &&
+          StringRef(object.name).contains(".$shadow.")) {
+        // Compiler-internal paths for homonymous storage may have a shadow
+        // suffix. A direct declaration uses its authored local spelling.
+        auto parent = anchorsBySymbol.lookup(source.getParentAttr().getValue());
+        if (parent && parent.getIsCompilationUnitAttr())
+          object.name = source.getDebugName().str();
+      }
+      qualify(object.name);
+      object.indexName = false;
+    }
+    for (StaticObjectRecord &object : staticObjects)
+      if (object.scope == unitScope && belongsToUnit(object.identity) &&
+          object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
+          !hasVPILocalDeclarationDirection(object.vpiKind) &&
+          !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
+        qualify(object.name);
+  }
   // Preserve ambiguous hierarchy names in the full object table, where
   // relation-only objects retain a display name independently of the index.
   // Assertion formals and locals store unqualified source identifiers.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
-    return !object.name.empty() &&
+    return !object.name.empty() && !isVPICompilationUnitName(object.name) &&
            object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
            !hasVPILocalDeclarationDirection(object.vpiKind) &&
            !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
@@ -6220,6 +6318,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
     auto addOperationProperties = [&](Operation *operation,
                                       uint32_t packedSource,
                                       uint32_t exactKind) -> LogicalResult {
+      if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation);
+          anchor && anchor.getIsCompilationUnitAttr() &&
+          failed(addFixedProperty(operation, packedSource, exactKind, 602,
+                                  builder.getBoolAttr(true))))
+        return failure();
       if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation);
           anchor &&
           (exactKind == static_cast<uint32_t>(VPIObjectKind::Parameter) ||

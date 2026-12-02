@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "VPITestSupport.h"
+
 namespace {
 using namespace talos::reflection;
 
@@ -70,8 +72,9 @@ TEST(GeneratedDesignDatabase, NestedLexicalClasses) {
       handles.push_back(handle);
     return handle;
   };
-  auto lookup = [&](const char *name) {
-    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  auto nestedClass = [&](vpiHandle parent, const char *name) {
+    return keep(
+        talos::test::findVPINamedMember(parent, vpiInternalScope, name));
   };
   auto related = [&](int selector, vpiHandle source) {
     return keep(vpi_handle(selector, source));
@@ -94,10 +97,10 @@ TEST(GeneratedDesignDatabase, NestedLexicalClasses) {
     }
     return result;
   };
-  auto g = lookup("G");
-  auto inner = lookup("G::Inner");
-  auto deep = lookup("G::Inner::Deep");
-  auto unused = lookup("G::Unused");
+  auto g = keep(talos::test::findVPIUnitMember(vpiClassDefn, "G"));
+  auto inner = nestedClass(g, "Inner");
+  auto deep = nestedClass(inner, "Deep");
+  auto unused = nestedClass(g, "Unused");
   ASSERT_NE(g, nullptr);
   ASSERT_NE(inner, nullptr);
   ASSERT_NE(deep, nullptr);
