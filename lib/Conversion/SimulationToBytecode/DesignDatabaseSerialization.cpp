@@ -1852,7 +1852,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseMap<Operation *, ImageObjectRef> anchorRefs, nettypeRefs, typespecRefs,
       classMemberRefs, unresolvedAliasRefs, sourceInheritanceRefs;
   DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
-  DenseSet<uint64_t> packageVariableStorageIDs;
+  DenseSet<uint64_t> anchoredVariableStorageIDs;
   DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects))
@@ -1890,12 +1890,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
         }
         uint32_t index = found->second;
         anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
-        // The storage itself is public. Package variable containment comes
-        // from its source anchor even though the physical state is at root.
+        // The storage itself is public. Its source anchor determines lexical
+        // containment for declarations outside their physical instance.
         if (vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
                                  anchor.getVpiKind())) {
           objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-          packageVariableStorageIDs.insert(id);
+          anchoredVariableStorageIDs.insert(id);
         }
         lexicallyAnchoredObjectIndices.insert(index);
         continue;
@@ -2798,6 +2798,26 @@ SmallVector<uint8_t> serializeDesignDatabase(
               source.table, source.index, source.vpiKind, target.table,
               target.index, target.vpiKind, VPIAutomaticRelation::DirectChild)))
         return {};
+      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope) &&
+          vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                               target.vpiKind)) {
+        // IEEE 1800-2023 37.85 exposes the same storage through the generic
+        // variable inventory and the legacy array-variable iteration.
+        uint32_t variables =
+            static_cast<uint32_t>(VPIRelationKind::VariablesRel);
+        if (failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, variables,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, variables}]++)))
+          return {};
+        uint32_t memory = static_cast<uint32_t>(VPIObjectKind::Memory);
+        if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::RegArray) &&
+            failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, memory,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, memory}]++)))
+          return {};
+      }
       // A reverse lexical relation may name an effective enclosing object,
       // not the immediate structural parent. For example, an instance-array
       // member and a primitive nested in a generate scope both return their
@@ -5801,7 +5821,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       };
       if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation);
           storage && (staticLocalBindings.contains(storage.getId()) ||
-                      packageVariableStorageIDs.contains(storage.getId()) ||
+                      anchoredVariableStorageIDs.contains(storage.getId()) ||
                       needsExactName(storage.getDebugNameAttr(),
                                      storage.getHierarchicalName())))
         if (failed(addFixedProperty(operation, packedSource, exactKind, 2,

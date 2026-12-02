@@ -49,4 +49,10 @@ void probe(void) {
   scope("unnamed", unnamed);
   if (unnamed)
     printf(" member=%d implicit=%d\n", vpi_get(vpiArrayMember, unnamed), vpi_get(vpiImplicitDecl, unnamed));
+
+  vpiHandle loop = vpi_handle_by_name("top.genblk4[0]", 0);
+  scope("unnamed loop member", loop);
+  if (loop)
+    printf(" member=%d implicit=%d\n", vpi_get(vpiArrayMember, loop),
+           vpi_get(vpiImplicitDecl, loop));
 }

@@ -1121,7 +1121,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     case VPIObjectBackingKind::Storage:
       if (anchorKind != Kind::NamedEvent && !dataVariable)
         return emitOpError(
-            "storage backing requires a named event or package variable");
+            "storage backing requires a named event or a data variable");
       break;
     case VPIObjectBackingKind::Net:
       if (anchorKind != Kind::InterconnectNet)
@@ -1536,10 +1536,10 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       if (!reflection::vpiObjectSetContains(
               reflection::VPIObjectSetID::DataVariableObjects, getVpiKind()))
         return emitOpError("kind cannot be a persistent lexical source anchor");
-      if (parentKind != Kind::Package ||
+      if ((parentKind != Kind::Package && parentKind != Kind::GenScope) ||
           getVPILexicalOwnerScope(owner) != getEnclosingScopeId())
-        return emitOpError("variable storage anchor requires a package owner "
-                           "in its enclosing scope");
+        return emitOpError("variable storage anchor requires a package or "
+                           "generate owner in its enclosing scope");
       legal = true;
       break;
     }
@@ -6614,7 +6614,7 @@ LogicalResult SimDesignOp::verifyRegions() {
             storage.getDebugNameAttr().getValue().empty() ||
             storage.getDebugNameAttr() != anchor.getDebugNameAttr())
           return anchor.emitOpError(
-              "package variable anchor requires matching design storage, VPI "
+              "variable anchor requires matching design storage, VPI "
               "kind, and declaration name");
       }
       if (storage.getScopeId() != anchor.getEnclosingScopeId())

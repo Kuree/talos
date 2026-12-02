@@ -12312,8 +12312,13 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   VPIRelationRange range{};
   bool indexedSimNet =
       handle->form == VPIObjectForm::Indexed && type == vpiSimNet;
+  // An indexed part of a variable shares its declaration's lexical owners.
+  const bool indexedScope =
+      handle->form == VPIObjectForm::Indexed && edge &&
+      edge->automaticRelation ==
+          talos::reflection::VPIAutomaticRelation::ParentScope;
   talos_rt_status relationStatus =
-      (handle->form == VPIObjectForm::Design || indexedSimNet)
+      (handle->form == VPIObjectForm::Design || indexedSimNet || indexedScope)
           ? talos_rt_cached_vpi_relation_range(
                 handle->owner->context, handle->cursor,
                 static_cast<uint32_t>(type), false, &range)
@@ -12331,6 +12336,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
         return nullptr;
       return makeSimulatedNetHandle(target, targetType);
     }
+    if (indexedScope &&
+        !talos::reflection::vpiObjectSetContains(edge->targets, targetType))
+      return nullptr;
     if (handle->dynamicObject && type == vpiScope &&
         targetType == vpiClassTypespec)
       return makeReceiverHandle(handle);

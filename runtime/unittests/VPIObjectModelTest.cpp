@@ -2434,6 +2434,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
                       descriptor.property == vpiStrength0 ||
                       descriptor.property == vpiStrength1))
       expected = PropertyRealization::FixedImage;
+    if (descriptor.sourceType == vpiGenScope &&
+        descriptor.property == vpiImplicitDecl)
+      expected = PropertyRealization::FixedImage;
     if ((descriptor.sourceType == vpiGate ||
          descriptor.sourceType == vpiContAssign) &&
         (descriptor.property == vpiStrength0 ||

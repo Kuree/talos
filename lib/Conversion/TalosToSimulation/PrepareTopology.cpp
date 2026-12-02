@@ -1947,6 +1947,15 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
               constraint.getHasExternalDefinition() ? 2 : 0)));
     if (sourceKind == VPIKind::Constraint)
       addString(2, builder.getStringAttr(getDebugName(source)));
+    if (sourceKind == VPIKind::GenScope) {
+      // IEEE 1800-2023 37.85 detail 2. Loop entries share the source name
+      // of their parent generate array, even though each entry is nameless.
+      Operation *namingSource = source;
+      if (isa<semantic::SVGenerateBlockArraySymbolOp>(source->getParentOp()))
+        namingSource = source->getParentOp();
+      addBoolean(26,
+                 sim::has<sim::metadata::VpiImplicitGenerate>(namingSource));
+    }
     addBoolean(600, top); // vpiTop
     addBoolean(602, isa<semantic::SVCompilationUnitSymbolOp>(source));
 
@@ -5027,8 +5036,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       auto *owner = op->getParentOp();
       if (preserveVPIMethodBindings && isa<semantic::SVVariableSymbolOp>(op) &&
           !anchorSymbols.count(op) &&
-          isa<semantic::SVPackageSymbolOp, semantic::SVCompilationUnitSymbolOp>(
-              owner)) {
+          isa<semantic::SVPackageSymbolOp, semantic::SVCompilationUnitSymbolOp,
+              semantic::SVGenerateBlockSymbolOp>(owner)) {
         uint32_t kind = sim::vpiKindForStorage(retainedVPIType);
         if (auto parent = anchorSymbols.lookup(owner);
             parent &&

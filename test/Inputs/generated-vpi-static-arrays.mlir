@@ -224,6 +224,26 @@ module attributes {
         ordinal 1 hierarchy "top.conditional.generated" debug "generated" <{
       sparse_indices = array<i64>
     }>
+    simulation.storage.decl 0 in 1 : !simulation.logic<4> design
+        hierarchy "top.generated[-3].flags" debug "flags" <{vpi_type = #vector}>
+    simulation.storage.decl 1 in 1 : !simulation.unpacked_array<1 : 0 x !simulation.logic<4>> design
+        hierarchy "top.generated[-3].words" debug "words" <{vpi_type = #words}>
+    simulation.storage.decl 2 in 1 : i32 design
+        hierarchy "top.conditional.value" debug "value" <{vpi_type = #index}>
+    simulation.storage.decl 3 in 1 : !simulation.unpacked_array<1 : 0 x !simulation.logic<4>> design
+        hierarchy "top.words" debug "words" <{vpi_type = #words}>
+    simulation.vpi_object.anchor @generated_flags id 37 type 48 in 1 parent @generated_n3
+        ordinal 2 hierarchy "top.generated[-3].flags" debug "flags" <{
+      backing = #simulation.vpi_backing<kind = storage, id = 0 : i64>
+    }>
+    simulation.vpi_object.anchor @generated_words id 38 type 116 in 1 parent @generated_n3
+        ordinal 3 hierarchy "top.generated[-3].words" debug "words" <{
+      backing = #simulation.vpi_backing<kind = storage, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @conditional_value id 39 type 612 in 1 parent @conditional
+        ordinal 2 hierarchy "top.conditional.value" debug "value" <{
+      backing = #simulation.vpi_backing<kind = storage, id = 2 : i64>
+    }>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.func @static_arrays_process(

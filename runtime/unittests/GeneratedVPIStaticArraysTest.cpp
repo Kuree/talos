@@ -39,11 +39,6 @@ uint64_t get64(const std::vector<uint8_t> &bytes, size_t offset) {
   return value;
 }
 
-void put16(std::vector<uint8_t> &bytes, size_t offset, uint16_t value) {
-  bytes[offset] = static_cast<uint8_t>(value);
-  bytes[offset + 1] = static_cast<uint8_t>(value >> 8);
-}
-
 void put32(std::vector<uint8_t> &bytes, size_t offset, uint32_t value) {
   for (unsigned byte = 0; byte != 4; ++byte)
     bytes[offset + byte] = static_cast<uint8_t>(value >> (byte * 8));
@@ -607,6 +602,7 @@ TEST(GeneratedVPIStaticArrays, TraversesNamedEventArraysAndEventTypespecs) {
 }
 
 TEST(GeneratedVPIStaticArrays, DirectIndexedNameInheritsProtectedArraySource) {
+  using namespace talos::reflection;
   MutableStaticArraysImage image;
   const size_t directory = get32(image.bytes, 12);
   const size_t objects = get64(image.bytes, 64);
@@ -619,17 +615,33 @@ TEST(GeneratedVPIStaticArrays, DirectIndexedNameInheritsProtectedArraySource) {
       break;
     }
   ASSERT_NE(eventArray, UINT32_MAX);
-  const size_t property = image.bytes.size();
-  image.bytes.resize(property + 16, 0);
-  image.execution.design_database = image.bytes.data();
-  image.execution.design_database_size = image.bytes.size();
+  const size_t properties = get64(image.bytes, directory + 112);
+  const size_t propertyCount = get64(image.bytes, directory + 120);
+  uint32_t packedArray = 0;
+  ASSERT_TRUE(tryPackTableIndex(TableKind::Object, eventArray, packedArray));
+  size_t insert = 0;
+  for (; insert != propertyCount; ++insert) {
+    FixedPropertyView row(image.bytes.data() + properties +
+                          insert * FixedPropertyLayout.size);
+    if (std::pair(row.getSourceIndexAndTable(), row.getSelector()) >
+        std::pair(packedArray, uint16_t{vpiIsProtected}))
+      break;
+  }
+  const size_t table = image.bytes.size();
+  const size_t prefix = insert * FixedPropertyLayout.size;
+  image.bytes.resize(table + (propertyCount + 1) * FixedPropertyLayout.size);
+  std::copy_n(image.bytes.data() + properties, prefix,
+              image.bytes.data() + table);
+  std::copy_n(image.bytes.data() + properties + prefix,
+              (propertyCount - insert) * FixedPropertyLayout.size,
+              image.bytes.data() + table + prefix + FixedPropertyLayout.size);
+  FixedPropertyWriter property(image.bytes.data() + table + prefix);
+  property.setSourceIndexAndTable(packedArray);
+  property.setSelector(vpiIsProtected);
+  property.setPayload(1);
   put64(image.bytes, 24, image.bytes.size());
-  put64(image.bytes, directory + 112, property);
-  put64(image.bytes, directory + 120, 1);
-  put32(image.bytes, property, (uint32_t{1} << 30) | eventArray);
-  put16(image.bytes, property + 4, vpiIsProtected);
-  put16(image.bytes, property + 6, 0);
-  put64(image.bytes, property + 8, 1);
+  put64(image.bytes, directory + 112, table);
+  put64(image.bytes, directory + 120, propertyCount + 1);
   image.seal();
   talos_rt_execution_descriptor_v1 execution{
       TALOS_RT_VERSION,
@@ -912,6 +924,78 @@ TEST(GeneratedVPIStaticArrays, KeepsArrayValuedNetsAtomic) {
   std::sort(names.begin(), names.end());
   EXPECT_EQ(names, (std::vector<std::string>{"top.atomic_nets[2]",
                                              "top.atomic_nets[3]"}));
+}
+
+TEST(GeneratedVPIStaticArrays, KeepsVariablesInTheirGenerateScope) {
+  VPIContext fixture;
+  fixture.start();
+
+  char moduleName[] = "top";
+  vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
+  ASSERT_NE(module, nullptr);
+  for (PLI_INT32 selector : {vpiVariables, vpiRegArray, vpiMemory})
+    EXPECT_EQ(scanNames(vpi_iterate(selector, module)),
+              (std::vector<std::string>{"top.words"}));
+  EXPECT_EQ(vpi_iterate(vpiReg, module), nullptr);
+
+  char memberName[] = "top.generated[-3]";
+  vpiHandle member = vpi_handle_by_name(memberName, nullptr);
+  ASSERT_NE(member, nullptr);
+  auto names = scanNames(vpi_iterate(vpiVariables, member));
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{"top.generated[-3].flags",
+                                             "top.generated[-3].words"}));
+  EXPECT_EQ(scanNames(vpi_iterate(vpiReg, member)),
+            (std::vector<std::string>{"top.generated[-3].flags"}));
+  for (PLI_INT32 selector : {vpiRegArray, vpiMemory})
+    EXPECT_EQ(scanNames(vpi_iterate(selector, member)),
+              (std::vector<std::string>{"top.generated[-3].words"}));
+
+  char arrayName[] = "top.generated[-3].words";
+  vpiHandle array = vpi_handle_by_name(arrayName, nullptr);
+  ASSERT_NE(array, nullptr);
+  vpiHandle selected = vpi_handle_by_index(array, 1);
+  ASSERT_NE(selected, nullptr);
+  for (vpiHandle variable : {array, selected}) {
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiScope, variable), member), 1);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, variable), module), 1);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiInstance, variable), module),
+              1);
+  }
+
+  char conditionalName[] = "top.conditional";
+  char valueName[] = "top.conditional.value";
+  vpiHandle conditional = vpi_handle_by_name(conditionalName, nullptr);
+  vpiHandle value = vpi_handle_by_name(valueName, nullptr);
+  ASSERT_NE(conditional, nullptr);
+  ASSERT_NE(value, nullptr);
+  EXPECT_EQ(scanNames(vpi_iterate(vpiVariables, conditional)),
+            (std::vector<std::string>{valueName}));
+  EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiScope, value), conditional), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsMemoryOutsideItsGenerateScope) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  uint32_t moduleArray = UINT32_MAX;
+  size_t generatedMemoryOffset = 0;
+  for (size_t index = 0; index != get64(image.bytes, 168); ++index) {
+    size_t offset = get64(image.bytes, 160) + index * RelationLayout.size;
+    RelationView row(image.bytes.data() + offset);
+    uint32_t ownerKind = unpackRelationSourceKind(row.getSourceKindAndTable());
+    if (ownerKind == vpiModule && row.getSelector() == vpiRegArray)
+      moduleArray = row.getTargetIndexAndTable();
+    if (ownerKind == vpiGenScope && row.getSelector() == vpiMemory)
+      generatedMemoryOffset = offset;
+  }
+  ASSERT_NE(moduleArray, UINT32_MAX);
+  ASSERT_NE(generatedMemoryOffset, 0u);
+  RelationWriter(image.bytes.data() + generatedMemoryOffset)
+      .setTargetIndexAndTable(moduleArray);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
 }
 
 TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {

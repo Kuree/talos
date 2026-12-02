@@ -4153,6 +4153,9 @@ private:
     }
 
     if constexpr (std::same_as<T, slang::ast::GenerateBlockArraySymbol>) {
+      if (node.isUnnamed)
+        attrs.set(sim::metadata::VpiImplicitGenerate::getNameStr(),
+                  builder.getUnitAttr());
       SmallVector<int64_t> indices;
       indices.reserve(node.entries.size());
       bool valid = true;
@@ -4995,6 +4998,9 @@ private:
     } else if constexpr (std::same_as<T, slang::ast::GenerateBlockSymbol>) {
       attrs.set("is_uninstantiated",
                 builder.getBoolAttr(node.isUninstantiated));
+      if (node.isUnnamed && !node.getArrayIndex())
+        attrs.set(sim::metadata::VpiImplicitGenerate::getNameStr(),
+                  builder.getUnitAttr());
     } else if constexpr (std::same_as<T, slang::ast::InstanceSymbol>) {
       setReferencedSymbol<Op>(attrs, node.getDefinition());
       SET_OP_ATTR(IsUninstantiated,

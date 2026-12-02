@@ -881,7 +881,7 @@ def ExpandedProperty : VPIProperty<"vpiExpanded", 25, BooleanProperty,
 def ImplicitDeclProperty : VPIProperty<"vpiImplicitDecl", 26,
   BooleanProperty, NetAndGenScopeObjects, "37.16; 37.85", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
-  DerivedProperty, NetPropertyObjects>;
+  DerivedProperty, NetAndGenScopeObjects>;
 def ChargeStrengthProperty : VPIProperty<"vpiChargeStrength", 27,
   IntegerProperty, NetPropertyObjects, "37.16", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,

@@ -6806,7 +6806,7 @@ bool validateDatabaseImpl(const Database &database) {
     }
     boundClassFields.insert(member);
   }
-  // Package variables and procedural static variables retain their storage
+  // Variables with lexical owners retain their storage
   // identity. Both directions of their lexical ownership must agree.
   std::unordered_set<uint32_t> lexicalVariableStorage;
   std::unordered_map<uint32_t, uint32_t> lexicalVariableOwners,
@@ -8484,8 +8484,13 @@ bool validateDatabaseImpl(const Database &database) {
       if (!inserted && entry->second != sourceEndpoint)
         return false;
     }
+    const bool generatedMemory =
+        sourceKind == uint32_t(talos::reflection::VPIObjectKind::GenScope) &&
+        selector == uint32_t(talos::reflection::VPIObjectKind::Memory);
+    if (generatedMemory && !lexicalVariableStorage.count(packedTarget))
+      return false;
     if (iterate &&
-        (lexicalForward ||
+        (lexicalForward || generatedMemory ||
          selector == static_cast<uint32_t>(
                          talos::reflection::VPIRelationKind::VariablesRel)) &&
         lexicalVariableStorage.count(packedTarget)) {
@@ -8511,15 +8516,17 @@ bool validateDatabaseImpl(const Database &database) {
         physicalScope =
             database.scopes + uint64_t{read32(target + 12)} * kScopeSize;
       } else if (targetKind ==
-                     uint32_t(talos::reflection::VPIObjectKind::Package) &&
-                 targetTable == talos::reflection::TableKind::StaticObject) {
-        physicalScope =
-            database.scopes + uint64_t{read32(target + 8)} * kScopeSize;
-      } else if (targetKind ==
-                     uint32_t(talos::reflection::VPIObjectKind::Package) &&
-                 targetTable == talos::reflection::TableKind::Object &&
-                 recordKind(target) == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT) {
-        physicalScope = read64(target + 16);
+                     uint32_t(talos::reflection::VPIObjectKind::Package) ||
+                 targetKind ==
+                     uint32_t(talos::reflection::VPIObjectKind::GenScope)) {
+        if (targetTable == talos::reflection::TableKind::StaticObject)
+          physicalScope =
+              database.scopes + uint64_t{read32(target + 8)} * kScopeSize;
+        else if (targetTable == talos::reflection::TableKind::Object &&
+                 recordKind(target) == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
+          physicalScope = read64(target + 16);
+        else
+          return false;
       } else if (targetTable == talos::reflection::TableKind::Object &&
                  (recordKind(target) == TALOS_RT_DESIGN_RECORD_PROCESS ||
                   recordKind(target) == TALOS_RT_DESIGN_RECORD_FUNCTION) &&
