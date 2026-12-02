@@ -65,6 +65,7 @@
 #include <deque>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <set>
@@ -419,6 +420,41 @@ struct VPIValueChangeRoot {
   std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
 };
 
+// The object of a put scheduled with a delay mode. IEEE 1800-2023 38.34
+// removes scheduled events "on the object": vpiInertialDelay "All scheduled
+// events on the object shall be removed before this event is scheduled",
+// vpiTransportDelay "All events on the object scheduled for times later than
+// this event shall be removed". An object is the exact bits a put writes:
+// the declaration (or named event) and, for a selection, its bit range. Two
+// handles to the same bits are the same object. Overlapping objects, such as
+// a bit-select and its whole vector, are different objects: their events
+// never remove each other, and each lands at its own time; the events due in
+// one time slot land in the order they were scheduled.
+struct VPIPutTarget {
+  uint64_t storage = 0;
+  uint64_t bitOffset = 0;
+  uint64_t bitWidth = 0;
+  bool selection = false;
+  bool namedEvent = false;
+  bool operator<(const VPIPutTarget &other) const {
+    return std::tie(storage, bitOffset, bitWidth, selection, namedEvent) <
+           std::tie(other.storage, other.bitOffset, other.bitWidth,
+                    other.selection, other.namedEvent);
+  }
+};
+
+// A vpi_put_value event scheduled with a delay mode: the value decoded when
+// it was scheduled, and what the vpiNoDelay write of that value needs when
+// it lands. The application may release its object handle meanwhile.
+struct VPIScheduledPut {
+  uint64_t dueTime = 0;
+  VPIPutTarget target;
+  __vpiHandle object;
+  talos_rt_design_cursor_v1 storage{};
+  talos_rt_design_info_v1 info{};
+  std::vector<uint64_t> value, unknown;
+};
+
 struct VPISystemTf {
   uint64_t id = 0;
   PLI_INT32 type = 0;
@@ -687,6 +723,21 @@ struct VPIState {
   std::deque<std::pair<std::vector<uint64_t>, std::vector<uint64_t>>>
       writeValueScratch;
   size_t writeValueScratchInUse = 0;
+  // Puts scheduled with a delay mode (IEEE 1800-2023 38.34) by event ID; by
+  // (due time, ID); and by (object, due time, ID). See applyScheduledPuts.
+  // An event ID comes from nextCallbackId, so it orders the event against the
+  // callbacks registered before and after it. Kept last so that no earlier
+  // field moved.
+  std::map<uint64_t, VPIScheduledPut> scheduledPuts;
+  std::set<std::pair<uint64_t, uint64_t>> scheduledPutQueue;
+  std::set<std::tuple<VPIPutTarget, uint64_t, uint64_t>> scheduledPutTargets;
+  bool scheduledPutDemand = false;
+  // Lands the due puts (applyScheduledPuts). Set by the first scheduled put,
+  // so the scheduler's synchronization point links the VPI write path only
+  // into an executable that calls vpi_put_value; a design without dynamic
+  // objects then links no managed-object routines
+  // (test/Build/dynamic-scan-link-*.test).
+  talos_rt_status (*landScheduledPuts)(VPIState *, uint64_t) = nullptr;
 };
 
 vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data);
@@ -1726,11 +1777,23 @@ std::optional<uint32_t> syncCallbackStage(PLI_INT32 reason) {
   }
 }
 
+/// Whether a put scheduled with a delay mode is due by `now`.
+bool scheduledPutDue(const VPIState *state, uint64_t now) {
+  return !state->scheduledPutQueue.empty() &&
+         state->scheduledPutQueue.begin()->first <= now;
+}
+
+/// The earliest synchronization point: a synchronization callback, or a
+/// scheduled put, which lands where the Pre-NBA callbacks run (see
+/// applyScheduledPuts).
 void refreshSyncCallbackDeadline(VPIState *state) {
-  state->context->nextVPISyncCallback =
-      state->syncCallbacks.empty()
-          ? std::nullopt
-          : std::optional<uint64_t>(std::get<0>(*state->syncCallbacks.begin()));
+  std::optional<uint64_t> next;
+  if (!state->syncCallbacks.empty())
+    next = std::get<0>(*state->syncCallbacks.begin());
+  if (!state->scheduledPutQueue.empty() &&
+      (!next || state->scheduledPutQueue.begin()->first < *next))
+    next = state->scheduledPutQueue.begin()->first;
+  state->context->nextVPISyncCallback = next;
 }
 
 void acquireObservationDemand(VPIState *state, PLI_INT32 reason) {
@@ -8233,10 +8296,11 @@ void writeSelection(__vpiHandle *handle, const uint64_t *value,
 }
 
 // IEEE 1800-2023 38.34: a put to a named event toggles it like `->`; the
-// value is ignored and value_p may be NULL.
+// value is ignored and value_p may be NULL. A delay mode schedules the toggle
+// (schedulePut).
 vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
   if (flags != vpiNoDelay) {
-    setError(handle->owner, "delayed VPI writes are not supported");
+    setError(handle->owner, "a named event cannot be forced or released");
     return nullptr;
   }
   talos_rt_context *context = handle->owner->context;
@@ -8266,6 +8330,284 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
   talos_rt_v1_scheduler_event_after(context, eventID, /*nonblocking=*/0,
                                     /*delay=*/0);
   return nullptr;
+}
+
+// The vpiNoDelay or vpiForceFlag write of a decoded value to a variable, net
+// or selection. A scheduled put lands through this same write.
+void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
+                       const talos_rt_design_info_v1 &info, bool selection,
+                       const uint64_t *value, const uint64_t *unknown,
+                       PLI_INT32 flags) {
+  if (selection) {
+    writeSelection(handle, value, unknown, info.bit_width);
+    return;
+  }
+  talos_rt_context *context = handle->owner->context;
+  talos_rt_status status =
+      flags == vpiForceFlag ? talos_rt_v1_design_force(context, storage, value,
+                                                       unknown, info.bit_width)
+                            : talos_rt_v1_design_write(context, storage, value,
+                                                       unknown, info.bit_width);
+  if (status != TALOS_RT_OK && flags == vpiForceFlag)
+    setError(handle->owner, "VPI force failed");
+  else if (status != TALOS_RT_OK)
+    reportWriteFailure(handle->owner, info, status);
+}
+
+// The time slot of a put with a delay mode: now plus the delay in `time`.
+// IEEE 1800-2023 38.34: "The delay time before the value is set shall be
+// stored in an s_vpi_time structure". A vpiSimTime delay counts simulation
+// time units; "For vpiScaledRealTime, the indicated time shall be in the
+// timescale associated with the object."
+bool scheduledPutDueTime(__vpiHandle *handle, const s_vpi_time *time,
+                         uint64_t &dueTime) {
+  VPIState *state = handle->owner;
+  if (!time || (time->type != vpiSimTime && time->type != vpiScaledRealTime)) {
+    setError(state, "a VPI write with a delay mode needs a simulation or "
+                    "scaled real time delay");
+    return false;
+  }
+  uint64_t delay = (uint64_t{time->high} << 32) | time->low;
+  if (time->type == vpiScaledRealTime) {
+    if (!std::isfinite(time->real) || time->real < 0) {
+      setError(state, "VPI write delay is outside simulation time range");
+      return false;
+    }
+    int32_t precision = 0;
+    if (!globalTimeExponent(state, precision))
+      return false;
+    auto scope = timeScopeFor(handle);
+    if (!scope) {
+      setError(state, "VPI object timescale metadata is unavailable",
+               vpiNotice);
+      return false;
+    }
+    long double ticks = std::round(
+        static_cast<long double>(time->real) *
+        std::pow(10.0L, static_cast<long double>(scope->timeUnit) - precision));
+    // Comparing against 2^64 avoids an overflowing conversion where long
+    // double has only double precision.
+    if (!std::isfinite(ticks) || ticks < 0 || ticks >= std::ldexp(1.0L, 64)) {
+      setError(state, "VPI write delay is outside simulation time range");
+      return false;
+    }
+    delay = static_cast<uint64_t>(ticks);
+  }
+  if (delay > UINT64_MAX - state->context->schedulerTime) {
+    setError(state, "VPI write delay overflows simulation time");
+    return false;
+  }
+  // 4.4.2.9: once the Postponed region is reached, "it is illegal to write
+  // values to any net or variable or to schedule an event in any previous
+  // region within the current time slot". An event in a later time slot is
+  // allowed, as registering a later callback from a read-only callback is
+  // (vpi_register_cb).
+  if (!delay && state->activeTimeReason == cbReadOnlySynch) {
+    setError(state, "VPI writes are forbidden in the Postponed region");
+    return false;
+  }
+  dueTime = state->context->schedulerTime + delay;
+  return true;
+}
+
+void eraseScheduledPut(VPIState *state, uint64_t id) {
+  auto found = state->scheduledPuts.find(id);
+  if (found == state->scheduledPuts.end())
+    return;
+  const VPIScheduledPut &put = found->second;
+  state->scheduledPutQueue.erase({put.dueTime, id});
+  state->scheduledPutTargets.erase({put.target, put.dueTime, id});
+  state->scheduledPuts.erase(found);
+}
+
+// A pending put lands in the middle of a time slot, where a cbReadWriteSynch
+// callback runs and may write. While any put is pending, hold the
+// observation demand such a callback holds, so that the put lands in the
+// same execution state as that callback's vpiNoDelay put would. A run with no
+// pending put pays nothing.
+void updateScheduledPutDemand(VPIState *state) {
+  const bool pending = !state->scheduledPuts.empty();
+  if (pending == state->scheduledPutDemand)
+    return;
+  state->scheduledPutDemand = pending;
+  if (pending)
+    acquireObservationDemand(state, cbReadWriteSynch);
+  else
+    releaseObservationDemand(state, cbReadWriteSynch);
+}
+
+vpiHandle makeScheduledEventHandle(VPIState *state, uint64_t id) {
+  TALOS_RT_TRY {
+    auto handle = std::make_unique<__vpiHandle>();
+    handle->owner = state;
+    handle->kind = VPIHandleKind::ScheduledEvent;
+    handle->cursor.offset = id;
+    return keepHandle(state, std::move(handle));
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI scheduled event handle", vpiSystem);
+    return nullptr;
+  }
+}
+
+// Schedules `put` with delay mode `mode` (IEEE 1800-2023 38.34) and returns
+// its vpiSchedEvent handle if `returnEvent`. "If the flags argument also has
+// the bit mask vpiReturnEvent, vpi_put_value() shall return a handle of type
+// vpiSchedEvent to the newly scheduled event, provided there is some form of
+// a delay and an event is scheduled": every delay mode schedules an event,
+// including one with a zero delay, which lands in the current time slot.
+talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before);
+
+vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
+                      bool returnEvent) {
+  // The callback identifier space, so that the ID also orders the event
+  // against callbacks (talos_rt_vpi_dispatch_sync_callbacks_unlocked).
+  if (state->nextCallbackId == std::numeric_limits<uint64_t>::max()) {
+    setError(state, "VPI callback identifier space is exhausted", vpiSystem);
+    return nullptr;
+  }
+  const uint64_t id = state->nextCallbackId++;
+  const VPIPutTarget target = put.target;
+  const uint64_t dueTime = put.dueTime;
+  // Made first: a failed put changes nothing, not even by removing events.
+  vpiHandle event = nullptr;
+  if (returnEvent && !(event = makeScheduledEventHandle(state, id)))
+    return nullptr;
+  bool scheduled = false;
+  {
+    ContextMutexLock lock(state->context);
+    TALOS_RT_TRY {
+      // vpiInertialDelay: "All scheduled events on the object shall be
+      // removed before this event is scheduled." vpiTransportDelay: "All
+      // events on the object scheduled for times later than this event shall
+      // be removed (modified transport delay)." vpiPureTransportDelay: "No
+      // events on the object shall be removed (transport delay)."
+      std::vector<uint64_t> removed;
+      if (mode != vpiPureTransportDelay) {
+        auto &targets = state->scheduledPutTargets;
+        auto entry = mode == vpiInertialDelay
+                         ? targets.lower_bound({target, 0, 0})
+                         : targets.upper_bound({target, dueTime, UINT64_MAX});
+        for (; entry != targets.end() && !(target < std::get<0>(*entry));
+             ++entry)
+          removed.push_back(std::get<2>(*entry));
+      }
+      state->scheduledPuts.emplace(id, std::move(put));
+      state->scheduledPutQueue.emplace(dueTime, id);
+      state->scheduledPutTargets.emplace(target, dueTime, id);
+      // Removed once nothing can fail.
+      for (uint64_t earlier : removed)
+        eraseScheduledPut(state, earlier);
+      state->landScheduledPuts = applyScheduledPuts;
+      scheduled = true;
+    }
+    TALOS_RT_CATCH_ALL { eraseScheduledPut(state, id); }
+    refreshSyncCallbackDeadline(state);
+  }
+  updateScheduledPutDemand(state);
+  if (!scheduled) {
+    if (event)
+      state->handles.erase(reinterpret_cast<uintptr_t>(event));
+    setError(state, "VPI scheduled event queue is out of memory", vpiSystem);
+    return nullptr;
+  }
+  return event;
+}
+
+// IEEE 1800-2023 38.34: "A scheduled event can be cancelled by calling
+// vpi_put_value() with obj set to the vpiSchedEvent handle and flags set to
+// vpiCancelEvent. ... It shall not be an error to cancel an event that has
+// already occurred. ... If an event is cancelled, it shall simply be removed
+// from the event queue. Any effects that were caused by scheduling the event
+// shall remain in effect (e.g., events that were cancelled due to inertial
+// delay). Cancelling an event shall also free the handle to that event."
+void cancelScheduledPut(vpiHandle opaque) {
+  __vpiHandle *event = validate(opaque, VPIHandleKind::ScheduledEvent);
+  if (!event)
+    return;
+  VPIState *state = event->owner;
+  {
+    ContextMutexLock lock(state->context);
+    eraseScheduledPut(state, event->cursor.offset);
+    refreshSyncCallbackDeadline(state);
+  }
+  updateScheduledPutDemand(state);
+  state->handles.erase(reinterpret_cast<uintptr_t>(opaque));
+}
+
+// Lands the puts due in this time slot that were scheduled before callback
+// (or event) ID `before`, in schedule order. A scheduled put lands like a
+// nonblocking assignment, in the NBA region of its time slot (4.4.2.4, 4.5),
+// where the Pre-NBA callbacks run: callbacks and puts take turns in the
+// order they were registered and scheduled
+// (talos_rt_vpi_dispatch_sync_callbacks_unlocked). The puts land as a batch
+// of their own: processes they wake run once the batch is done (events in
+// the Active region "can be processed in any order", 4.4.2.2). A zero-delay
+// put made once the time slot's NBA updates are done (from a value-change
+// callback they caused, or from a cbAtEndOfSimTime callback in
+// Pre-Postponed) is due at once, so the time slot iterates again as for any
+// new NBA event (4.5: "while (any region in [Active ... Pre-Postponed] is
+// nonempty)").
+//
+// One difference from a nonblocking assignment remains. 4.6 b: "NBAs shall
+// be performed in the order the statements were executed (see 10.4.2)", but
+// a zero-delay put made before the design's nonblocking assignments pending
+// in its time slot are performed lands before them, because the Pre-NBA
+// stage precedes the design's NBA updates: one made in the Active region
+// (from a callback such as cbValueChange, or from an imported task) or in
+// Pre-NBA (from cbNBASynch or cbReadWriteSynch).
+//
+// Each lands exactly as the vpiNoDelay put of its value would at this point,
+// made from a callback: the same write, net hold, force masks, publications,
+// wakeups and error reporting. An event stays scheduled until it lands, so a
+// callback that runs inside the batch (cbPLIError) can still cancel or remove
+// a later one.
+talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
+  talos_rt_context *context = state->context;
+  std::vector<uint64_t> due;
+  TALOS_RT_TRY {
+    for (const auto &[dueTime, id] : state->scheduledPutQueue) {
+      if (dueTime > context->schedulerTime)
+        break;
+      if (id < before)
+        due.push_back(id);
+    }
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not snapshot VPI scheduled events", vpiSystem);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  ++state->callbackDepth;
+  context->vpiTimeCallbackActive = true;
+  {
+    ManagedRunHoldPause pause;
+    for (uint64_t id : due) {
+      auto found = state->scheduledPuts.find(id);
+      if (found == state->scheduledPuts.end())
+        continue;
+      auto node = state->scheduledPuts.extract(found);
+      VPIScheduledPut &put = node.mapped();
+      state->scheduledPutQueue.erase({put.dueTime, id});
+      state->scheduledPutTargets.erase({put.target, put.dueTime, id});
+      refreshSyncCallbackDeadline(state);
+      // Errors are reported as for the application's own put.
+      VPICallScope vpiCallScope;
+      if (put.target.namedEvent)
+        (void)triggerNamedEvent(&put.object, vpiNoDelay);
+      else
+        writeDecodedValue(&put.object, put.storage, put.info,
+                          put.target.selection, put.value.data(),
+                          put.unknown.data(), vpiNoDelay);
+      if (context->destroyPending ||
+          context->schedulerFinishRequested.load(std::memory_order_relaxed))
+        break;
+    }
+  }
+  context->vpiTimeCallbackActive = false;
+  runPendingReset(state);
+  --state->callbackDepth;
+  updateScheduledPutDemand(state);
+  return TALOS_RT_OK;
 }
 
 vpiHandle virtualInterfaceActual(__vpiHandle *source) {
@@ -9882,6 +10224,9 @@ bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage) {
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (!state || state != currentState())
     return false;
+  if (stage == TALOS_RT_VPI_SYNC_PRE_NBA &&
+      scheduledPutDue(state, context->schedulerTime))
+    return true;
   for (const auto &[dueTime, entryStage, id] : state->syncCallbacks) {
     if (dueTime > context->schedulerTime)
       return false;
@@ -9919,7 +10264,25 @@ talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
     setError(state, "could not snapshot VPI callbacks", vpiSystem);
     return TALOS_RT_OUT_OF_MEMORY;
   }
+  // Scheduled puts land where the Pre-NBA callbacks run, in the order they
+  // were scheduled and the callbacks registered: the puts scheduled before
+  // the oldest due callback land now, or else the callbacks registered
+  // before the oldest due put run. Either way the scheduler runs the Active
+  // work they caused before it comes back here (4.5), so a callback that
+  // registers itself again for this time slot cannot starve a put.
+  uint64_t firstPut = std::numeric_limits<uint64_t>::max();
+  if (stage == TALOS_RT_VPI_SYNC_PRE_NBA &&
+      scheduledPutDue(state, context->schedulerTime)) {
+    const uint64_t firstCallback =
+        due.empty() ? std::numeric_limits<uint64_t>::max()
+                    : *std::min_element(due.begin(), due.end());
+    firstPut = state->scheduledPutQueue.begin()->second;
+    if (firstPut < firstCallback)
+      return state->landScheduledPuts(state, firstCallback);
+  }
   for (uint64_t id : due) {
+    if (id > firstPut)
+      break;
     auto found = state->callbacks.find(id);
     if (found == state->callbacks.end())
       continue;
@@ -12898,6 +13261,11 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
              vpiNotice);
     return vpiUndefined;
   }
+  // IEEE 1800-2023 38.34: "The scheduled event can be tested by calling
+  // vpi_get() with the flag vpiScheduled." An event that occurred, or that
+  // a later put with a delay mode removed, is no longer scheduled.
+  if (property == vpiScheduled && handle->kind == VPIHandleKind::ScheduledEvent)
+    return handle->owner->scheduledPuts.count(handle->cursor.offset) != 0;
   if (property == vpiTimeUnit || property == vpiTimePrecision) {
     auto scope = timeScopeFor(handle);
     if (!scope) {
@@ -15416,16 +15784,29 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_time(vpiHandle opaque,
 
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
                                                     p_vpi_value source,
-                                                    p_vpi_time,
+                                                    p_vpi_time time,
                                                     PLI_INT32 flags) {
   VPICallScope vpiCallScope;
+  // IEEE 1800-2023 38.34: vpiReturnEvent asks for the event a delay mode
+  // schedules; "If the bit mask is not used, or if no delay is used, or if an
+  // event is not scheduled, the return value shall be NULL."
+  const bool returnEvent = (flags & vpiReturnEvent) != 0;
+  flags &= ~vpiReturnEvent;
+  if (flags == vpiCancelEvent) {
+    cancelScheduledPut(opaque);
+    return nullptr;
+  }
   __vpiHandle *handle = validate(opaque);
   if (!handle)
     return nullptr;
-  // IEEE 1800-2023 38.34: vpiReturnEvent asks for the event a delayed write
-  // schedules, and the result is NULL when no delay is used. Every write
-  // accepted here takes effect without delay, so the bit changes nothing.
-  flags &= ~vpiReturnEvent;
+  const bool delayed = flags == vpiInertialDelay ||
+                       flags == vpiTransportDelay ||
+                       flags == vpiPureTransportDelay;
+  if (!delayed && flags != vpiNoDelay && flags != vpiForceFlag &&
+      flags != vpiReleaseFlag) {
+    setError(handle->owner, "unknown vpi_put_value flags");
+    return nullptr;
+  }
   if (!allowProtectedSource(handle, "vpi_put_value") ||
       rejectSourceClassPropertyValue(handle))
     return nullptr;
@@ -15446,7 +15827,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     setError(handle->owner, "VPI mutation requires --vpi=full");
     return nullptr;
   }
-  if (handle->owner->activeTimeReason == cbReadOnlySynch) {
+  // A put with a delay mode may target a later time slot
+  // (scheduledPutDueTime).
+  if (!delayed && handle->owner->activeTimeReason == cbReadOnlySynch) {
     setError(handle->owner, "VPI writes are forbidden in the Postponed region");
     return nullptr;
   }
@@ -15460,6 +15843,27 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     return nullptr;
   }
   const PLI_INT32 writtenType = vpiTypeForHandle(handle);
+  if (writtenType == vpiNamedEvent && delayed) {
+    // A class object's event field could be reclaimed before the toggle.
+    if (handle->dynamicObject) {
+      setError(handle->owner,
+               "a class object's named event takes vpiNoDelay puts only",
+               vpiNotice);
+      return nullptr;
+    }
+    VPIScheduledPut put;
+    if (!scheduledPutDueTime(handle, time, put.dueTime))
+      return nullptr;
+    put.target.storage = handle->cursor.offset;
+    put.target.namedEvent = true;
+    TALOS_RT_TRY { put.object = *handle; }
+    TALOS_RT_CATCH_ALL {
+      setError(handle->owner, "VPI scheduled event is out of memory",
+               vpiSystem);
+      return nullptr;
+    }
+    return schedulePut(handle->owner, flags, std::move(put), returnEvent);
+  }
   if (writtenType == vpiNamedEvent)
     return triggerNamedEvent(handle, flags);
   // IEEE 1800-2023 37.17 detail 11, 37.26 detail 1: an object without a value
@@ -15529,10 +15933,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
       vpi_get_value(opaque, source);
     return nullptr;
   }
-  if (flags != vpiNoDelay && flags != vpiForceFlag) {
-    setError(handle->owner, "delayed VPI writes are not supported");
+  uint64_t dueTime = 0;
+  if (delayed && !scheduledPutDueTime(handle, time, dueTime))
     return nullptr;
-  }
   // A pooled pair reuses its capacity: no allocation per write.
   struct WriteScratchLease {
     VPIState *state;
@@ -15607,20 +16010,29 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
       setError(handle->owner, "VPI class member write failed");
     return nullptr;
   }
-  if (selection) {
-    writeSelection(handle, value.data(), unknown.data(), info.bit_width);
-    return nullptr;
+  if (delayed) {
+    VPIScheduledPut put;
+    put.dueTime = dueTime;
+    put.target.storage = storage.offset;
+    put.target.selection = selection;
+    put.target.bitOffset = selection ? handle->selectionBitOffset : 0;
+    put.target.bitWidth = info.bit_width;
+    put.storage = storage;
+    put.info = info;
+    TALOS_RT_TRY {
+      put.object = *handle;
+      put.value = value;
+      put.unknown = unknown;
+    }
+    TALOS_RT_CATCH_ALL {
+      setError(handle->owner, "VPI scheduled event is out of memory",
+               vpiSystem);
+      return nullptr;
+    }
+    return schedulePut(handle->owner, flags, std::move(put), returnEvent);
   }
-  talos_rt_status status =
-      flags == vpiForceFlag
-          ? talos_rt_v1_design_force(context, storage, value.data(),
-                                     unknown.data(), info.bit_width)
-          : talos_rt_v1_design_write(context, storage, value.data(),
-                                     unknown.data(), info.bit_width);
-  if (status != TALOS_RT_OK && flags == vpiForceFlag)
-    setError(handle->owner, "VPI force failed");
-  else if (status != TALOS_RT_OK)
-    reportWriteFailure(handle->owner, info, status);
+  writeDecodedValue(handle, storage, info, selection, value.data(),
+                    unknown.data(), flags);
   return nullptr;
 }
 
@@ -15632,6 +16044,7 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_compare_objects(vpiHandle first,
   if (!left || !right || left->kind != right->kind)
     return 0;
   if (left->kind == VPIHandleKind::Callback ||
+      left->kind == VPIHandleKind::ScheduledEvent ||
       left->kind == VPIHandleKind::SystemTf ||
       left->kind == VPIHandleKind::TimeQueue)
     return left->form == right->form &&
