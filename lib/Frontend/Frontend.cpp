@@ -5706,6 +5706,19 @@ private:
         }
       }
     } else if constexpr (std::same_as<T, slang::ast::NetSymbol>) {
+      // IEEE 1800-2023 3.12.1 and 26.2. A net declaration assignment is
+      // a continuous process and is prohibited at compilation-unit scope.
+      if (const auto *scope = node.getParentScope();
+          scope &&
+          scope->asSymbol().kind == slang::ast::SymbolKind::CompilationUnit) {
+        if (const auto *initializer = node.getInitializer();
+            initializer && !initializer->bad()) {
+          emitError(sourceLocation(getSourceRange(*initializer).start()))
+              << "net declarations in compilation-unit scope cannot have "
+                 "assignments";
+          sawInvalidNode = true;
+        }
+      }
       SET_OP_ATTR(NetKind,
                   slangir::NetKindAttr::get(builder.getContext(),
                                             convertEnum(node.netType.netKind)));
