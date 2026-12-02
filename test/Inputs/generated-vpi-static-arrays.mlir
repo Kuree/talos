@@ -482,6 +482,48 @@ module attributes {
     simulation.vpi_relation.decl <kind = symbol, symbol = @assertion_clock>
         selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
 
+    simulation.vpi_object.anchor @ordered_seq id 65 type 661 in 1
+        parent @top ordinal 17 hierarchy "top.ordered_seq" debug "ordered_seq"
+    simulation.vpi_object.anchor @seq_default id 67 type 679 in 1
+        parent @ordered_seq ordinal 1 hierarchy "" debug "second" <{vpi_type = #index}>
+    simulation.vpi_object.anchor @seq_untyped id 66 type 679 in 1
+        parent @ordered_seq ordinal 0 hierarchy "" debug "first"
+    simulation.vpi_object.anchor @seq_input id 68 type 679 in 1
+        parent @ordered_seq ordinal 2 hierarchy "" debug "input_local" <{vpi_type = #index}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 20 : i32, value = 1 : i32>]>}
+    simulation.vpi_object.anchor @seq_output id 69 type 679 in 1
+        parent @ordered_seq ordinal 3 hierarchy "" debug "output_local" <{vpi_type = #index}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 20 : i32, value = 2 : i32>]>}
+    simulation.vpi_object.anchor @seq_inout id 70 type 679 in 1
+        parent @ordered_seq ordinal 4 hierarchy "" debug "inout_local" <{vpi_type = #index}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 20 : i32, value = 3 : i32>]>}
+    simulation.vpi_object.anchor @plain_seq id 71 type 661 in 1
+        parent @top ordinal 18 hierarchy "top.plain_seq" debug "plain_seq"
+    simulation.vpi_expression.decl @seq_default_value id 16 type 7 in 1
+        owned_by <kind = symbol, symbol = @seq_default> selector 102 handle ordinal 0
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [2 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_expression.decl @seq_expr id 17 type 39 in 1
+        owned_by <kind = symbol, symbol = @plain_seq> selector 102 handle ordinal 0
+        <{op_type = 54 : i32, source_only, source_flags = 1 : i32}>
+    simulation.vpi_expression.decl @seq_delay id 18 type 7 in 1
+        owned_by <kind = symbol, symbol = @seq_expr> selector 97 iterate ordinal 2
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [1 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_default>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @seq_default_value>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @plain_seq>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @seq_expr>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_expr>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_expr>
+        selector 97 iterate ordinal 1 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @seq_expr>
+        selector 97 iterate ordinal 2 to <kind = symbol, symbol = @seq_delay>
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

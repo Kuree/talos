@@ -1070,7 +1070,7 @@ static Operation *simplePropertyOperand(Operation *operation) {
 }
 
 static Operation *
-boundPropertyBody(semantic::SVAssertionInstanceExpressionOp instance) {
+boundAssertionBody(semantic::SVAssertionInstanceExpressionOp instance) {
   if (instance.getIsRecursiveProperty() || !instance.getHasExpandedBody())
     return nullptr;
   auto children = getChildren(instance);
@@ -1089,7 +1089,7 @@ static Operation *propertyDisable(Operation *property) {
     } else if (auto instance =
                    dyn_cast<semantic::SVAssertionInstanceExpressionOp>(
                        simplePropertyOperand(property))) {
-      property = boundPropertyBody(instance);
+      property = boundAssertionBody(instance);
     } else {
       break;
     }
@@ -1097,12 +1097,13 @@ static Operation *propertyDisable(Operation *property) {
   return nullptr;
 }
 
-static LogicalResult materializeAssertionProperties(
+static LogicalResult materializeAssertionExpressions(
     sim::SimDesignOp design, const PreparedConcurrentAssertions &assertions,
     VPIExpressionMaterializer &materializer, OpBuilder &builder) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
-  if (assertions.entries.empty() && assertions.propertyDeclarations.empty())
+  if (assertions.entries.empty() && assertions.propertyDeclarations.empty() &&
+      assertions.sequenceDeclarations.empty())
     return success();
 
   SymbolTableCollection symbols;
@@ -1251,27 +1252,49 @@ static LogicalResult materializeAssertionProperties(
                           sequenceOnly);
   };
 
-  for (auto [source, anchor] : assertions.propertyDeclarations) {
-    auto module = source->getParentOfType<ModuleOp>();
+  auto emitFormals = [&](auto source, sim::SimVPIObjectAnchorOp anchor,
+                         Kind kind, uint64_t firstOrdinal) -> LogicalResult {
+    auto module = source->template getParentOfType<ModuleOp>();
     llvm::SmallPtrSet<Operation *, 8> retainedFormals;
     for (auto [ordinal, symbol] :
          llvm::enumerate(source.getPortSymbolsAttr())) {
-      auto formal = dyn_cast_or_null<semantic::SVAssertionPortSymbolOp>(
-          module ? symbols.lookupSymbolIn(module, cast<SymbolRefAttr>(symbol))
-                 : nullptr);
+      semantic::SVAssertionPortSymbolOp formal =
+          dyn_cast_or_null<semantic::SVAssertionPortSymbolOp>(
+              module
+                  ? symbols.lookupSymbolIn(module, cast<SymbolRefAttr>(symbol))
+                  : nullptr);
       if (!formal || formal->getParentOp() != source.getOperation() ||
           !retainedFormals.insert(formal).second)
         return source.emitError(
-            "property formal requires a unique exact declaration");
-      // Anchor ordinal zero belongs to the specification. The serializer
-      // supplies a separate dense vpiPropFormalDecl order for these ports.
-      auto port = create(formal, Kind::PropFormalDecl, anchor, ordinal + 1,
+            "assertion formal requires a unique exact declaration");
+      auto port = create(formal, kind, anchor, ordinal + firstOrdinal,
                          getDebugName(formal));
-      if (auto type = assertions.propertyFormalTypes.lookup(formal))
+      if (auto type = assertions.assertionFormalTypes.lookup(formal)) {
         port.setVpiTypeAttr(type);
+        if (auto identity = formal->getAttrOfType<IntegerAttr>(
+                vpiSourceTypeIdentityAttrName))
+          sim::set<sim::metadata::VpiSourceTypeIdentity>(port, identity);
+      }
+      using Direction = semantic::SVArgumentDirection;
+      uint32_t directionValue = 5; // vpiNoDirection
+      if (formal.getIsLocalVariable()) {
+        switch (formal.getDirection().value_or(Direction::In)) {
+        case Direction::In:
+          directionValue = 1; // vpiInput
+          break;
+        case Direction::Out:
+          directionValue = 2; // vpiOutput
+          break;
+        case Direction::InOut:
+          directionValue = 3; // vpiInout
+          break;
+        case Direction::Ref:
+          return formal.emitError("unsupported ref assertion formal");
+        }
+      }
       auto direction = sim::VPIPropertyAttr::get(
           builder.getContext(), builder.getI32IntegerAttr(20),
-          builder.getI32IntegerAttr(formal.getIsLocalVariable() ? 1 : 5));
+          builder.getI32IntegerAttr(directionValue));
       port->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
                                           builder.getContext(),
                                           builder.getArrayAttr({direction})));
@@ -1282,14 +1305,35 @@ static LogicalResult materializeAssertionProperties(
                                 isSequenceFormal(formal))))
         return failure();
     }
-    Operation *body = nullptr;
-    if (source.getHasDefaultInstance() && source.getPortCount() == 0) {
-      auto children = getChildren(source);
-      if (auto borrowed =
-              dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(
-                  children.empty() ? nullptr : children.back()))
-        body = boundPropertyBody(borrowed);
-    }
+    return success();
+  };
+  auto noFormalBody = [&](auto source) -> Operation * {
+    if (!source.getHasDefaultInstance() || source.getPortCount() != 0)
+      return nullptr;
+    auto children = getChildren(source);
+    auto module = source->template getParentOfType<ModuleOp>();
+    if (auto borrowed =
+            dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(
+                children.empty() ? nullptr : children.back());
+        borrowed && borrowed.getArgumentCount() == 0 && module &&
+        symbols.lookupSymbolIn(module, borrowed.getReferencedSymbolAttr()) ==
+            source.getOperation())
+      return boundAssertionBody(borrowed);
+    return nullptr;
+  };
+  for (auto [source, anchor] : assertions.sequenceDeclarations) {
+    // IEEE 1800-2023 37.53 ties vpiExpr to the declaration. Only the
+    // default instance of this exact zero-port sequence has no substitution.
+    if (failed(emitFormals(source, anchor, Kind::SeqFormalDecl, 0)) ||
+        failed(emitExpression(anchor, uint32_t(Rel::ExprRel),
+                              noFormalBody(source), true)))
+      return failure();
+  }
+  for (auto [source, anchor] : assertions.propertyDeclarations) {
+    // Anchor ordinal zero belongs to the specification.
+    if (failed(emitFormals(source, anchor, Kind::PropFormalDecl, 1)))
+      return failure();
+    Operation *body = noFormalBody(source);
     // The imported default instance substitutes actuals. It represents the
     // lexical declaration only when there are no formals to substitute.
     auto parts = splitPropertySpec(body);
@@ -1350,7 +1394,8 @@ LogicalResult materializeProceduralExpressionRelations(
   for (auto call : design.getOps<sim::SimVPICallDeclOp>())
     calls[call.getSymName()] = call;
   if (statements.empty() && calls.empty() && assertions.entries.empty() &&
-      assertions.propertyDeclarations.empty())
+      assertions.propertyDeclarations.empty() &&
+      assertions.sequenceDeclarations.empty())
     return success();
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint64_t> caseItems;
   for (auto relation : design.getOps<sim::SimVPIStatementRelationDeclOp>())
@@ -1368,8 +1413,8 @@ LogicalResult materializeProceduralExpressionRelations(
       uses[relation.getSource()].push_back(relation.getTarget());
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
-  if (failed(materializeAssertionProperties(design, assertions, materializer,
-                                            builder)))
+  if (failed(materializeAssertionExpressions(design, assertions, materializer,
+                                             builder)))
     return failure();
   for (const auto &occurrence : assertions.entries) {
     Operation *clock = occurrence.clock;

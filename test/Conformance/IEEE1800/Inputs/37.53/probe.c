@@ -18,7 +18,14 @@ void probe(void) {
       int dir = vpi_get(vpiDirection, f);
       printf("formal %s nodir=%d input=%d typed=%d", str(vpiName, f), dir == vpiNoDirection, dir == vpiInput,
              vpi_handle(vpiTypespec, f) != 0);
-      printf(" default=%s\n", str(vpiDecompile, vpi_handle(vpiExpr, f)));
+      vpiHandle default_expr = vpi_handle(vpiExpr, f);
+      if (default_expr && vpi_get(vpiType, default_expr) == vpiConstant) {
+        s_vpi_value value = {.format = vpiIntVal};
+        vpi_get_value(default_expr, &value);
+        printf(" default=%d\n", value.value.integer);
+      } else {
+        printf(" default=%s\n", str(vpiDecompile, default_expr));
+      }
     }
   vpiHandle v, vars = vpi_iterate(vpiVariables, s);
   if (vars)

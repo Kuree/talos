@@ -28,11 +28,25 @@ inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
   }
 }
 
-// A property formal is local exactly when its direction is vpiInput.
-inline constexpr uint16_t propertyFormalLocal = UINT16_C(1) << 11;
+// Assertion formals encode IEEE 1800-2023 37.51 and 37.53 directions in
+// StaticObject.Flags. The original property-formal input bit is unchanged.
+inline constexpr unsigned assertionFormalDirectionShift = 11;
+inline constexpr uint16_t assertionFormalDirectionMask =
+    UINT16_C(3) << assertionFormalDirectionShift;
+
+inline constexpr uint16_t encodeAssertionFormalDirection(uint32_t direction) {
+  return (direction == 5 ? 0 : direction) << assertionFormalDirectionShift;
+}
+
+inline constexpr uint32_t decodeAssertionFormalDirection(uint16_t flags) {
+  uint16_t direction =
+      (flags & assertionFormalDirectionMask) >> assertionFormalDirectionShift;
+  return direction ? direction : 5; // vpiNoDirection
+}
 
 // The upper four compact StaticObject.Flags bits are private to concurrent
-// assertions. A cleared pair preserves unavailable values in older images.
+// assertions on concurrent assertion objects. Formal declarations reuse
+// bit 12 for direction. A cleared pair preserves unavailable values in older images.
 struct ConcurrentAssertionPropertyBits {
   uint16_t known;
   uint16_t value;

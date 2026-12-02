@@ -134,12 +134,11 @@ static LogicalResult verifyVPIProperties(Operation *operation,
       endLine |= selector == 663;
       endColumn |= selector == 664;
     }
-    if (exactKind == uint32_t(reflection::VPIObjectKind::PropFormalDecl) &&
-        selector == 20) {
+    if (reflection::isVPIAssertionFormal(exactKind) && selector == 20) {
       int64_t value = cast<IntegerAttr>(property.getValue()).getInt();
-      if (value != 1 && value != 5)
+      if (!reflection::isVPIAssertionFormalDirection(exactKind, value))
         return operation->emitOpError(
-            "property formal direction must be vpiInput or vpiNoDirection");
+            "direction is invalid for this assertion formal kind");
     }
     if (reflection::concurrentAssertionPropertyBits(selector).known &&
         !isa<SimVPIObjectAnchorOp>(operation))
@@ -1052,10 +1051,11 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       anchorKind == Kind::Constant || anchorKind == Kind::Operation;
   bool propertyOccurrence =
       anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
-  if (anchorKind == Kind::PropFormalDecl) {
+  const bool assertionFormal = reflection::isVPIAssertionFormal(getVpiKind());
+  if (assertionFormal) {
     if (!getHierarchicalName().empty() || getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
-      return emitOpError("property formal requires an exact declaration and "
+      return emitOpError("assertion formal requires an exact declaration and "
                          "local name");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
@@ -1120,6 +1120,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PropertySpec:
   case Kind::PropertyInst:
   case Kind::PropFormalDecl:
+  case Kind::SeqFormalDecl:
   case Kind::SequenceDecl:
   case Kind::ModuleArray:
   case Kind::InterfaceArray:
@@ -1267,10 +1268,12 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
        getUnavailableDefaultAttr().getValue().empty()))
     return emitOpError("unavailable default requires a parameter and nonempty "
                        "original syntax");
-  if (anchorKind == Kind::PropFormalDecl && hasVPIType &&
-      getVpiTypeAttr().getKind() == VPITypeKind::Untyped)
-    return emitOpError("untyped property formal must omit its typespec");
-  if (anchorKind != Kind::TypeParameter && anchorKind != Kind::PropFormalDecl &&
+  if (assertionFormal &&
+      (hasImmutableValue ||
+       (hasVPIType && getVpiTypeAttr().getKind() == VPITypeKind::Untyped)))
+    return emitOpError("assertion formal requires a concrete typespec or no "
+                       "typespec, without a value");
+  if (anchorKind != Kind::TypeParameter && !assertionFormal &&
       hasVPIType != hasImmutableValue)
     return emitOpError(
         "immutable source type and value must be present together");
@@ -1437,7 +1440,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     if ((childKind == Kind::Constant || childKind == Kind::Operation ||
          childKind == Kind::PrimTerm || childKind == Kind::PropertySpec ||
          childKind == Kind::PropertyInst ||
-         childKind == Kind::PropFormalDecl) &&
+         reflection::isVPIAssertionFormal(getVpiKind())) &&
         getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
       return emitOpError("source expression scope must match its exact owner");
     if (getUnresolvedValueParameterAttr() && parentKind != Kind::ClassDefn)
@@ -1532,6 +1535,9 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::PropFormalDecl:
       legal = parentKind == Kind::PropertyDecl;
+      break;
+    case Kind::SeqFormalDecl:
+      legal = parentKind == Kind::SequenceDecl;
       break;
     case Kind::PropertySpec:
     case Kind::PropertyInst:
@@ -6237,6 +6243,19 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (*sourceKind == uint32_t(Kind::SeqFormalDecl) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::ExprRel))
+      if (auto properties =
+              reflectionProperties(symbolDeclaration(relation.getSource())))
+        for (Attribute attribute : properties.getProperties()) {
+          auto property = cast<VPIPropertyAttr>(attribute);
+          if (property.getSelector().getInt() == 20 &&
+              !reflection::vpiAssertionFormalAllowsDefault(
+                  cast<IntegerAttr>(property.getValue()).getInt()))
+            return relation.emitOpError(
+                "only input or nonlocal sequence formals can have defaults");
+        }
     if (*sourceKind == static_cast<uint32_t>(Kind::GenScope) &&
         mode == reflection::VPITraversalMode::Iterate &&
         (relation.getSelector() == static_cast<uint32_t>(Kind::Net) ||

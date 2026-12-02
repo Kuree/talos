@@ -6,6 +6,23 @@
 #include "talos/Reflection/VPIObjectModel.h.inc"
 
 namespace talos::reflection {
+inline constexpr bool isVPIAssertionFormal(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::PropFormalDecl) ||
+         kind == uint32_t(VPIObjectKind::SeqFormalDecl);
+}
+
+inline constexpr bool isVPIAssertionFormalDirection(uint32_t kind,
+                                                     uint64_t direction) {
+  return isVPIAssertionFormal(kind) &&
+         (direction == 5 || direction == 1 ||
+          (kind == uint32_t(VPIObjectKind::SeqFormalDecl) &&
+           (direction == 2 || direction == 3)));
+}
+
+inline constexpr bool vpiAssertionFormalAllowsDefault(uint32_t direction) {
+  return direction == 1 || direction == 5; // vpiInput or vpiNoDirection
+}
+
 // Reverse uses and connectivity are derived from the owning source slot;
 // only these forward relations belong to a compact expression's syntax tree.
 inline constexpr bool isVPIExpressionChildRelation(uint32_t selector) {

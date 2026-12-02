@@ -8330,18 +8330,19 @@ private:
       if (const slang::ast::Expression *connection = node.getConnectionExpr())
         connection->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::AssertionPortSymbol>) {
-      if (propertyDefaults && node.defaultValueSyntax &&
-          propertyDefaults->symbol == &node.getParentScope()->asSymbol()) {
+      if (assertionDefaults && node.defaultValueSyntax &&
+          assertionDefaults->symbol == &node.getParentScope()->asSymbol()) {
         slang::ast::ASTContext binding(
             *node.getParentScope(), slang::ast::LookupLocation::after(node),
             slang::ast::ASTFlags::AssertionDefaultArg);
-        binding.assertionInstance = propertyDefaults;
+        binding.assertionInstance = assertionDefaults;
         slang::ast::AssertionInstanceExpression::ActualArg operand;
         if (slang::ast::AssertionInstanceExpression::checkAssertionArg(
                 *node.defaultValueSyntax, node, binding, operand, false))
           std::visit([&](const auto *value) { value->visit(*this); }, operand);
       }
-    } else if constexpr (std::same_as<T, slang::ast::PropertySymbol>) {
+    } else if constexpr (std::same_as<T, slang::ast::PropertySymbol> ||
+                         std::same_as<T, slang::ast::SequenceSymbol>) {
       // Bind declaration defaults without choosing any actual for their
       // formals. A dependent default must not substitute a call-site value.
       slang::ast::ASTContext lexical(node, slang::ast::LookupLocation::max);
@@ -8354,14 +8355,10 @@ private:
         for (const auto *formal : node.ports)
           defaults.argumentMap.emplace(formal,
                                        std::make_tuple(nullptr, lexical));
-      const auto *previous = propertyDefaults;
-      propertyDefaults = &defaults;
+      const auto *previous = assertionDefaults;
+      assertionDefaults = &defaults;
       this->visitDefault(node);
-      propertyDefaults = previous;
-      if (canMakeDefaultAssertionInstance(node))
-        slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
-    } else if constexpr (std::same_as<T, slang::ast::SequenceSymbol>) {
-      this->visitDefault(node);
+      assertionDefaults = previous;
       if (canMakeDefaultAssertionInstance(node))
         slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
     } else if constexpr (std::same_as<
@@ -8954,7 +8951,7 @@ private:
   };
   const slang::ast::ProceduralBlockSymbol *currentAssertionProcedure = nullptr;
   ImportedAssertionClock *activeAssertionClock = nullptr;
-  const slang::ast::AssertionInstanceDetails *propertyDefaults = nullptr;
+  const slang::ast::AssertionInstanceDetails *assertionDefaults = nullptr;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  AssertionClock>
       assertionClocks;

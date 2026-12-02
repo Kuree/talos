@@ -22,7 +22,7 @@
 // statements. A bare assertion terminator has no pass action handle. All
 // assertion directives return their enclosing instance. Static directives
 // expose their source actions, resolved clocks, assertion flags, and property
-// specifications or instances.
+// specifications or instances. Sequence declarations expose their formals.
 
 // IEEE 1800-2023 37.48-37.57: clocking blocks, immediate and concurrent
 // assertions, property and sequence declarations, multiclock sequences, let.
@@ -99,8 +99,9 @@ endmodule
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
 // CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=33
 // CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=4/6 answers=13
-// CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
+// CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=2/5 answers=9
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
+// CHECK-NEXT: vpiSeqFormalDecl objects=2 properties=7/7 relations=0/2 answers=14
 // CHECK-NEXT: vpiAssert objects=3 properties=12/12 relations=5/8 answers=49
 // CHECK-NEXT: vpiAssume objects=1 properties=12/12 relations=5/8 answers=17
 // CHECK-NEXT: vpiCover objects=1 properties=13/13 relations=5/7 answers=18

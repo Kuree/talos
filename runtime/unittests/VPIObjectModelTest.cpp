@@ -2360,7 +2360,8 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
     if (descriptor.sourceType == vpiFunction && descriptor.property == vpiSize)
       expected = PropertyRealization::FixedImage;
     if ((descriptor.sourceType == vpiPrimTerm ||
-         descriptor.sourceType == vpiPropFormalDecl) &&
+         descriptor.sourceType == vpiPropFormalDecl ||
+         descriptor.sourceType == vpiSeqFormalDecl) &&
         descriptor.property == vpiDirection)
       expected = PropertyRealization::FixedImage;
     if (descriptor.property == vpiConnByName &&

@@ -1580,6 +1580,129 @@ TEST(GeneratedVPIStaticArrays, ReadsPropertyFormalsInDeclarationOrder) {
   EXPECT_EQ(vpi_release_handle(declaration), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsOrderedSequenceFormalsAndDefaults) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.ordered_seq";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, declaration), vpiSequenceDecl);
+  vpiHandle formals = vpi_iterate(vpiSeqFormalDecl, declaration);
+  ASSERT_NE(formals, nullptr);
+  constexpr std::array<const char *, 5> names{"first", "second", "input_local",
+                                              "output_local", "inout_local"};
+  constexpr std::array<PLI_INT32, 5> directions{vpiNoDirection, vpiNoDirection,
+                                                vpiInput, vpiOutput, vpiInout};
+  for (size_t index = 0; index != names.size(); ++index) {
+    vpiHandle formal = vpi_scan(formals);
+    ASSERT_NE(formal, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, formal), vpiSeqFormalDecl);
+    EXPECT_STREQ(vpi_get_str(vpiName, formal), names[index]);
+    EXPECT_EQ(vpi_get(vpiDirection, formal), directions[index]);
+    vpiHandle type = vpi_handle(vpiTypespec, formal);
+    if (index == 0) {
+      EXPECT_EQ(type, nullptr);
+    } else {
+      ASSERT_NE(type, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, type), vpiIntTypespec);
+      EXPECT_EQ(vpi_release_handle(type), 1);
+    }
+    vpiHandle value = vpi_handle(vpiExpr, formal);
+    if (index == 1) {
+      ASSERT_NE(value, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, value), vpiConstant);
+      EXPECT_EQ(integerValue(value), 2);
+      EXPECT_EQ(vpi_release_handle(value), 1);
+    } else {
+      EXPECT_EQ(value, nullptr);
+    }
+    EXPECT_EQ(vpi_release_handle(formal), 1);
+  }
+  EXPECT_EQ(vpi_scan(formals), nullptr);
+  char localPath[] = "top.ordered_seq.second";
+  EXPECT_EQ(vpi_handle_by_name(localPath, nullptr), nullptr);
+  EXPECT_EQ(vpi_release_handle(declaration), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, ReadsTheLexicalBodyOfASequenceWithoutFormals) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.plain_seq";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(signal, nullptr);
+  EXPECT_EQ(vpi_iterate(vpiSeqFormalDecl, declaration), nullptr);
+  vpiHandle body = vpi_handle(vpiExpr, declaration);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, body), vpiCycleDelayOp);
+  vpiHandle operands = vpi_iterate(vpiOperand, body);
+  ASSERT_NE(operands, nullptr);
+  vpiHandle lhs = vpi_scan(operands);
+  vpiHandle rhs = vpi_scan(operands);
+  vpiHandle delay = vpi_scan(operands);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(delay, nullptr);
+  EXPECT_EQ(vpi_compare_objects(lhs, signal), 1);
+  EXPECT_EQ(vpi_compare_objects(rhs, signal), 1);
+  EXPECT_EQ(integerValue(delay), 1);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  for (vpiHandle handle : {declaration, signal, body, lhs, rhs, delay})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsSequenceDirectionOnPropertyFormal) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getStaticObjectCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getStaticObjectOffset() +
+                     index * StaticObjectLayout.size;
+    if (StaticObjectView(bytes).getVPIKind() != vpiPropFormalDecl)
+      continue;
+    StaticObjectWriter(bytes).setFlags(
+        encodeAssertionFormalDirection(vpiOutput));
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing property formal fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsDefaultOnOutputSequenceFormal) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionRootBindingCount();
+       ++index) {
+    ExpressionRootBindingView root(image.bytes.data() +
+                                   directory.getExpressionRootBindingOffset() +
+                                   index * ExpressionRootBindingLayout.size);
+    uint32_t owner = root.getOwnerIndexAndTable();
+    if (root.getSelector() != vpiExpr ||
+        unpackTableIndexKind(owner) != TableKind::StaticObject)
+      continue;
+    uint8_t *bytes = image.bytes.data() + directory.getStaticObjectOffset() +
+                     unpackTableIndex(owner) * StaticObjectLayout.size;
+    if (StaticObjectView(bytes).getVPIKind() != vpiSeqFormalDecl)
+      continue;
+    StaticObjectWriter(bytes).setFlags(
+        encodeAssertionFormalDirection(vpiOutput));
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing sequence formal default fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, PreservesRepeatedPropertyActualSlots) {
   VPIContext fixture;
   fixture.start();

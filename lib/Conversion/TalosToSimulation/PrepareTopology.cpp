@@ -2314,6 +2314,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     // clock expression and action statements.
     if (auto property = dyn_cast<semantic::SVPropertySymbolOp>(source))
       assertions.propertyDeclarations.emplace_back(property, anchor);
+    if (auto sequence = dyn_cast<semantic::SVSequenceSymbolOp>(source))
+      assertions.sequenceDeclarations.emplace_back(sequence, anchor);
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
       if (assertion.getHasPassAction() || assertion.getHasFailAction())
@@ -3035,10 +3037,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     return *layers;
   };
 
-  // Property formals share the declaration's exact semantic type graph,
-  // including the same canonical typedef aliases as ordinary data objects.
-  for (const auto &declaration : assertions.propertyDeclarations)
-    for (Operation *child : getChildren(declaration.first)) {
+  // Assertion formals share the declaration's semantic type graph, including
+  // the same canonical typedef aliases as ordinary data objects.
+  auto recordAssertionFormalTypes = [&](Operation *declaration) {
+    for (Operation *child : getChildren(declaration)) {
       if (!isa<semantic::SVAssertionPortSymbolOp>(child))
         continue;
       auto type = child->getAttrOfType<TypeAttr>("semantic_type");
@@ -3051,8 +3053,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         invalid = true;
         continue;
       }
-      assertions.propertyFormalTypes[child] = *converted;
+      assertions.assertionFormalTypes[child] = *converted;
     }
+  };
+  for (const auto &declaration : assertions.propertyDeclarations)
+    recordAssertionFormalTypes(declaration.first);
+  for (const auto &declaration : assertions.sequenceDeclarations)
+    recordAssertionFormalTypes(declaration.first);
 
   // Parameter payloads are prepared before typedef symbols are inventoried.
   // Complete their declared type now so vpiTypespec preserves alias identity.

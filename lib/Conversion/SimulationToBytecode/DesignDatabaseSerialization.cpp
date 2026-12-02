@@ -880,8 +880,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto id = staticInventoryID(anchor, anchor.getInventoryId(), 0);
       if (!id)
         return {};
-      const bool propertyFormal =
-          anchor.getVpiKind() == uint32_t(VPIObjectKind::PropFormalDecl);
+      const bool assertionFormal = isVPIAssertionFormal(anchor.getVpiKind());
       std::string name = anchor.getHierarchicalName().str();
       if (anchor.getVpiKind() ==
               static_cast<uint32_t>(VPIObjectKind::Package) &&
@@ -940,16 +939,16 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 staticFlags |= bits.value;
             }
           }
-      if (compact && propertyFormal) {
+      if (compact && assertionFormal) {
         // Formal identifiers are local to the assertion declaration.
         name = anchor.getDebugName().str();
         if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
                 "vpi_properties"))
           for (Attribute attribute : properties.getProperties()) {
             auto property = cast<sim::VPIPropertyAttr>(attribute);
-            if (property.getSelector().getInt() == 20 &&
-                cast<IntegerAttr>(property.getValue()).getInt() == 1)
-              staticFlags |= propertyFormalLocal;
+            if (property.getSelector().getInt() == 20)
+              staticFlags |= encodeAssertionFormalDirection(
+                  cast<IntegerAttr>(property.getValue()).getInt());
           }
       }
       if (compact)
@@ -1314,10 +1313,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
   // Preserve ambiguous hierarchy names in the full object table, where
   // relation-only objects retain a display name independently of the index.
-  // Property formals instead store local identifiers in compact records.
+  // Assertion formals store local identifiers in compact records.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
-    return !object.name.empty() &&
-           object.vpiKind != uint32_t(VPIObjectKind::PropFormalDecl);
+    return !object.name.empty() && !isVPIAssertionFormal(object.vpiKind);
   };
   llvm::StringMap<uint32_t> staticNameCounts;
   for (const Record &object : objects)
@@ -6139,8 +6137,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                statementAssertionFlag(selector)) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
-                (exactKind == uint32_t(VPIObjectKind::PropFormalDecl) &&
-                 selector == 20))))
+                (isVPIAssertionFormal(exactKind) && selector == 20))))
             continue;
           if (failed(addFixedProperty(operation, packedSource, exactKind,
                                       selector, property.getValue())))
