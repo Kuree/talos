@@ -8106,6 +8106,11 @@ private:
                             vpiAttributes, /*onDefinition=*/true);
       if (!vpiAttributes.empty())
         attrs.set("hdl_vpi_attributes", builder.getArrayAttr(vpiAttributes));
+    } else if constexpr (std::derived_from<Node, slang::ast::Expression>) {
+      SmallVector<Attribute> vpiAttributes;
+      appendVPIAttributes(compilation.getAttributes(node), vpiAttributes);
+      if (!vpiAttributes.empty())
+        attrs.set("hdl_vpi_attributes", builder.getArrayAttr(vpiAttributes));
     }
 
     if (std::optional<Type> type = getSemanticType(node)) {

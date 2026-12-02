@@ -97,6 +97,8 @@ constexpr uint64_t kExpressionBoundMemberSize =
     talos::reflection::ExpressionBoundMemberLayout.size;
 constexpr uint64_t kExpressionLeafShapeSize =
     talos::reflection::ExpressionLeafShapeLayout.size;
+constexpr uint64_t kExpressionAttributeSize =
+    talos::reflection::ExpressionAttributeLayout.size;
 constexpr uint64_t kTerminalDriverBindingSize =
     talos::reflection::TerminalDriverBindingLayout.size;
 
@@ -320,6 +322,16 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
     return false;
   uint32_t semanticDirectory =
       read32(data + offsetof(DatabaseHeader, reserved));
+  uint32_t profile = read32(data + offsetof(DatabaseHeader, profile));
+  bool hasExpressionAttributes =
+      (profile & talos::reflection::expressionAttributeProfile) != 0;
+  uint64_t semanticDirectorySize =
+      talos::reflection::SemanticDirectoryLayout.size +
+      (hasExpressionAttributes
+           ? talos::reflection::ExpressionAttributeDirectoryLayout.size
+           : 0);
+  if (hasExpressionAttributes && !semanticDirectory)
+    return false;
   uint64_t semanticTypeOffset = 0, semanticTypeCount = 0;
   uint64_t semanticTypeEdgeOffset = 0, semanticTypeEdgeCount = 0;
   uint64_t semanticRootBindingOffset = 0, semanticRootBindingCount = 0;
@@ -392,8 +404,7 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
   uint64_t frozenValueBindingOffset = 0, frozenValueBindingCount = 0;
   uint64_t frozenValuePayloadOffset = 0, frozenValuePayloadSize = 0;
   if (semanticDirectory != 0) {
-    if (!validRange(semanticDirectory, 1,
-                    talos::reflection::SemanticDirectoryLayout.size,
+    if (!validRange(semanticDirectory, 1, semanticDirectorySize,
                     execution->design_database_size))
       return false;
     const uint8_t *directory = data + semanticDirectory;
@@ -517,7 +528,7 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
   }
   database = {data,
               execution->design_database_size,
-              read32(data + offsetof(DatabaseHeader, profile)),
+              profile,
               read64(data + offsetof(DatabaseHeader, root_offset)),
               read64(data + offsetof(DatabaseHeader, scope_offset)),
               read64(data + offsetof(DatabaseHeader, scope_count)),
@@ -649,6 +660,17 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
               frozenValuePayloadOffset,
               frozenValuePayloadSize,
               execution->state_bit_count};
+  if (hasExpressionAttributes) {
+    talos::reflection::ExpressionAttributeDirectoryView extension(
+        data + semanticDirectory +
+        talos::reflection::SemanticDirectoryLayout.size);
+    database.expressionAttributes = extension.getOffset();
+    database.expressionAttributeCount = extension.getCount();
+    database.expressionAttributeReverse = extension.getReverseOffset();
+    if (!database.expressionAttributeCount ||
+        database.expressionAttributeCount > UINT32_MAX)
+      return false;
+  }
   if (semanticDirectory != 0) {
     struct Section {
       uint64_t offset;
@@ -731,6 +753,10 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
          kExpressionLeafShapeSize},
         {database.terminalDriverBindings, database.terminalDriverBindingCount,
          kTerminalDriverBindingSize},
+        {database.expressionAttributes, database.expressionAttributeCount,
+         kExpressionAttributeSize},
+        {database.expressionAttributeReverse, database.expressionAttributeCount,
+         sizeof(uint32_t)},
 
         {database.relationIndices, database.relationIndexCount,
          kRelationIndexSize},
@@ -780,13 +806,13 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
         {database.frozenValuePayload, database.frozenValuePayloadSize, 1},
     };
     for (const Section &section : sections)
-      if (!rangesDisjoint(semanticDirectory, 1,
-                          talos::reflection::SemanticDirectoryLayout.size,
+      if (!rangesDisjoint(semanticDirectory, 1, semanticDirectorySize,
                           section.offset, section.count, section.stride))
         return false;
   }
-  uint32_t supportedProfile =
-      TALOS_RT_DESIGN_PROFILE_READ | TALOS_RT_DESIGN_PROFILE_WRITE;
+  uint32_t supportedProfile = TALOS_RT_DESIGN_PROFILE_READ |
+                              TALOS_RT_DESIGN_PROFILE_WRITE |
+                              talos::reflection::expressionAttributeProfile;
   if ((database.profile & ~supportedProfile) != 0 ||
       (database.profile & TALOS_RT_DESIGN_PROFILE_READ) == 0 ||
       ((database.profile & TALOS_RT_DESIGN_PROFILE_WRITE) != 0 &&
@@ -954,6 +980,12 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
       !validRange(database.terminalDriverBindings,
                   database.terminalDriverBindingCount,
                   kTerminalDriverBindingSize, database.size) ||
+      !validRange(database.expressionAttributes,
+                  database.expressionAttributeCount, kExpressionAttributeSize,
+                  database.size) ||
+      !validRange(database.expressionAttributeReverse,
+                  database.expressionAttributeCount, sizeof(uint32_t),
+                  database.size) ||
 
       !validRange(database.relationIndices, database.relationIndexCount,
                   kRelationIndexSize, database.size) ||
@@ -1083,6 +1115,9 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
        database.expressionLeafShapes < kHeaderSize) ||
       (database.terminalDriverBindingCount != 0 &&
        database.terminalDriverBindings < kHeaderSize) ||
+      (database.expressionAttributeCount != 0 &&
+       (database.expressionAttributes < kHeaderSize ||
+        database.expressionAttributeReverse < kHeaderSize)) ||
 
       (database.semanticRootBindingCount != 0 &&
        database.semanticRootBindings < kHeaderSize) ||
@@ -1458,6 +1493,10 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
        kExpressionLeafShapeSize},
       {database.terminalDriverBindings, database.terminalDriverBindingCount,
        kTerminalDriverBindingSize},
+      {database.expressionAttributes, database.expressionAttributeCount,
+       kExpressionAttributeSize},
+      {database.expressionAttributeReverse, database.expressionAttributeCount,
+       sizeof(uint32_t)},
 
       {database.relationIndices, database.relationIndexCount,
        kRelationIndexSize},
@@ -3395,6 +3434,53 @@ const uint8_t *expressionNode(const Database &database, const uint8_t *recipe,
                    (uint64_t{first} + ordinal) * kExpressionNodeSize
              : nullptr;
 }
+
+talos::reflection::ExpressionAttributeView
+expressionAttributeAt(const Database &database, uint32_t index) {
+  return talos::reflection::ExpressionAttributeView(
+      database.data + database.expressionAttributes +
+      uint64_t{index} * kExpressionAttributeSize);
+}
+
+uint32_t boundExpressionAttributes(const Database &database, uint32_t root,
+                                   uint32_t node, bool upper) {
+  std::pair key{root, node};
+  uint32_t low = 0, high = database.expressionAttributeCount;
+  while (low != high) {
+    uint32_t middle = low + (high - low) / 2;
+    auto entry = expressionAttributeAt(database, middle);
+    std::pair current{entry.getRoot(), entry.getNode()};
+    if (current < key || (upper && current == key))
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  return low;
+}
+
+uint32_t expressionAttributeForObject(const Database &database,
+                                      uint32_t object) {
+  auto reverseRow = [&](uint32_t index) {
+    return read32(database.data + database.expressionAttributeReverse +
+                  uint64_t{index} * sizeof(uint32_t));
+  };
+  uint32_t low = 0, high = database.expressionAttributeCount;
+  while (low != high) {
+    uint32_t middle = low + (high - low) / 2;
+    if (expressionAttributeAt(database, reverseRow(middle)).getObject() <
+        object)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  if (low == database.expressionAttributeCount)
+    return UINT32_MAX;
+  uint32_t row = reverseRow(low);
+  return expressionAttributeAt(database, row).getObject() == object
+             ? row
+             : UINT32_MAX;
+}
+
 bool isDefinitionDefault(const uint8_t *root) {
   return (read16(root + 14) &
           talos::reflection::expressionRootDefinitionMember) != 0;
@@ -4143,7 +4229,8 @@ bool originalBuiltinTypeDefault(const Database &database, uint32_t index,
 bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
-    std::vector<std::pair<uint64_t, uint64_t>> &matchOwners) {
+    std::vector<std::pair<uint64_t, uint64_t>> &matchOwners,
+    const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets) {
   using Kind = talos::reflection::VPIObjectKind;
   using Rel = talos::reflection::VPIRelationKind;
   using Mode = talos::reflection::VPITraversalMode;
@@ -4566,7 +4653,10 @@ bool validateExpressions(
                 (childNode && !isClockingReferenceNode(childNode) &&
                  read32(childNode + 4) == UINT32_MAX &&
                  read32(childNode + 28) ==
-                     talos::reflection::expressionMatchProjection))
+                     talos::reflection::expressionMatchProjection) ||
+                (childNode && std::binary_search(attributeTargets.begin(),
+                                                 attributeTargets.end(),
+                                                 std::pair{index, operand})))
               return false;
             continue; // The subject edge is private.
           }
@@ -8549,9 +8639,47 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
     frozenValueReferenced[valueIndex] = 1;
   }
+  std::vector<std::pair<uint32_t, uint32_t>> attributeTargets;
+  attributeTargets.reserve(database.expressionAttributeCount);
+  std::pair<uint32_t, uint32_t> previousAttributeOwner{};
+  uint32_t previousAttributeObject = 0;
+  for (uint32_t index = 0; index != database.expressionAttributeCount;
+       ++index) {
+    auto entry = expressionAttributeAt(database, index);
+    std::pair owner{entry.getRoot(), entry.getNode()};
+    const uint8_t *root = expressionRoot(database, entry.getRoot());
+    const uint8_t *recipe = root ? expressionTemplate(database, root) : nullptr;
+    const uint8_t *node =
+        recipe ? expressionNode(database, recipe, entry.getNode()) : nullptr;
+    uint32_t scope = 0;
+    using Kind = talos::reflection::VPIObjectKind;
+    if ((index && owner < previousAttributeOwner) || !node ||
+        isDefinitionDefault(root) ||
+        read16(node) != uint32_t(Kind::Operation) ||
+        entry.getObject() >= database.staticObjectCount ||
+        !expressionContext(database, root, scope))
+      return false;
+    const uint8_t *object = database.data + database.staticObjects +
+                            uint64_t{entry.getObject()} * kStaticObjectSize;
+    if (read16(object + 28) != uint32_t(Kind::Attribute) ||
+        read32(object + 8) != scope ||
+        (read16(object + 30) & talos::reflection::attributeOnDefinition))
+      return false;
+    previousAttributeOwner = owner;
+    attributeTargets.emplace_back(read32(root + 4), entry.getNode());
+    uint32_t row = read32(database.data + database.expressionAttributeReverse +
+                          uint64_t{index} * sizeof(uint32_t));
+    if (row >= database.expressionAttributeCount)
+      return false;
+    uint32_t attribute = expressionAttributeAt(database, row).getObject();
+    if (index && attribute <= previousAttributeObject)
+      return false;
+    previousAttributeObject = attribute;
+  }
+  std::sort(attributeTargets.begin(), attributeTargets.end());
   std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           matchOwners))
+                           matchOwners, attributeTargets))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -10199,7 +10327,8 @@ bool validateDatabaseImpl(const Database &database) {
   }
   if (!automaticGroupComplete() || callScopes.size() != callOwners.size() ||
       ownedClockingIOCount != clockingIOCount ||
-      attributeOwners.size() != attributeCount ||
+      attributeOwners.size() + database.expressionAttributeCount !=
+          attributeCount ||
       attributeOwners != attributeParents ||
       ownedAssertionOccurrences != assertionOccurrenceCount ||
       propertyDeclarationLinks != propertyInstanceCount)
@@ -10976,6 +11105,20 @@ bool validateDatabaseImpl(const Database &database) {
       }
     }
   }
+  for (uint32_t index = 0; index != database.expressionAttributeCount;
+       ++index) {
+    using namespace talos::reflection;
+    auto entry = expressionAttributeAt(database, index);
+    uint32_t rootOwner = read32(expressionRoot(database, entry.getRoot()));
+    uint32_t attribute = 0;
+    if (!tryPackTableIndex(TableKind::StaticObject, entry.getObject(),
+                           attribute) ||
+        attributeOwners.count(attribute) ||
+        (unpackTableIndexKind(rootOwner) == TableKind::StaticObject &&
+         !reachableStatic[unpackTableIndex(rootOwner)]))
+      return false;
+    reachableStatic[entry.getObject()] = true;
+  }
   if (std::find(reachableStatic.begin(), reachableStatic.end(), false) !=
       reachableStatic.end())
     return false;
@@ -11261,6 +11404,9 @@ bool sameDatabase(const Database &left, const Database &right) noexcept {
          left.expressionNodeCount == right.expressionNodeCount &&
          left.expressionOperands == right.expressionOperands &&
          left.expressionOperandCount == right.expressionOperandCount &&
+         left.expressionAttributes == right.expressionAttributes &&
+         left.expressionAttributeCount == right.expressionAttributeCount &&
+         left.expressionAttributeReverse == right.expressionAttributeReverse &&
          left.expressionLeaves == right.expressionLeaves &&
          left.expressionLeafCount == right.expressionLeafCount &&
          left.expressionBoundMembers == right.expressionBoundMembers &&
@@ -12695,6 +12841,22 @@ talos_rt_status designVPIRelationRange(const Database &database,
   *outRange = {};
   if (selector > UINT16_MAX)
     return TALOS_RT_EOF;
+  if (!iterate &&
+      selector == uint32_t(talos::reflection::VPIRelationKind::ParentRel) &&
+      database.expressionAttributeCount &&
+      isStaticObjectOffset(database, source.offset) &&
+      read16(database.data + source.offset + 28) ==
+          uint32_t(talos::reflection::VPIObjectKind::Attribute)) {
+    uint32_t object =
+        (source.offset - database.staticObjects) / kStaticObjectSize;
+    uint32_t row = expressionAttributeForObject(database, object);
+    if (row != UINT32_MAX) {
+      outRange->first =
+          database.relationCount + database.expressionAttributeCount + row;
+      outRange->count = 1;
+      return TALOS_RT_OK;
+    }
+  }
   auto mode = iterate ? talos::reflection::VPITraversalMode::Iterate
                       : talos::reflection::VPITraversalMode::Handle;
   uint32_t expressionRootIndex = 0, expressionOrdinal = 0,
@@ -12706,6 +12868,24 @@ talos_rt_status designVPIRelationRange(const Database &database,
     using Kind = talos::reflection::VPIObjectKind;
     using Rel = talos::reflection::VPIRelationKind;
     Kind kind = static_cast<Kind>(read16(node));
+    if (iterate && selector == uint32_t(Kind::Attribute)) {
+      if (kind != Kind::Operation || defaultBinding != UINT32_MAX ||
+          database.expressionAttributeCount == 0)
+        return TALOS_RT_EOF;
+      uint32_t first = boundExpressionAttributes(database, expressionRootIndex,
+                                                 expressionOrdinal, false);
+      if (first == database.expressionAttributeCount)
+        return TALOS_RT_EOF;
+      auto entry = expressionAttributeAt(database, first);
+      if (entry.getRoot() != expressionRootIndex ||
+          entry.getNode() != expressionOrdinal)
+        return TALOS_RT_EOF;
+      uint32_t end = boundExpressionAttributes(database, expressionRootIndex,
+                                               expressionOrdinal, true);
+      outRange->first = database.relationCount + first;
+      outRange->count = end - first;
+      return TALOS_RT_OK;
+    }
     bool matchProjection =
         !isClockingReferenceNode(node) && read32(node + 4) == UINT32_MAX &&
         read32(node + 28) == talos::reflection::expressionMatchProjection;
@@ -13132,6 +13312,29 @@ talos_rt_status designVPIRelationTarget(const Database &database,
                                         uint64_t relationIndex,
                                         talos_rt_design_cursor_v1 *outCursor,
                                         uint32_t *outType, bool *outStatement) {
+  // The attribute table follows physical relations in the relation-index
+  // domain. A second range identifies its inverse targets.
+  if (relationIndex >= database.relationCount &&
+      database.expressionAttributeCount) {
+    uint64_t index = relationIndex - database.relationCount;
+    if (index < database.expressionAttributeCount) {
+      auto entry = expressionAttributeAt(database, index);
+      outCursor->offset = database.staticObjects +
+                          uint64_t{entry.getObject()} * kStaticObjectSize;
+      *outType = uint32_t(talos::reflection::VPIObjectKind::Attribute);
+      *outStatement = false;
+      return TALOS_RT_OK;
+    }
+    index -= database.expressionAttributeCount;
+    if (index < database.expressionAttributeCount) {
+      auto entry = expressionAttributeAt(database, index);
+      *outStatement = false;
+      return expressionOperandTarget(database, entry.getRoot(), entry.getNode(),
+                                     outCursor->offset, *outType)
+                 ? TALOS_RT_OK
+                 : TALOS_RT_INVALID_HANDLE;
+    }
+  }
   uint32_t bindingIndex = 0;
   uint32_t payload = 0;
   if (decodeVirtualToken(relationIndex, kVirtualMemberTag, bindingIndex,

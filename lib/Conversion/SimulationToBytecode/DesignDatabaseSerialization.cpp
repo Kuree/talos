@@ -425,6 +425,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
   llvm::StringMap<sim::SimVPIExpressionDeclOp> expressionsBySymbol;
   DenseMap<Operation *, SmallVector<sim::SimVPIRelationDeclOp>>
       expressionChildren;
+  DenseMap<Operation *, SmallVector<std::pair<uint32_t, uint32_t>>>
+      expressionAttributeGroups;
+  struct ExpressionAttributeRecord {
+    uint32_t root, node, ordinal, object;
+  };
+  SmallVector<ExpressionAttributeRecord> expressionAttributeRecords;
+  SmallVector<uint32_t> expressionAttributeReverse;
   struct ResolvedNetRunRecord {
     uint32_t objectIndex = 0;
     uint32_t netType = 0;
@@ -4390,10 +4397,26 @@ SmallVector<uint8_t> serializeDesignDatabase(
       continue;
     }
     if (auto expression = expressionFor(relation.getSource())) {
-      if (reflection::isVPIComputedChildRelation(expression.getVpiKind(),
-                                                 relation.getSelector()))
+      if (relation.getSelector() == uint32_t(VPIObjectKind::Attribute)) {
+        auto target = resolvePhysicalReference(relation, relation.getTarget(),
+                                               "expression attribute");
+        if (!target || target->table != TableKind::StaticObject ||
+            target->vpiKind != uint32_t(VPIObjectKind::Attribute))
+          return {};
+        expressionAttributeGroups[expression].emplace_back(
+            relation.getOrdinal(), target->index);
+      } else if (reflection::isVPIComputedChildRelation(expression.getVpiKind(),
+                                                        relation.getSelector()))
         expressionChildren[expression].push_back(relation);
       continue;
+    }
+    if (relation.getSelector() == uint32_t(VPIRelationKind::ParentRel) &&
+        expressionFor(relation.getTarget()) &&
+        relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol) {
+      auto source =
+          anchorsBySymbol.lookup(relation.getSource().getSymbol().getValue());
+      if (source && source.getVpiKind() == uint32_t(VPIObjectKind::Attribute))
+        continue; // The expression attribute table supplies the inverse.
     }
     if (((isCaseLabel(relation) || isOrderedArgument(relation)) &&
          compactExpressionGroups.contains(relation.getSource())) ||
@@ -5664,6 +5687,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
              object->index;
     };
     constexpr uint64_t expressionCursorLimit = uint64_t{1} << 30;
+    using RootKey = std::tuple<uint32_t, uint16_t, uint16_t, uint32_t>;
+    auto rootKey = [](const ExpressionRootRecord &root) -> RootKey {
+      return {root.owner, root.selector, root.mode, root.ordinal};
+    };
+    SmallVector<std::pair<RootKey, ExpressionAttributeRecord>>
+        pendingAttributes;
     for (auto relation : expressionRootDeclarations) {
       if (expressionRoots.size() >= expressionCursorLimit) {
         relation.emitOpError(
@@ -5911,6 +5940,22 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                  rootMode,
                                  uint32_t(relation.getOrdinal()),
                                  {}});
+      if (!expressionAttributeGroups.empty()) {
+        for (auto [ordinal, node] : llvm::enumerate(order)) {
+          auto found = expressionAttributeGroups.find(node);
+          if (found == expressionAttributeGroups.end())
+            continue;
+          if (memberOwner) {
+            node.emitOpError("requires attributes on an elaborated expression");
+            return {};
+          }
+          for (auto [index, object] : found->second)
+            pendingAttributes.push_back(
+                {rootKey(expressionRoots.back()),
+                 {0, uint32_t(ordinal), index, object}});
+          expressionAttributeGroups.erase(found);
+        }
+      }
       llvm::append_range(expressionLeaves, leaves);
     }
     for (auto original : design.getOps<sim::SimVPIDefinitionTypeDefaultOp>()) {
@@ -5934,9 +5979,38 @@ SmallVector<uint8_t> serializeDesignDatabase(
                     expressionRootConcreteTypeDefault),
            uint32_t(source.lineColumn >> 32), source});
     }
-    llvm::sort(expressionRoots, [](const auto &left, const auto &right) {
-      return std::tie(left.owner, left.selector, left.mode, left.ordinal) <
-             std::tie(right.owner, right.selector, right.mode, right.ordinal);
+    llvm::sort(expressionRoots, [&](const auto &left, const auto &right) {
+      return rootKey(left) < rootKey(right);
+    });
+    if (!expressionAttributeGroups.empty()) {
+      design.emitOpError(
+          "expression attribute owner has no retained occurrence");
+      return {};
+    }
+    if (pendingAttributes.size() >= UINT32_MAX) {
+      design.emitOpError("too many VPI expression attributes");
+      return {};
+    }
+    for (auto [key, attribute] : pendingAttributes) {
+      auto root = llvm::lower_bound(
+          expressionRoots, key,
+          [&](const auto &row, const auto &key) { return rootKey(row) < key; });
+      if (root == expressionRoots.end() || rootKey(*root) != key)
+        return {};
+      attribute.root = static_cast<uint32_t>(root - expressionRoots.begin());
+      expressionAttributeRecords.push_back(attribute);
+    }
+    llvm::sort(expressionAttributeRecords,
+               [](const auto &left, const auto &right) {
+                 return std::tie(left.root, left.node, left.ordinal) <
+                        std::tie(right.root, right.node, right.ordinal);
+               });
+    for (uint32_t index = 0; index != expressionAttributeRecords.size();
+         ++index)
+      expressionAttributeReverse.push_back(index);
+    llvm::sort(expressionAttributeReverse, [&](uint32_t left, uint32_t right) {
+      return expressionAttributeRecords[left].object <
+             expressionAttributeRecords[right].object;
     });
     llvm::sort(frozenValueBindings, [](const FrozenValueBindingRecord &left,
                                        const FrozenValueBindingRecord &right) {
@@ -6646,7 +6720,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
   }
   uint64_t semanticTypeOffset =
       relationOffset + relations.size() * RelationLayout.size +
-      (includeStatements ? SemanticDirectoryLayout.size : 0);
+      (includeStatements ? SemanticDirectoryLayout.size : 0) +
+      (expressionAttributeRecords.empty()
+           ? 0
+           : ExpressionAttributeDirectoryLayout.size);
   uint64_t semanticTypeEdgeOffset =
       semanticTypeOffset + semanticTypes.size() * SemanticTypeLayout.size;
   uint64_t semanticRootBindingOffset =
@@ -6736,9 +6813,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
   uint64_t terminalDriverBindingOffset =
       expressionLeafShapeOffset +
       expressionLeafShapes.size() * ExpressionLeafShapeLayout.size;
-  uint64_t relationIndexOffset =
+  uint64_t expressionAttributeOffset =
       terminalDriverBindingOffset +
       terminalDriverBindings.size() * TerminalDriverBindingLayout.size;
+  uint64_t expressionAttributeReverseOffset =
+      expressionAttributeOffset +
+      expressionAttributeRecords.size() * ExpressionAttributeLayout.size;
+  uint64_t relationIndexOffset =
+      expressionAttributeReverseOffset +
+      expressionAttributeReverse.size() * sizeof(uint32_t);
   uint64_t relationIndexDimensionOffset =
       relationIndexOffset + relationIndices.size() * RelationIndexLayout.size;
   uint64_t relationIndexKeyOffset =
@@ -7134,6 +7217,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
     writer.setExpressionLeafShapeCount(expressionLeafShapes.size());
     writer.setTerminalDriverBindingOffset(terminalDriverBindingOffset);
     writer.setTerminalDriverBindingCount(terminalDriverBindings.size());
+    if (!expressionAttributeRecords.empty()) {
+      ExpressionAttributeDirectoryWriter extension(
+          output.data() + semanticDirectoryOffset +
+          SemanticDirectoryLayout.size);
+      extension.setOffset(expressionAttributeOffset);
+      extension.setCount(expressionAttributeRecords.size());
+      extension.setReverseOffset(expressionAttributeReverseOffset);
+    }
 
     writer.setRelationIndexOffset(relationIndexOffset);
     writer.setRelationIndexCount(relationIndices.size());
@@ -7619,6 +7710,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
     writer.setMode(root.mode);
     writer.setOrdinal(root.ordinal);
   }
+  for (auto [index, attribute] : llvm::enumerate(expressionAttributeRecords)) {
+    ExpressionAttributeWriter writer(output.data() + expressionAttributeOffset +
+                                     index * ExpressionAttributeLayout.size);
+    writer.setRoot(attribute.root);
+    writer.setNode(attribute.node);
+    writer.setObject(attribute.object);
+  }
+  for (auto [index, row] : llvm::enumerate(expressionAttributeReverse))
+    detail::writeU32LE(output.data() + expressionAttributeReverseOffset +
+                           index * sizeof(uint32_t),
+                       row);
   for (auto [index, recipe] : llvm::enumerate(expressionTemplates)) {
     ExpressionTemplateWriter writer(output.data() + expressionTemplateOffset +
                                     index * ExpressionTemplateLayout.size);
@@ -7800,7 +7902,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
   writer.setMagic(reinterpret_cast<const uint8_t *>(magic));
   writer.setVersion(TALOS_RT_VERSION);
   writer.setReserved(static_cast<uint32_t>(semanticDirectoryOffset));
-  writer.setProfile(profile);
+  writer.setProfile(
+      profile |
+      (expressionAttributeRecords.empty() ? 0 : expressionAttributeProfile));
   writer.setHeaderSize(HeaderLayout.size);
   writer.setImageSize(output.size());
   writer.setRoot(scopeOffsets.lookup(root.getId()));

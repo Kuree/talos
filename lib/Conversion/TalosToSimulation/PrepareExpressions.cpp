@@ -1858,6 +1858,13 @@ VPIExpressionMaterializer::resolveImpl(
         node.matchedSubject != SIZE_MAX
             ? plan[node.matchedSubject].endpoint->reference
             : sim::VPIObjectRefAttr{});
+    // IEEE 1800-2023 37.83. The public match projection owns the source
+    // operator's attributes when its subject is stored privately.
+    if (node.kind == uint32_t(Kind::Operation) &&
+        (node.matchedSubject != SIZE_MAX ||
+         (index < projections.size() && projections[index] == SIZE_MAX)))
+      if (auto attributes = node.source->getAttr("hdl_vpi_attributes"))
+        occurrence->setAttr("hdl_vpi_attributes", attributes);
     if (node.kind == uint32_t(Kind::Constant) &&
         (node.code == reflection::vpiTimeConstant ||
          node.code == reflection::vpiRealConstant)) {
@@ -2280,7 +2287,11 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
   for (auto port : design.getOps<sim::SimPortDeclOp>())
     if (port->hasAttr(attributesKey))
       ports.push_back(port);
-  if (sources.empty() && ports.empty())
+  SmallVector<sim::SimVPIExpressionDeclOp> expressions;
+  for (auto expression : design.getOps<sim::SimVPIExpressionDeclOp>())
+    if (expression->hasAttr(attributesKey))
+      expressions.push_back(expression);
+  if (sources.empty() && ports.empty() && expressions.empty())
     return success();
   auto *context = builder.getContext();
   auto numeric = [&](Reference category, uint64_t id) {
@@ -2411,6 +2422,17 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
                     uint32_t(Kind::Port), port.getScopeId(), attributes)))
       return failure();
     port->removeAttr(attributesKey);
+  }
+  for (auto expression : expressions) {
+    auto attributes = expression->getAttrOfType<ArrayAttr>(attributesKey);
+    auto scope = expression.getScopeId();
+    if (!attributes || !scope || expression.getDefinitionAttr())
+      return expression.emitOpError(
+          "requires attributes on an elaborated expression");
+    if (failed(emit(expression, symbolic(expression.getSymNameAttr()),
+                    expression.getVpiKind(), *scope, attributes)))
+      return failure();
+    expression->removeAttr(attributesKey);
   }
   return success();
 }

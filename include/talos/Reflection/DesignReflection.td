@@ -619,6 +619,23 @@ def ExpressionLeafShape : ReflectionLayout<"ExpressionLeafShape", 12,
   [ExpressionLeafShapeSemanticTypeIndex, ExpressionLeafShapeKind,
    ExpressionLeafShapeReserved, ExpressionLeafShapeIdentifier]>;
 
+// IEEE 1800-2023 37.83. Attributes belong to an expression occurrence,
+// so shared recipes do not carry instance-specific attribute identities.
+def ExpressionAttributeRoot : ReflectionField<"Root", 0, U32LE>;
+def ExpressionAttributeNode : ReflectionField<"Node", 4, U32LE>;
+def ExpressionAttributeObject : ReflectionField<"Object", 8, U32LE>;
+def ExpressionAttribute : ReflectionLayout<"ExpressionAttribute", 12,
+  [ExpressionAttributeRoot, ExpressionAttributeNode, ExpressionAttributeObject]>;
+
+// Present after the semantic directory only if the image has operation
+// attributes. Reverse rows are u32 forward-row indices ordered by Object.
+def ExpressionAttributeDirectoryOffset : ReflectionField<"Offset", 0, U64LE>;
+def ExpressionAttributeDirectoryCount : ReflectionField<"Count", 8, U64LE>;
+def ExpressionAttributeDirectoryReverse : ReflectionField<"ReverseOffset", 16, U64LE>;
+def ExpressionAttributeDirectory : ReflectionLayout<"ExpressionAttributeDirectory", 24,
+  [ExpressionAttributeDirectoryOffset, ExpressionAttributeDirectoryCount,
+   ExpressionAttributeDirectoryReverse]>;
+
 // Per-bit immutable resolved-net subtypes. Runs are sorted by object index and
 // first bit, nonoverlapping, and maximally coalesced. Missing bits deliberately
 // mean that the exact dominating subtype is unavailable.

@@ -1388,7 +1388,9 @@ vpiHandle makeRelatedHandle(__vpiHandle *source,
     setError(source->owner, "VPI class member binding is invalid", vpiInternal);
     return nullptr;
   }
-  if (instanceMember || targetType == vpiConstraint) {
+  if (instanceMember || targetType == vpiConstraint ||
+      targetType == vpiAttribute ||
+      (sourceType == vpiAttribute && targetType == vpiOperation)) {
     auto *handle = findHandle(result);
     if (!handle)
       return nullptr;
@@ -5385,6 +5387,10 @@ void inheritExpressionContext(__vpiHandle &target, const __vpiHandle &source) {
                                   : source.frameActivation;
   if (!activation)
     return;
+  if (target.exactVpiType == vpiAttribute) {
+    target.expressionFrameActivation = activation;
+    return;
+  }
   talos_rt_design_info_v1 info{};
   const bool local =
       talos_rt_cached_design_info(target.owner->context, target.cursor,
@@ -13222,13 +13228,21 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
         return semantic;
   }
   if (!reference || sourceDesign) {
-    if (reference && type == vpiMatchItem &&
+    bool projectedAttributes = reference && type == vpiAttribute &&
+                               sourceType == vpiOperation &&
+                               referenceHandle->matchOccurrence.offset;
+    if (reference && (type == vpiMatchItem || projectedAttributes) &&
         referenceHandle->matchOccurrence.offset)
       parent = referenceHandle->matchOccurrence;
     relationStatus = talos_rt_cached_vpi_relation_range(
         state->context, parent,
         relationElementSelector ? storageSelector : static_cast<uint32_t>(type),
         true, &range);
+    if (projectedAttributes && relationStatus == TALOS_RT_EOF) {
+      parent = referenceHandle->cursor;
+      relationStatus = talos_rt_cached_vpi_relation_range(
+          state->context, parent, vpiAttribute, true, &range);
+    }
   } else {
     __vpiHandle *source = referenceHandle;
     const auto *access =

@@ -249,6 +249,17 @@ void inspectLocalABI(talos_rt_context *context, LocalProbe &probe,
   EXPECT_EQ(vpi_compare_objects(shadow, selection), 1);
   EXPECT_EQ(vpi_compare_objects(selection, probe.value), 0);
   EXPECT_EQ(readInt(probe.expression), 28);
+  auto attributes = vpi_iterate(vpiAttribute, probe.expression);
+  ASSERT_NE(attributes, nullptr);
+  auto attribute = vpi_scan(attributes);
+  ASSERT_NE(attribute, nullptr);
+  EXPECT_EQ(vpi_scan(attributes), nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiName, attribute), "frame_note");
+  EXPECT_EQ(readInt(attribute), 17);
+  auto attributeParent = vpi_handle(vpiParent, attribute);
+  ASSERT_NE(attributeParent, nullptr);
+  EXPECT_EQ(vpi_compare_objects(attributeParent, probe.expression), 1);
+  EXPECT_EQ(readInt(attributeParent), 28);
   number = 9;
   ASSERT_EQ(talos_rt_v1_native_state_store_plane(
                 context,
@@ -257,6 +268,9 @@ void inspectLocalABI(talos_rt_context *context, LocalProbe &probe,
                 reinterpret_cast<uint8_t *>(&number), &changed),
             TALOS_RT_OK);
   EXPECT_EQ(readInt(probe.expression), 32);
+  EXPECT_EQ(readInt(attributeParent), 32);
+  EXPECT_EQ(vpi_release_handle(attributeParent), 1);
+  EXPECT_EQ(vpi_release_handle(attribute), 1);
   number = 5;
   ASSERT_EQ(talos_rt_v1_native_state_store_plane(
                 context,

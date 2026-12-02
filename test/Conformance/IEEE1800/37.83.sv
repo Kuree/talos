@@ -7,6 +7,7 @@
 // CHECK-DAG: w: vpiAttribute name=flag value=1 parent=w def=0
 // CHECK-DAG: top: vpiAttribute name=part value=3 parent=top def=1
 // CHECK-DAG: statement: vpiAttribute name=note value=4 parent=vpiAssignment def=0
+// CHECK-DAG: operator: vpiAttribute name=arithmetic value=9 parent=vpiOperation def=0
 
 (* part = 3 *)
 module top;
@@ -14,7 +15,7 @@ module top;
 (* flag *) logic w;
 import "DPI-C" context function void probe();
 initial begin
-  (* note = 4 *) v = 1;
+  (* note = 4 *) v = w ^ (* arithmetic = 9 *) 1'b0;
   probe();
   $finish;
 end

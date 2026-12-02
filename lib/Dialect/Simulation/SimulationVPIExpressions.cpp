@@ -1147,6 +1147,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           expression.getMode() != VPIRelationMode::Handle)
         return expression.emitOpError(
             "requires the matching private subject owner");
+      if (llvm::any_of(outgoing[self], [](auto relation) {
+            return relation.getSelector() == uint32_t(Kind::Attribute);
+          }))
+        return expression.emitOpError(
+            "match subject attributes require the public projection");
     } else {
       if (slot.size() != 1 || slot[0].getTarget() != self)
         return expression.emitOpError(
@@ -1155,6 +1160,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     }
     for (auto relation : incoming[self])
       if (relation != exactOwner &&
+          !(relation.getSelector() == uint32_t(Relation::ParentRel) &&
+            relation.getMode() == VPIRelationMode::Handle &&
+            endpoints.contains(relation.getSource()) &&
+            endpoints.lookup(relation.getSource()).kind ==
+                uint32_t(Kind::Attribute)) &&
           !(relation.getSelector() == uint32_t(Relation::UseRel) &&
             relation.getMode() == VPIRelationMode::Iterate))
         return expression.emitOpError(
@@ -1183,10 +1193,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             }))
           return expression.emitOpError(
               "requires an exact matched subject identifier");
-      if (outgoing[self].empty())
+      if (llvm::none_of(outgoing[self], [](auto relation) {
+            return relation.getSelector() == uint32_t(Relation::MatchItemRel);
+          }))
         return expression.emitOpError(
             "match-item projection requires at least one item");
       for (auto relation : outgoing[self]) {
+        if (relation.getSelector() == uint32_t(Kind::Attribute))
+          continue;
         auto item = endpoints.find(relation.getTarget());
         if (relation.getSelector() != uint32_t(Relation::MatchItemRel) ||
             relation.getMode() != VPIRelationMode::Iterate ||

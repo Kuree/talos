@@ -18,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 TEST(GeneratedDesignDatabase, Attributes) {
@@ -101,15 +102,79 @@ TEST(GeneratedDesignDatabase, Attributes) {
   }
   ASSERT_NE(firstParent, 0u);
   ASSERT_NE(mismatchedParent, 0u);
-  auto corrupt = image;
-  RelationWriter(corrupt.data() + mismatchedParent)
-      .setTargetIndexAndTable(firstTarget);
-  HeaderWriter(corrupt.data())
-      .setChecksum(talos_stable_image_checksum(corrupt.data(), corrupt.size(),
-                                               field::HeaderChecksum));
-  auto invalid = execution;
-  invalid.design_database = corrupt.data();
-  EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  auto rejects = [&](auto mutate) {
+    auto corrupt = image;
+    mutate(corrupt.data());
+    HeaderWriter(corrupt.data())
+        .setChecksum(talos_stable_image_checksum(corrupt.data(), corrupt.size(),
+                                                 field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = corrupt.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  rejects([&](uint8_t *data) {
+    RelationWriter(data + mismatchedParent).setTargetIndexAndTable(firstTarget);
+  });
+  ASSERT_NE(header.getProfile() & expressionAttributeProfile, 0u);
+  ExpressionAttributeDirectoryView expressionAttributes(
+      image.data() + header.getReserved() + SemanticDirectoryLayout.size);
+  ASSERT_EQ(expressionAttributes.getCount(), 7u);
+  std::vector<uint32_t> roots;
+  uint64_t matchAttributeOffset = 0;
+  for (uint64_t i = 0; i != expressionAttributes.getCount(); ++i) {
+    ExpressionAttributeView entry(image.data() +
+                                  expressionAttributes.getOffset() +
+                                  i * ExpressionAttributeLayout.size);
+    StaticObjectView attribute(image.data() +
+                               directory.getStaticObjectOffset() +
+                               entry.getObject() * StaticObjectLayout.size);
+    std::string_view name(reinterpret_cast<const char *>(
+        image.data() + header.getStringOffset() + attribute.getName()));
+    if (name == "operator_mark")
+      roots.push_back(entry.getRoot());
+    if (name == "match_mark")
+      matchAttributeOffset =
+          expressionAttributes.getOffset() + i * ExpressionAttributeLayout.size;
+  }
+  ASSERT_EQ(roots.size(), 2u);
+  EXPECT_NE(roots[0], roots[1]);
+  auto recipe = [&](uint32_t root) {
+    return ExpressionRootBindingView(
+               image.data() + directory.getExpressionRootBindingOffset() +
+               root * ExpressionRootBindingLayout.size)
+        .getTemplateIndex();
+  };
+  EXPECT_EQ(recipe(roots[0]), recipe(roots[1]));
+  ASSERT_NE(matchAttributeOffset, 0u);
+  ExpressionAttributeView matchAttribute(image.data() + matchAttributeOffset);
+  ExpressionTemplateView matchTemplate(
+      image.data() + directory.getExpressionTemplateOffset() +
+      recipe(matchAttribute.getRoot()) * ExpressionTemplateLayout.size);
+  ExpressionNodeView projection(
+      image.data() + directory.getExpressionNodeOffset() +
+      (matchTemplate.getFirstNode() + matchAttribute.getNode()) *
+          ExpressionNodeLayout.size);
+  ExpressionOperandView privateSubject(
+      image.data() + directory.getExpressionOperandOffset() +
+      (matchTemplate.getFirstOperand() + projection.getFirstOperand()) *
+          ExpressionOperandLayout.size);
+  ASSERT_LT(privateSubject.getTarget(), matchTemplate.getNodeCount());
+  rejects([&](uint8_t *data) {
+    ExpressionAttributeWriter(data + matchAttributeOffset)
+        .setNode(privateSubject.getTarget());
+  });
+  rejects([&](uint8_t *data) {
+    ExpressionAttributeWriter(data + expressionAttributes.getOffset())
+        .setRoot(UINT32_MAX);
+  });
+  rejects([&](uint8_t *data) {
+    ExpressionAttributeWriter(data + expressionAttributes.getOffset())
+        .setNode(UINT32_MAX);
+  });
+  rejects([&](uint8_t *data) {
+    detail::writeU32LE(data + expressionAttributes.getReverseOffset(),
+                       UINT32_MAX);
+  });
 
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
@@ -258,6 +323,61 @@ TEST(GeneratedDesignDatabase, Attributes) {
     ++markedAssignments;
   }
   EXPECT_EQ(markedAssignments, 1u);
+
+  std::vector<vpiHandle> operatorMarks;
+  for (const char *name : {"top.instance_name", "top.copy_name"}) {
+    auto leaf = named(name);
+    ASSERT_NE(leaf, nullptr);
+    auto leafProcesses = vpi_iterate(vpiProcess, leaf);
+    ASSERT_NE(leafProcesses, nullptr);
+    auto initial = keep(vpi_scan(leafProcesses));
+    ASSERT_NE(initial, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, initial), vpiInitial);
+    EXPECT_EQ(vpi_scan(leafProcesses), nullptr);
+    auto assignment = keep(vpi_handle(vpiStmt, initial));
+    ASSERT_NE(assignment, nullptr);
+    auto operation = keep(vpi_handle(vpiRhs, assignment));
+    ASSERT_NE(operation, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, operation), vpiAddOp);
+    auto outerAttributes = attributes(operation);
+    expectInteger(outerAttributes, "operator_mark", false, 23);
+    expectInteger(outerAttributes, "operator_flag", false, 1);
+    ASSERT_NE(outerAttributes.find({"operator_mark", false}),
+              outerAttributes.end());
+    operatorMarks.push_back(outerAttributes.at({"operator_mark", false}));
+    auto operands = vpi_iterate(vpiOperand, operation);
+    ASSERT_NE(operands, nullptr);
+    auto input = keep(vpi_scan(operands));
+    auto inner = keep(vpi_scan(operands));
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(inner, nullptr);
+    EXPECT_EQ(vpi_scan(operands), nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, inner), vpiBitXorOp);
+    expectInteger(attributes(inner), "inner_mark", false, 31);
+  }
+  EXPECT_EQ(vpi_compare_objects(operatorMarks[0], operatorMarks[1]), 0);
+
+  auto sequence = named("top.tagged_match");
+  ASSERT_NE(sequence, nullptr);
+  auto subject = keep(vpi_handle(vpiExpr, sequence));
+  ASSERT_NE(subject, nullptr);
+  auto matchAttributes = attributes(subject);
+  expectInteger(matchAttributes, "match_mark", false, 19);
+  ASSERT_NE(matchAttributes.find({"match_mark", false}), matchAttributes.end());
+  auto projectedParent =
+      keep(vpi_handle(vpiParent, matchAttributes.at({"match_mark", false})));
+  ASSERT_NE(projectedParent, nullptr);
+  auto matchItems = vpi_iterate(vpiMatchItem, projectedParent);
+  ASSERT_NE(matchItems, nullptr);
+  auto action = keep(vpi_scan(matchItems));
+  ASSERT_NE(action, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, action), vpiAssignment);
+  EXPECT_EQ(vpi_scan(matchItems), nullptr);
+  auto variableSequence = named("top.tagged_variable");
+  ASSERT_NE(variableSequence, nullptr);
+  auto projectedVariable = keep(vpi_handle(vpiExpr, variableSequence));
+  ASSERT_NE(projectedVariable, nullptr);
+  expectInteger(attributes(projectedVariable), "flag", false, 1);
 
   for (auto handle : retained)
     EXPECT_EQ(vpi_release_handle(handle), 1);

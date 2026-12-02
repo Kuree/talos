@@ -2040,6 +2040,9 @@ struct DesignDatabaseCache {
   uint64_t frozenValuePayload = 0;
   uint64_t frozenValuePayloadSize = 0;
   uint64_t stateBitCount = 0;
+  uint64_t expressionAttributes = 0;
+  uint64_t expressionAttributeCount = 0;
+  uint64_t expressionAttributeReverse = 0;
   bool validated = false;
 };
 

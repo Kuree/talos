@@ -6275,9 +6275,8 @@ LogicalResult SimDesignOp::verifyRegions() {
         uint32_t(reflection::VPIObjectKind::Attribute)) {
       auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
           symbolDeclaration(relation.getTarget()));
-      if (!physicalSource || isa<SimVPIExpressionDeclOp>(physicalSource))
-        return relation.emitOpError(
-            "attribute requires an exact physical owner");
+      if (!physicalSource)
+        return relation.emitOpError("attribute requires an exact owner");
       auto scope =
           llvm::TypeSwitch<Operation *, std::optional<uint64_t>>(physicalSource)
               .Case<SimScopeDeclOp>([](auto op) { return op.getId(); })
@@ -6287,14 +6286,18 @@ LogicalResult SimDesignOp::verifyRegions() {
                     SimVPICallDeclOp>([](auto op) { return op.getScopeId(); })
               .Case<SimVPIObjectAnchorOp>(
                   [](auto op) { return op.getEnclosingScopeId(); })
+              .Case<SimVPIExpressionDeclOp>(
+                  [](auto op) -> std::optional<uint64_t> {
+                    return op.getDefinitionAttr() ? std::nullopt
+                                                  : op.getScopeId();
+                  })
               .Default([](Operation *) { return std::nullopt; });
       if (!target ||
           *targetKind != uint32_t(reflection::VPIObjectKind::Attribute) ||
           !scope || *scope != target.getEnclosingScopeId() ||
           relation.getOrdinal() != target.getOwnerOrdinal() ||
           !attributeOwners.try_emplace(targetIdentity, sourceIdentity).second)
-        return relation.emitOpError(
-            "attribute requires one exact physical owner");
+        return relation.emitOpError("attribute requires one exact owner");
     }
     if (*sourceKind == uint32_t(reflection::VPIObjectKind::Attribute) &&
         relation.getSelector() ==

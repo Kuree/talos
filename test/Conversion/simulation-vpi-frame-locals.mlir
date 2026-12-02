@@ -30,6 +30,9 @@ module attributes {
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = statement, id = 13 : i64> selector 82 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @sum>
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @sum> selector 97 iterate ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @value> {simulation.vpi_expression_identifier = "value"}
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @sum> selector 97 iterate ordinal 1 to #simulation.vpi_ref<kind = symbol, symbol = @shadow> {simulation.vpi_expression_identifier = "value"}
+    simulation.vpi_object.anchor @operation_attribute id 0 type 105 in 1 ordinal 0 hierarchy "" debug "frame_note" <{vpi_type = #word, immutable_value = #simulation.frozen_constant<value = [17 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @sum> selector 105 iterate ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @operation_attribute>
+    simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @operation_attribute> selector 81 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @sum>
     simulation.vpi_expression.decl @selected id 101 type 42 in 1 owned_by #simulation.vpi_ref<kind = statement, id = 13 : i64> selector 77 handle ordinal 0 : i32 <{vpi_type = #bits}>
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = statement, id = 13 : i64> selector 77 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @selected>
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @selected> selector 81 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @shadow>

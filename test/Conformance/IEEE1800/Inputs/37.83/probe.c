@@ -15,8 +15,9 @@ static void attributes(const char *where, vpiHandle object) {
     vpiHandle parent = vpi_handle(vpiParent, a);
     printf("%s: %s", where, vpi_get_str(vpiType, a));
     printf(" name=%s value=%d", vpi_get_str(vpiName, a), value(a));
-    /* A statement has no name, so its type identifies it. */
-    if (parent && vpi_get(vpiType, parent) == vpiAssignment)
+    /* These statement and operator occurrences have no names. */
+    int parent_type = parent ? vpi_get(vpiType, parent) : 0;
+    if (parent_type == vpiAssignment || parent_type == vpiOperation)
       printf(" parent=%s", vpi_get_str(vpiType, parent));
     else
       printf(" parent=%s", parent ? vpi_get_str(vpiName, parent) : "null");
@@ -31,4 +32,5 @@ void probe(void) {
   vpiHandle p = vpi_scan(vpi_iterate(vpiProcess, vpi_handle_by_name("top", 0)));
   vpiHandle first = vpi_scan(vpi_iterate(vpiStmt, vpi_handle(vpiStmt, p)));
   attributes("statement", first);
+  attributes("operator", first ? vpi_handle(vpiRhs, first) : NULL);
 }
