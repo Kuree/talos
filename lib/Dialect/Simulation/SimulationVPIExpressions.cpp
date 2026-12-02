@@ -428,7 +428,8 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   if (oneStep && (getMode() != VPIRelationMode::Handle ||
                   (getSelector() != uint32_t(Relation::DelayRel) &&
                    getSelector() != uint32_t(Relation::OutputSkewRel))))
-    return emitOpError("one-step constant requires a clocking skew slot");
+    return emitOpError(
+        "one-step constant requires a delay or clocking skew slot");
   bool assertionStructure =
       reflection::isVPIStructuredAssertionExpression(getVpiKind());
   if (assertionStructure && (!sourceOnly || getDefinitionAttr()))
@@ -1027,6 +1028,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool clockingSkew = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
                         reflection::isVPIClockingSkewSlot(
                             owner->second.kind, expression.getSelector());
+    bool proceduralDelay =
+        ownerStatement && owner->second.kind == uint32_t(Kind::DelayControl) &&
+        expression.getSelector() == uint32_t(Relation::DelayRel);
     if (expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
         (!clockingSkew || !reflection::vpiSkewUsesDelayControl(
                               owner->second.kind, expression.getSelector())))
@@ -1034,11 +1038,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           "declarative delay requires a clocking skew owner");
     if (expression.getVpiKind() == uint32_t(Kind::Constant) &&
         expression.getSourceFlags() == reflection::expressionOneStep &&
-        !clockingSkew &&
+        !clockingSkew && !proceduralDelay &&
         (!ownerExpression ||
          owner->second.kind != uint32_t(Kind::DelayControl)))
       return expression.emitOpError(
-          "one-step constant requires a clocking skew owner");
+          "one-step constant requires a clocking skew or procedural delay");
     if (expression.getVpiKind() == uint32_t(Kind::EventControl) &&
         !clockingEvent)
       return expression.emitOpError(

@@ -1,6 +1,6 @@
 // CLAUSE: Delay control: vpiDelay and vpi_get_delays give the delay, vpiStmt the controlled statement, NULL when on an assignment
 // XFAIL: *
-// vpiDelay is null on a delay control, and vpi_get_delays reports that delay metadata is unavailable (it covers nets and intermodule paths only).
+// vpi_get_delays does not yet report values for procedural delay controls.
 // RUN: %clang -c -fPIC %S/Inputs/37.68/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

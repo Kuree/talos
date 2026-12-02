@@ -223,9 +223,10 @@ TEST(GeneratedDesignDatabase, CompoundEventConditions) {
   checkEventConditions(1);
 }
 
-TEST(GeneratedDesignDatabase, EventTriggerRelations) {
+static void
+encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
+                          talos_rt_execution_descriptor_v1 &execution) {
   using namespace talos;
-  using namespace talos::reflection;
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
   mlir::DialectRegistry registry;
@@ -242,19 +243,26 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
   options.vpi = "full";
   auto encoded = encodeSimulationDesign(design, options);
   ASSERT_TRUE(mlir::succeeded(encoded));
-  talos_rt_execution_descriptor_v1 execution{};
+  result = std::move(*encoded);
   execution.version = TALOS_RT_VERSION;
-  execution.flags = encoded->executionFlags;
-  execution.bytecode = encoded->bytecode.data();
-  execution.bytecode_size = encoded->bytecode.size();
-  execution.design_database = encoded->designDatabase.data();
-  execution.design_database_size = encoded->designDatabase.size();
-  execution.state_bit_count = encoded->stateBitCount;
+  execution.flags = result.executionFlags;
+  execution.bytecode = result.bytecode.data();
+  execution.bytecode_size = result.bytecode.size();
+  execution.design_database = result.designDatabase.data();
+  execution.design_database_size = result.designDatabase.size();
+  execution.state_bit_count = result.stateBitCount;
   for (unsigned byte = 0; byte != 8; ++byte)
-    execution.checksum |= uint64_t{encoded->bytecode[32 + byte]} << (byte * 8);
+    execution.checksum |= uint64_t{result.bytecode[32 + byte]} << (byte * 8);
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+}
 
-  const auto &image = encoded->designDatabase;
+TEST(GeneratedDesignDatabase, EventTriggerRelations) {
+  using namespace talos;
+  using namespace talos::reflection;
+  EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const auto &image = encoded.designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
   EXPECT_EQ(directory.getExpressionNodeCount(), 0u);
@@ -362,5 +370,112 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
   EXPECT_TRUE(expected.empty());
   EXPECT_EQ(vpi_release_handle(body), 1);
   EXPECT_EQ(vpi_release_handle(task), 1);
+  EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
+}
+
+TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  auto named = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
+  };
+  auto intValue = [](vpiHandle handle) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(handle, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+  auto base = named("top.count_base");
+  ASSERT_NE(base, nullptr);
+  s_vpi_value live{};
+  live.format = vpiIntVal;
+  live.value.integer = 4;
+  vpi_put_value(base, &live, nullptr, vpiNoDelay);
+  ASSERT_EQ(vpi_chk_error(nullptr), 0);
+
+  auto task = named("top.delays");
+  ASSERT_NE(task, nullptr);
+  auto body = vpi_handle(vpiStmt, task);
+  ASSERT_NE(body, nullptr);
+  auto statements = vpi_iterate(vpiStmt, body);
+  ASSERT_NE(statements, nullptr);
+  unsigned additions = 0, intraAssignments = 0, oneSteps = 0, triples = 0;
+  while (auto statement = vpi_scan(statements)) {
+    bool intra = vpi_get(vpiType, statement) == vpiAssignment;
+    auto control = intra ? vpi_handle(vpiDelayControl, statement) : statement;
+    ASSERT_NE(control, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, control), vpiDelayControl);
+    auto delay = vpi_handle(vpiDelay, control);
+    ASSERT_NE(delay, nullptr);
+    auto controlled = vpi_handle(vpiStmt, control);
+    if (intra) {
+      ++intraAssignments;
+      EXPECT_EQ(controlled, nullptr);
+      EXPECT_EQ(vpi_get(vpiConstType, delay), vpiTimeConst);
+      EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "2ns");
+      auto rhs = vpi_handle(vpiRhs, statement);
+      ASSERT_NE(rhs, nullptr);
+      EXPECT_EQ(vpi_compare_objects(delay, rhs), 0);
+      EXPECT_EQ(intValue(rhs), 5);
+      EXPECT_EQ(vpi_release_handle(rhs), 1);
+      EXPECT_EQ(vpi_release_handle(control), 1);
+    } else {
+      ASSERT_NE(controlled, nullptr);
+      if (vpi_get(vpiType, delay) == vpiConstant) {
+        ++oneSteps;
+        EXPECT_EQ(vpi_get(vpiConstType, delay), vpiOneStepConst);
+        EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "1step");
+        EXPECT_EQ(vpi_get(vpiType, controlled), vpiNullStmt);
+      } else {
+        EXPECT_EQ(vpi_get(vpiType, controlled), vpiAssignment);
+        EXPECT_EQ(vpi_get(vpiType, delay), vpiOperation);
+        int operation = vpi_get(vpiOpType, delay);
+        auto operands = vpi_iterate(vpiOperand, delay);
+        ASSERT_NE(operands, nullptr);
+        if (operation == vpiAddOp) {
+          ++additions;
+          auto first = vpi_scan(operands);
+          auto second = vpi_scan(operands);
+          ASSERT_NE(first, nullptr);
+          ASSERT_NE(second, nullptr);
+          EXPECT_EQ(vpi_compare_objects(first, base), 1);
+          EXPECT_EQ(intValue(second), 1);
+          EXPECT_EQ(intValue(delay), 5);
+          EXPECT_EQ(vpi_release_handle(first), 1);
+          EXPECT_EQ(vpi_release_handle(second), 1);
+        } else {
+          ++triples;
+          EXPECT_EQ(operation, vpiMinTypMaxOp);
+          for (int expected : {1, 3, 4}) {
+            auto operand = vpi_scan(operands);
+            ASSERT_NE(operand, nullptr);
+            EXPECT_EQ(intValue(operand), expected);
+            EXPECT_EQ(vpi_release_handle(operand), 1);
+          }
+          EXPECT_EQ(intValue(delay), 3);
+        }
+        EXPECT_EQ(vpi_scan(operands), nullptr);
+      }
+      EXPECT_EQ(vpi_release_handle(controlled), 1);
+    }
+    EXPECT_EQ(vpi_release_handle(delay), 1);
+    EXPECT_EQ(vpi_release_handle(statement), 1);
+  }
+  EXPECT_EQ(additions, 1u);
+  EXPECT_EQ(intraAssignments, 1u);
+  EXPECT_EQ(oneSteps, 1u);
+  EXPECT_EQ(triples, 1u);
+  for (auto handle : {base, body, task})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
   EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
 }

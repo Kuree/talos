@@ -4707,6 +4707,9 @@ bool validateExpressions(
         talos::reflection::isVPIClockingSkewSlot(ownerKind, selector);
     bool delayControl =
         talos::reflection::vpiSkewUsesDelayControl(ownerKind, selector);
+    bool proceduralDelay = table == talos::reflection::TableKind::Statement &&
+                           ownerKind == uint32_t(Kind::DelayControl) &&
+                           selector == uint16_t(Rel::DelayRel);
     if (clockingSkew && ownerKind == uint32_t(Kind::ClockingIODecl)) {
       uint32_t direction = talos::reflection::decodeAssertionFormalDirection(
           read16(database.data + owner + 30));
@@ -4828,7 +4831,7 @@ bool validateExpressions(
         ((rootKind == Kind::DelayControl) != delayControl) ||
         (rootKind == Kind::Constant &&
          read16(rootNode + 2) == talos::reflection::vpiOneStepConstant &&
-         !clockingSkew))
+         !clockingSkew && !proceduralDelay))
       return false;
     if (clockingSkew) {
       uint32_t value =

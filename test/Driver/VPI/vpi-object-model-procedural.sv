@@ -99,9 +99,9 @@ endmodule
 // CHECK-NEXT: vpiBegin objects=5 properties=5/7 relations=3/21 answers=37
 // CHECK-NEXT: vpiCase objects=2 properties=7/8 relations=3/5 answers=20
 // CHECK-NEXT: vpiCaseItem objects=5 properties=5/5 relations=2/2 answers=33
-// CHECK-NEXT: vpiConstant objects=49 properties=8/10 relations=3/5 answers=390
+// CHECK-NEXT: vpiConstant objects=58 properties=8/10 relations=3/5 answers=480
 // CHECK-NEXT: vpiDeassign objects=1 properties=5/6 relations=1/4 answers=6
-// CHECK-NEXT: vpiDelayControl objects=9 properties=5/6 relations=2/5 answers=61
+// CHECK-NEXT: vpiDelayControl objects=9 properties=5/6 relations=3/5 answers=70
 // CHECK-NEXT: vpiDisable objects=1 properties=5/6 relations=1/4 answers=6
 // CHECK-NEXT: vpiEventControl objects=2 properties=5/6 relations=2/5 answers=14
 // CHECK-NEXT: vpiEventStmt objects=4 properties=6/7 relations=2/4 answers=32
@@ -138,7 +138,7 @@ endmodule
 // CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
 // CHECK-NEXT: vpiIntVar objects=10 properties=21/24 relations=5/19 answers=240
 // CHECK-NEXT: vpiBitVar objects=1 properties=21/24 relations=7/23 answers=28
-// CHECK-NEXT: vpiIntTypespec objects=27 properties=5/6 relations=1/2 answers=128
+// CHECK-NEXT: vpiIntTypespec objects=36 properties=5/6 relations=1/2 answers=164
 // CHECK-NEXT: vpiBitTypespec objects=6 properties=6/7 relations=1/6 answers=32
 // CHECK-NEXT: vpiLogicTypespec objects=11 properties=6/7 relations=5/6 answers=89
 // CHECK-NEXT: vpiArrayTypespec objects=1 properties=6/7 relations=5/7 answers=11

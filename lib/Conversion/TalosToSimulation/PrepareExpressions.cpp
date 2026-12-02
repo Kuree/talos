@@ -739,6 +739,13 @@ VPIExpressionMaterializer::resolveImpl(
   DenseMap<size_t, SmallVector<unsigned>> retainedMatchItems;
   plan.push_back({expression, {}});
   plan.front().clockEvent = selector == uint32_t(Rel::ClockingEventRel);
+  if (ownerKind == uint32_t(Kind::DelayControl) &&
+      selector == uint32_t(Rel::DelayRel) &&
+      isa<semantic::SVOneStepDelayControlOp>(expression)) {
+    plan.front().kind = uint32_t(Kind::Constant);
+    plan.front().sourceOnly = true;
+    plan.front().sourceFlags = reflection::expressionOneStep;
+  }
   bool proceduralEvent = ownerKind == uint32_t(Kind::EventControl) &&
                          selector == uint32_t(Rel::ConditionRel);
   plan.front().sequenceOnly = sequenceOnly;
@@ -2431,19 +2438,23 @@ LogicalResult materializeProceduralExpressionRelations(
       }
       using Kind = reflection::VPIObjectKind;
       uint32_t statementKind = statement.getVpiKind();
-      if (statementKind == uint32_t(Kind::EventControl) ||
+      bool delay = statementKind == uint32_t(Kind::DelayControl);
+      if (delay || statementKind == uint32_t(Kind::EventControl) ||
           statementKind == uint32_t(Kind::RepeatControl)) {
         Operation *control = source;
         if (isa<semantic::SVTimedStatementOp>(source) && children.size() == 2)
           control = children.front();
         if (statementKind == uint32_t(Kind::EventControl)) {
           emit(Relation::ConditionRel, control);
-        } else if (isa<semantic::SVRepeatedEventControlOp>(control)) {
-          // IEEE 1800-2023 37.69. The authored count is independent of the
-          // nested event control and the scheduler's repeat counter.
+        } else if (delay && isa<semantic::SVOneStepDelayControlOp>(control)) {
+          emit(Relation::DelayRel, control);
+        } else {
+          // IEEE 1800-2023 37.68 and 37.69 expose the authored delay or
+          // repeat count separately from the controlled statement or event.
           auto operands = getChildren(control);
-          if (operands.size() == 2)
-            emit(Relation::ExprRel, operands.front());
+          if (operands.size() == (delay ? 1u : 2u))
+            emit(delay ? Relation::DelayRel : Relation::ExprRel,
+                 operands.front());
         }
         return WalkResult::advance();
       }
