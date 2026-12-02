@@ -14,6 +14,7 @@
 #include "vpi_user.h"
 #include "gtest/gtest.h"
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -377,6 +378,13 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};
   ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, -9, -12, 0},
+      {1, 0, "top", 3, -9, -10, 0},
+      {2, 1, "top.fine", 8, -9, -12, 0}};
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = -12;
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
             TALOS_RT_OK);
@@ -396,12 +404,59 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
     return value.value.integer;
   };
   auto base = named("top.count_base");
+  auto real = named("top.real_delay");
   ASSERT_NE(base, nullptr);
+  ASSERT_NE(real, nullptr);
   s_vpi_value live{};
   live.format = vpiIntVal;
   live.value.integer = 4;
   vpi_put_value(base, &live, nullptr, vpiNoDelay);
   ASSERT_EQ(vpi_chk_error(nullptr), 0);
+  s_vpi_value liveReal{};
+  liveReal.format = vpiRealVal;
+  liveReal.value.real = 2.25;
+  vpi_put_value(real, &liveReal, nullptr, vpiNoDelay);
+  ASSERT_EQ(vpi_chk_error(nullptr), 0);
+
+  auto getDelays = [](vpiHandle control, int format, bool allPhases) {
+    std::array<s_vpi_time, 3> values{};
+    s_vpi_delay request{};
+    request.da = values.data();
+    request.no_of_delays = 1;
+    request.time_type = format;
+    request.mtm_flag = allPhases;
+    vpi_get_delays(control, &request);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t i = 0; i != (allPhases ? 3u : 1u); ++i)
+      EXPECT_EQ(values[i].type, format);
+    return values;
+  };
+  auto exactTicks = [](const s_vpi_time &time) {
+    return (uint64_t{time.high} << 32) | time.low;
+  };
+  auto expectTicks = [&](vpiHandle control, std::array<uint64_t, 3> expected) {
+    auto values = getDelays(control, vpiSimTime, true);
+    for (size_t i = 0; i != values.size(); ++i)
+      EXPECT_EQ(exactTicks(values[i]), expected[i]);
+  };
+  auto expectRejected = [](vpiHandle control, int severity, int delayCount,
+                           bool pulseLimits) {
+    std::array<s_vpi_time, 18> sentinel{};
+    sentinel.fill({vpiScaledRealTime, 0, 42, 3.5});
+    s_vpi_delay request{};
+    request.da = sentinel.data();
+    request.no_of_delays = delayCount;
+    request.time_type = vpiSimTime;
+    request.mtm_flag = 1;
+    request.pulsere_flag = pulseLimits;
+    vpi_get_delays(control, &request);
+    EXPECT_EQ(vpi_chk_error(nullptr), severity);
+    for (const auto &time : sentinel) {
+      EXPECT_EQ(time.low, 42u);
+      EXPECT_EQ(time.real, 3.5);
+      EXPECT_EQ(time.type, vpiScaledRealTime);
+    }
+  };
 
   auto task = named("top.delays");
   ASSERT_NE(task, nullptr);
@@ -409,7 +464,8 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   ASSERT_NE(body, nullptr);
   auto statements = vpi_iterate(vpiStmt, body);
   ASSERT_NE(statements, nullptr);
-  unsigned additions = 0, intraAssignments = 0, oneSteps = 0, triples = 0;
+  unsigned additions = 0, intraAssignments = 0, oneSteps = 0, triples = 0,
+           nestedTriples = 0, realDelay = 0;
   while (auto statement = vpi_scan(statements)) {
     bool intra = vpi_get(vpiType, statement) == vpiAssignment;
     auto control = intra ? vpi_handle(vpiDelayControl, statement) : statement;
@@ -422,7 +478,10 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
       ++intraAssignments;
       EXPECT_EQ(controlled, nullptr);
       EXPECT_EQ(vpi_get(vpiConstType, delay), vpiTimeConst);
-      EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "2ns");
+      EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "2.75ns");
+      expectTicks(control, {2800, 2800, 2800});
+      EXPECT_DOUBLE_EQ(getDelays(control, vpiScaledRealTime, false)[0].real,
+                       2.8);
       auto rhs = vpi_handle(vpiRhs, statement);
       ASSERT_NE(rhs, nullptr);
       EXPECT_EQ(vpi_compare_objects(delay, rhs), 0);
@@ -431,11 +490,24 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
       EXPECT_EQ(vpi_release_handle(control), 1);
     } else {
       ASSERT_NE(controlled, nullptr);
-      if (vpi_get(vpiType, delay) == vpiConstant) {
+      auto delayKind = vpi_get(vpiType, delay);
+      if (delayKind == vpiConstant) {
         ++oneSteps;
         EXPECT_EQ(vpi_get(vpiConstType, delay), vpiOneStepConst);
         EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "1step");
         EXPECT_EQ(vpi_get(vpiType, controlled), vpiNullStmt);
+        expectTicks(control, {1, 1, 1});
+        EXPECT_DOUBLE_EQ(getDelays(control, vpiScaledRealTime, false)[0].real,
+                         0.001);
+      } else if (delayKind == vpiRealVar) {
+        ++realDelay;
+        EXPECT_EQ(vpi_compare_objects(delay, real), 1);
+        expectTicks(control, {2300, 2300, 2300});
+        // Scaling this value by ten produces the predecessor of half a tick.
+        liveReal.value.real = 0x1.9999999999999p-5;
+        vpi_put_value(real, &liveReal, nullptr, vpiNoDelay);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+        expectRejected(control, vpiNotice, 1, false);
       } else {
         EXPECT_EQ(vpi_get(vpiType, controlled), vpiAssignment);
         EXPECT_EQ(vpi_get(vpiType, delay), vpiOperation);
@@ -443,26 +515,58 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
         auto operands = vpi_iterate(vpiOperand, delay);
         ASSERT_NE(operands, nullptr);
         if (operation == vpiAddOp) {
-          ++additions;
           auto first = vpi_scan(operands);
           auto second = vpi_scan(operands);
           ASSERT_NE(first, nullptr);
           ASSERT_NE(second, nullptr);
-          EXPECT_EQ(vpi_compare_objects(first, base), 1);
-          EXPECT_EQ(intValue(second), 1);
-          EXPECT_EQ(intValue(delay), 5);
+          if (vpi_get(vpiType, first) == vpiOperation) {
+            ++nestedTriples;
+            EXPECT_EQ(vpi_get(vpiOpType, first), vpiMinTypMaxOp);
+            EXPECT_EQ(vpi_get(vpiOpType, second), vpiMinTypMaxOp);
+            EXPECT_EQ(intValue(delay), 7);
+            expectTicks(control, {3000, 7000, 11000});
+            EXPECT_EQ(exactTicks(getDelays(control, vpiSimTime, false)[0]),
+                      7000u);
+          } else {
+            ++additions;
+            EXPECT_EQ(vpi_compare_objects(first, base), 1);
+            EXPECT_EQ(intValue(second), 1);
+            EXPECT_EQ(intValue(delay), 5);
+            expectTicks(control, {5000, 5000, 5000});
+            s_vpi_vecval unknown{0, 1};
+            s_vpi_value x{};
+            x.format = vpiVectorVal;
+            x.value.vector = &unknown;
+            vpi_put_value(base, &x, nullptr, vpiNoDelay);
+            EXPECT_EQ(vpi_chk_error(nullptr), 0);
+            expectTicks(control, {0, 0, 0});
+            vpi_put_value(base, &live, nullptr, vpiNoDelay);
+            EXPECT_EQ(vpi_chk_error(nullptr), 0);
+          }
           EXPECT_EQ(vpi_release_handle(first), 1);
           EXPECT_EQ(vpi_release_handle(second), 1);
         } else {
           ++triples;
           EXPECT_EQ(operation, vpiMinTypMaxOp);
-          for (int expected : {1, 3, 4}) {
+          for (const char *spelling :
+               std::array<const char *, 3>{"1.5ns", nullptr, "4.5ns"}) {
             auto operand = vpi_scan(operands);
             ASSERT_NE(operand, nullptr);
-            EXPECT_EQ(intValue(operand), expected);
+            if (spelling)
+              EXPECT_STREQ(vpi_get_str(vpiDecompile, operand), spelling);
+            else
+              EXPECT_EQ(intValue(operand), 3);
             EXPECT_EQ(vpi_release_handle(operand), 1);
           }
           EXPECT_EQ(intValue(delay), 3);
+          expectTicks(control, {1500, 3000, 4500});
+          auto suppressed = getDelays(control, vpiSuppressTime, true);
+          for (const auto &time : suppressed) {
+            EXPECT_EQ(exactTicks(time), 0u);
+            EXPECT_EQ(time.real, 0.0);
+          }
+          expectRejected(control, vpiError, 2, false);
+          expectRejected(control, vpiError, 1, true);
         }
         EXPECT_EQ(vpi_scan(operands), nullptr);
       }
@@ -475,7 +579,35 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   EXPECT_EQ(intraAssignments, 1u);
   EXPECT_EQ(oneSteps, 1u);
   EXPECT_EQ(triples, 1u);
-  for (auto handle : {base, body, task})
+  EXPECT_EQ(nestedTriples, 1u);
+  EXPECT_EQ(realDelay, 1u);
+  auto edgeTask = named("top.numeric_edge_cases");
+  ASSERT_NE(edgeTask, nullptr);
+  auto edgeBody = vpi_handle(vpiStmt, edgeTask);
+  ASSERT_NE(edgeBody, nullptr);
+  auto edgeControls = vpi_iterate(vpiStmt, edgeBody);
+  ASSERT_NE(edgeControls, nullptr);
+  unsigned wide = 0, outOfRange = 0;
+  while (auto edge = vpi_scan(edgeControls)) {
+    auto delay = vpi_handle(vpiDelay, edge);
+    ASSERT_NE(delay, nullptr);
+    int typical = intValue(delay);
+    if (typical == 1 && vpi_get(vpiOpType, delay) == vpiMinTypMaxOp) {
+      ++wide;
+      expectTicks(edge, {UINT64_C(4294967296000), 1000, 2000});
+    } else {
+      ++outOfRange;
+      ASSERT_TRUE(typical == 1 || typical == 3);
+      expectRejected(edge, vpiNotice, 1, false);
+    }
+    EXPECT_EQ(vpi_release_handle(delay), 1);
+    EXPECT_EQ(vpi_release_handle(edge), 1);
+  }
+  EXPECT_EQ(wide, 1u);
+  EXPECT_EQ(outOfRange, 2u);
+  for (auto handle : {edgeBody, edgeTask})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+  for (auto handle : {base, real, body, task})
     EXPECT_EQ(vpi_release_handle(handle), 1);
   EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
 }

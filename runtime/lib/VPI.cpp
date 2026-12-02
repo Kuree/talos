@@ -6652,9 +6652,17 @@ bool knownExpressionInteger(__vpiHandle *handle,
   return true;
 }
 
+struct VPIExpressionPhase {
+  uint32_t operand;
+  talos_rt_design_cursor_v1 semantic{};
+  uint64_t width = 0;
+  bool hasAlternatives = false;
+};
+
 bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                          std::vector<uint64_t> &value,
-                         std::vector<uint64_t> &unknown) {
+                         std::vector<uint64_t> &unknown,
+                         VPIExpressionPhase *phase = nullptr) {
   if (rootInfo.sourceOnly) {
     setError(handle->owner, "source expression has no elaborated result value",
              vpiNotice);
@@ -6667,6 +6675,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     talos::reflection::VPIIntegralExpressionShape shape;
     std::vector<uint64_t> value, unknown;
     bool realtime = false;
+    bool phaseTypeChanged = false;
   };
   struct Pending {
     talos_rt_design_cursor_v1 cursor;
@@ -6722,12 +6731,19 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
       Pending &current = pending.back();
       bool minTypMax = current.info.kind == vpiOperation &&
                        current.info.code == vpiMinTypMaxOp;
+      uint32_t activeOperand =
+          minTypMax
+              ? talos::reflection::vpiMinTypMaxOperand(current.info.sourceFlags)
+              : 0;
       if (current.next != (minTypMax ? 1 : current.info.operandCount)) {
         talos_rt_design_cursor_v1 child{};
         uint32_t kind = 0;
-        uint32_t operand = minTypMax ? talos::reflection::vpiMinTypMaxOperand(
-                                           current.info.sourceFlags)
-                                     : current.next;
+        uint32_t operand = current.next;
+        if (minTypMax) {
+          operand = phase ? phase->operand : activeOperand;
+          if (phase)
+            phase->hasAlternatives = true;
+        }
         ++current.next;
         if (talos_rt_cached_vpi_expression_operand(
                 handle->owner->context, current.cursor, operand, &child,
@@ -6750,14 +6766,38 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
       result.semantic = current.info.semantic;
       if (!setShape(result))
         return false;
+      auto child = [&](size_t index) -> const Evaluated & {
+        return results.at(current.children[index].offset);
+      };
+      if (minTypMax && phase && phase->operand != activeOperand) {
+        // The image retains the elaborated phase's type on the operation.
+        // Keep the requested alternative's exact source width and type.
+        const auto &selected = child(0);
+        bool typeChanged = selected.width != result.width ||
+                           selected.shape.isSigned != result.shape.isSigned ||
+                           selected.shape.fourState != result.shape.fourState ||
+                           selected.realtime != result.realtime;
+        result = selected;
+        result.info = current.info;
+        result.shape.operation = current.info.code;
+        result.phaseTypeChanged = typeChanged;
+        results.emplace(current.cursor.offset, std::move(result));
+        pending.pop_back();
+        continue;
+      }
+      // The elaborated phase determined the types of surrounding operators.
+      // A different operand type can change their context.
+      if (phase &&
+          std::any_of(current.children.begin(), current.children.end(),
+                      [&](auto cursor) {
+                        return results.at(cursor.offset).phaseTypeChanged;
+                      }))
+        return false;
       size_t words = 0;
       if (!checkedWordCount(result.width, 64, words))
         return false;
       result.value.assign(words, 0);
       result.unknown.assign(words, 0);
-      auto child = [&](size_t index) -> const Evaluated & {
-        return results.at(current.children[index].offset);
-      };
       auto copyBit = [&](const Evaluated &source, uint64_t from, uint64_t to) {
         if ((source.value[from / 64] >> (from % 64)) & 1)
           result.value[to / 64] |= UINT64_C(1) << (to % 64);
@@ -6832,6 +6872,17 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
           int64_t repetitions = 1;
           if (repeat && (!integer(child(0), repetitions) || repetitions <= 0))
             return false;
+          uint64_t repetitionWidth = 0;
+          for (size_t index = repeat; index != current.children.size();
+               ++index) {
+            uint64_t width = child(index).width;
+            if (width > result.width - repetitionWidth)
+              return false;
+            repetitionWidth += width;
+          }
+          if (!repetitionWidth || result.width % repetitionWidth ||
+              uint64_t(repetitions) != result.width / repetitionWidth)
+            return false;
           uint64_t destination = 0;
           for (int64_t repetition = 0; repetition != repetitions; ++repetition)
             for (size_t index = current.children.size();
@@ -6840,8 +6891,6 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
               for (uint64_t bit = 0; bit != operand.width; ++bit)
                 copyBit(operand, bit, destination++);
             }
-          if (destination != result.width)
-            return false;
         }
       } else {
         const auto &parent = child(0);
@@ -6888,6 +6937,10 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     auto result = results.find(handle->cursor.offset);
     if (result == results.end())
       return false;
+    if (phase) {
+      phase->semantic = result->second.semantic;
+      phase->width = result->second.width;
+    }
     value = std::move(result->second.value);
     unknown = std::move(result->second.unknown);
     return true;
@@ -17911,6 +17964,176 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get_data(PLI_INT32, PLI_BYTE8 *,
   return 0;
 }
 
+static uint64_t proceduralDelayTimeFactor(int64_t exponent) {
+  if (exponent < 0 || exponent > 18)
+    return 0;
+  uint64_t factor = 1;
+  for (; exponent != 0; --exponent)
+    factor *= 10;
+  return factor;
+}
+
+static std::optional<uint64_t> readProceduralDelayTicks(
+    __vpiHandle &operand, const VPIExpressionInfo *expression,
+    VPIExpressionPhase *phase, uint64_t scale, uint64_t quantum) {
+  // IEEE 1800-2023 3.14.3. One step is expressed in global ticks.
+  if (expression && expression->kind == vpiConstant &&
+      expression->code == vpiOneStepConst)
+    return 1;
+
+  const auto *policy = valuePolicyFor(&operand);
+  VPIValueSource source{};
+  if (!policy || !valueSourceFor(&operand, *policy, source) ||
+      !valueRequirementsSatisfied(&operand, source, *policy))
+    return std::nullopt;
+  std::vector<uint64_t> value, unknown;
+  auto semanticCursor = source.semanticCursor;
+  uint64_t width = source.info.bit_width;
+  if (expression) {
+    if (!readExpressionValue(&operand, *expression, value, unknown, phase))
+      return std::nullopt;
+    if (phase) {
+      semanticCursor = phase->semantic;
+      width = phase->width;
+    }
+  } else if (!readValue(&operand, source, value, unknown))
+    return std::nullopt;
+
+  talos_rt_design_semantic_type_info_v1 semantic{};
+  auto *context = operand.owner->context;
+  if (!width || value.empty() ||
+      talos_rt_cached_design_semantic_type_info(context, semanticCursor,
+                                                &semantic) != TALOS_RT_OK)
+    return std::nullopt;
+  // IEEE 1800-2023 9.4.1. Unknown integral delays are zero.
+  if (std::any_of(unknown.begin(), unknown.end(),
+                  [](uint64_t word) { return word != 0; }))
+    return 0;
+  uint64_t amount = value.front();
+  // The simulator currently has separate out-of-range clamps for literal
+  // and dynamically evaluated delays. The source expression does not record
+  // which lowering path was used, so only return their common exact range.
+  constexpr uint64_t maximumTicks = INT64_MAX;
+  if (semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REAL ||
+      semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REALTIME ||
+      semantic.kind == TALOS_RT_DESIGN_SEMANTIC_SHORT_REAL) {
+    double real = 0;
+    if (semantic.kind == TALOS_RT_DESIGN_SEMANTIC_SHORT_REAL && width == 32) {
+      uint32_t bits = static_cast<uint32_t>(amount);
+      float decoded;
+      std::memcpy(&decoded, &bits, sizeof(decoded));
+      real = decoded;
+    } else if (width == 64) {
+      std::memcpy(&real, &amount, sizeof(real));
+    } else
+      return std::nullopt;
+    // IEEE 1800-2023 3.14.1. Round in the control's lexical timeprecision
+    // before expressing the result in global precision ticks.
+    double scaled = real * static_cast<double>(scale / quantum);
+    double steps = std::round(scaled);
+    if (real < 0 || !std::isfinite(steps) || steps >= std::ldexp(1.0, 63) ||
+        steps != std::trunc(scaled + 0.5) ||
+        static_cast<uint64_t>(steps) > maximumTicks / quantum)
+      return std::nullopt;
+    return static_cast<uint64_t>(steps) * quantum;
+  }
+
+  uint64_t packedWidth = 0;
+  if (talos_rt_cached_design_semantic_bit_width(context, semanticCursor,
+                                                &packedWidth) != TALOS_RT_OK ||
+      packedWidth != width)
+    return std::nullopt;
+  bool signedValue = semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED;
+  bool negative = signedValue && (value[(width - 1) / 64] &
+                                  (UINT64_C(1) << ((width - 1) % 64)));
+  // IEEE 1800-2023 9.4.1 interprets negatives as unsigned time. This is
+  // beyond the common signed scheduler bound, regardless of their width.
+  if (negative || amount > maximumTicks / scale ||
+      std::any_of(value.begin() + 1, value.end(),
+                  [](uint64_t word) { return word != 0; }))
+    return std::nullopt;
+  return amount * scale;
+}
+
+static void getProceduralDelays(__vpiHandle *control, p_vpi_delay destination) {
+  VPIState *state = control->owner;
+  if (destination->no_of_delays != 1 || destination->pulsere_flag) {
+    setError(state,
+             "procedural delay controls have one delay and no pulse limits");
+    return;
+  }
+  size_t count = destination->mtm_flag ? 3 : 1;
+  std::array<s_vpi_time, 3> delays{};
+  for (auto &delay : delays)
+    delay.type = destination->time_type;
+  if (destination->time_type == vpiSuppressTime) {
+    std::copy_n(delays.begin(), count, destination->da);
+    return;
+  }
+
+  // IEEE 1800-2023 37.68 and 38.10. Use the already retained expression,
+  // with evaluation local to the frame from which the control was reached.
+  ContextTransaction transaction(state->context);
+  VPIRelationRange range{};
+  bool statement = false;
+  __vpiHandle operand;
+  operand.owner = state;
+  if (talos_rt_cached_vpi_relation_range(state->context, control->cursor,
+                                         vpiDelay, false,
+                                         &range) != TALOS_RT_OK ||
+      range.count != 1 ||
+      talos_rt_cached_vpi_relation_target(
+          state->context, range.first, &operand.cursor, &operand.exactVpiType,
+          &statement) != TALOS_RT_OK ||
+      statement) {
+    setError(state, "procedural delay expression is unavailable", vpiNotice);
+    return;
+  }
+  inheritExpressionContext(operand, *control);
+  int32_t globalPrecision = 0;
+  if (!globalTimeExponent(state, globalPrecision))
+    return;
+  auto scope = timeScopeFor(control);
+  uint64_t scale = scope ? proceduralDelayTimeFactor(int64_t(scope->timeUnit) -
+                                                     globalPrecision)
+                         : 0;
+  uint64_t quantum = scope
+                         ? proceduralDelayTimeFactor(
+                               int64_t(scope->timePrecision) - globalPrecision)
+                         : 0;
+  if (!quantum || !scale || quantum > scale) {
+    setError(state, "procedural delay timescale is unavailable", vpiNotice);
+    return;
+  }
+  VPIExpressionInfo expression{};
+  bool computed = talos_rt_cached_vpi_expression(state->context, operand.cursor,
+                                                 &expression) == TALOS_RT_OK;
+  for (uint32_t index = 0; index != count; ++index) {
+    VPIExpressionPhase phase{index};
+    auto ticks = readProceduralDelayTicks(
+        operand, computed ? &expression : nullptr,
+        count == 3 && computed ? &phase : nullptr, scale, quantum);
+    if (!ticks) {
+      if (!state->errorLevel)
+        setError(state, "procedural delay value is unavailable or out of range",
+                 vpiNotice);
+      return;
+    }
+    if (destination->time_type == vpiSimTime) {
+      delays[index].high = static_cast<PLI_UINT32>(*ticks >> 32);
+      delays[index].low = static_cast<PLI_UINT32>(*ticks);
+    } else
+      delays[index].real =
+          static_cast<double>(static_cast<long double>(*ticks) / scale);
+    if (index == 0 && !phase.hasAlternatives) {
+      std::fill_n(delays.begin() + 1, count - 1, delays.front());
+      break;
+    }
+  }
+  // Publish the array only after all requested alternatives were read.
+  std::copy_n(delays.begin(), count, destination->da);
+}
+
 extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
                                                 p_vpi_delay destination) {
   VPICallScope vpiCallScope;
@@ -17925,6 +18148,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   if (!handle)
     return;
   const bool interModPath = handle->kind == VPIHandleKind::InterModPath;
+  const bool procedural =
+      handle->statement && vpiTypeForHandle(handle) == vpiDelayControl;
   if (!interModPath && !allowProtectedSource(handle, "vpi_get_delays"))
     return;
   if (!interModPath && handle->kind != VPIHandleKind::Object) {
@@ -17932,7 +18157,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     return;
   }
   talos_rt_design_info_v1 info{};
-  if (!interModPath) {
+  if (!interModPath && !procedural) {
     if (!infoFor(handle, info))
       return;
     if (info.kind != TALOS_RT_DESIGN_RECORD_NET) {
@@ -17941,8 +18166,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     }
   }
   const PLI_INT32 minimumDelayCount = interModPath ? 2 : 1;
-  if (destination->no_of_delays < minimumDelayCount ||
-      destination->no_of_delays > 3) {
+  if (!procedural && (destination->no_of_delays < minimumDelayCount ||
+                      destination->no_of_delays > 3)) {
     setError(state,
              interModPath
                  ? "VPI intermodule-path delay count must be two or three"
@@ -17960,6 +18185,10 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   }
   if (!destination->da) {
     setError(state, "VPI delay value array is null");
+    return;
+  }
+  if (procedural) {
+    getProceduralDelays(handle, destination);
     return;
   }
 
