@@ -15872,7 +15872,8 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
           !member.isStatic && !member.isMethod)
         return nullptr;
     }
-    bool localName = talos::reflection::isVPIAssertionFormal(objectType);
+    bool localName =
+        talos::reflection::hasVPILocalDeclarationDirection(objectType);
     if (!handle->statement &&
         (property == vpiName || isVariableVPIKind(objectType))) {
       talos_rt_design_info_v1 info{};

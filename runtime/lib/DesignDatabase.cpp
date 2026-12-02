@@ -4552,7 +4552,8 @@ bool validateExpressions(
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
         !assertionClock && !clockingEvent && !propertyExpression &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
-           ownerKind == uint32_t(Kind::SequenceDecl)) &&
+           ownerKind == uint32_t(Kind::SequenceDecl) ||
+           ownerKind == uint32_t(Kind::ClockingIODecl)) &&
           selector == uint16_t(Rel::ExprRel)))
       return false;
     uint32_t ownerIndex = talos::reflection::unpackTableIndex(read32(root));
@@ -4952,8 +4953,10 @@ bool validateDatabaseImpl(const Database &database) {
     ++reachedCount;
     uint32_t caps = read32(record + 4);
     uint32_t intrinsicKind = recordVPIKind(record);
-    bool internal = (caps & TALOS_RT_DESIGN_CAP_INTERNAL) != 0;
     using VPIKind = talos::reflection::VPIObjectKind;
+    if (intrinsicKind == uint32_t(VPIKind::ClockingIODecl))
+      return false; // Clocking IO declarations have compact local names.
+    bool internal = (caps & TALOS_RT_DESIGN_CAP_INTERNAL) != 0;
     bool isPropertyInstance = intrinsicKind == uint32_t(VPIKind::PropertyInst);
     propertyInstanceCount += isPropertyInstance;
     assertionOccurrenceCount +=
@@ -5263,6 +5266,9 @@ bool validateDatabaseImpl(const Database &database) {
                          uint64_t{sourceIndex} * kStaticObjectSize + 28);
       break;
     }
+    if (exactKind == uint32_t(talos::reflection::VPIObjectKind::ClockingIODecl) &&
+        (selector == 2 || selector == 20))
+      return false;
     if (selector == 20 && talos::reflection::isVPIAssertionFormal(exactKind) &&
         (table == talos::reflection::TableKind::StaticObject ||
          !talos::reflection::isVPIAssertionFormalDirection(exactKind, payload)))
@@ -7759,6 +7765,7 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
 
   uint64_t previousStaticObjectID = 0;
+  uint32_t clockingIOCount = 0;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
         database.data + database.staticObjects + index * kStaticObjectSize;
@@ -7773,6 +7780,7 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t supportedFlags = parameterSourceFlags;
     using namespace talos::reflection;
     bool assertionFormal = isVPIAssertionFormal(vpiKind);
+    bool clockingIO = vpiKind == uint32_t(VPIObjectKind::ClockingIODecl);
     bool assertionLocal = flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
     if (assertionLocal !=
         vpiObjectSetContains(VPIObjectSetID::DataVariableObjects, vpiKind))
@@ -7789,13 +7797,21 @@ bool validateDatabaseImpl(const Database &database) {
                            vpiKind, decodeAssertionFormalDirection(flags)))
         return false;
     }
+    if (clockingIO) {
+      ++clockingIOCount;
+      supportedFlags |= assertionFormalDirectionMask;
+      if (name == 0 || scopeIndex == UINT32_MAX ||
+          !isVPIClockingIODirection(decodeAssertionFormalDirection(flags)))
+        return false;
+    }
     bool isPropertyInstance = vpiKind == uint32_t(VPIObjectKind::PropertyInst);
     propertyInstanceCount += isPropertyInstance;
     assertionOccurrenceCount +=
         isPropertyInstance ||
         vpiKind == uint32_t(VPIObjectKind::PropertySpec) || assertionFormal ||
         assertionLocal;
-    if (!assertionFormal && (flags & concurrentAssertionPropertyMask)) {
+    if (!assertionFormal && !clockingIO &&
+        (flags & concurrentAssertionPropertyMask)) {
       if (!vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
                                 vpiKind) ||
           ((flags & assertionClockInferredBits.value) &&
@@ -8635,6 +8651,11 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_map<uint32_t, uint32_t> expressionParents;
   std::unordered_map<uint32_t, uint32_t> expressionOperandCounts;
   std::unordered_set<uint32_t> explicitClassAssignments;
+  std::vector<bool> ownedClockingIO(clockingIOCount ? database.staticObjectCount
+                                                    : 0);
+  uint32_t ownedClockingIOCount = 0;
+  std::optional<uint32_t> clockingIONameOwner;
+  std::unordered_set<std::string_view> clockingIONames;
   std::unordered_map<uint32_t, uint32_t> actualScopes, lexicalClassScopes;
   std::vector<std::pair<uint32_t, uint32_t>> expressionReferences;
   std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>
@@ -9232,6 +9253,25 @@ bool validateDatabaseImpl(const Database &database) {
     bool targetExpression = sourceExpressionObjects.count(packedTarget) != 0;
     using Kind = talos::reflection::VPIObjectKind;
     using Relation = talos::reflection::VPIRelationKind;
+    if (selector == uint32_t(Kind::ClockingIODecl)) {
+      if (!clockingIOCount || sourceKind != uint32_t(Kind::ClockingBlock) ||
+          targetTable != talos::reflection::TableKind::StaticObject ||
+          recordedScopeOffset(database, sourceTable, sourceRecord) !=
+              recordedScopeOffset(database, targetTable, target) ||
+          ownedClockingIO[targetIndex])
+        return false;
+      ownedClockingIO[targetIndex] = true;
+      ++ownedClockingIOCount;
+      if (clockingIONameOwner != sourceEndpoint) {
+        // Relations are grouped by source and selector in the image.
+        clockingIONames.clear();
+        clockingIONameOwner = sourceEndpoint;
+      }
+      std::string_view name;
+      if (!getRelativeString(read32(target + 16), name) ||
+          !clockingIONames.insert(name).second)
+        return false;
+    }
     if (selector == uint32_t(Relation::GlobalClockingRel)) {
       uint16_t clocking = uint16_t(Kind::ClockingBlock);
       if (sourceTable != talos::reflection::TableKind::Scope ||
@@ -9696,6 +9736,7 @@ bool validateDatabaseImpl(const Database &database) {
     }
   }
   if (!automaticGroupComplete() || callScopes.size() != callOwners.size() ||
+      ownedClockingIOCount != clockingIOCount ||
       ownedAssertionOccurrences != assertionOccurrenceCount ||
       propertyDeclarationLinks != propertyInstanceCount)
     return false;
@@ -10437,7 +10478,7 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t offset = database.staticObjects + index * kStaticObjectSize;
     uint32_t name = read32(database.data + offset + 16);
     bool indexed = indexedStatics[index];
-    bool localName = talos::reflection::isVPIAssertionFormal(
+    bool localName = talos::reflection::hasVPILocalDeclarationDirection(
                          read16(database.data + offset + 28)) ||
                      (read16(database.data + offset + 30) &
                       TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
@@ -11515,7 +11556,8 @@ talos_rt_status designVPIFixedProperty(const Database &database,
   }
   if (selector == 20 && isStaticObjectOffset(database, cursor.offset)) {
     const uint8_t *record = database.data + cursor.offset;
-    if (talos::reflection::isVPIAssertionFormal(read16(record + 28))) {
+    if (talos::reflection::hasVPILocalDeclarationDirection(
+            read16(record + 28))) {
       outValue->kind =
           uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
       outValue->payload = talos::reflection::decodeAssertionFormalDirection(

@@ -3686,8 +3686,7 @@ add("37.40", S({vpiTchkTerm}), vpiExpr, Mode::Handle,
        vpiPackedArrayNet,
        vpiLetExpr}),
     Order::None);
-add("37.48", S({vpiClockingIODecl}), vpiExpr, Mode::Handle,
-    S({vpiConstant,
+const auto clockingIOExpressions = S({vpiConstant,
        vpiFuncCall,
        vpiIntegerVar,
        vpiNet,
@@ -3736,8 +3735,9 @@ add("37.48", S({vpiClockingIODecl}), vpiExpr, Mode::Handle,
        vpiTimeNet,
        vpiStructNet,
        vpiPackedArrayNet,
-       vpiLetExpr}),
-    Order::None);
+       vpiLetExpr});
+add("37.48", S({vpiClockingIODecl}), vpiExpr, Mode::Handle,
+    clockingIOExpressions, Order::None);
 add("37.38", S({vpiSoftDisable}), vpiExpr, Mode::Handle,
     S({vpiConstant,
        vpiFuncCall,
@@ -4545,8 +4545,10 @@ add("37.25", S({vpiArrayTypespec}), vpiElemTypespec, Mode::Handle,
     Order::None);
 add("37.48", S({vpiClockingBlock, vpiClockingIODecl}), vpiInputSkew,
     Mode::Handle, S({vpiDelayControl}), Order::None);
-add("37.48", S({vpiClockingBlock, vpiClockingIODecl}), vpiOutputSkew,
+add("37.48", S({vpiClockingBlock}), vpiOutputSkew,
     Mode::Handle, S({vpiDelayControl}), Order::None);
+add("37.48", S({vpiClockingIODecl}), vpiOutputSkew, Mode::Handle,
+    clockingIOExpressions, Order::None);
 add("37.5", S({vpiModule}), vpiGlobalClocking, Mode::Handle,
     S({vpiClockingBlock}), Order::None);
 add("37.6", S({vpiInterface}), vpiGlobalClocking, Mode::Handle,

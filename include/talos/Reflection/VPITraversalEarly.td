@@ -1035,7 +1035,7 @@ def VPIEarlyClockingActual : VPITraversalEdge<ClockingBlockObjects,
 def VPIEarlyClockingIOInputSkew : VPITraversalEdge<ClockingIODeclObjects,
   InputSkewRel, HandleMode, DelayControlObjects, NoOrder, "37.48">;
 def VPIEarlyClockingIOOutputSkew : VPITraversalEdge<ClockingIODeclObjects,
-  OutputSkewRel, HandleMode, DelayControlObjects, NoOrder, "37.48">;
+  OutputSkewRel, HandleMode, VPIEarlyOrdinaryExpressions, NoOrder, "37.48">;
 def VPIEarlyClockingIOExpr : VPITraversalEdge<ClockingIODeclObjects, ExprRel,
   HandleMode, VPIEarlyOrdinaryExpressions, NoOrder, "37.48">;
 

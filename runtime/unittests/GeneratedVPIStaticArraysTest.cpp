@@ -2267,6 +2267,84 @@ TEST(GeneratedVPIStaticArrays, RejectsGlobalClockingFromGenerateScope) {
             TALOS_RT_INVALID_DESIGN);
 }
 
+TEST(GeneratedVPIStaticArrays, ClockingIOUsesLocalNamesAndExactSignals) {
+  VPIContext fixture;
+  fixture.start();
+  vpiHandle bindings[2]{};
+  const char *clocks[] = {"top.clocking", "top.conditional.cb"};
+  const char *signals[] = {"top.generated[-3].flags", "top.conditional.value"};
+  for (unsigned i = 0; i != 2; ++i) {
+    auto block = vpi_handle_by_name(const_cast<char *>(clocks[i]), nullptr);
+    auto signal = vpi_handle_by_name(const_cast<char *>(signals[i]), nullptr);
+    ASSERT_NE(block, nullptr);
+    ASSERT_NE(signal, nullptr);
+    auto members = vpi_iterate(vpiClockingIODecl, block);
+    ASSERT_NE(members, nullptr);
+    auto io = vpi_scan(members);
+    ASSERT_NE(io, nullptr);
+    bindings[i] = io;
+    EXPECT_EQ(vpi_scan(members), nullptr);
+    EXPECT_EQ(vpi_get(vpiType, io), vpiClockingIODecl);
+    EXPECT_EQ(vpi_get(vpiDirection, io), i ? vpiInout : vpiInput);
+    EXPECT_STREQ(vpi_get_str(vpiName, io), "sample.dot");
+    auto expression = vpi_handle(vpiExpr, io);
+    ASSERT_NE(expression, nullptr);
+    EXPECT_EQ(vpi_compare_objects(expression, signal), 1);
+    for (vpiHandle handle : {block, signal, expression})
+      EXPECT_EQ(vpi_release_handle(handle), 1);
+  }
+  EXPECT_EQ(vpi_compare_objects(bindings[0], bindings[1]), 0);
+  for (vpiHandle binding : bindings)
+    EXPECT_EQ(vpi_release_handle(binding), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithoutDirection) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
+    auto *row = image.bytes.data() + directory.getStaticObjectOffset() +
+                i * StaticObjectLayout.size;
+    StaticObjectView object(row);
+    if (object.getVPIKind() != vpiClockingIODecl)
+      continue;
+    StaticObjectWriter(row).setFlags(object.getFlags() &
+                                     ~assertionFormalDirectionMask);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing compact clocking IO fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  std::optional<uint32_t> firstTarget;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    auto *row = image.bytes.data() + header.getRelationOffset() +
+                i * RelationLayout.size;
+    RelationView relation(row);
+    if (relation.getSelector() != vpiClockingIODecl)
+      continue;
+    if (!firstTarget) {
+      firstTarget = relation.getTargetIndexAndTable();
+      continue;
+    }
+    RelationWriter(row).setTargetIndexAndTable(*firstTarget);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing second clocking IO owner fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsMatchWritesToAnotherSequenceLocal) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

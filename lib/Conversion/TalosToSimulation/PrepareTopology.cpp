@@ -1425,8 +1425,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
              semantic::SVSourceClassConstraintSymbolOp,
              semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
              semantic::SVSequenceSymbolOp, semantic::SVClockingBlockSymbolOp,
-             semantic::SVModportSymbolOp, semantic::SVVariableSymbolOp,
-             semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
+             semantic::SVClockVarSymbolOp, semantic::SVModportSymbolOp,
+             semantic::SVVariableSymbolOp, semantic::SVParameterSymbolOp,
+             semantic::SVTypeParameterSymbolOp,
              semantic::SVSourceTypeParameterSymbolOp,
              semantic::SVSourceValueParameterSymbolOp,
              semantic::SVInstanceArraySymbolOp,
@@ -1567,6 +1568,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       return VPIKind::SequenceDecl;
     if (isa<semantic::SVClockingBlockSymbolOp>(operation))
       return VPIKind::ClockingBlock;
+    if (isa<semantic::SVClockVarSymbolOp>(operation))
+      return preserveVPIMethodBindings ? std::optional(VPIKind::ClockingIODecl)
+                                       : std::nullopt;
     if (isa<semantic::SVModportSymbolOp>(operation))
       return VPIKind::Modport;
     if (isa<semantic::SVVariableSymbolOp>(operation)) {
@@ -1624,6 +1628,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
 
   SmallVector<Operation *> anchorSources;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
+  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
+      clockingExpressions;
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SymbolRefAttr>>
       defaultClocks;
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, sim::SimVPIObjectAnchorOp>>
@@ -1986,6 +1992,25 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
               constraint.getHasExternalDefinition() ? 2 : 0)));
     if (sourceKind == VPIKind::Constraint)
       addString(2, builder.getStringAttr(getDebugName(source)));
+    if (auto io = dyn_cast<semantic::SVClockVarSymbolOp>(source)) {
+      uint32_t direction = 0;
+      switch (io.getDirection()) {
+      case semantic::SVArgumentDirection::In:
+        direction = 1;
+        break;
+      case semantic::SVArgumentDirection::Out:
+        direction = 2;
+        break;
+      case semantic::SVArgumentDirection::InOut:
+        direction = 3;
+        break;
+      default:
+        break;
+      }
+      properties.push_back(sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(20),
+          builder.getI32IntegerAttr(direction)));
+    }
     if (sourceKind == VPIKind::GenScope) {
       // IEEE 1800-2023 37.85 detail 2. Loop entries share the source name
       // of their parent generate array, even though each entry is nameless.
@@ -2204,12 +2229,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         isa<semantic::SVConcurrentAssertionStatementOp>(source);
     const bool unnamedClocking =
         sourceKind == VPIKind::ClockingBlock && debugName.empty();
-    if (unnamedPrimitive || unnamedAssertion || unnamedClocking)
+    bool clockingIO = sourceKind == VPIKind::ClockingIODecl;
+    if (unnamedPrimitive || unnamedAssertion || unnamedClocking || clockingIO)
       hierarchy = {};
     else if (hierarchy.empty() && parent)
       hierarchy = getHierarchyName(parent);
     if (hierarchy.empty() && !unnamedPrimitive && !unnamedAssertion &&
-        !unnamedClocking) {
+        !unnamedClocking && !clockingIO) {
       emitError(getSemanticLocation(source))
           << "VPI source object is missing a hierarchy name";
       invalid = true;
@@ -2339,6 +2365,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           clockingEvents.push_back({child, anchor});
           break;
         }
+    }
+    if (preserveVPIMethodBindings && clockingIO) {
+      auto children = getChildren(source);
+      // The bound signal expression precedes the authored skew controls.
+      if (!children.empty() &&
+          !isa<semantic::SVDelayControlOp, semantic::SVOneStepDelayControlOp>(
+              children.front()))
+        clockingExpressions.push_back({children.front(), anchor});
     }
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
@@ -6380,21 +6414,31 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   for (auto [owner, clock] : globalClocks)
     connectClockingBlock(owner, clock,
                          reflection::VPIRelationKind::GlobalClockingRel);
-  for (auto [event, anchor] : clockingEvents) {
+  auto emitClockingExpression = [&](Operation *source,
+                                    sim::SimVPIObjectAnchorOp anchor,
+                                    reflection::VPIRelationKind selector) {
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
                                             FlatSymbolRefAttr::get(anchor));
-    uint32_t selector = uint32_t(reflection::VPIRelationKind::ClockingEventRel);
-    auto resolved = expressions.resolve(event, owner, anchor.getVpiKind(),
-                                        anchor.getEnclosingScopeId(), selector);
+    auto resolved =
+        expressions.resolve(source, owner, anchor.getVpiKind(),
+                            anchor.getEnclosingScopeId(), uint32_t(selector));
     if (failed(resolved)) {
       invalid = true;
-      continue;
+      return;
     }
     if (*resolved)
       sim::SimVPIRelationDeclOp::create(
-          builder, getSemanticLocation(event), owner, selector,
+          builder, getSemanticLocation(source), owner, uint32_t(selector),
           sim::VPIRelationMode::Handle, 0, (*resolved)->reference);
-  }
+  };
+  for (auto [event, anchor] : clockingEvents)
+    emitClockingExpression(event, anchor,
+                           reflection::VPIRelationKind::ClockingEventRel);
+  // IEEE 1800-2023 37.48 detail 4. The bound expression can refer to a
+  // signal whose name differs from the clocking IO declaration.
+  for (auto [expression, anchor] : clockingExpressions)
+    emitClockingExpression(expression, anchor,
+                           reflection::VPIRelationKind::ExprRel);
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),

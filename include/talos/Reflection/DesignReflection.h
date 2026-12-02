@@ -32,8 +32,9 @@ inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
   }
 }
 
-// Assertion formals encode IEEE 1800-2023 37.51 and 37.53 directions in
-// StaticObject.Flags. The original property-formal input bit is unchanged.
+// Assertion formals and clocking IO encode IEEE 1800-2023 37.48, 37.51 and
+// 37.53 directions in StaticObject.Flags. The property-formal input bit is
+// unchanged.
 inline constexpr unsigned assertionFormalDirectionShift = 11;
 inline constexpr uint16_t assertionFormalDirectionMask =
     UINT16_C(3) << assertionFormalDirectionShift;

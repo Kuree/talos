@@ -5,8 +5,11 @@ static const char *str(PLI_INT32 prop, vpiHandle h) {
   return s ? s : "null";
 }
 static void skew(const char *label, PLI_INT32 relation, vpiHandle h) {
-  vpiHandle dc = vpi_handle(relation, h);
-  vpiHandle expr = dc ? vpi_handle(vpiDelay, dc) : 0;
+  vpiHandle result = vpi_handle(relation, h);
+  int direct =
+      relation == vpiOutputSkew && vpi_get(vpiType, h) == vpiClockingIODecl;
+  vpiHandle expr =
+      direct ? result : (result ? vpi_handle(vpiDelay, result) : 0);
   if (!expr) {
     printf(" %s=none", label);
     return;

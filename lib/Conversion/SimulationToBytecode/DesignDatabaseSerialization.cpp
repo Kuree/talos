@@ -880,7 +880,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto id = staticInventoryID(anchor, anchor.getInventoryId(), 0);
       if (!id)
         return {};
-      const bool assertionFormal = isVPIAssertionFormal(anchor.getVpiKind());
+      const bool localDirection =
+          hasVPILocalDeclarationDirection(anchor.getVpiKind());
       const bool assertionLocal = sim::isVPIAssertionLocal(anchor);
       std::string name = anchor.getHierarchicalName().str();
       if (anchor.getVpiKind() ==
@@ -945,8 +946,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 staticFlags |= bits.value;
             }
           }
-      if (compact && assertionFormal) {
-        // Formal identifiers are local to the assertion declaration.
+      if (compact && localDirection) {
+        // Formal and clocking IO names are local to their declarations.
         name = anchor.getDebugName().str();
         if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
                 "vpi_properties"))
@@ -1321,7 +1322,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   // relation-only objects retain a display name independently of the index.
   // Assertion formals and locals store unqualified source identifiers.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
-    return !object.name.empty() && !isVPIAssertionFormal(object.vpiKind) &&
+    return !object.name.empty() &&
+           !hasVPILocalDeclarationDirection(object.vpiKind) &&
            !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
   };
   llvm::StringMap<uint32_t> staticNameCounts;
@@ -6187,7 +6189,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                statementAssertionFlag(selector)) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
-                (isVPIAssertionFormal(exactKind) && selector == 20))))
+                (hasVPILocalDeclarationDirection(exactKind) &&
+                 selector == 20))))
             continue;
           if (failed(addFixedProperty(operation, packedSource, exactKind,
                                       selector, property.getValue())))

@@ -701,6 +701,16 @@ module attributes {
         selector 709 handle ordinal 0 to <kind = symbol, symbol = @clocking>
     simulation.vpi_object.anchor @generated_clocking id 88 type 650 in 1
         parent @conditional ordinal 8 hierarchy "top.conditional.cb" debug "cb"
+    simulation.vpi_object.anchor @clocking_sample id 89 type 651 in 1
+        parent @clocking ordinal 0 hierarchy "" debug "sample.dot"
+        {vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 20 : i32, value = 1 : i32>]>}
+    simulation.vpi_object.anchor @generated_clocking_sample id 90 type 651 in 1
+        parent @generated_clocking ordinal 0 hierarchy "" debug "sample.dot"
+        {vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 20 : i32, value = 3 : i32>]>}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_sample>
+        selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_clocking_sample>
+        selector 102 handle ordinal 0 to <kind = storage, id = 2 : i64>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665

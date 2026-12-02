@@ -19,6 +19,15 @@ inline constexpr bool isVPIAssertionFormalDirection(uint32_t kind,
            (direction == 2 || direction == 3)));
 }
 
+inline constexpr bool hasVPILocalDeclarationDirection(uint32_t kind) {
+  return isVPIAssertionFormal(kind) ||
+         kind == uint32_t(VPIObjectKind::ClockingIODecl);
+}
+
+inline constexpr bool isVPIClockingIODirection(uint64_t direction) {
+  return direction >= 1 && direction <= 3; // vpiInput, vpiOutput, vpiInout.
+}
+
 inline constexpr bool vpiAssertionFormalAllowsDefault(uint32_t direction) {
   return direction == 1 || direction == 5; // vpiInput or vpiNoDirection
 }

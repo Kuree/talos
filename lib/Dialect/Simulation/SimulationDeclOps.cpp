@@ -141,6 +141,16 @@ static LogicalResult verifyVPIProperties(Operation *operation,
         return operation->emitOpError(
             "direction is invalid for this assertion formal kind");
     }
+    if (exactKind == uint32_t(reflection::VPIObjectKind::ClockingIODecl) &&
+        selector == 2)
+      return operation->emitOpError(
+          "clocking IO name is supplied by its local identifier");
+    if (exactKind == uint32_t(reflection::VPIObjectKind::ClockingIODecl) &&
+        selector == 20 &&
+        !reflection::isVPIClockingIODirection(
+            cast<IntegerAttr>(property.getValue()).getInt()))
+      return operation->emitOpError(
+          "clocking IO direction must be input, output or inout");
     if (reflection::concurrentAssertionPropertyBits(selector).known &&
         !isa<SimVPIObjectAnchorOp>(operation))
       return operation->emitOpError(
@@ -1057,7 +1067,17 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
   const bool assertionFormal = reflection::isVPIAssertionFormal(getVpiKind());
   const bool assertionLocal = isVPIAssertionLocal(*this);
-  if (assertionFormal || assertionLocal) {
+  if (anchorKind == Kind::ClockingIODecl) {
+    if (!getHierarchicalName().empty() || getDebugName().empty() ||
+        !getParentAttr() || getBackingAttr())
+      return emitOpError("clocking IO requires an exact owner and local name");
+    auto properties = reflectionProperties(*this);
+    if (!properties ||
+        !llvm::any_of(properties.getProperties(), [](Attribute attr) {
+          return cast<VPIPropertyAttr>(attr).getSelector().getInt() == 20;
+        }))
+      return emitOpError("clocking IO requires its source direction");
+  } else if (assertionFormal || assertionLocal) {
     if (!getHierarchicalName().empty() || getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
       return emitOpError("assertion declaration member requires an exact owner "
@@ -1121,6 +1141,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::Task:
   case Kind::Function:
   case Kind::ClockingBlock:
+  case Kind::ClockingIODecl:
   case Kind::GenScope:
   case Kind::PropertyDecl:
   case Kind::PropertySpec:
@@ -1458,7 +1479,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     const bool assertionLocal = isVPIAssertionLocal(*this);
     if ((childKind == Kind::Constant || childKind == Kind::Operation ||
          childKind == Kind::PrimTerm || childKind == Kind::PropertySpec ||
-         childKind == Kind::PropertyInst ||
+         childKind == Kind::PropertyInst || childKind == Kind::ClockingIODecl ||
          reflection::isVPIAssertionFormal(getVpiKind()) || assertionLocal) &&
         getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
       return emitOpError("source expression scope must match its exact owner");
@@ -1583,6 +1604,9 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::ClockingBlock:
       legal = isDesignScope(parentKind) || parentKind == Kind::GenScope;
+      break;
+    case Kind::ClockingIODecl:
+      legal = parentKind == Kind::ClockingBlock;
       break;
     // IEEE 1800-2023 39.3.1: a named concurrent assertion belongs to the
     // module, interface, program or generate scope that declares it.
@@ -6267,6 +6291,9 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (relation.getSelector() == uint32_t(Kind::ClockingIODecl))
+      return relation.emitOpError(
+          "clocking IO inventory is supplied by lexical owners");
     if (relation.getSelector() ==
         uint32_t(reflection::VPIRelationKind::GlobalClockingRel)) {
       auto owner = dyn_cast_if_present<SimVPIObjectAnchorOp>(
@@ -6806,6 +6833,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     return failure();
 
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> anchorOrdinals;
+  llvm::DenseSet<std::pair<Attribute, Attribute>> clockingIONames;
   llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> backedAnchors;
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
     if (!scopeIds.count(anchor.getEnclosingScopeId()))
@@ -6816,6 +6844,11 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (!anchorOrdinals[parent].insert(anchor.getOwnerOrdinal()).second)
       return anchor.emitOpError(
           "duplicates an ordinal under the same lexical parent");
+    if (anchor.getVpiKind() ==
+            uint32_t(reflection::VPIObjectKind::ClockingIODecl) &&
+        !clockingIONames.insert({parent, anchor.getDebugNameAttr()}).second)
+      return anchor.emitOpError(
+          "duplicates a clocking IO name in its owning block");
 
     VPIObjectBackingAttr backing = anchor.getBackingAttr();
     if (!backing)

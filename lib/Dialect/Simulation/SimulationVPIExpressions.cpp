@@ -859,7 +859,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool declarationExpression =
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         (reflection::isVPIAssertionFormal(owner->second.kind) ||
-         owner->second.kind == uint32_t(Kind::SequenceDecl)) &&
+         owner->second.kind == uint32_t(Kind::SequenceDecl) ||
+         owner->second.kind == uint32_t(Kind::ClockingIODecl)) &&
         expression.getSelector() == uint32_t(Relation::ExprRel);
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
