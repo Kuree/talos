@@ -630,7 +630,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::BoolAttr":$vpi_assertion_label,
     // The bound semantic timing node used by a concurrent assertion.
     "::mlir::IntegerAttr":$vpi_assertion_clock,
+    // A previously selected ambient event can be rebound at a checker site.
     "::mlir::BoolAttr":$vpi_assertion_clock_inferred,
+    // Whether any semantic leading term needs an inferred clock.
+    "::mlir::BoolAttr":$vpi_assertion_clock_origin,
     // Annex E directive state in force at the module declaration: the VPI
     // delay mode constant (vpiDelayModeNone when no directive applies), the
     // `default_decay_time operand in module time units (infinity for

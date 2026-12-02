@@ -4,6 +4,7 @@
 // RUN: talos -emit-slang -DINFER %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INFER
 // RUN: talos -emit-slang -DLOOP %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LOOP
 // RUN: talos -emit-slang -DVPICLOCKS %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK
+// RUN: talos -emit-slang -DVPICLOCKS %s | talos-opt --convert-slang-to-talos '--test-talos-edit-attributes=has=simulation.vpi_assertion_clock_origin remove=simulation.vpi_assertion_clock_origin' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK --implicit-check-not='selector = 649'
 
 // IEEE 1800-2023 17.3, 17.4: a procedural checker instance's procedures run at
 // every time step, on the clock of the instantiation when a formal infers it,

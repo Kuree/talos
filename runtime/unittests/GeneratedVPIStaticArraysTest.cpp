@@ -68,6 +68,17 @@ struct MutableStaticArraysImage {
   }
 
   void seal() { put64(bytes, 32, imageChecksum(bytes)); }
+
+  talos_rt_execution_descriptor_v1 reflectionExecution() const {
+    talos_rt_execution_descriptor_v1 result{};
+    result.version = TALOS_RT_VERSION;
+    result.flags =
+        TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE | TALOS_RT_EXECUTION_VPI_READ;
+    result.design_database = bytes.data();
+    result.design_database_size = bytes.size();
+    result.state_bit_count = execution.state_bit_count;
+    return result;
+  }
 };
 
 struct VPIContext {
@@ -1162,6 +1173,9 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   ASSERT_NE(named, nullptr);
   ASSERT_NE(unnamed, nullptr);
   ASSERT_NE(immediate, nullptr);
+  EXPECT_EQ(vpi_get(vpiIsClockInferred, named), 0);
+  EXPECT_EQ(vpi_get(vpiIsClockInferred, unnamed), 1);
+  EXPECT_EQ(vpi_get(vpiIsCoverSequence, unnamed), 1);
   EXPECT_EQ(vpi_get(vpiIsDeferred, immediate), 1);
   EXPECT_EQ(vpi_get(vpiIsFinal, immediate), 0);
   vpiHandle expression = vpi_handle(vpiExpr, immediate);
@@ -1435,13 +1449,7 @@ TEST(GeneratedVPIStaticArrays, ValidatesPackedImmediateAssertionTiming) {
   // deferred. A zero flag word must not report a simple-immediate mode.
   StatementWriter(assertion).setFlags(flags);
   image.seal();
-  talos_rt_execution_descriptor_v1 legacy{};
-  legacy.version = TALOS_RT_VERSION;
-  legacy.flags =
-      TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE | TALOS_RT_EXECUTION_VPI_READ;
-  legacy.design_database = image.bytes.data();
-  legacy.design_database_size = image.bytes.size();
-  legacy.state_bit_count = image.execution.state_bit_count;
+  const auto legacy = image.reflectionExecution();
   VPIContext fixture;
   fixture.start(&legacy);
   ASSERT_NE(fixture.context, nullptr);
@@ -1457,6 +1465,82 @@ TEST(GeneratedVPIStaticArrays, ValidatesPackedImmediateAssertionTiming) {
     EXPECT_EQ(vpi_release_handle(item), 1);
   }
   EXPECT_EQ(checked, 1u);
+}
+
+TEST(GeneratedVPIStaticArrays, ValidatesPackedConcurrentAssertionProperties) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  uint8_t *assertion = nullptr;
+  uint8_t *cover = nullptr;
+  for (uint64_t index = 0; index < directory.getStaticObjectCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getStaticObjectOffset() +
+                     index * StaticObjectLayout.size;
+    auto kind = StaticObjectView(bytes).getVPIKind();
+    if (kind == vpiAssert)
+      assertion = bytes;
+    else if (kind == vpiCover)
+      cover = bytes;
+  }
+  ASSERT_NE(assertion, nullptr);
+  ASSERT_NE(cover, nullptr);
+  EXPECT_EQ(StaticObjectView(assertion).getFlags(),
+            assertionClockInferredBits.known);
+  EXPECT_EQ(StaticObjectView(cover).getFlags(),
+            concurrentAssertionPropertyMask);
+  for (uint64_t index = 0; index < directory.getFixedPropertyCount(); ++index) {
+    auto selector = FixedPropertyView(image.bytes.data() +
+                                      directory.getFixedPropertyOffset() +
+                                      index * FixedPropertyLayout.size)
+                        .getSelector();
+    EXPECT_FALSE(concurrentAssertionPropertyBits(selector).known);
+  }
+
+  constexpr uint8_t name[] = "top.check";
+  talos_rt_design_cursor_v1 cursor{};
+  ASSERT_EQ(talos_rt_v1_design_lookup(&image.execution, name, sizeof(name) - 1,
+                                      &cursor),
+            TALOS_RT_OK);
+  talos_rt_design_info_v1 info{};
+  ASSERT_EQ(talos_rt_v1_design_info(&image.execution, cursor, &info),
+            TALOS_RT_OK);
+  EXPECT_EQ(info.capabilities & concurrentAssertionPropertyMask, 0u);
+
+  StaticObjectWriter(assertion).setFlags(assertionCoverSequenceBits.known);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+  StaticObjectWriter(assertion).setFlags(assertionClockInferredBits.known);
+  for (uint16_t value :
+       {assertionClockInferredBits.value, assertionCoverSequenceBits.value}) {
+    StaticObjectWriter(cover).setFlags(value);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+  }
+
+  // A legacy cover carries neither immutable fact.
+  StaticObjectWriter(cover).setFlags(0);
+  image.seal();
+  const auto legacy = image.reflectionExecution();
+  VPIContext fixture;
+  fixture.start(&legacy);
+  ASSERT_NE(fixture.context, nullptr);
+  char scopeName[] = "top.conditional";
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  ASSERT_NE(scope, nullptr);
+  vpiHandle assertions = vpi_iterate(vpiAssertion, scope);
+  ASSERT_NE(assertions, nullptr);
+  vpiHandle handle = vpi_scan(assertions);
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, handle), vpiCover);
+  EXPECT_EQ(vpi_get(vpiIsClockInferred, handle), vpiUndefined);
+  EXPECT_EQ(vpi_get(vpiIsCoverSequence, handle), vpiUndefined);
+  EXPECT_EQ(vpi_scan(assertions), nullptr);
+  EXPECT_EQ(vpi_release_handle(handle), 1);
+  EXPECT_EQ(vpi_release_handle(scope), 1);
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsAssertionEndLineWithoutColumn) {

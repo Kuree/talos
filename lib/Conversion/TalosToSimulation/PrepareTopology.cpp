@@ -1774,7 +1774,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                                         builder.getArrayAttr(properties));
   };
   llvm::DenseMap<Operation *, uint64_t> nextAnchorOrdinal;
-  auto identityProperties = [&](Operation *source, VPIKind sourceKind) {
+  auto identityProperties = [&](Operation *source, VPIKind sourceKind,
+                                semantic::SVConcurrentAssertionStatementOp
+                                    assertion = {}) {
     SmallVector<Attribute> properties;
     if (auto strengths = driverProperties(source))
       llvm::append_range(properties, strengths.getProperties());
@@ -1992,6 +1994,20 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             reflection::VPIObjectSetID::ConcurrentAssertionObjects,
             uint32_t(sourceKind)))
       appendAssertionEndLocation(source, properties);
+    if (assertion) {
+      auto addAssertionProperty = [&](uint32_t selector, BoolAttr value) {
+        if (value)
+          properties.push_back(sim::VPIPropertyAttr::get(
+              builder.getContext(), builder.getI32IntegerAttr(selector),
+              value));
+      };
+      addAssertionProperty(
+          649, sim::get<sim::metadata::VpiAssertionClockOrigin>(assertion));
+      if (sourceKind == VPIKind::Cover)
+        addAssertionProperty(
+            659, builder.getBoolAttr(assertion.getAssertionKind() ==
+                                     semantic::SVAssertionKind::CoverSequence));
+    }
     addBoolean(600, top); // vpiTop
     addBoolean(602, isa<semantic::SVCompilationUnitSymbolOp>(source));
 
@@ -2284,9 +2300,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       if (auto definitionLoc =
               getSemanticLocation(source)->findInstanceOf<FileLineColLoc>())
         anchor->setAttr("definition_loc", definitionLoc);
-    if (sim::VPIPropertySetAttr properties =
-            identityProperties(source, sourceKind))
-      anchor->setAttr("vpi_properties", properties);
     sim::set<sim::metadata::VpiAnchor>(source, anchorSymbols.lookup(source));
     auto assertion =
         dyn_cast<semantic::SVConcurrentAssertionStatementOp>(source);
@@ -2294,6 +2307,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       if (auto found = labeledAssertionSources.find(getHierarchyName(source));
           found != labeledAssertionSources.end())
         assertion = found->second.second;
+    if (sim::VPIPropertySetAttr properties =
+            identityProperties(source, sourceKind, assertion))
+      anchor->setAttr("vpi_properties", properties);
     // Keep the exact assertion behind a label. The same anchor owns the
     // clock expression and action statements.
     if (assertion) {

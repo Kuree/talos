@@ -1111,6 +1111,132 @@ private:
       virtualInterfaceIdentities;
 };
 
+// IEEE 1800-2023 16.16.1. Track only the origin of the semantic leading
+// terms. Slang resolves the event itself, but equivalent leading events
+// collapse to one pointer and cannot reveal which terms needed an outer clock.
+class AssertionClockOrigin {
+public:
+  bool isInferred(const slang::ast::AssertionExpr &expr, bool incoming = true) {
+    using namespace slang::ast;
+    switch (expr.kind) {
+    case AssertionExprKind::Invalid:
+      return false;
+    case AssertionExprKind::Simple: {
+      const auto &primary = expr.as<SimpleAssertionExpr>().expr;
+      if (auto *instance = primary.as_if<AssertionInstanceExpression>())
+        return instanceOrigin(*instance, incoming);
+      if (auto *call = primary.as_if<CallExpression>()) {
+        auto name = call->getKnownSystemName();
+        auto arguments = call->arguments();
+        if ((name == slang::parsing::KnownSystemName::Triggered ||
+             name == slang::parsing::KnownSystemName::Matched) &&
+            !arguments.empty())
+          if (auto *instance =
+                  arguments.front()->as_if<AssertionInstanceExpression>())
+            return instanceOrigin(*instance, incoming);
+      }
+      return incoming;
+    }
+    case AssertionExprKind::SequenceConcat: {
+      const auto &elements = expr.as<SequenceConcatExpr>().elements;
+      return !elements.empty() &&
+             isInferred(*elements.front().sequence, incoming);
+    }
+    case AssertionExprKind::SequenceWithMatch:
+      return isInferred(expr.as<SequenceWithMatchExpr>().expr, incoming);
+    case AssertionExprKind::Unary: {
+      const auto &unary = expr.as<UnaryAssertionExpr>();
+      return unary.op == UnaryAssertionOperator::Not
+                 ? isInferred(unary.expr, incoming)
+                 : incoming;
+    }
+    case AssertionExprKind::Binary: {
+      const auto &binary = expr.as<BinaryAssertionExpr>();
+      switch (binary.op) {
+      case BinaryAssertionOperator::And:
+      case BinaryAssertionOperator::Or:
+      case BinaryAssertionOperator::Intersect:
+      case BinaryAssertionOperator::Throughout:
+      case BinaryAssertionOperator::Within:
+      case BinaryAssertionOperator::Iff:
+      case BinaryAssertionOperator::Implies:
+        return isInferred(binary.left, incoming) ||
+               isInferred(binary.right, incoming);
+      case BinaryAssertionOperator::OverlappedImplication:
+      case BinaryAssertionOperator::NonOverlappedImplication:
+      case BinaryAssertionOperator::OverlappedFollowedBy:
+      case BinaryAssertionOperator::NonOverlappedFollowedBy:
+        return isInferred(binary.left, incoming);
+      case BinaryAssertionOperator::Until:
+      case BinaryAssertionOperator::SUntil:
+      case BinaryAssertionOperator::UntilWith:
+      case BinaryAssertionOperator::SUntilWith:
+        return incoming;
+      }
+      llvm_unreachable("unhandled assertion operator");
+    }
+    case AssertionExprKind::FirstMatch:
+      return isInferred(expr.as<FirstMatchAssertionExpr>().seq, incoming);
+    case AssertionExprKind::Clocking: {
+      const auto &clocked = expr.as<ClockingAssertionExpr>();
+      return isInferred(clocked.expr, eventOrigin(clocked.clocking));
+    }
+    case AssertionExprKind::StrongWeak:
+      return isInferred(expr.as<StrongWeakAssertionExpr>().expr, incoming);
+    case AssertionExprKind::Abort: {
+      const auto &abort = expr.as<AbortAssertionExpr>();
+      return abort.isSync ? incoming : isInferred(abort.expr, incoming);
+    }
+    case AssertionExprKind::Conditional:
+    case AssertionExprKind::Case:
+      return incoming;
+    case AssertionExprKind::DisableIff:
+      return isInferred(expr.as<DisableIffAssertionExpr>().expr, incoming);
+    }
+    llvm_unreachable("unhandled assertion expression");
+  }
+
+private:
+  bool instanceOrigin(const slang::ast::AssertionInstanceExpression &instance,
+                      bool incoming) {
+    using namespace slang::ast;
+    if (instance.isRecursiveProperty)
+      return false;
+    invocations.emplace_back(&instance.symbol, incoming);
+    const auto *scope = instance.symbol.getParentScope();
+    // 16.16(b)(1) gives a clocking-block declaration an explicit clock
+    // even if that same event happens to be the ambient default.
+    bool inferred = isInferred(
+        instance.body, incoming && (!scope || scope->asSymbol().kind !=
+                                                  SymbolKind::ClockingBlock));
+    invocations.pop_back();
+    return inferred;
+  }
+
+  bool eventOrigin(const slang::ast::TimingControl &clocking) const {
+    using namespace slang::ast;
+    if (auto *list = clocking.as_if<EventListControl>())
+      return llvm::any_of(list->events, [&](const TimingControl *event) {
+        return eventOrigin(*event);
+      });
+    auto *signal = clocking.as_if<SignalEventControl>();
+    auto *call = signal ? signal->expr.as_if<CallExpression>() : nullptr;
+    if (!call || call->getKnownSystemName() !=
+                     slang::parsing::KnownSystemName::InferredClock)
+      return false;
+    auto *system =
+        std::get_if<CallExpression::SystemCallInfo>(&call->subroutine);
+    if (system && system->scope)
+      for (const auto &[declaration, origin] : llvm::reverse(invocations))
+        if (declaration == &system->scope->asSymbol())
+          return origin;
+    // A checker default refers to the instantiation clock (17.4).
+    return true;
+  }
+
+  SmallVector<std::pair<const slang::ast::Symbol *, bool>, 4> invocations;
+};
+
 /// Exhaustive concrete visitor for the selected semantic AST. The macro expands
 /// to 220 ordinary overload declarations; ASTVisitor has no generic handler to
 /// fall back to in this class.
@@ -2353,7 +2479,9 @@ private:
           assertion->getSemanticLeadingClock();
       if (semanticClock) {
         assertionClocks.try_emplace(
-            *statement, AssertionClock{semanticClock, semanticClock == clock});
+            *statement, AssertionClock{semanticClock, semanticClock == clock,
+                                       AssertionClockOrigin{}.isInferred(
+                                           assertion->getRoot())});
         if (!procedure)
           checkerProcedureClocks.insert(semanticClock);
       }
@@ -8251,7 +8379,9 @@ private:
       this->visitDefault(node);
       activeAssertionClock = savedClock;
       if (imported.event) {
-        if (analysis.inferred)
+        sim::set<sim::metadata::VpiAssertionClockOrigin>(
+            operation, builder.getBoolAttr(analysis.inferred));
+        if (analysis.contextual)
           sim::set<sim::metadata::VpiAssertionClockInferred>(
               operation, builder.getBoolAttr(true));
         if (Operation *timing =
@@ -8784,6 +8914,7 @@ private:
       emittedSymbolPaths;
   struct AssertionClock {
     const slang::ast::TimingControl *event = nullptr;
+    bool contextual = false;
     bool inferred = false;
   };
   struct ImportedAssertionClock {

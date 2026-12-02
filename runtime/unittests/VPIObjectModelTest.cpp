@@ -2338,6 +2338,8 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiRandType ||
         descriptor.property == vpiConstantVariable ||
         descriptor.property == vpiVirtual ||
+        descriptor.property == vpiIsClockInferred ||
+        descriptor.property == vpiIsCoverSequence ||
         descriptor.property == vpiAccessType ||
         descriptor.property == vpiEndLine ||
         descriptor.property == vpiEndColumn ||

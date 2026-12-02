@@ -28,6 +28,31 @@ inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
   }
 }
 
+// The upper four compact StaticObject.Flags bits are private to concurrent
+// assertions. A cleared pair preserves unavailable values in older images.
+struct ConcurrentAssertionPropertyBits {
+  uint16_t known;
+  uint16_t value;
+};
+inline constexpr ConcurrentAssertionPropertyBits assertionClockInferredBits{
+    UINT16_C(1) << 12, UINT16_C(1) << 13};
+inline constexpr ConcurrentAssertionPropertyBits assertionCoverSequenceBits{
+    UINT16_C(1) << 14, UINT16_C(1) << 15};
+inline constexpr uint16_t concurrentAssertionPropertyMask =
+    assertionClockInferredBits.known | assertionClockInferredBits.value |
+    assertionCoverSequenceBits.known | assertionCoverSequenceBits.value;
+inline constexpr ConcurrentAssertionPropertyBits
+concurrentAssertionPropertyBits(uint32_t selector) {
+  switch (selector) {
+  case 649: // vpiIsClockInferred
+    return assertionClockInferredBits;
+  case 659: // vpiIsCoverSequence
+    return assertionCoverSequenceBits;
+  default:
+    return {};
+  }
+}
+
 // ExpressionRootBinding.Mode keeps the traversal mode in bit zero. Bit one
 // makes OwnerIndexAndTable a DefinitionMember index in its own namespace.
 inline constexpr uint16_t expressionRootDefinitionMember = UINT16_C(1) << 1;

@@ -134,6 +134,10 @@ static LogicalResult verifyVPIProperties(Operation *operation,
       endLine |= selector == 663;
       endColumn |= selector == 664;
     }
+    if (reflection::concurrentAssertionPropertyBits(selector).known &&
+        !isa<SimVPIObjectAnchorOp>(operation))
+      return operation->emitOpError(
+          "concurrent assertion properties require a VPI object anchor");
     if (uint16_t flag = reflection::statementAssertionFlag(selector)) {
       int64_t value = cast<IntegerAttr>(property.getValue()).getInt();
       if (!isa<SimStatementDeclOp>(operation) || (value != 0 && value != 1))

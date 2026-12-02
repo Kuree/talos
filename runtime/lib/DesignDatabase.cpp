@@ -188,6 +188,11 @@ uint16_t read16(const uint8_t *data) {
   return uint16_t{data[0]} | (uint16_t{data[1]} << 8);
 }
 
+uint32_t compactStaticCapabilities(const uint8_t *record) {
+  return uint32_t{read16(record + 30)} &
+         ~uint32_t{talos::reflection::concurrentAssertionPropertyMask};
+}
+
 uint32_t read32(const uint8_t *data) {
   uint32_t value = 0;
   for (unsigned byte = 0; byte != 4; ++byte)
@@ -2947,7 +2952,7 @@ bool validateLexicalInheritance(
     if (!offset)
       return 0u;
     return isStaticObjectOffset(database, offset)
-               ? uint32_t{read16(database.data + offset + 30)}
+               ? compactStaticCapabilities(database.data + offset)
            : recordKind(database.data + offset) ==
                    TALOS_RT_DESIGN_RECORD_STATIC_OBJECT
                ? read32(database.data + offset + 4)
@@ -4840,7 +4845,9 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t selector = read16(record + 4);
     uint16_t kindAndFlags = read16(record + 6);
     uint64_t payload = read64(record + 8);
-    if (talos::reflection::statementAssertionFlag(selector))
+    if (talos::reflection::statementAssertionFlag(selector) ||
+        (table == talos::reflection::TableKind::StaticObject &&
+         talos::reflection::concurrentAssertionPropertyBits(selector).known))
       return false;
     if ((selector == 663 || selector == 664) &&
         (payload == 0 || payload > INT32_MAX))
@@ -5770,7 +5777,7 @@ bool validateDatabaseImpl(const Database &database) {
         kind && (kind->families &
                  talos::reflection::vpiFamilyMask(
                      talos::reflection::VPIObjectFamily::Typespec)) != 0;
-    uint32_t caps = read16(object + 30);
+    uint32_t caps = compactStaticCapabilities(object);
     bool unresolved =
         (caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER) != 0;
     if ((caps & (TALOS_RT_DESIGN_CAP_SOURCE_CLASS_PROPERTY |
@@ -7394,6 +7401,19 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t vpiKind = read16(object + 28);
     uint16_t flags = read16(object + 30);
     uint16_t supportedFlags = parameterSourceFlags;
+    using namespace talos::reflection;
+    if (flags & concurrentAssertionPropertyMask) {
+      if (!vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
+                                vpiKind) ||
+          ((flags & assertionClockInferredBits.value) &&
+           !(flags & assertionClockInferredBits.known)) ||
+          ((flags & assertionCoverSequenceBits.value) &&
+           !(flags & assertionCoverSequenceBits.known)) ||
+          ((flags & assertionCoverSequenceBits.known) &&
+           vpiKind != uint32_t(VPIObjectKind::Cover)))
+        return false;
+      supportedFlags |= concurrentAssertionPropertyMask;
+    }
     if (vpiKind ==
         static_cast<uint32_t>(talos::reflection::VPIObjectKind::Parameter))
       supportedFlags |= TALOS_RT_DESIGN_CAP_PARAMETER_EXPLICIT_RANGE;
@@ -10627,7 +10647,7 @@ talos_rt_status designInfo(const Database &database,
     const uint8_t *record = database.data + cursor.offset;
     *outInfo = {};
     outInfo->kind = TALOS_RT_DESIGN_RECORD_STATIC_OBJECT;
-    outInfo->capabilities = read16(record + 30);
+    outInfo->capabilities = compactStaticCapabilities(record);
     uint16_t exactKind = read16(record + 28);
     const auto *descriptor = talos::reflection::findVPIObjectKind(exactKind);
     if (read32(record + 16) != 0 && descriptor &&
@@ -10976,6 +10996,16 @@ talos_rt_status designVPIFixedProperty(const Database &database,
       return TALOS_RT_EOF;
     outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
     outValue->payload = (flags & flag) != 0;
+    return TALOS_RT_OK;
+  }
+  auto assertionBits =
+      talos::reflection::concurrentAssertionPropertyBits(selector);
+  if (assertionBits.known && isStaticObjectOffset(database, cursor.offset)) {
+    uint16_t flags = read16(database.data + cursor.offset + 30);
+    if (!(flags & assertionBits.known))
+      return TALOS_RT_EOF;
+    outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Boolean);
+    outValue->payload = (flags & assertionBits.value) != 0;
     return TALOS_RT_OK;
   }
   uint32_t expressionRootIndex = 0, expressionOrdinal = 0;

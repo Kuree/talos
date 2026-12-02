@@ -1250,7 +1250,9 @@ def MethodProperty : VPIProperty<"vpiMethod", 645, BooleanProperty,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 
 def IsClockInferredProperty : VPIProperty<"vpiIsClockInferred", 649,
-  BooleanProperty, ConcurrentAssertionPropertyObjects, "37.50">;
+  BooleanProperty, ConcurrentAssertionPropertyObjects, "37.50", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  OptionalImageProperty>;
 def QualifierProperty : VPIProperty<"vpiQualifier", 650, IntegerProperty,
   QualifierPropertyObjects, "37.71; 37.72", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
@@ -1274,7 +1276,8 @@ def AllocSchemeProperty : VPIProperty<"vpiAllocScheme", 658,
   DeniedWhenProtected, 0, DynamicAllocSchemeObjects, NoPropertyObjects,
   DerivedProperty, NoPropertyObjects, DynamicAllocSchemeObjects>;
 def IsCoverSequenceProperty : VPIProperty<"vpiIsCoverSequence", 659,
-  BooleanProperty, CoverObjects, "37.50">;
+  BooleanProperty, CoverObjects, "37.50", StaticProperty, DeniedWhenProtected,
+  0, NoPropertyObjects, NoPropertyObjects, OptionalImageProperty>;
 def StartLineProperty : VPIProperty<"vpiStartLine", 661, IntegerProperty,
   AssertionLocationPropertyObjects, "37.49">;
 def ColumnProperty : VPIProperty<"vpiColumn", 662, IntegerProperty,

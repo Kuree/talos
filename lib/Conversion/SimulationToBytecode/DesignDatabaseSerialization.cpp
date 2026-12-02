@@ -922,6 +922,21 @@ SmallVector<uint8_t> serializeDesignDatabase(
         staticFlags |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
       if (anchor.getUnresolvedValueParameterAttr())
         staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER;
+      if (compact &&
+          vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
+                               anchor.getVpiKind()))
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            auto bits = concurrentAssertionPropertyBits(
+                property.getSelector().getInt());
+            if (bits.known) {
+              staticFlags |= bits.known;
+              if (cast<BoolAttr>(property.getValue()).getValue())
+                staticFlags |= bits.value;
+            }
+          }
       if (compact)
         staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
                                  std::move(name), anchor.getVpiKind(),
@@ -6033,8 +6048,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
           auto property = cast<sim::VPIPropertyAttr>(attribute);
           uint32_t selector = static_cast<uint32_t>(
               property.getSelector().getValue().getZExtValue());
-          if (isa<sim::SimStatementDeclOp>(operation) &&
-              statementAssertionFlag(selector))
+          if ((isa<sim::SimStatementDeclOp>(operation) &&
+               statementAssertionFlag(selector)) ||
+              (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
+               concurrentAssertionPropertyBits(selector).known))
             continue;
           if (failed(addFixedProperty(operation, packedSource, exactKind,
                                       selector, property.getValue())))

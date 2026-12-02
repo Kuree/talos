@@ -325,12 +325,15 @@ module attributes {
     simulation.vpi_object.anchor @named_assertion id 48 type 686 in 1
         parent @top ordinal 14 hierarchy "top.check" debug "check"
         {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 649 : i32, value = false>,
           #simulation.vpi_property<selector = 663 : i32, value = 22 : i32>,
           #simulation.vpi_property<selector = 664 : i32, value = 19 : i32>]>}
         loc("assertions.sv":20:3)
     simulation.vpi_object.anchor @unnamed_assertion id 49 type 688 in 1
         parent @conditional ordinal 7 hierarchy "" debug ""
         {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 649 : i32, value = true>,
+          #simulation.vpi_property<selector = 659 : i32, value = true>,
           #simulation.vpi_property<selector = 664 : i32, value = 31 : i32>]>}
         loc("assertions.sv":30:4)
     simulation.vpi_object.anchor @other_assertion id 50 type 687 in 10

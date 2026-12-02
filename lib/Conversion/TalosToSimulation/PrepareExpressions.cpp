@@ -1230,11 +1230,11 @@ void bindProceduralCheckerClocks(semantic::SVRootSymbolOp root,
     if (assertion.getHasDefaultDisable())
       ++position;
     auto selected = sim::get<sim::metadata::VpiAssertionClock>(assertion);
-    auto inferred =
+    auto contextual =
         sim::get<sim::metadata::VpiAssertionClockInferred>(assertion);
     // Procedural inference replaces a previously inherited default. Leave
     // a selected explicit clock in the property tree in place.
-    if ((inferred && inferred.getValue()) ||
+    if ((contextual && contextual.getValue()) ||
         (selected && selected == source->getAttr("node_id"))) {
       sim::set<sim::metadata::VpiAssertionClock>(
           assertion, clock->getAttrOfType<IntegerAttr>("node_id"));
