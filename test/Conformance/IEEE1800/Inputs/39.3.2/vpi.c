@@ -7,5 +7,10 @@ static vpiHandle named(const char *n) {
   printf("VPI_HANDLE name=%s found=%d error=%d message=%s\n",n,h!=0,err,e.message?e.message:""); return h;
 }
 int c39_static_assertion(void) {
-  vpiHandle h=named("top.check_one"); return h && vpi_get(vpiType,h)==vpiAssert;
+  vpiHandle h = named("top.check_one");
+  vpiHandle top = named("top");
+  if (!h || !top || vpi_get(vpiType, h) != vpiAssert)
+    return 0;
+  vpiHandle instance = vpi_handle(vpiInstance, h);
+  return instance && vpi_compare_objects(instance, top);
 }

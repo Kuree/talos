@@ -5273,6 +5273,10 @@ talos_rt_status talos_rt_design_state_offset(const talos_rt_context *context,
 talos_rt_status talos_rt_cached_vpi_type(const talos_rt_context *context,
                                          talos_rt_design_cursor_v1 cursor,
                                          uint32_t *outType) noexcept;
+bool talos_rt_cached_vpi_physical_assertion_instance(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+    uint32_t sourceKind, talos_rt_design_cursor_v1 &instance,
+    uint32_t &instanceKind) noexcept;
 talos_rt_status talos_rt_cached_vpi_fixed_property(
     const talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     uint32_t selector, VPIFixedPropertyValue *outValue) noexcept;

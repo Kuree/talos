@@ -337,6 +337,11 @@ module attributes {
         parent @standalone ordinal 1 hierarchy "standalone.check" debug "check"
         loc(unknown)
 
+    simulation.vpi_object.anchor @checked_package id 51 type 600 in 0
+        ordinal 2 hierarchy "checks::" debug "checks"
+    simulation.vpi_object.anchor @other_package id 52 type 600 in 0
+        ordinal 3 hierarchy "other::" debug "other"
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[
@@ -346,6 +351,26 @@ module attributes {
     simulation.vpi_statement_relation.decl code_unit 1 type 24 selector 104 ordinal 0 modes 1 to 2
     simulation.vpi_relation.decl <kind = statement, id = 2 : i64>
         selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.code_unit.decl 2 in 0 function hierarchy "checks::check"
+    simulation.statement.decl 3 in 2 scope 0 type 694
+        {simulation.vpi_anchor = @checked_package} loc("assertions.sv":50:3)
+    simulation.vpi_statement_relation.decl code_unit 2 type 20 selector 104 ordinal 0 modes 1 to 3
+    simulation.func private @package_check(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 2 : i64}> {
+      simulation.return
+    }
+    simulation.code_unit.decl 3 in 0 function hierarchy "other::check"
+    simulation.statement.decl 4 in 3 scope 0 type 695
+        {simulation.vpi_anchor = @other_package} loc("assertions.sv":60:3)
+    simulation.vpi_statement_relation.decl code_unit 3 type 20 selector 104 ordinal 0 modes 1 to 4
+    simulation.vpi_relation.decl <kind = statement, id = 4 : i64>
+        selector 745 handle ordinal 0 to <kind = symbol, symbol = @other_package>
+    simulation.func private @other_check(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
+      simulation.return
+    }
     simulation.func @static_arrays_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {

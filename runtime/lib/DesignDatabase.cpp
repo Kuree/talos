@@ -3480,6 +3480,46 @@ bool enclosingInstance(const Database &database, uint32_t scope,
   }
 }
 
+uint64_t recordedScopeOffset(const Database &database,
+                             talos::reflection::TableKind table,
+                             const uint8_t *record) {
+  using Table = talos::reflection::TableKind;
+  switch (table) {
+  case Table::Scope:
+    return static_cast<uint64_t>(record - database.data);
+  case Table::Object:
+    return read64(record + 16);
+  case Table::Statement:
+    return database.scopes + uint64_t{read32(record + 12)} * kScopeSize;
+  case Table::StaticObject:
+    return database.scopes + uint64_t{read32(record + 8)} * kScopeSize;
+  }
+  return 0;
+}
+
+// Assertion directives keep the physical instance even when a generate or
+// procedural scope owns their lexical occurrence. A package's physical
+// scope is the design root, so its exact owner comes from the relation table.
+bool physicalAssertionInstance(const Database &database,
+                               talos::reflection::TableKind table,
+                               const uint8_t *source, uint32_t kind,
+                               uint64_t &offset, uint32_t &instanceKind) {
+  using namespace talos::reflection;
+  if (table == TableKind::Statement) {
+    if (!vpiObjectSetContains(VPIObjectSetID::ImmediateAssertionObjects, kind))
+      return false;
+  } else if ((table != TableKind::Object && table != TableKind::StaticObject) ||
+             !vpiObjectSetContains(VPIObjectSetID::EarlyConcurrentAssertions,
+                                   kind)) {
+    return false;
+  }
+  offset = recordedScopeOffset(database, table, source);
+  if (!isScopeOffset(database, offset))
+    return false;
+  instanceKind = recordVPIKind(database.data + offset);
+  return vpiObjectSetContains(VPIObjectSetID::InstanceObjects, instanceKind);
+}
+
 bool expressionInstance(const Database &database, const uint8_t *root,
                         bool requireModule, uint64_t &offset, uint32_t &kind,
                         uint32_t defaultBinding = UINT32_MAX) {
@@ -8138,6 +8178,11 @@ bool validateDatabaseImpl(const Database &database) {
   uint16_t currentSourceKind = 0;
   uint32_t expectedOrdinal = 0;
   uint32_t lastRootAssertion = 0;
+  struct PackageAssertionOwner {
+    std::optional<uint32_t> inventory;
+    std::optional<uint32_t> reverse;
+  };
+  std::unordered_map<uint32_t, PackageAssertionOwner> packageAssertionOwners;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   std::unordered_set<uint64_t> staticLexicalChildren;
@@ -8851,16 +8896,33 @@ bool validateDatabaseImpl(const Database &database) {
             ? database.scopes + uint64_t{read32(sourceRecord + 8)} * kScopeSize
             : read64(sourceRecord + 16);
     if (assertionInventory && !rootSource) {
-      auto scopeOf = [&](Table table, const uint8_t *record) -> uint64_t {
-        if (table == Table::Scope)
-          return static_cast<uint64_t>(record - database.data);
-        if (table == Table::Object)
-          return read64(record + 16);
-        uint32_t scope = read32(record + (table == Table::Statement ? 12 : 8));
-        return database.scopes + uint64_t{scope} * kScopeSize;
-      };
-      if (scopeOf(sourceTable, sourceRecord) != scopeOf(targetTable, target))
+      if (recordedScopeOffset(database, sourceTable, sourceRecord) !=
+          recordedScopeOffset(database, targetTable, target))
         return false;
+      if (sourceKind == uint32_t(Kind::Package)) {
+        auto &owner = packageAssertionOwners[packedTarget].inventory;
+        if (owner)
+          return false;
+        owner = sourceEndpoint;
+      }
+    }
+    if (!iterate && selector == uint32_t(Relation::InstanceRel) &&
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::AssertionTargetObjects,
+            sourceKind)) {
+      uint64_t physicalOwner = 0;
+      uint32_t instanceKind = 0;
+      if (physicalAssertionInstance(database, sourceTable, sourceRecord,
+                                    sourceKind, physicalOwner, instanceKind)) {
+        if (physicalOwner != targetOffset)
+          return false;
+      } else {
+        if (targetKind == uint32_t(Kind::Package) &&
+            recordedScopeOffset(database, sourceTable, sourceRecord) !=
+                recordedScopeOffset(database, targetTable, target))
+          return false;
+        packageAssertionOwners[sourceEndpoint].reverse = packedTarget;
+      }
     }
     if (generateInventory && (selector == uint32_t(Kind::Net) ||
                               selector == uint32_t(Kind::NetArray))) {
@@ -9110,6 +9172,11 @@ bool validateDatabaseImpl(const Database &database) {
   }
   if (!automaticGroupComplete() || callScopes.size() != callOwners.size())
     return false;
+  // Older images can carry only one direction. When both exist they must
+  // identify the same package, even if both packages share the physical root.
+  for (const auto &[assertion, owner] : packageAssertionOwners)
+    if (owner.inventory && owner.reverse && owner.inventory != owner.reverse)
+      return false;
   // ParentScope also represents an effective enclosing scope. An indexed
   // member can therefore have an additional vpiModule/vpiInstance relation
   // that skips its immediate array container. Require the reverse relation
@@ -13645,6 +13712,20 @@ talos_rt_status talos_rt_cached_vpi_type(const talos_rt_context *context,
   const Database *database = cachedDatabase(context);
   return database ? designVPIType(*database, cursor, outType)
                   : TALOS_RT_INVALID_HANDLE;
+}
+
+bool talos_rt_cached_vpi_physical_assertion_instance(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+    uint32_t sourceKind, talos_rt_design_cursor_v1 &instance,
+    uint32_t &instanceKind) noexcept {
+  const Database *database = cachedDatabase(context);
+  talos::reflection::TableKind table;
+  uint32_t index = 0;
+  return database &&
+         relationSourceForCursor(*database, cursor.offset, table, index) &&
+         physicalAssertionInstance(*database, table,
+                                   database->data + cursor.offset, sourceKind,
+                                   instance.offset, instanceKind);
 }
 
 talos_rt_status talos_rt_cached_vpi_fixed_property(

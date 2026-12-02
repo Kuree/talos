@@ -441,6 +441,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   SmallVector<StatementSiteRecord> statementSites;
   SmallVector<sim::SimVPIStatementRelationDeclOp> relationDeclarations;
   SmallVector<sim::SimVPIRelationDeclOp> generalRelationDeclarations;
+  const uint32_t instanceSelector = uint32_t(VPIRelationKind::InstanceRel);
+  DenseSet<uint64_t> explicitStatementInstances;
   SmallVector<sim::SimVPIObjectAnchorOp> anchors;
   SmallVector<sim::SimVPINettypeDeclOp> nettypes;
   SmallVector<sim::SimVPITypespecDeclOp> typespecs;
@@ -840,8 +842,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (includeStatements)
         relationDeclarations.push_back(relation);
     } else if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(operation)) {
-      if (includeStatements)
-        generalRelationDeclarations.push_back(relation);
+      if (!includeStatements)
+        continue;
+      generalRelationDeclarations.push_back(relation);
+      auto source = relation.getSource();
+      if (relation.getSelector() == instanceSelector &&
+          relation.getMode() == sim::VPIRelationMode::Handle &&
+          source.getKind() == sim::VPIObjectRefKind::Statement)
+        explicitStatementInstances.insert(
+            source.getId().getValue().getZExtValue());
     } else if (auto identity =
                    dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
       if (!includeStatements)
@@ -2963,14 +2972,25 @@ SmallVector<uint8_t> serializeDesignDatabase(
           return {};
         }
         ImageObjectRef lexical = lexicalOwnerRef(owner);
-        if (lexical.vpiKind == uint32_t(VPIObjectKind::Package))
+        if (lexical.vpiKind == uint32_t(VPIObjectKind::Package)) {
           instance = lexical;
-        else if (failed(addRelation(
-                     statement, lexical.table, lexical.index, lexical.vpiKind,
-                     assertionSelector, VPITraversalMode::Iterate, target.table,
-                     target.index, kind,
-                     lexicalOrdinals[{owner, assertionSelector}]++)))
+          // Packages and compilation units share the same physical root.
+          // Keep a reverse edge only where the statement's scope cannot
+          // identify the package instance.
+          if (statement.getScopeId() == root.getId() &&
+              !explicitStatementInstances.contains(statement.getId()) &&
+              failed(addRelation(statement, target.table, target.index, kind,
+                                 instanceSelector, VPITraversalMode::Handle,
+                                 instance.table, instance.index,
+                                 instance.vpiKind)))
+            return {};
+        } else if (failed(addRelation(
+                       statement, lexical.table, lexical.index, lexical.vpiKind,
+                       assertionSelector, VPITraversalMode::Iterate,
+                       target.table, target.index, kind,
+                       lexicalOrdinals[{owner, assertionSelector}]++))) {
           return {};
+        }
       }
       if (failed(addAutomaticRelation(
               instance.table, instance.index, instance.vpiKind, target.table,

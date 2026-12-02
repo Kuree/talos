@@ -12313,6 +12313,20 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       return nullptr;
     return makeRelatedHandle(handle, member.array, member.arrayType, false);
   }
+  if (type == vpiInstance && edge && handle->form == VPIObjectForm::Design &&
+      talos::reflection::vpiObjectSetContains(
+          talos::reflection::VPIObjectSetID::AssertionTargetObjects,
+          sourceType)) {
+    // IEEE 1800-2023 37.49. Reuse the directive's physical instance without
+    // looking up a relation row. Root-owned directives can have an explicit
+    // lexical package relation, which is resolved below.
+    talos_rt_design_cursor_v1 instance{};
+    uint32_t instanceKind = 0;
+    if (talos_rt_cached_vpi_physical_assertion_instance(
+            handle->owner->context, handle->cursor, sourceType, instance,
+            instanceKind))
+      return makeRelatedHandle(handle, instance, instanceKind);
+  }
   VPIRelationRange range{};
   bool indexedSimNet =
       handle->form == VPIObjectForm::Indexed && type == vpiSimNet;

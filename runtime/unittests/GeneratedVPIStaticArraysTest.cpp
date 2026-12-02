@@ -1,6 +1,7 @@
 //===- GeneratedVPIStaticArraysTest.cpp - Static array VPI tests --------===//
 
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -1141,6 +1142,7 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   EXPECT_EQ(vpi_handle(vpiUse, root), nullptr);
   std::vector<PLI_INT32> kinds;
   vpiHandle named = nullptr, unnamed = nullptr, immediate = nullptr;
+  vpiHandle programAssertion = nullptr;
   while (vpiHandle assertion = vpi_scan(root)) {
     PLI_INT32 kind = vpi_get(vpiType, assertion);
     kinds.push_back(kind);
@@ -1150,10 +1152,13 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
       unnamed = assertion;
     if (kind == vpiImmediateAssert)
       immediate = assertion;
+    if (kind == vpiAssume)
+      programAssertion = assertion;
   }
   std::sort(kinds.begin(), kinds.end());
-  EXPECT_EQ(kinds, (std::vector<PLI_INT32>{vpiImmediateAssert, vpiAssert,
-                                           vpiAssume, vpiCover}));
+  EXPECT_EQ(kinds, (std::vector<PLI_INT32>{
+                       vpiImmediateAssert, vpiAssert, vpiAssume, vpiCover,
+                       vpiImmediateAssume, vpiImmediateCover}));
   ASSERT_NE(named, nullptr);
   ASSERT_NE(unnamed, nullptr);
   ASSERT_NE(immediate, nullptr);
@@ -1199,6 +1204,22 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   char moduleName[] = "top";
   vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
   ASSERT_NE(module, nullptr);
+  for (vpiHandle assertion : {named, unnamed, immediate}) {
+    vpiHandle instance = vpi_handle(vpiInstance, assertion);
+    ASSERT_NE(instance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(instance, module), 1);
+    EXPECT_EQ(vpi_release_handle(instance), 1);
+  }
+  ASSERT_NE(programAssertion, nullptr);
+  char programName[] = "standalone";
+  vpiHandle program = vpi_handle_by_name(programName, nullptr);
+  vpiHandle programInstance = vpi_handle(vpiInstance, programAssertion);
+  ASSERT_NE(program, nullptr);
+  ASSERT_NE(programInstance, nullptr);
+  EXPECT_EQ(vpi_compare_objects(programInstance, program), 1);
+  EXPECT_EQ(vpi_release_handle(programInstance), 1);
+  EXPECT_EQ(vpi_release_handle(program), 1);
+
   vpiHandle inventory = vpi_iterate(vpiAssertion, module);
   ASSERT_NE(inventory, nullptr);
   std::array<unsigned, 3> matches{};
@@ -1209,6 +1230,87 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
     EXPECT_NE(vpi_get(vpiType, assertion), vpiAssume);
   }
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
+}
+
+TEST(GeneratedVPIStaticArrays, TraversesPackageAssertionInstance) {
+  VPIContext fixture;
+  fixture.start();
+
+  // The first package has a synthesized reverse edge. The second uses a
+  // matching explicitly supplied edge from the same immutable inventory.
+  for (auto [name, kind] : {std::pair("checks::", vpiImmediateAssume),
+                            std::pair("other::", vpiImmediateCover)}) {
+    vpiHandle package = vpi_handle_by_name(const_cast<char *>(name), nullptr);
+    ASSERT_NE(package, nullptr);
+    ASSERT_EQ(vpi_get(vpiType, package), vpiPackage);
+    vpiHandle inventory = vpi_iterate(vpiAssertion, package);
+    ASSERT_NE(inventory, nullptr);
+    vpiHandle assertion = vpi_scan(inventory);
+    ASSERT_NE(assertion, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, assertion), kind);
+    EXPECT_EQ(vpi_scan(inventory), nullptr);
+    vpiHandle instance = vpi_handle(vpiInstance, assertion);
+    ASSERT_NE(instance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(instance, package), 1);
+    EXPECT_EQ(vpi_release_handle(instance), 1);
+    EXPECT_EQ(vpi_release_handle(assertion), 1);
+    EXPECT_EQ(vpi_release_handle(package), 1);
+  }
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsWrongPackageAssertionInstance) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  constexpr char otherName[] = "other::";
+  talos_rt_design_cursor_v1 other{};
+  ASSERT_EQ(talos_rt_v1_design_lookup(
+                &image.execution, reinterpret_cast<const uint8_t *>(otherName),
+                sizeof(otherName) - 1, &other),
+            TALOS_RT_OK);
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  ASSERT_GE(other.offset, directory.getStaticObjectOffset());
+  uint64_t otherOffset = other.offset - directory.getStaticObjectOffset();
+  ASSERT_EQ(otherOffset % StaticObjectLayout.size, 0u);
+  uint64_t otherIndex = otherOffset / StaticObjectLayout.size;
+  ASSERT_LT(otherIndex, directory.getStaticObjectCount());
+  uint32_t otherTarget = 0;
+  ASSERT_TRUE(
+      tryPackTableIndex(TableKind::StaticObject, otherIndex, otherTarget));
+
+  uint8_t *reverse = nullptr;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    auto *bytes = image.bytes.data() + header.getRelationOffset() +
+                  index * RelationLayout.size;
+    RelationView row(bytes);
+    uint32_t kind = unpackRelationSourceKind(row.getSourceKindAndTable());
+    if (row.getSelector() != vpiInstance ||
+        !vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects, kind))
+      continue;
+    // Only the root-owned assertions need explicit instance rows.
+    if (kind == vpiImmediateCover) {
+      EXPECT_EQ(row.getTargetIndexAndTable(), otherTarget);
+      continue;
+    }
+    EXPECT_EQ(kind, vpiImmediateAssume);
+    EXPECT_NE(row.getTargetIndexAndTable(), otherTarget);
+    ASSERT_EQ(reverse, nullptr);
+    reverse = bytes;
+  }
+  ASSERT_NE(reverse, nullptr);
+
+  // Scope zero is a synthetic root. The next scope is the unrelated top
+  // module, which is also a legal vpiInstance target kind.
+  ASSERT_GT(header.getScopeCount(), 1u);
+  uint32_t topTarget = 0;
+  ASSERT_TRUE(tryPackTableIndex(TableKind::Scope, 1, topTarget));
+  for (uint32_t wrongOwner : {otherTarget, topTarget}) {
+    RelationWriter(reverse).setTargetIndexAndTable(wrongOwner);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+  }
 }
 
 TEST(GeneratedVPIStaticArrays, ValidatesPackedImmediateAssertionTiming) {

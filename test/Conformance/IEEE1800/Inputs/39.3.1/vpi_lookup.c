@@ -1,14 +1,23 @@
 #include "sv_vpi_user.h"
 #include <string.h>
 
-static int count(vpiHandle scope, vpiHandle named, int *matches) {
+static int count(vpiHandle scope, vpiHandle instance, vpiHandle named,
+                 int *matches) {
   vpiHandle iterator = vpi_iterate(vpiAssertion, scope);
   *matches = 0;
   int assertions = 0;
   if (iterator)
-    for (vpiHandle item; (item = vpi_scan(iterator)); ++assertions)
+    for (vpiHandle item; (item = vpi_scan(iterator)); ++assertions) {
+      if (instance) {
+        vpiHandle owner = vpi_handle(vpiInstance, item);
+        if (!owner || !vpi_compare_objects(owner, instance))
+          return -1;
+        vpi_release_handle(owner);
+      }
       if (named && vpi_compare_objects(item, named))
         ++*matches;
+      vpi_release_handle(item);
+    }
   return assertions;
 }
 
@@ -40,9 +49,10 @@ int c37_find(const char *name) {
       }
     }
   int matches;
-  return named_immediate == 1 && count(0, named, &matches) == 8 &&
-         matches == 1 && count(top, named, &matches) == 6 && matches == 1 &&
-         count(child, named, &matches) == 1 && matches == 0 &&
-         count(scope, named, &matches) == 2 && matches == 0 &&
-         count(package, named, &matches) == 1 && matches == 0;
+  return named_immediate == 1 && count(0, 0, named, &matches) == 8 &&
+         matches == 1 && count(top, top, named, &matches) == 6 &&
+         matches == 1 && count(child, child, named, &matches) == 1 &&
+         matches == 0 && count(scope, top, named, &matches) == 2 &&
+         matches == 0 && count(package, package, named, &matches) == 1 &&
+         matches == 0;
 }

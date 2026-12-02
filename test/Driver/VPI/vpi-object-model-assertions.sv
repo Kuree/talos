@@ -19,7 +19,8 @@
 // specs and the multiclock sequence are not reachable. The five concurrent
 // directives still contribute five synthetic vpiAlways and five named-block
 // occurrences. Immediate labels and timing flags are carried by their assertion
-// statements. A bare assertion terminator has no pass action handle.
+// statements. A bare assertion terminator has no pass action handle. All
+// assertion directives return their enclosing instance.
 
 // IEEE 1800-2023 37.48-37.57: clocking blocks, immediate and concurrent
 // assertions, property and sequence declarations, multiclock sequences, let.
@@ -93,10 +94,10 @@ endmodule
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
-// CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=2/8 answers=14
-// CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=1/8 answers=36
-// CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=1/7 answers=12
-// CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=1/7 answers=12
-// CHECK-NEXT: vpiImmediateAssume objects=1 properties=12/12 relations=2/8 answers=14
-// CHECK-NEXT: vpiImmediateCover objects=1 properties=12/12 relations=2/7 answers=14
+// CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
+// CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=2/8 answers=39
+// CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=2/7 answers=13
+// CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=2/7 answers=13
+// CHECK-NEXT: vpiImmediateAssume objects=1 properties=12/12 relations=3/8 answers=15
+// CHECK-NEXT: vpiImmediateCover objects=1 properties=12/12 relations=3/7 answers=15
 // CHECK-NEXT: audit end
