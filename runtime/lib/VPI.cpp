@@ -17856,12 +17856,18 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   const bool observedRun =
       execution &&
       (execution->flags & TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS);
+  // A bytecode run, under any native scheduler, publishes every store,
+  // including each change of a net's resolved value (IEEE 1800-2023
+  // 38.36.1); native publishing writers are certified for static variables
+  // only.
   if ((!sourceRun && !observedRun) ||
       talos_rt_cached_design_info(state->context, target.object, &info) !=
           TALOS_RT_OK ||
-      info.kind != TALOS_RT_DESIGN_RECORD_STORAGE) {
+      (info.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
+       !(sourceRun && info.kind == TALOS_RT_DESIGN_RECORD_NET))) {
     setError(state, "value-change callback needs a certified writer path; "
-                    "use a static variable with a publishing writer");
+                    "use a bytecode run without exported DPI routines, or a "
+                    "static variable with a publishing writer");
     return nullptr;
   }
   auto *source = findHandle(data->obj);
