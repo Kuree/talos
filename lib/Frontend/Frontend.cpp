@@ -452,6 +452,66 @@ pathDelayFemtoseconds(const slang::ConstantValue &value, uint64_t unit,
   return static_cast<int64_t>(femtoseconds);
 }
 
+static std::optional<SmallVector<int64_t, 12>> applySDFPathDelays(
+    ArrayRef<std::optional<int64_t>> source,
+    const SDFAnnotationDatabase::DelayAnnotations *annotations, unsigned corner,
+    unsigned activeCorner,
+    const SDFAnnotationDatabase::DelayAnnotation **overflow = nullptr) {
+  auto complete = [](ArrayRef<std::optional<int64_t>> fields)
+      -> std::optional<SmallVector<int64_t, 12>> {
+    if (!timing::isPathDelayCount(fields.size()) ||
+        llvm::any_of(fields, [](auto value) { return !value; }))
+      return std::nullopt;
+    SmallVector<int64_t, 12> result;
+    for (auto value : fields)
+      result.push_back(*value);
+    return result;
+  };
+  using Annotation = SDFAnnotationDatabase::DelayAnnotation;
+  if (!annotations || annotations->empty())
+    return complete(source);
+  if (annotations->size() == 1 &&
+      annotations->front().kind == Annotation::Kind::Absolute) {
+    // Preserve the compact source arity of a dense ABSOLUTE update.
+    auto fields = annotations->front().fieldsForCorner(corner, activeCorner);
+    if (!fields)
+      return std::nullopt;
+    if (auto result = complete(*fields))
+      return result;
+  }
+  SmallVector<std::optional<int64_t>, 12> current = expandTimingDelays(source);
+  if (current.empty())
+    current.resize(12);
+  for (const auto &annotation : *annotations) {
+    auto fields = annotation.fieldsForCorner(corner, activeCorner);
+    if (!fields)
+      return std::nullopt;
+    auto expanded = expandTimingDelays(*fields);
+    if (expanded.size() != current.size())
+      return std::nullopt;
+    for (auto [prior, update] : llvm::zip_equal(current, expanded)) {
+      if (!update)
+        continue; // IEEE 1800-2023 32.3. Preserve the previous value.
+      if (annotation.kind == Annotation::Kind::Absolute) {
+        prior = update;
+        continue;
+      }
+      if (!prior)
+        continue;
+      int64_t value = *prior, increment = *update;
+      uint64_t decrease = increment < 0 ? uint64_t(0) - uint64_t(increment) : 0;
+      if ((increment > 0 && value > INT64_MAX - increment) ||
+          (increment < 0 && (value < 0 || uint64_t(value) < decrease))) {
+        if (overflow)
+          *overflow = &annotation;
+        return std::nullopt;
+      }
+      prior = value + increment;
+    }
+  }
+  return complete(current);
+}
+
 slangir::ArgumentDirection
 convertEnum(slang::ast::ArgumentDirection direction) {
   switch (direction) {
@@ -2884,7 +2944,8 @@ private:
   /// annotation, or nullopt when the specparam is not annotated. The SDF value
   /// is in femtoseconds and is converted to the declaring scope's time unit.
   std::optional<slang::ConstantValue>
-  annotatedSpecparamValue(const slang::ast::SpecparamSymbol &node) {
+  applySpecparamAnnotations(const slang::ast::SpecparamSymbol &node,
+                            const slang::ConstantValue &base, unsigned corner) {
     using DelayAnnotation = SDFAnnotationDatabase::DelayAnnotation;
     const auto *annotations = sdfAnnotations.getSpecparamAnnotations(node);
     if (!annotations)
@@ -2893,7 +2954,6 @@ private:
     if (const slang::ast::Scope *scope = node.getParentScope())
       scale = scope->getTimeScale().value_or(slang::TimeScale{});
     uint64_t unitFs = getFemtoseconds(scale.base);
-    const slang::ConstantValue &base = node.getValue();
     if (unitFs == 0 || !base)
       return std::nullopt;
     bool isReal = base.isReal();
@@ -2911,22 +2971,54 @@ private:
       return std::nullopt;
     }
     current *= static_cast<long double>(unitFs);
+    bool changed = false;
     for (const DelayAnnotation &annotation : *annotations) {
-      if (annotation.delays.empty() || !annotation.delays.front())
+      auto fields = annotation.fieldsForCorner(corner, minTypMaxPhase());
+      if (!fields)
+        return std::nullopt;
+      if (fields->empty() || !fields->front())
         continue;
-      long double value = static_cast<long double>(*annotation.delays.front());
+      changed = true;
+      long double value = static_cast<long double>(*fields->front());
       current = annotation.kind == DelayAnnotation::Kind::Absolute
                     ? value
                     : current + value;
     }
+    if (!changed)
+      return base;
     long double inUnits = current / static_cast<long double>(unitFs);
-    if (isReal)
-      return slang::ConstantValue(static_cast<slang::real_t>(inUnits));
+    if (isReal) {
+      double real = static_cast<double>(inUnits);
+      return std::isfinite(real)
+                 ? std::optional(slang::ConstantValue(slang::real_t(real)))
+                 : std::nullopt;
+    }
+    long double rounded = std::round(inUnits);
+    if (!(rounded >= -0x1p63L && rounded < 0x1p63L))
+      return std::nullopt;
     const slang::SVInt &integer = base.integer();
     return slang::ConstantValue(slang::SVInt(
-        integer.getBitWidth(),
-        static_cast<uint64_t>(static_cast<int64_t>(std::llround(inUnits))),
+        integer.getBitWidth(), uint64_t(static_cast<int64_t>(rounded)),
         integer.isSigned()));
+  }
+
+  std::optional<slang::ConstantValue>
+  annotatedSpecparamValue(const slang::ast::SpecparamSymbol &node) {
+    if (sdfAnnotations.altersActiveSpecparam(node))
+      return applySpecparamAnnotations(node, node.getValue(), minTypMaxPhase());
+    if (!sdfAnnotations.hasSpecparamAnnotations())
+      return std::nullopt;
+    const auto *initializer = node.getInitializer();
+    if (!initializer ||
+        !findPathDelayLabels({initializer}, minTypMaxPhase()).annotated)
+      return std::nullopt;
+    const auto &options = compilation.getOptions();
+    DelayCornerEvaluation evaluation(options.maxConstexprSteps,
+                                     options.maxConstexprDepth);
+    slang::ast::EvalContext context(node);
+    auto value =
+        delayAtCorner(*initializer, context, minTypMaxPhase(), evaluation);
+    return value ? std::optional(std::move(value)) : std::nullopt;
   }
 
   /// The modules, tasks, functions and named blocks that IEEE 1800-2023 D.6 and
@@ -3053,9 +3145,12 @@ private:
           return std::move(*annotated);
       return expression.eval(context);
     }
-    case ExpressionKind::Conversion:
-      return reevaluateAnnotated(
-          expression.as<slang::ast::ConversionExpression>().operand(), context);
+    case ExpressionKind::Conversion: {
+      const auto &conversion =
+          expression.as<slang::ast::ConversionExpression>();
+      return conversion.applyTo(
+          context, reevaluateAnnotated(conversion.operand(), context));
+    }
     case ExpressionKind::MinTypMax:
       return reevaluateAnnotated(
           expression.as<slang::ast::MinTypMaxExpression>().selected(), context);
@@ -3138,7 +3233,7 @@ private:
           : database(database) {}
       void handle(const slang::ast::NamedValueExpression &value) {
         if (value.symbol.kind == slang::ast::SymbolKind::Specparam &&
-            database.getSpecparamAnnotations(
+            database.altersActiveSpecparam(
                 value.symbol.as<slang::ast::SpecparamSymbol>()))
           found = true;
       }
@@ -3154,6 +3249,61 @@ private:
       sawInvalidNode = true;
     }
     return value;
+  }
+
+  struct PathDelayLabelUse {
+    bool annotated = false;
+    bool late = false;
+    bool opaque = false;
+  };
+
+  PathDelayLabelUse findPathDelayLabels(
+      ArrayRef<const slang::ast::Expression *> expressions, unsigned corner,
+      const SDFAnnotationDatabase::DelayAnnotation *firstPathUpdate = nullptr) {
+    if (!sdfAnnotations.hasSpecparamAnnotations())
+      return {};
+    using namespace slang::ast;
+    using Annotation = SDFAnnotationDatabase::DelayAnnotation;
+    struct Finder : ASTVisitor<Finder, VisitFlags::AllGood> {
+      const SDFAnnotationDatabase &database;
+      const Annotation *first;
+      unsigned corner, active;
+      PathDelayLabelUse result;
+      SmallVector<const Expression *> pending;
+      llvm::DenseSet<const Symbol *> seen;
+      Finder(const SDFAnnotationDatabase &database, const Annotation *first,
+             unsigned corner, unsigned active)
+          : database(database), first(first), corner(corner), active(active) {}
+      void handle(const NamedValueExpression &value) {
+        auto *parameter = value.symbol.as_if<SpecparamSymbol>();
+        if (!parameter || !seen.insert(parameter).second)
+          return;
+        if (auto *updates = database.getSpecparamAnnotations(*parameter))
+          for (const auto &update : *updates) {
+            auto fields = update.fieldsForCorner(corner, active);
+            if (!fields ||
+                llvm::any_of(*fields, [](auto field) { return bool(field); })) {
+              result.annotated = true;
+              result.late |= first && first->precedes(update);
+            }
+          }
+        if (auto *initializer = parameter->getInitializer())
+          pending.push_back(initializer);
+      }
+      void handle(const MinTypMaxExpression &value) {
+        value.min().visit(*this);
+        value.typ().visit(*this);
+        value.max().visit(*this);
+      }
+      void handle(const CallExpression &value) {
+        result.opaque = true;
+        visitDefault(value);
+      }
+    } finder(sdfAnnotations, firstPathUpdate, corner, minTypMaxPhase());
+    llvm::append_range(finder.pending, expressions);
+    while (!finder.pending.empty() && !finder.result.late)
+      finder.pending.pop_back_val()->visit(finder);
+    return finder.result;
   }
 
   struct DelayCornerEvaluation {
@@ -3191,7 +3341,8 @@ private:
     case Kind::MinTypMax: {
       const auto &mtm = expression.as<MinTypMaxExpression>();
       const Expression *choices[] = {&mtm.min(), &mtm.typ(), &mtm.max()};
-      const Expression &choice = *choices[corner];
+      const Expression &choice =
+          corner == minTypMaxPhase() ? mtm.selected() : *choices[corner];
       if (!selfDetermined && !choice.type->isMatching(*mtm.selected().type)) {
         // A leaf has no intermediate arithmetic that contextual propagation
         // could change. Reuse Slang's exact conversion when the active arm
@@ -3214,9 +3365,8 @@ private:
     case Kind::NamedValue: {
       const Symbol &symbol = expression.as<NamedValueExpression>().symbol;
       const ValueSymbol *declaration = nullptr;
-      if (auto *specparam = symbol.as_if<SpecparamSymbol>()) {
-        if (sdfAnnotations.getSpecparamAnnotations(*specparam))
-          return {};
+      auto *specparam = symbol.as_if<SpecparamSymbol>();
+      if (specparam) {
         declaration = specparam;
       } else if (auto *parameter = symbol.as_if<ParameterSymbol>()) {
         if (parameter->isOverridden() || parameter->isFromGenvar())
@@ -3234,6 +3384,16 @@ private:
         return entry->second;
       EvalContext initializer(symbol);
       auto value = delayAtCorner(*init, initializer, corner, state, depth + 1);
+      if (value && specparam &&
+          sdfAnnotations.getSpecparamAnnotations(*specparam)) {
+        // A LABEL on a declaration that itself depends on another LABEL
+        // needs ordered reevaluation of both declarations.
+        auto dependencies = findPathDelayLabels({init}, corner);
+        value = dependencies.annotated || dependencies.opaque
+                    ? slang::ConstantValue{}
+                    : applySpecparamAnnotations(*specparam, value, corner)
+                          .value_or(slang::ConstantValue{});
+      }
       state.initializers[&symbol] = value;
       return value;
     }
@@ -3629,116 +3789,58 @@ private:
         scale = scope->getTimeScale().value_or(slang::TimeScale{});
       uint64_t unitFs = getFemtoseconds(scale.base);
       uint64_t precisionFs = getFemtoseconds(scale.precision);
-      SmallVector<int64_t, 12> delays;
-      bool sdfAnnotated = false;
-      bool literalDelays = true;
-      bool staticDelays = unitFs != 0 && precisionFs != 0 &&
-                          unitFs >= precisionFs && unitFs % precisionFs == 0;
+      auto authored = node.getDelays();
+      ArrayRef<const slang::ast::Expression *> expressions(authored.data(),
+                                                           authored.size());
+      const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
+      bool sdfAnnotated = annotations != nullptr;
+      const unsigned activeCorner = minTypMaxPhase();
+      PathDelayLabelUse activeLabels =
+          findPathDelayLabels(expressions, activeCorner);
+      const auto &options = compilation.getOptions();
+      DelayCornerEvaluation selection(options.maxConstexprSteps,
+                                      options.maxConstexprDepth);
+      SDFAnnotationDatabase::DelayVector source;
+      bool literalDelays = true, exactActiveLabels = true;
       slang::ast::EvalContext evalContext(node);
-      for (const slang::ast::Expression *expression : node.getDelays()) {
+      for (const auto *expression : expressions) {
         using Kind = slang::ast::ExpressionKind;
         literalDelays &= expression->kind == Kind::IntegerLiteral ||
                          expression->kind == Kind::RealLiteral ||
                          expression->kind == Kind::TimeLiteral;
-        auto delay = pathDelayFemtoseconds(
-            evalFrozenDelay(*expression, evalContext, node), unitFs,
-            precisionFs);
-        if (!delay) {
-          staticDelays = false;
+        slang::ConstantValue value;
+        if (activeLabels.annotated) {
+          // Typed reevaluation also follows LABELs through declarations.
+          value = delayAtCorner(*expression, evalContext, activeCorner,
+                                selection, 0, true);
+          exactActiveLabels &= bool(value);
+        }
+        if (!value)
+          value = evalFrozenDelay(*expression, evalContext, node);
+        auto delay = pathDelayFemtoseconds(value, unitFs, precisionFs);
+        if (!delay)
           break;
-        }
-        delays.push_back(*delay);
+        source.push_back(*delay);
       }
-      if (const auto *annotations =
-              sdfAnnotations.getTimingPathAnnotations(node)) {
-        using DelayAnnotation = SDFAnnotationDatabase::DelayAnnotation;
-        sdfAnnotated = true;
-        bool singleDenseAbsolute =
-            annotations->size() == 1 &&
-            annotations->front().kind == DelayAnnotation::Kind::Absolute &&
-            llvm::all_of(annotations->front().delays,
-                         [](const std::optional<int64_t> &value) {
-                           return value.has_value();
-                         });
-        if (singleDenseAbsolute) {
-          // IEEE 1800-2017 32.5: keep the common dense ABSOLUTE update in its
-          // compact source arity; no transient SDF state reaches Simulation IR.
-          delays.clear();
-          llvm::transform(
-              annotations->front().delays, std::back_inserter(delays),
-              [](const std::optional<int64_t> &value) { return *value; });
-          staticDelays = true;
-        } else {
-          SmallVector<std::optional<int64_t>, 12> current;
-          if (staticDelays) {
-            llvm::transform(delays, std::back_inserter(current),
-                            [](int64_t value) { return value; });
-            current = expandTimingDelays(current);
-          } else {
-            current.assign(12, std::nullopt);
-          }
-
-          bool annotationValid = current.size() == 12;
-          for (const DelayAnnotation &annotation : *annotations) {
-            SmallVector<std::optional<int64_t>, 12> update =
-                expandTimingDelays(annotation.delays);
-            if (update.size() != 12) {
-              annotationValid = false;
-              break;
-            }
-            for (size_t index = 0; index != 12; ++index) {
-              if (!update[index])
-                continue;
-              if (annotation.kind == DelayAnnotation::Kind::Absolute) {
-                current[index] = *update[index];
-                continue;
-              }
-              if (!current[index])
-                continue;
-              int64_t value = *current[index];
-              int64_t increment = *update[index];
-              // IEEE 1800-2017 32.6 applies INCREMENT to the value effective
-              // after preceding annotations. Compute the negative magnitude
-              // in unsigned space so INT64_MIN never incurs signed overflow.
-              uint64_t decrement =
-                  increment < 0 ? uint64_t(0) - uint64_t(increment) : 0;
-              bool overflow =
-                  (increment > 0 &&
-                   value > std::numeric_limits<int64_t>::max() - increment) ||
-                  (increment < 0 && static_cast<uint64_t>(value) < decrement);
-              if (overflow) {
-                llvm::errs() << *annotation.filename << ':' << annotation.line
-                             << ':' << annotation.column
-                             << ": error: SDF INCREMENT produces a negative "
-                                "or overflowing path delay\n";
-                annotationValid = false;
-                break;
-              }
-              current[index] = value + increment;
-            }
-            if (!annotationValid)
-              break;
-          }
-
-          bool hasUnknown =
-              llvm::any_of(current, [](const std::optional<int64_t> &value) {
-                return !value;
-              });
-          if (annotationValid && !hasUnknown) {
-            delays.clear();
-            llvm::transform(
-                current, std::back_inserter(delays),
-                [](const std::optional<int64_t> &value) { return *value; });
-            staticDelays = true;
-          } else {
-            staticDelays = false;
-            if (annotationValid)
-              emitError(sourceLocation(node.location))
-                  << "static SDF sparse or incremental delay fields require "
-                     "constant current path delays";
-            sawInvalidNode = true;
-          }
-        }
+      source.resize(expressions.size());
+      const SDFAnnotationDatabase::DelayAnnotation *overflow = nullptr;
+      auto active = applySDFPathDelays(source, annotations, activeCorner,
+                                       activeCorner, &overflow);
+      bool staticDelays = bool(active);
+      SmallVector<int64_t, 12> delays;
+      if (active) {
+        delays = std::move(*active);
+      } else if (sdfAnnotated) {
+        if (overflow)
+          llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
+                       << overflow->column
+                       << ": error: SDF INCREMENT produces a negative "
+                          "or overflowing path delay\n";
+        else
+          emitError(sourceLocation(node.location))
+              << "static SDF sparse or incremental delay fields require "
+                 "constant current path delays";
+        sawInvalidNode = true;
       }
       attrs.set("timing_delay_count",
                 builder.getI64IntegerAttr(
@@ -3754,39 +3856,84 @@ private:
         attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
       if (staticDelays && (disabled || (literalDelays && !sdfAnnotated))) {
         attrs.set("timing_delay_invariant", builder.getUnitAttr());
-      } else if (staticDelays && !sdfAnnotated && collectVPIPathDelayCorners) {
-        // SDF retains only its selected fields at present. Never derive
-        // effective inactive corners from an already annotated active bank.
-        SmallVector<int64_t, 36> corners;
-        bool exact = true, invariant = true;
+      } else if (staticDelays && collectVPIPathDelayCorners &&
+                 exactActiveLabels) {
+        std::array<SmallVector<int64_t, 12>, 3> banks;
+        bool exact = true, expand = false;
         for (unsigned corner = 0; corner != 3 && exact; ++corner) {
-          if (corner == minTypMaxPhase()) {
-            llvm::append_range(corners, delays);
+          if (corner == activeCorner && !sdfAnnotated &&
+              !activeLabels.annotated) {
+            banks[corner] = delays;
             continue;
           }
+          const SDFAnnotationDatabase::DelayAnnotation *first = nullptr;
+          if (annotations)
+            for (const auto &annotation : *annotations) {
+              auto update = annotation.fieldsForCorner(corner, activeCorner);
+              if (!update || llvm::any_of(*update, [](auto value) {
+                    return bool(value);
+                  })) {
+                first = &annotation;
+                break;
+              }
+            }
+          // LABEL applies to syntactic references, even in short-circuited
+          // operands. Do not replay through a late or opaque dependency.
+          auto labels = findPathDelayLabels(expressions, corner, first);
+          if (labels.late || (labels.opaque && (first || labels.annotated))) {
+            exact = false;
+            break;
+          }
           slang::ast::EvalContext context(node);
-          const auto &options = compilation.getOptions();
           DelayCornerEvaluation evaluation(options.maxConstexprSteps,
                                            options.maxConstexprDepth);
-          for (auto [index, expression] : llvm::enumerate(node.getDelays())) {
-            auto value = pathDelayFemtoseconds(
+          SDFAnnotationDatabase::DelayVector fields;
+          for (const auto *expression : expressions)
+            fields.push_back(pathDelayFemtoseconds(
                 delayAtCorner(*expression, context, corner, evaluation, 0,
                               true),
-                unitFs, precisionFs);
-            if (!value) {
-              exact = false;
-              break;
-            }
-            invariant &= *value == delays[index];
-            corners.push_back(*value);
+                unitFs, precisionFs));
+          if (labels.annotated &&
+              llvm::any_of(fields, [](auto value) { return !value; })) {
+            exact = false;
+            break;
           }
+          auto bank =
+              applySDFPathDelays(fields, annotations, corner, activeCorner);
+          if (!bank) {
+            exact = false;
+            break;
+          }
+          expand |= bank->size() != delays.size();
+          banks[corner] = std::move(*bank);
         }
         if (exact) {
-          if (invariant)
-            attrs.set("timing_delay_invariant", builder.getUnitAttr());
-          else
-            attrs.set("timing_delay_corners_fs",
-                      builder.getDenseI64ArrayAttr(corners));
+          SmallVector<int64_t, 12> expected = delays;
+          if (expand) {
+            auto normalize = [](SmallVectorImpl<int64_t> &bank) {
+              auto expanded =
+                  timing::expandPathDelays(bank.data(), bank.size());
+              bank.assign(expanded.begin(), expanded.end());
+            };
+            normalize(expected);
+            for (auto &bank : banks)
+              normalize(bank);
+          }
+          // Only publish alternatives when exact replay also reconstructs
+          // the effective active delay from the selected annotation pipeline.
+          if (banks[activeCorner] == expected) {
+            if (llvm::all_of(banks, [&](const auto &bank) {
+                  return bank == expected;
+                })) {
+              attrs.set("timing_delay_invariant", builder.getUnitAttr());
+            } else {
+              SmallVector<int64_t, 36> corners;
+              for (const auto &bank : banks)
+                llvm::append_range(corners, bank);
+              attrs.set("timing_delay_corners_fs",
+                        builder.getDenseI64ArrayAttr(corners));
+            }
+          }
         }
       }
 
@@ -3797,6 +3944,8 @@ private:
         std::optional<int64_t> reject, error;
         bool rejectPercent = false, errorPercent = false;
         for (const auto &pulse : *pulses) {
+          if (pulse.hasUnselectedPulseLimits)
+            attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
           if (pulse.delays[0]) {
             reject = pulse.delays[0];
             rejectPercent = pulse.percent;
@@ -4671,7 +4820,7 @@ private:
     // annotated specparam; the frontend folds of such expressions are stale.
     if constexpr (std::same_as<T, slang::ast::NamedValueExpression>)
       if (node.symbol.kind == slang::ast::SymbolKind::Specparam &&
-          sdfAnnotations.getSpecparamAnnotations(
+          sdfAnnotations.altersActiveSpecparam(
               node.symbol.template as<slang::ast::SpecparamSymbol>()))
         attrs.set("sdf_annotated_specparam", builder.getUnitAttr());
 
@@ -9781,7 +9930,8 @@ endpackage
 
   std::unique_ptr<SDFAnnotationDatabase> sdfAnnotations =
       buildSDFAnnotationDatabase(*compilation, driver.sourceManager,
-                                 options.sdfLimits);
+                                 options.sdfLimits,
+                                 options.collectVPIPathDelayCorners);
   if (!sdfAnnotations)
     return failure();
 

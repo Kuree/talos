@@ -877,7 +877,7 @@ constantOptionalString(const slang::ast::CallExpression &call, size_t index) {
   return {true, stringValue.str()};
 }
 
-enum class SDFMTMSelection { Minimum, Typical, Maximum };
+enum class SDFMTMSelection { Minimum, Typical, Maximum, ToolControl };
 
 static std::optional<SDFMTMSelection>
 annotationMTMSelection(const slang::ast::CallExpression &call,
@@ -911,17 +911,15 @@ annotationMTMSelection(const slang::ast::CallExpression &call,
   // IEEE 1800-2017 32.9, Table 32-5: mtm_spec selects one member of every
   // min:typ:max triple. Only an omitted argument defaults to TOOL_CONTROL;
   // an explicitly supplied string must be one of the four table keywords.
-  // TOOL_CONTROL is intentionally the existing typical policy, and selection
-  // stays compile-time so no SDF state reaches AOT.
   if (!mtm.value)
-    return SDFMTMSelection::Typical;
+    return SDFMTMSelection::ToolControl;
   StringRef spelling = *mtm.value;
-  auto selection =
-      StringSwitch<std::optional<SDFMTMSelection>>(spelling)
-          .Cases({"TOOL_CONTROL", "TYPICAL"}, SDFMTMSelection::Typical)
-          .Case("MINIMUM", SDFMTMSelection::Minimum)
-          .Case("MAXIMUM", SDFMTMSelection::Maximum)
-          .Default(std::nullopt);
+  auto selection = StringSwitch<std::optional<SDFMTMSelection>>(spelling)
+                       .Case("TOOL_CONTROL", SDFMTMSelection::ToolControl)
+                       .Case("TYPICAL", SDFMTMSelection::Typical)
+                       .Case("MINIMUM", SDFMTMSelection::Minimum)
+                       .Case("MAXIMUM", SDFMTMSelection::Maximum)
+                       .Default(std::nullopt);
   if (!selection)
     callDiagnostic(sourceManager, call, "error",
                    "invalid $sdf_annotate mtm_spec; expected MINIMUM, "
@@ -1093,6 +1091,47 @@ static bool selectDelayValue(const ParsedIOPath::DelayValue &value,
     return true;
   out = roundDelay(**selected, sdfScaleFs, precisionFs);
   return out.has_value();
+}
+
+static void
+retainInactiveSDFFields(SDFAnnotationDatabase::DelayAnnotation &update,
+                        ArrayRef<ParsedIOPath::DelayValue> values,
+                        SDFMTMSelection active, uint64_t scale,
+                        uint64_t precision) {
+  if (llvm::none_of(values, [](const auto &value) {
+        return value.form == sdf::DelayValueForm::Triple;
+      }))
+    return;
+  std::array<std::optional<SDFAnnotationDatabase::DelayVector>, 2> rounded;
+  bool distinct = false;
+  for (unsigned corner = 0; corner != 3; ++corner) {
+    if (corner == unsigned(active))
+      continue;
+    auto &bank = rounded[corner - unsigned(corner > unsigned(active))];
+    bank.emplace();
+    for (const auto &value : values) {
+      std::optional<int64_t> field;
+      if (!selectDelayValue(value, SDFMTMSelection(corner), scale, precision,
+                            field)) {
+        bank.reset();
+        break;
+      }
+      bank->push_back(field);
+    }
+    distinct |= !bank || !llvm::equal(*bank, update.delays);
+  }
+  if (!distinct)
+    return;
+  update.inactive =
+      std::make_unique<SDFAnnotationDatabase::DelayAnnotation::InactiveBanks>();
+  for (auto [index, bank] : llvm::enumerate(rounded)) {
+    if (!bank)
+      continue;
+    if (llvm::equal(*bank, update.delays))
+      update.inactive->sameAsActive |= 1u << index;
+    else
+      update.inactive->banks[index].emplace(bank->begin(), bank->end());
+  }
 }
 
 /// IEEE 1800-2023 Table 32-2: the SystemVerilog check kind, the argument slot
@@ -2468,6 +2507,14 @@ SDFAnnotationDatabase::getSpecparamAnnotations(
   return found == specparamAnnotations.end() ? nullptr : &found->second;
 }
 
+bool SDFAnnotationDatabase::altersActiveSpecparam(
+    const slang::ast::SpecparamSymbol &specparam) const {
+  const auto *updates = getSpecparamAnnotations(specparam);
+  return updates && llvm::any_of(*updates, [](const auto &update) {
+           return update.delays.front().has_value();
+         });
+}
+
 const SDFAnnotationDatabase::DelayAnnotations *
 SDFAnnotationDatabase::getPathPulseAnnotations(
     const slang::ast::TimingPathSymbol &path) const {
@@ -2490,7 +2537,8 @@ bool SDFAnnotationDatabase::isAppliedCall(
 std::unique_ptr<SDFAnnotationDatabase>
 buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
                            const slang::SourceManager &sourceManager,
-                           const SDFResourceLimits &limits) {
+                           const SDFResourceLimits &limits,
+                           bool collectTimingCorners) {
   auto result = std::make_unique<SDFAnnotationDatabase>();
   // The parser has already classified every expanded system-identifier
   // token, including macro expansion and token pasting. Use that compact CST
@@ -2585,8 +2633,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
   // The startup scanner records sequential-block statement order directly;
   // calls in distinct overlapping initial processes were rejected above and
   // calls in disjoint roots commute, so this is the total observable order.
-  for (const DesignInventory::AnnotationCall &annotationCall :
-       annotationCalls) {
+  for (auto [fileOrder, annotationCall] : llvm::enumerate(annotationCalls)) {
     const slang::ast::CallExpression *call = annotationCall.call;
     // IEEE 1800-2017 32.9 defines `$sdf_annotate` as an executing system
     // task. Baking it into the elaborated timing metadata is equivalent only
@@ -2623,6 +2670,21 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
     if (!mtm) {
       invalid = true;
       continue;
+    }
+    const bool followsTool = *mtm == SDFMTMSelection::ToolControl;
+    if (followsTool) {
+      using slang::ast::MinTypMax;
+      switch (compilation.getOptions().minTypMax) {
+      case MinTypMax::Min:
+        *mtm = SDFMTMSelection::Minimum;
+        break;
+      case MinTypMax::Typ:
+        *mtm = SDFMTMSelection::Typical;
+        break;
+      case MinTypMax::Max:
+        *mtm = SDFMTMSelection::Maximum;
+        break;
+      }
     }
     std::shared_ptr<const ParsedSDF> sdf;
     std::shared_ptr<const std::string> annotationFilename;
@@ -2804,23 +2866,11 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             update.filename = annotationFilename;
             update.line = annotation.line;
             update.column = annotation.column;
+            update.fileOrder = fileOrder;
             for (const ParsedIOPath::DelayValue &value : annotation.delays) {
-              const std::optional<ExactDecimal> *selected = &value.typ;
-              if (value.form == sdf::DelayValueForm::Triple) {
-                if (*mtm == SDFMTMSelection::Minimum)
-                  selected = &value.min;
-                else if (*mtm == SDFMTMSelection::Maximum)
-                  selected = &value.max;
-              }
-              if (!*selected) {
-                // IEEE 1800-2017 32.3 leaves a preannotation timing value
-                // unchanged when the SDF field is empty.
-                update.delays.push_back(std::nullopt);
-                continue;
-              }
-              std::optional<int64_t> rounded =
-                  roundDelay(**selected, sdf->timeScaleFs, precisionFs);
-              if (!rounded) {
+              std::optional<int64_t> rounded;
+              if (!selectDelayValue(value, *mtm, sdf->timeScaleFs, precisionFs,
+                                    rounded)) {
                 errs() << *filename << ':' << annotation.line << ':'
                        << annotation.column
                        << ": error: SDF delay is incompatible with target "
@@ -2828,10 +2878,13 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
                 invalid = true;
                 break;
               }
-              update.delays.push_back(*rounded);
+              update.delays.push_back(rounded);
             }
             if (update.delays.size() != annotation.delays.size())
               continue;
+            if (followsTool && collectTimingCorners)
+              retainInactiveSDFFields(update, annotation.delays, *mtm,
+                                      sdf->timeScaleFs, precisionFs);
             // IEEE 1800-2017 32.5/.6 make ABSOLUTE replacement and INCREMENT
             // addition observable in annotation order. Retain only this
             // bounded compile-time sequence; semantic import folds it into
@@ -2966,6 +3019,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             if (specparam->name != annotation.name)
               continue;
+            matched = true;
             SDFAnnotationDatabase::DelayAnnotation update;
             update.kind = annotation.kind;
             update.filename = annotationFilename;
@@ -2975,7 +3029,12 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             if (!roundValue(annotation.value, annotation.line,
                             annotation.column, rounded))
               break;
-            if (!rounded)
+            update.fileOrder = fileOrder;
+            update.delays.push_back(rounded);
+            if (followsTool && collectTimingCorners)
+              retainInactiveSDFFields(update, ArrayRef(&annotation.value, 1),
+                                      *mtm, sdf->timeScaleFs, precisionFs);
+            if (!rounded && !update.inactive)
               continue;
             if (matchedDelayUpdates == maxMatchedDelayUpdates) {
               errs() << *filename << ':' << annotation.line << ':'
@@ -2985,8 +3044,6 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
-            matched = true;
-            update.delays.push_back(rounded);
             result->specparamAnnotations[specparam].push_back(
                 std::move(update));
           }
@@ -3109,6 +3166,14 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               break;
             update.delays = {reject, error};
             update.percent = annotation.percent;
+            auto hasInactive = [](const ParsedIOPath::DelayValue &value,
+                                  std::optional<int64_t> selected) {
+              return !selected && value.form == sdf::DelayValueForm::Triple &&
+                     (value.min || value.typ || value.max);
+            };
+            update.hasUnselectedPulseLimits =
+                followsTool && (hasInactive(annotation.reject, reject) ||
+                                hasInactive(annotation.error, error));
             ++matchedDelayUpdates;
             matched = true;
             result->pathPulseAnnotations[path].push_back(std::move(update));

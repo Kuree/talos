@@ -13,11 +13,15 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/ArrayRef.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <vector>
 
 namespace slang {
 class SourceManager;
@@ -42,10 +46,39 @@ public:
     /// PATHPULSEPERCENT: `delays` holds thousandths of a percent of each
     /// transition delay rather than femtoseconds.
     bool percent = false;
+    // An active hole need not mean that an inactive pulse field is empty.
+    bool hasUnselectedPulseLimits = false;
     DelayVector delays;
+    // Null means all corners use delays. A missing inactive bank means that
+    // a present field could not be represented. Empty fields inside a bank
+    // leave the corresponding preannotation timing value alone.
+    struct InactiveBanks {
+      std::array<std::optional<std::vector<std::optional<int64_t>>>, 2> banks;
+      uint8_t sameAsActive = 0;
+    };
+    std::unique_ptr<InactiveBanks> inactive;
     std::shared_ptr<const std::string> filename;
+    uint64_t fileOrder = 0;
     unsigned line = 1;
     unsigned column = 1;
+
+    std::optional<llvm::ArrayRef<std::optional<int64_t>>>
+    fieldsForCorner(unsigned corner, unsigned active) const {
+      if (!inactive || corner == active)
+        return llvm::ArrayRef(delays);
+      unsigned index = corner - unsigned(corner > active);
+      if (inactive->sameAsActive & (1u << index))
+        return llvm::ArrayRef(delays);
+      const auto &bank = inactive->banks[index];
+      if (!bank)
+        return std::nullopt;
+      return llvm::ArrayRef(*bank);
+    }
+
+    bool precedes(const DelayAnnotation &other) const {
+      return std::tie(fileOrder, line, column) <
+             std::tie(other.fileOrder, other.line, other.column);
+    }
   };
   using DelayAnnotations = llvm::SmallVector<DelayAnnotation, 2>;
 
@@ -58,6 +91,7 @@ public:
   /// IEEE 1800-2023 32.4.3: one value, in femtoseconds, per LABEL entry.
   const DelayAnnotations *
   getSpecparamAnnotations(const slang::ast::SpecparamSymbol &specparam) const;
+  bool altersActiveSpecparam(const slang::ast::SpecparamSymbol &specparam) const;
   bool hasSpecparamAnnotations() const { return !specparamAnnotations.empty(); }
   /// IEEE 1800-2023 30.7.3: `delays` holds the reject and error limits.
   const DelayAnnotations *
@@ -72,7 +106,7 @@ private:
   friend std::unique_ptr<SDFAnnotationDatabase>
   buildSDFAnnotationDatabase(slang::ast::Compilation &,
                              const slang::SourceManager &,
-                             const SDFResourceLimits &);
+                             const SDFResourceLimits &, bool);
 
   llvm::DenseMap<const slang::ast::TimingPathSymbol *, DelayAnnotations>
       timingPathAnnotations;
@@ -92,7 +126,8 @@ private:
 std::unique_ptr<SDFAnnotationDatabase>
 buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
                            const slang::SourceManager &sourceManager,
-                           const SDFResourceLimits &limits);
+                           const SDFResourceLimits &limits,
+                           bool collectTimingCorners);
 
 } // namespace talos::frontend
 

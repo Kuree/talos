@@ -29,6 +29,7 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -3791,9 +3792,27 @@ void TalosSimPreparePass::runOnOperation() {
         }
         return builder.getDenseI64ArrayAttr(values);
       };
-      auto active = ticks(normalizedDelays);
-      auto reject = ticks(rejectLimits);
-      auto error = ticks(errorLimits);
+      auto corners =
+          path->getAttrOfType<DenseI64ArrayAttr>("timing_delay_corners_fs");
+      const int64_t compactCornerCount = 3 * normalizedDelays.size();
+      if (corners && corners.size() != compactCornerCount &&
+          corners.size() != 36) {
+        path.emitError("module-path timing corner arity does not match");
+        invalid = true;
+        return;
+      }
+      // A sparse inactive SDF corner can need explicit transitions even
+      // when the active executable path uses its compact source arity.
+      bool expand = corners && corners.size() != compactCornerCount;
+      auto reflected = [&](ArrayRef<int64_t> bank) -> DenseI64ArrayAttr {
+        if (!expand)
+          return ticks(bank);
+        auto expanded = timing::expandPathDelays(bank.data(), bank.size());
+        return ticks(expanded);
+      };
+      auto active = reflected(normalizedDelays);
+      auto reject = reflected(rejectLimits);
+      auto error = reflected(errorLimits);
       if (!active || !reject || !error) {
         path.emitError("module-path timing is not in design precision ticks");
         invalid = true;
@@ -3801,16 +3820,11 @@ void TalosSimPreparePass::runOnOperation() {
       }
       bool delayInvariant = path->hasAttr("timing_delay_invariant");
       bool defaultPulse = !selectedPulse && !sdfReject && !sdfError &&
-                          !sdfRejectPercent && !sdfErrorPercent;
+                          !sdfRejectPercent && !sdfErrorPercent &&
+                          !path->hasAttr("sdf_unselected_pulse_limits");
       bool pulseInvariant = delayInvariant && defaultPulse;
       DenseI64ArrayAttr delayCorners, rejectCorners, errorCorners;
-      if (auto corners = path->getAttrOfType<DenseI64ArrayAttr>(
-              "timing_delay_corners_fs")) {
-        if (corners.size() != 3 * active.size()) {
-          path.emitError("module-path timing corner arity does not match");
-          invalid = true;
-          return;
-        }
+      if (corners) {
         delayCorners = ticks(corners.asArrayRef());
         if (!delayCorners) {
           path.emitError(

@@ -1,0 +1,12 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "sdf_corner_leaf")
+    (INSTANCE)
+    (LABEL (ABSOLUTE (T 8::12) (U 40:100:300)))
+    (DELAY
+      (ABSOLUTE (IOPATH a y () (40:50:60))
+                (IOPATH b z (1::2) (4:6:8))
+                (PATHPULSE c w (1::3) (4::6)))
+      (INCREMENT (IOPATH a y (0.5::1.5) (1))))))
