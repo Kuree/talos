@@ -1070,7 +1070,7 @@ def OpTypeImpliesOp : VPISymbolicPropertyValue<OpTypeProperty, 94, "vpiImpliesOp
 def OpTypeInsideOp : VPISymbolicPropertyValue<OpTypeProperty, 95, "vpiInsideOp">;
 def BlockingProperty : VPIProperty<"vpiBlocking", 41, BooleanProperty,
   BlockingPropertyObjects, "37.62; 37.64", StaticProperty,
-  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects, DerivedProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects, OptionalImageProperty,
   VPIObjectSet<"SourceAssignmentBlockingProperties", [Assignment]>>;
 def CaseTypeProperty : VPIProperty<"vpiCaseType", 42, IntegerProperty,
   ReadCaseObjects, "37.72", StaticProperty, DeniedWhenProtected, 0,

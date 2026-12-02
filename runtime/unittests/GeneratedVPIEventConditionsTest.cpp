@@ -7,11 +7,13 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Runtime/StableHash.h"
 
 // After the MLIR headers: vpi_user.h defines macros such as vpiType.
 #include "sv_vpi_user.h"
 #include "vpi_user.h"
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -207,4 +209,124 @@ TEST(GeneratedDesignDatabase, DirectEventConditions) {
 
 TEST(GeneratedDesignDatabase, CompoundEventConditions) {
   checkEventConditions(1);
+}
+
+TEST(GeneratedDesignDatabase, EventTriggerRelations) {
+  using namespace talos;
+  using namespace talos::reflection;
+  const char *input = std::getenv("TALOS_TEST_INPUT");
+  ASSERT_NE(input, nullptr);
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  sim::TalosSimulationDialect>();
+  mlir::MLIRContext context(registry);
+  auto module = mlir::parseSourceFile<mlir::ModuleOp>(input, &context);
+  ASSERT_TRUE(module);
+  // The driver's simulation IR dump precedes target layout attachment.
+  (*module)->setAttr("llvm.data_layout",
+                     mlir::StringAttr::get(&context, "e-p:64:64-i64:64"));
+  auto design = *module->getOps<sim::SimDesignOp>().begin();
+  SimulationBytecodeOptions options;
+  options.vpi = "full";
+  auto encoded = encodeSimulationDesign(design, options);
+  ASSERT_TRUE(mlir::succeeded(encoded));
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.flags = encoded->executionFlags;
+  execution.bytecode = encoded->bytecode.data();
+  execution.bytecode_size = encoded->bytecode.size();
+  execution.design_database = encoded->designDatabase.data();
+  execution.design_database_size = encoded->designDatabase.size();
+  execution.state_bit_count = encoded->stateBitCount;
+  for (unsigned byte = 0; byte != 8; ++byte)
+    execution.checksum |= uint64_t{encoded->bytecode[32 + byte]} << (byte * 8);
+  ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+
+  const auto &image = encoded->designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  uint64_t blocking = 0, begin = 0;
+  unsigned triggers = 0, blockingTriggers = 0;
+  for (uint64_t index = 0; index != header.getStatementCount(); ++index) {
+    uint64_t offset =
+        header.getStatementOffset() + index * StatementLayout.size;
+    StatementView statement(image.data() + offset);
+    if (statement.getVPIKind() == vpiEventStmt) {
+      ++triggers;
+      EXPECT_NE(statement.getFlags() & statementEventBlockingKnown, 0u);
+      if (statement.getFlags() & statementEventBlocking) {
+        ++blockingTriggers;
+        blocking = offset;
+      }
+    } else if (statement.getVPIKind() == vpiBegin) {
+      begin = offset;
+    }
+  }
+  EXPECT_EQ(triggers, 3u);
+  EXPECT_EQ(blockingTriggers, 1u);
+  ASSERT_NE(blocking, 0u);
+  ASSERT_NE(begin, 0u);
+  for (uint64_t i = 0; i != directory.getFixedPropertyCount(); ++i) {
+    FixedPropertyView property(image.data() +
+                               directory.getFixedPropertyOffset() +
+                               i * FixedPropertyLayout.size);
+    EXPECT_NE(property.getSelector(), vpiBlocking);
+  }
+  auto rejects = [&](uint64_t offset, uint16_t flags) {
+    auto malformed = image;
+    StatementWriter(malformed.data() + offset).setFlags(flags);
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  rejects(blocking, statementEventBlocking);
+  rejects(begin, statementEventBlockingKnown);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  auto named = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
+  };
+  auto task = named("top.trigger_events");
+  ASSERT_NE(task, nullptr);
+  auto body = vpi_handle(vpiStmt, task);
+  ASSERT_NE(body, nullptr);
+  auto statements = vpi_iterate(vpiStmt, body);
+  ASSERT_NE(statements, nullptr);
+  std::vector<std::pair<vpiHandle, int>> expected;
+  for (auto [name, isBlocking] :
+       {std::pair{"top.aliased", 1}, std::pair{"top.target.remote", 0},
+        std::pair{"top.ready", 0}}) {
+    auto event = named(name);
+    ASSERT_NE(event, nullptr) << name;
+    expected.emplace_back(event, isBlocking);
+  }
+  while (auto statement = vpi_scan(statements)) {
+    EXPECT_EQ(vpi_get(vpiType, statement), vpiEventStmt);
+    auto event = vpi_handle(vpiNamedEvent, statement);
+    ASSERT_NE(event, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, event), vpiNamedEvent);
+    auto found =
+        std::find_if(expected.begin(), expected.end(), [&](auto entry) {
+          return vpi_compare_objects(event, entry.first);
+        });
+    ASSERT_NE(found, expected.end());
+    EXPECT_EQ(vpi_get(vpiBlocking, statement), found->second);
+    for (auto handle : {statement, event, found->first})
+      EXPECT_EQ(vpi_release_handle(handle), 1);
+    expected.erase(found);
+  }
+  EXPECT_TRUE(expected.empty());
+  EXPECT_EQ(vpi_release_handle(body), 1);
+  EXPECT_EQ(vpi_release_handle(task), 1);
+  EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
 }

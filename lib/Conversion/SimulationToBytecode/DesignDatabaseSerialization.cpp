@@ -6252,7 +6252,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
           uint32_t selector = static_cast<uint32_t>(
               property.getSelector().getValue().getZExtValue());
           if ((isa<sim::SimStatementDeclOp>(operation) &&
-               statementAssertionFlag(selector)) ||
+               (statementAssertionFlag(selector) ||
+                (selector == 41 &&
+                 exactKind == uint32_t(VPIObjectKind::EventStmt)))) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
                 isVPIClockingEdgeProperty(selector) ||
@@ -6975,11 +6977,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
             statement->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties"))
       for (Attribute attribute : properties.getProperties()) {
         auto property = cast<sim::VPIPropertyAttr>(attribute);
-        uint16_t flag = statementAssertionFlag(property.getSelector().getInt());
+        uint32_t selector = property.getSelector().getInt();
+        uint16_t flag = statementAssertionFlag(selector);
         if (flag) {
           flags |= statementAssertionTimingKnown;
           if (cast<IntegerAttr>(property.getValue()).getInt())
             flags |= flag;
+        } else if (selector == 41 && statement.getVpiKind() ==
+                                         uint32_t(VPIObjectKind::EventStmt)) {
+          flags |= statementEventBlockingKnown;
+          if (cast<BoolAttr>(property.getValue()).getValue())
+            flags |= statementEventBlocking;
         }
       }
     writer.setFlags(flags);

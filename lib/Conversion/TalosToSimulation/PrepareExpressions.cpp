@@ -2366,6 +2366,12 @@ LogicalResult materializeProceduralExpressionRelations(
         // source condition, before its optional action statements.
         if (!children.empty())
           emit(Relation::ExprRel, children.front());
+      } else if (isa<semantic::SVEventTriggerStatementOp>(source)) {
+        // IEEE 1800-2023 37.62. The first operand names the event
+        // variable. An optional nonblocking timing control follows it.
+        if (!children.empty())
+          emit(static_cast<Relation>(reflection::VPIObjectKind::NamedEvent),
+               children.front());
       } else if (isa<semantic::SVCaseStatementOp,
                      semantic::SVPatternCaseStatementOp,
                      semantic::SVWhileLoopStatementOp,

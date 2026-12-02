@@ -474,6 +474,16 @@ statementShape(Operation *source,
       return std::nullopt;
     return shape;
   }
+  if (auto trigger = dyn_cast<semantic::SVEventTriggerStatementOp>(source)) {
+    // IEEE 1800-2023 15.5.1 and 37.62. Timing controls do not change the
+    // nonblocking trigger operator.
+    Builder builder(source->getContext());
+    shape.kind = Kind::EventStmt;
+    shape.properties.push_back(sim::VPIPropertyAttr::get(
+        builder.getContext(), builder.getI32IntegerAttr(41),
+        builder.getBoolAttr(!trigger.getIsNonblocking())));
+    return shape;
+  }
   auto leaf =
       llvm::TypeSwitch<Operation *, std::optional<Kind>>(source)
           .Case<semantic::SVEmptyStatementOp>(
@@ -489,8 +499,6 @@ statementShape(Operation *source,
               [](auto) { return Kind::DisableFork; })
           .Case<semantic::SVWaitForkStatementOp>(
               [](auto) { return Kind::WaitFork; })
-          .Case<semantic::SVEventTriggerStatementOp>(
-              [](auto) { return Kind::EventStmt; })
           .Default(std::nullopt);
   if (!leaf)
     return std::nullopt;

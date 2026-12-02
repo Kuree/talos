@@ -33,6 +33,13 @@ inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
   }
 }
 
+// IEEE 1800-2023 37.62. Statement.Flags carries both values of vpiBlocking
+// for event triggers and leaves the property unavailable in older images.
+inline constexpr uint16_t statementEventBlockingKnown = UINT16_C(1) << 5;
+inline constexpr uint16_t statementEventBlocking = UINT16_C(1) << 6;
+inline constexpr uint16_t statementEventBlockingMask =
+    statementEventBlockingKnown | statementEventBlocking;
+
 // Assertion formals and clocking IO encode IEEE 1800-2023 37.48, 37.51 and
 // 37.53 directions in StaticObject.Flags. The property-formal input bit is
 // unchanged.

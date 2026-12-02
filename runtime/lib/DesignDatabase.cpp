@@ -5514,6 +5514,9 @@ bool validateDatabaseImpl(const Database &database) {
                          uint64_t{sourceIndex} * kStaticObjectSize + 28);
       break;
     }
+    if (selector == 41 &&
+        exactKind == uint32_t(talos::reflection::VPIObjectKind::EventStmt))
+      return false;
     if (exactKind == uint32_t(talos::reflection::VPIObjectKind::ClockingIODecl) &&
         (selector == 2 || selector == 20))
       return false;
@@ -7777,7 +7780,8 @@ bool validateDatabaseImpl(const Database &database) {
         (parentIndex != UINT32_MAX && parentIndex >= database.statementCount) ||
         (flags & ~(TALOS_RT_DESIGN_STATEMENT_PROTECTED |
                    TALOS_RT_DESIGN_STATEMENT_SCOPE |
-                   talos::reflection::statementAssertionTimingMask)) != 0)
+                   talos::reflection::statementAssertionTimingMask |
+                   talos::reflection::statementEventBlockingMask)) != 0)
       return false;
     previousStatementID = id;
     using namespace talos::reflection;
@@ -7787,6 +7791,10 @@ bool validateDatabaseImpl(const Database &database) {
                                vpiKind) ||
          ((flags & statementAssertionFinal) &&
           !(flags & statementAssertionDeferred))))
+      return false;
+    if ((flags & statementEventBlockingMask) &&
+        (!(flags & statementEventBlockingKnown) ||
+         vpiKind != uint16_t(VPIObjectKind::EventStmt)))
       return false;
     const auto *kind = talos::reflection::findVPIObjectKind(vpiKind);
     if (!kind || kind->role != talos::reflection::VPIObjectRole::Concrete ||
@@ -11871,6 +11879,18 @@ talos_rt_status designVPIFixedProperty(const Database &database,
     outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
     outValue->payload = (flags & flag) != 0;
     return TALOS_RT_OK;
+  }
+  if (selector == 41 && isStatementOffset(database, cursor.offset)) {
+    using namespace talos::reflection;
+    const uint8_t *statement = database.data + cursor.offset;
+    if (read16(statement + 36) == uint16_t(VPIObjectKind::EventStmt)) {
+      uint16_t flags = read16(statement + 38);
+      if (!(flags & statementEventBlockingKnown))
+        return TALOS_RT_EOF;
+      outValue->kind = uint8_t(VPIPropertyValueKind::Boolean);
+      outValue->payload = (flags & statementEventBlocking) != 0;
+      return TALOS_RT_OK;
+    }
   }
   if (selector == 20 && isStaticObjectOffset(database, cursor.offset)) {
     const uint8_t *record = database.data + cursor.offset;
