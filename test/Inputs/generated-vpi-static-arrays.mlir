@@ -37,6 +37,10 @@ module attributes {
     simulation.scope.decl 8 parent 1 hierarchy "top.generated[-3].child" {vpi_kind = 32 : i32}
     simulation.scope.decl 9 parent 1 hierarchy "top.conditional.child" {vpi_kind = 32 : i32}
     simulation.scope.decl 10 parent 0 hierarchy "standalone" {vpi_kind = 602 : i32}
+    simulation.scope.decl 11 parent 1 hierarchy "top.generated[-3].workers[0]" {vpi_kind = 32 : i32}
+    simulation.scope.decl 12 parent 1 hierarchy "top.generated[-3].workers[1]" {vpi_kind = 32 : i32}
+    simulation.scope.decl 13 parent 1 hierarchy "top.conditional.ifc" {vpi_kind = 601 : i32}
+    simulation.scope.decl 14 parent 1 hierarchy "top.conditional.prog" {vpi_kind = 602 : i32}
 
     simulation.net.decl 0 in 6 : !simulation.logic<4> design
         hierarchy "top.i[2].bus" <{vpi_type = #vector}> loc("netref.sv":21:5)
@@ -296,6 +300,28 @@ module attributes {
         ordinal 4 hierarchy "" debug "" <{
       primitive_input_count = 2 : i64
     }> loc("primitives.sv":11:5)
+    simulation.vpi_object.anchor @generated_module_array id 43 type 112 in 1
+        parent @generated_n3 ordinal 5 hierarchy "top.generated[-3].workers" debug "workers" <{
+      index_ranges = array<i64: 0, 1>
+    }>
+    simulation.vpi_object.anchor @generated_module_0 id 44 type 32 in 11
+        parent @generated_module_array ordinal 0 hierarchy "top.generated[-3].workers[0]" debug "workers[0]" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 11 : i64>,
+      member_indices = array<i64: 0>
+    }>
+    simulation.vpi_object.anchor @generated_module_1 id 45 type 32 in 12
+        parent @generated_module_array ordinal 1 hierarchy "top.generated[-3].workers[1]" debug "workers[1]" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 12 : i64>,
+      member_indices = array<i64: 1>
+    }>
+    simulation.vpi_object.anchor @generated_interface_scope id 46 type 601 in 13
+        parent @conditional ordinal 5 hierarchy "top.conditional.ifc" debug "ifc" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 13 : i64>
+    }>
+    simulation.vpi_object.anchor @generated_program_scope id 47 type 602 in 14
+        parent @conditional ordinal 6 hierarchy "top.conditional.prog" debug "prog" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 14 : i64>
+    }>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.func @static_arrays_process(

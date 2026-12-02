@@ -4535,6 +4535,7 @@ bool validateDatabaseImpl(const Database &database) {
   // validated record ordinals directly, with no allocation per declaration.
   std::vector<bool> reached(database.scopeCount + database.objectCount);
   uint64_t reachedCount = 0;
+  bool hasGeneratedInstanceScopes = false;
   std::vector<uint64_t> pending{database.root};
   while (!pending.empty()) {
     uint64_t offset = pending.back();
@@ -4560,6 +4561,7 @@ bool validateDatabaseImpl(const Database &database) {
                          (kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
                           kind == TALOS_RT_DESIGN_RECORD_FUNCTION ||
                           kind == TALOS_RT_DESIGN_RECORD_STORAGE ||
+                          kind == TALOS_RT_DESIGN_RECORD_SCOPE ||
                           kind == TALOS_RT_DESIGN_RECORD_NET);
     bool explicitParameterRange =
         kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
@@ -4630,9 +4632,16 @@ bool validateDatabaseImpl(const Database &database) {
                    !primitive))
       return false;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE) {
-      if (caps != TALOS_RT_DESIGN_CAP_ITERATE ||
+      const bool generated = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
+      if ((caps & ~TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) !=
+              TALOS_RT_DESIGN_CAP_ITERATE ||
+          (generated && (offset == database.root ||
+                         (intrinsicKind != uint32_t(VPIKind::Module) &&
+                          intrinsicKind != uint32_t(VPIKind::Interface) &&
+                          intrinsicKind != uint32_t(VPIKind::Program)))) ||
           !validSource(database, read64(record + 48), read64(record + 56)))
         return false;
+      hasGeneratedInstanceScopes |= generated;
       uint64_t parent = read64(record + 16);
       if (offset == database.root ? parent != 0
                                   : !isScopeOffset(database, parent))
@@ -8106,6 +8115,14 @@ bool validateDatabaseImpl(const Database &database) {
   // Marked net records can have a generate owner (true) or, for an
   // interconnect declared directly in an instance, its scope owner (false).
   std::unordered_map<uint32_t, bool> lexicalNetDeclarations;
+  // The two low bits record the typed inventory and internal-scope edges.
+  // Array members use the same proof slot once their index entry is checked.
+  constexpr uint8_t instanceInventory = 1, internalScope = 2;
+  constexpr uint8_t instanceProof = instanceInventory | internalScope;
+  std::vector<uint64_t> generatedInstanceProofs(
+      hasGeneratedInstanceScopes ? database.scopeCount : 0, UINT64_MAX);
+  std::vector<bool> generatedInstanceArrays(
+      hasGeneratedInstanceScopes ? database.objectCount : 0);
   std::unordered_set<uint64_t> staticLexicalParents;
   std::unordered_set<uint64_t> canonicalMethodObjects;
   std::unordered_set<uint64_t> statementTypedefObjects;
@@ -8788,26 +8805,63 @@ bool validateDatabaseImpl(const Database &database) {
 
     uint64_t sourceOffset = static_cast<uint64_t>(sourceRecord - database.data);
     uint64_t targetOffset = static_cast<uint64_t>(target - database.data);
-    if (iterate && sourceKind == uint32_t(Kind::GenScope) &&
-        (selector == uint32_t(Kind::Net) ||
-         selector == uint32_t(Kind::NetArray))) {
-      using Table = talos::reflection::TableKind;
-      uint64_t scope = sourceTable == Table::StaticObject
-                           ? database.scopes +
-                                 uint64_t{read32(sourceRecord + 8)} * kScopeSize
-                           : read64(sourceRecord + 16);
-      if (targetTable != Table::Object || read64(target + 16) != scope ||
+    using Table = talos::reflection::TableKind;
+    const bool generateInventory =
+        iterate && sourceKind == uint32_t(Kind::GenScope);
+    const uint64_t generateScope =
+        !generateInventory ? 0
+        : sourceTable == Table::StaticObject
+            ? database.scopes + uint64_t{read32(sourceRecord + 8)} * kScopeSize
+            : read64(sourceRecord + 16);
+    if (generateInventory && (selector == uint32_t(Kind::Net) ||
+                              selector == uint32_t(Kind::NetArray))) {
+      if (targetTable != Table::Object ||
+          read64(target + 16) != generateScope ||
           (targetKind != uint32_t(Kind::InterconnectArray) &&
            (recordKind(target) != TALOS_RT_DESIGN_RECORD_NET ||
             (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) == 0)) ||
           !lexicalNetDeclarations.try_emplace(targetIndex, true).second)
         return false;
     }
+    const bool generatedInstance =
+        generateInventory && targetTable == Table::Scope &&
+        (selector == targetKind ||
+         selector ==
+             uint32_t(talos::reflection::VPIRelationKind::InternalScopeRel));
+    if (generatedInstance) {
+      if (read64(target + 16) != generateScope)
+        return false;
+      if (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) {
+        uint64_t owner = uint64_t{sourceEndpoint} << 2;
+        uint64_t &proof = generatedInstanceProofs[targetIndex];
+        if (proof == UINT64_MAX)
+          proof = owner;
+        else if ((proof & ~uint64_t{instanceProof}) != owner)
+          return false;
+        uint8_t edgeBit =
+            selector == targetKind ? instanceInventory : internalScope;
+        if (proof & edgeBit)
+          return false;
+        proof |= edgeBit;
+      }
+    }
+    if (generateInventory && targetTable == Table::Object &&
+        selector == targetKind &&
+        (targetKind == uint32_t(Kind::ModuleArray) ||
+         targetKind == uint32_t(Kind::InterfaceArray) ||
+         targetKind == uint32_t(Kind::ProgramArray))) {
+      if (read64(target + 16) != generateScope)
+        return false;
+      if (hasGeneratedInstanceScopes) {
+        if (generatedInstanceArrays[targetIndex])
+          return false;
+        generatedInstanceArrays[targetIndex] = true;
+      }
+    }
     if (iterate &&
         selector == uint32_t(talos::reflection::VPIObjectKind::GenScopeArray)) {
       // IEEE 1800-2023 37.85. Discover the array through its lexical owner,
       // and recover its instance through the same physical scope chain.
-      using Table = talos::reflection::TableKind;
       uint64_t scope = sourceOffset;
       if (sourceTable == Table::StaticObject)
         scope =
@@ -8857,24 +8911,8 @@ bool validateDatabaseImpl(const Database &database) {
       if (relationBackedTarget) {
         break;
       }
-      // Generated scopes are lexical records, while an instantiated module,
-      // interface or program keeps its enclosing execution scope as physical
-      // parent. IEEE 1800-2023 37.85 still exposes the instance through the
-      // generate scope's vpiInternalScope relation. Check their common
-      // enclosing scope instead of requiring a physical scope-table source.
-      if (sourceKind == static_cast<uint32_t>(
-                            talos::reflection::VPIObjectKind::GenScope) &&
-          targetTable == talos::reflection::TableKind::Scope &&
-          sourceTable != talos::reflection::TableKind::Scope) {
-        uint64_t enclosingScope =
-            sourceTable == talos::reflection::TableKind::StaticObject
-                ? database.scopes +
-                      uint64_t{read32(sourceRecord + 8)} * kScopeSize
-                : read64(sourceRecord + 16);
-        if (read64(target + 16) != enclosingScope)
-          return false;
+      if (generatedInstance)
         break;
-      }
       if (sourceTable != talos::reflection::TableKind::Scope ||
           targetTable == talos::reflection::TableKind::Statement ||
           read64(target + 16) != sourceOffset ||
@@ -9634,6 +9672,14 @@ bool validateDatabaseImpl(const Database &database) {
     if (eventArrayStorage.count(packedArray) != 0 &&
         boundEvents.count(packedTarget) != 0)
       return false;
+    if (targetTable == talos::reflection::TableKind::Scope &&
+        (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR)) {
+      uint64_t &proof = generatedInstanceProofs[targetIndex];
+      if (!generatedInstanceArrays[sourceIndex] || proof != UINT64_MAX ||
+          read64(source + 16) != read64(target + 16))
+        return false;
+      proof = (uint64_t{packedArray} << 2) | instanceProof;
+    }
     auto [firstEdge, lastEdge] = traversalRange(targetKind);
     for (auto edgeIterator = firstEdge; edgeIterator != lastEdge; ++edgeIterator) {
       const auto &edge = *edgeIterator;
@@ -9652,6 +9698,14 @@ bool validateDatabaseImpl(const Database &database) {
           relationAt(database, reverse).getTargetIndexAndTable() != packedArray)
         return false;
     }
+  }
+
+  for (uint64_t index = 0; index != generatedInstanceProofs.size(); ++index) {
+    const uint8_t *scope = database.data + database.scopes + index * kScopeSize;
+    uint64_t proof = generatedInstanceProofs[index];
+    if ((read32(scope + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) &&
+        (proof == UINT64_MAX || (proof & instanceProof) != instanceProof))
+      return false;
   }
 
   uint64_t previousHash = 0;

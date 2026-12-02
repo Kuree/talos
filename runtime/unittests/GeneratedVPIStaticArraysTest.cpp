@@ -1160,13 +1160,39 @@ TEST(GeneratedVPIStaticArrays, RejectsMemoryOutsideItsGenerateScope) {
 TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {
   VPIContext fixture;
   fixture.start();
+
+  char moduleName[] = "top";
+  vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
+  ASSERT_NE(module, nullptr);
+  for (const auto &[selector, expected] :
+       {std::pair(vpiModule, "top.m[0][0]"),
+        std::pair(vpiInterface, "top.i[2]"),
+        std::pair(vpiProgram, "top.p[-2]")}) {
+    auto names = scanNames(vpi_iterate(selector, module));
+    EXPECT_NE(std::find(names.begin(), names.end(), expected), names.end());
+    for (const auto &name : names) {
+      EXPECT_NE(name.find("top.generated"), 0u);
+      EXPECT_NE(name.find("top.conditional"), 0u);
+    }
+  }
+
   for (const char *name : {"top.generated[-3]", "top.conditional"}) {
     SCOPED_TRACE(name);
     vpiHandle generated = vpi_handle_by_name(const_cast<char *>(name), nullptr);
     ASSERT_NE(generated, nullptr);
     std::string childName = std::string(name) + ".child";
-    EXPECT_EQ(scanNames(vpi_iterate(vpiInternalScope, generated)),
-              (std::vector<std::string>{childName}));
+    std::vector<std::string> expected{childName};
+    if (std::strcmp(name, "top.conditional") == 0) {
+      expected.emplace_back("top.conditional.ifc");
+      expected.emplace_back("top.conditional.prog");
+      EXPECT_EQ(scanNames(vpi_iterate(vpiInterface, generated)),
+                (std::vector<std::string>{"top.conditional.ifc"}));
+      EXPECT_EQ(scanNames(vpi_iterate(vpiProgram, generated)),
+                (std::vector<std::string>{"top.conditional.prog"}));
+    }
+    auto internal = scanNames(vpi_iterate(vpiInternalScope, generated));
+    std::sort(internal.begin(), internal.end());
+    EXPECT_EQ(internal, expected);
     EXPECT_EQ(scanNames(vpi_iterate(vpiModule, generated)),
               (std::vector<std::string>{childName}));
     vpiHandle child = vpi_handle_by_name(childName.data(), nullptr);
@@ -1178,6 +1204,22 @@ TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {
     EXPECT_EQ(vpi_release_handle(child), 1);
     EXPECT_EQ(vpi_release_handle(generated), 1);
   }
+
+  char generatedName[] = "top.generated[-3]";
+  vpiHandle generated = vpi_handle_by_name(generatedName, nullptr);
+  ASSERT_NE(generated, nullptr);
+  vpiHandle arrays = vpi_iterate(vpiModuleArray, generated);
+  ASSERT_NE(arrays, nullptr);
+  vpiHandle array = vpi_scan(arrays);
+  ASSERT_NE(array, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, array), "top.generated[-3].workers");
+  EXPECT_EQ(vpi_scan(arrays), nullptr);
+  EXPECT_EQ(scanNames(vpi_iterate(vpiModule, array)),
+            (std::vector<std::string>{"top.generated[-3].workers[0]",
+                                      "top.generated[-3].workers[1]"}));
+  vpiHandle member = vpi_handle_by_index(array, 1);
+  ASSERT_NE(member, nullptr);
+  EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, member), module), 1);
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsGeneratedChildInAnotherEnclosingScope) {

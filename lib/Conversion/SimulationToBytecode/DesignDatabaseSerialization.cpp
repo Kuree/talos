@@ -1851,6 +1851,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseMap<Operation *, ImageObjectRef> anchorRefs, nettypeRefs, typespecRefs,
       classMemberRefs, unresolvedAliasRefs, sourceInheritanceRefs;
   DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
+  DenseSet<uint32_t> generatedInstanceScopes;
   DenseSet<Operation *> serializedNetInventory;
   DenseMap<std::pair<Operation *, uint32_t>, uint32_t> generatedNetOrdinals;
   DenseSet<uint64_t> anchoredVariableStorageIDs;
@@ -1880,6 +1881,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
         uint32_t index = scopeIndices.lookup(id);
         anchorRefs[anchor] = {TableKind::Scope, index,
                               sim::vpiKindForScope(scopes[index])};
+        auto parent =
+            anchor.getParentAttr()
+                ? anchorsBySymbol.lookup(anchor.getParentAttr().getValue())
+                : sim::SimVPIObjectAnchorOp{};
+        if (parent && parent.getParentAttr() &&
+            vpiObjectSetContains(VPIObjectSetID::InstanceArrayObjects,
+                                 parent.getVpiKind()))
+          parent = anchorsBySymbol.lookup(parent.getParentAttr().getValue());
+        // IEEE 1800-2023 37.85 assigns generated instances and arrays to
+        // their lexical scope. Their execution parent remains the instance.
+        if (parent && parent.getVpiKind() == uint32_t(VPIObjectKind::GenScope))
+          generatedInstanceScopes.insert(index);
         continue;
       }
       if (backing.getKind() == sim::VPIObjectBackingKind::Storage) {
@@ -2515,11 +2528,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
         continue;
       uint32_t ownerIndex = scopeIndices.lookup(*scope.getParent());
       sim::SimScopeDeclOp owner = scopes[ownerIndex];
-      if (failed(addAutomaticRelation(
-              TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
-              TableKind::Scope, static_cast<uint32_t>(targetIndex),
-              sim::vpiKindForScope(scope),
-              VPIAutomaticRelation::DirectChild)) ||
+      if ((!generatedInstanceScopes.contains(
+               static_cast<uint32_t>(targetIndex)) &&
+           failed(addAutomaticRelation(
+               TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
+               TableKind::Scope, static_cast<uint32_t>(targetIndex),
+               sim::vpiKindForScope(scope),
+               VPIAutomaticRelation::DirectChild))) ||
           failed(addAutomaticRelation(
               TableKind::Scope, static_cast<uint32_t>(targetIndex),
               sim::vpiKindForScope(scope), TableKind::Scope, ownerIndex,
@@ -6438,7 +6453,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       nextSiblings[siblings[index - 1]] = siblings[index];
   }
 
-  for (auto scope : scopes) {
+  for (auto [index, scope] : llvm::enumerate(scopes)) {
     uint64_t self = scopeOffsets.lookup(scope.getId());
     ScopeWriter writer(output.data() + self);
     uint32_t packedKind = 0;
@@ -6448,7 +6463,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
       return {};
     }
     writer.setKindAndVPIKind(packedKind);
-    writer.setCaps(TALOS_RT_DESIGN_CAP_ITERATE);
+    writer.setCaps(
+        TALOS_RT_DESIGN_CAP_ITERATE |
+        (generatedInstanceScopes.contains(static_cast<uint32_t>(index))
+             ? TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR
+             : 0));
     writer.setID(scope.getId());
     writer.setParent(scope.getParent() ? scopeOffsets.lookup(*scope.getParent())
                                        : 0);
