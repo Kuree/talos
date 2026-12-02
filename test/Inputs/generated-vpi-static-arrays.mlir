@@ -397,6 +397,50 @@ module attributes {
         parent @top ordinal 16 hierarchy "top.other_prop" debug "other_prop"
     simulation.vpi_object.anchor @other_decl_spec id 62 type 656 in 1
         parent @other_decl ordinal 0 hierarchy "" debug ""
+    simulation.vpi_expression.decl @case_property id 10 type 662 in 1
+        owned_by <kind = symbol, symbol = @other_decl_spec> selector 657 handle ordinal 0
+        <{source_only}>
+    simulation.vpi_expression.decl @case_item id 11 type 905 in 1
+        owned_by <kind = symbol, symbol = @case_property> selector 905 iterate ordinal 0
+        <{source_only}>
+    simulation.vpi_expression.decl @case_default id 12 type 905 in 1
+        owned_by <kind = symbol, symbol = @case_property> selector 905 iterate ordinal 1
+        <{source_only}>
+    simulation.vpi_expression.decl @clocked_prop id 13 type 902 in 1
+        owned_by <kind = symbol, symbol = @case_item> selector 657 handle ordinal 0
+        <{source_only}>
+    simulation.vpi_expression.decl @nested_clock_iff id 14 type 39 in 1
+        owned_by <kind = symbol, symbol = @clocked_prop> selector 690 handle ordinal 0
+        <{op_type = 68 : i32, source_only}>
+    simulation.vpi_expression.decl @nested_clock id 15 type 39 in 1
+        owned_by <kind = symbol, symbol = @nested_clock_iff> selector 97 iterate ordinal 0
+        <{op_type = 39 : i32, source_only}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @other_decl_spec>
+        selector 657 handle ordinal 0 to <kind = symbol, symbol = @case_property>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_property>
+        selector 71 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_property>
+        selector 905 iterate ordinal 0 to <kind = symbol, symbol = @case_item>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_property>
+        selector 905 iterate ordinal 1 to <kind = symbol, symbol = @case_default>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_item>
+        selector 102 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_item>
+        selector 102 iterate ordinal 1 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_item>
+        selector 657 handle ordinal 0 to <kind = symbol, symbol = @clocked_prop>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @case_default>
+        selector 657 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocked_prop>
+        selector 690 handle ordinal 0 to <kind = symbol, symbol = @nested_clock_iff>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocked_prop>
+        selector 657 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @nested_clock>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @nested_clock_iff>
+        selector 97 iterate ordinal 0 to <kind = symbol, symbol = @nested_clock>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @nested_clock_iff>
+        selector 97 iterate ordinal 1 to <kind = storage, id = 0 : i64>
     simulation.vpi_object.anchor @other_formal id 63 type 699 in 1
         parent @other_decl ordinal 1 hierarchy "" debug "second" <{vpi_type = #index}>
     simulation.vpi_object.anchor @inline_spec id 55 type 656 in 1

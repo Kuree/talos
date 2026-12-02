@@ -34,10 +34,17 @@
 
 // CHECK: sequence cycle=1 strong=1 nested_cycle=1 inner_delay=1 outer_delay=2
 // CHECK-NEXT: sequence operands=1,1,1
+// CHECK: case kind=vpiCaseProperty condition=key
+// CHECK-NEXT: case item=vpiCasePropertyItem labels 0 1 body=vpiClockedProp
+// CHECK-NEXT: nested event=posedge {{\\?}}clk body=a
+// CHECK-NEXT: case item=vpiCasePropertyItem labels 2 body=vpiReg
+// CHECK-NEXT: case item=vpiCasePropertyItem labels-null body=vpiReg
+// CHECK: sequence formal and actual use property clock=0,0
 
 // Detail 2: a nexttime's constant operand is given only when it differs from 1. Detail 3: s_nexttime is the strong form.
 module top;
   logic clk = 0, rst = 0, a = 1, b = 1;
+  logic [1:0] key = 0;
   pa: assert property (@(posedge clk) disable iff (rst) a |-> b);
   pn: assert property (@(negedge clk) s_nexttime[1] a);
   pw: assert property (@(negedge clk) nexttime a);
@@ -45,6 +52,16 @@ module top;
   pe: assert property (@(posedge clk) s_eventually[2:$] a);
   pb: assert property (@(posedge clk) always[1:1] a);
   ps: assert property (@(posedge clk) strong(a ##1 b ##2 a));
+  // Details 4 and 5: group the labels of an arm, and expose no default labels.
+  pc: assert property (@(posedge clk) case (key)
+    0, 1: @(posedge clk) a;
+    2: b;
+    default: a;
+  endcase);
+  property pseq(sequence q = @(negedge clk) a);
+    @(posedge clk) a;
+  endproperty
+  pcall: assert property (pseq());
   import "DPI-C" context function void probe();
   initial begin probe(); $finish; end
 endmodule

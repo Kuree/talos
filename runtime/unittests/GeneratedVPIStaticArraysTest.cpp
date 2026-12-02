@@ -1411,6 +1411,133 @@ TEST(GeneratedVPIStaticArrays, RejectsCorruptTemporalEncoding) {
             TALOS_RT_INVALID_DESIGN);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsCaseItemsAndNestedPropertyClock) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.other_prop";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(signal, nullptr);
+  vpiHandle spec = vpi_handle(vpiPropertySpec, declaration);
+  ASSERT_NE(spec, nullptr);
+  EXPECT_EQ(vpi_handle(vpiClockingEvent, spec), nullptr);
+  vpiHandle property = vpi_handle(vpiPropertyExpr, spec);
+  ASSERT_NE(property, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, property), vpiCaseProperty);
+  EXPECT_EQ(vpi_iterate(vpiOperand, property), nullptr);
+  EXPECT_EQ(vpi_handle(vpiCasePropertyItem, property), nullptr);
+  vpiHandle condition = vpi_handle(vpiCondition, property);
+  ASSERT_NE(condition, nullptr);
+  EXPECT_EQ(vpi_compare_objects(condition, signal), 1);
+
+  vpiHandle items = vpi_iterate(vpiCasePropertyItem, property);
+  ASSERT_NE(items, nullptr);
+  vpiHandle labeled = vpi_scan(items);
+  vpiHandle fallback = vpi_scan(items);
+  ASSERT_NE(labeled, nullptr);
+  ASSERT_NE(fallback, nullptr);
+  EXPECT_EQ(vpi_scan(items), nullptr);
+  EXPECT_EQ(vpi_get(vpiType, labeled), vpiCasePropertyItem);
+  EXPECT_EQ(vpi_get(vpiType, fallback), vpiCasePropertyItem);
+  EXPECT_EQ(vpi_compare_objects(labeled, fallback), 0);
+  EXPECT_EQ(vpi_iterate(vpiExpr, fallback), nullptr);
+  EXPECT_EQ(vpi_handle(vpiExpr, labeled), nullptr);
+  vpiHandle labels = vpi_iterate(vpiExpr, labeled);
+  ASSERT_NE(labels, nullptr);
+  for (unsigned index = 0; index != 2; ++index) {
+    vpiHandle label = vpi_scan(labels);
+    ASSERT_NE(label, nullptr);
+    EXPECT_EQ(vpi_compare_objects(label, signal), 1);
+    EXPECT_EQ(vpi_release_handle(label), 1);
+  }
+  EXPECT_EQ(vpi_scan(labels), nullptr);
+
+  vpiHandle clocked = vpi_handle(vpiPropertyExpr, labeled);
+  vpiHandle defaultBody = vpi_handle(vpiPropertyExpr, fallback);
+  ASSERT_NE(clocked, nullptr);
+  ASSERT_NE(defaultBody, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, clocked), vpiClockedProp);
+  EXPECT_EQ(vpi_compare_objects(defaultBody, signal), 1);
+  vpiHandle event = vpi_handle(vpiClockingEvent, clocked);
+  vpiHandle body = vpi_handle(vpiPropertyExpr, clocked);
+  ASSERT_NE(event, nullptr);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, event), vpiIffOp);
+  vpiHandle operands = vpi_iterate(vpiOperand, event);
+  ASSERT_NE(operands, nullptr);
+  vpiHandle edge = vpi_scan(operands);
+  vpiHandle enable = vpi_scan(operands);
+  ASSERT_NE(edge, nullptr);
+  ASSERT_NE(enable, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, edge), vpiPosedgeOp);
+  EXPECT_EQ(vpi_compare_objects(enable, signal), 1);
+  EXPECT_EQ(vpi_compare_objects(body, signal), 1);
+  for (vpiHandle handle :
+       {declaration, signal, spec, property, condition, labeled, fallback,
+        clocked, defaultBody, event, body, edge, enable})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsTemporalOperatorInPropertyClockSlot) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+    ExpressionNodeView clocked(bytes);
+    if (clocked.getKind() != vpiClockedProp)
+      continue;
+    // The first operand is the event, owned by the same compact template.
+    for (uint64_t recipeIndex = 0;
+         recipeIndex != directory.getExpressionTemplateCount(); ++recipeIndex) {
+      ExpressionTemplateView recipe(
+          image.bytes.data() + directory.getExpressionTemplateOffset() +
+          recipeIndex * ExpressionTemplateLayout.size);
+      if (index < recipe.getFirstNode() ||
+          index - recipe.getFirstNode() >= recipe.getNodeCount())
+        continue;
+      auto firstChild = [&](ExpressionNodeView node) -> uint8_t * {
+        ExpressionOperandView operand(
+            image.bytes.data() + directory.getExpressionOperandOffset() +
+            (recipe.getFirstOperand() + node.getFirstOperand()) *
+                ExpressionOperandLayout.size);
+        if (operand.getTarget() >= recipe.getNodeCount())
+          return nullptr;
+        return image.bytes.data() + directory.getExpressionNodeOffset() +
+               (recipe.getFirstNode() + operand.getTarget()) *
+                   ExpressionNodeLayout.size;
+      };
+      uint8_t *event = firstChild(clocked);
+      ASSERT_NE(event, nullptr);
+      ASSERT_EQ(ExpressionNodeView(event).getCode(), vpiIffOp);
+      ExpressionNodeWriter(event).setFrozenValueIndex(expressionTemporal);
+      image.seal();
+      EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+                TALOS_RT_INVALID_DESIGN);
+      ExpressionNodeWriter(event).setFrozenValueIndex(UINT32_MAX);
+      uint8_t *edge = firstChild(ExpressionNodeView(event));
+      ASSERT_NE(edge, nullptr);
+      ASSERT_EQ(ExpressionNodeView(edge).getCode(), vpiPosedgeOp);
+      // A unary property operator is valid in the same layout, with the
+      // same child, but cannot represent an event.
+      ExpressionNodeWriter(edge).setCode(vpiNotOp);
+      ExpressionNodeWriter(edge).setFrozenValueIndex(expressionTemporal);
+      image.seal();
+      EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+                TALOS_RT_INVALID_DESIGN);
+      return;
+    }
+  }
+  FAIL() << "missing clocked property fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, ReadsPropertyFormalsInDeclarationOrder) {
   VPIContext fixture;
   fixture.start();

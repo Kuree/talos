@@ -6328,9 +6328,15 @@ LogicalResult SimDesignOp::verifyRegions() {
         mode == reflection::VPITraversalMode::Iterate && use &&
         reflection::vpiObjectSetContains(use->targets, *sourceKind);
     bool repeatedPropertyActual = false;
-    if (*sourceKind == uint32_t(ExpressionKind::PropertyInst) &&
+    bool propertyArguments =
+        *sourceKind == uint32_t(ExpressionKind::PropertyInst) &&
         relation.getSelector() ==
-            uint32_t(reflection::VPIRelationKind::ArgumentRel) &&
+            uint32_t(reflection::VPIRelationKind::ArgumentRel);
+    bool propertyCaseLabels =
+        *sourceKind == uint32_t(ExpressionKind::CasePropertyItem) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::ExprRel);
+    if ((propertyArguments || propertyCaseLabels) &&
         mode == reflection::VPITraversalMode::Iterate) {
       auto *targetDescriptor = reflection::findVPIObjectKind(*targetKind);
       constexpr auto declarationFamilies =

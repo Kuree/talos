@@ -15051,6 +15051,33 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         }
         if (sequenceStrength)
           ordered.push_back(token(")"));
+      } else if (item.kind == vpiCaseProperty) {
+        ordered.push_back(token("case ("));
+        ordered.push_back(std::move(children[0]));
+        ordered.push_back(token(") "));
+        for (size_t index = 1; index != children.size(); ++index)
+          ordered.push_back(std::move(children[index]));
+        ordered.push_back(token("endcase"));
+      } else if (item.kind == vpiCasePropertyItem) {
+        if (children.size() == 1)
+          ordered.push_back(token("default"));
+        for (size_t index = 1; index != children.size(); ++index) {
+          if (index != 1)
+            ordered.push_back(token(", "));
+          ordered.push_back(std::move(children[index]));
+        }
+        ordered.push_back(token(": "));
+        ordered.push_back(std::move(children[0]));
+        ordered.push_back(token("; "));
+      } else if (item.kind == vpiClockedProp) {
+        if (item.temporalParent)
+          ordered.push_back(token("("));
+        ordered.push_back(token("@("));
+        ordered.push_back(std::move(children[0]));
+        ordered.push_back(token(") "));
+        ordered.push_back(std::move(children[1]));
+        if (item.temporalParent)
+          ordered.push_back(token(")"));
       } else if (operation && expression.code == vpiCastOp) {
         // A cast's Typespec is already retained by its semantic root. Render
         // a proven equivalent integral type without inventing an alias name

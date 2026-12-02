@@ -7,6 +7,7 @@
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "talos/Reflection/VPITemporalBounds.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -361,8 +362,13 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
+  bool property = reflection::isVPIPropertyStructure(getVpiKind());
+  if (property && (!sourceOnly || getDefinitionAttr()))
+    return emitOpError(
+        "property structure requires source-only instance metadata");
   if (sourceOnly) {
-    if ((!unbounded && getVpiKind() != uint32_t(Kind::Operation)) ||
+    if ((!unbounded && !property &&
+         getVpiKind() != uint32_t(Kind::Operation)) ||
         getTypeAttr() || getVpiTypeAttr() || getImmutableValueAttr() ||
         (unbounded && getDefinitionAttr()))
       return emitOpError(
@@ -381,7 +387,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   auto kind = static_cast<Kind>(getVpiKind());
   if (kind != Kind::Constant && kind != Kind::Operation &&
       kind != Kind::PartSelect && kind != Kind::IndexedPartSelect &&
-      !reflection::isVPIBitSelection(getVpiKind()))
+      !reflection::isVPIBitSelection(getVpiKind()) && !property)
     return emitOpError("unsupported exact expression kind");
   if ((kind == Kind::Constant && !unbounded) != bool(getImmutableValueAttr()) ||
       (kind == Kind::Operation) != bool(getOpTypeAttr()) ||
@@ -842,8 +848,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
              std::tuple(right.getSelector(), right.getMode(),
                         right.getOrdinal());
     });
+    bool property = reflection::isVPIPropertyStructure(expression.getVpiKind());
+    uint32_t code = expression.getOpType().value_or(0);
+    bool plainOperator = expression.getSourceOnly() &&
+                         expression.getVpiKind() == uint32_t(Kind::Operation) &&
+                         !expression.getSourceFlags().value_or(0);
     for (auto relation : ordered) {
-      if (!reflection::isVPIExpressionChildRelation(relation.getSelector()))
+      if (!reflection::isVPIComputedChildRelation(expression.getVpiKind(),
+                                                  relation.getSelector()))
         continue;
       auto target = endpoints.find(relation.getTarget());
       bool sourceOnlyChild =
@@ -856,7 +868,31 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
                                       "integral value or source-only syntax");
-      bool operand = relation.getSelector() == uint32_t(Relation::OperandRel);
+      uint32_t selector = relation.getSelector();
+      bool propertyClock =
+          property && selector == uint32_t(Relation::ClockingEventRel);
+      bool propertyValue =
+          property && (selector == uint32_t(Relation::ConditionRel) ||
+                       selector == uint32_t(Relation::ExprRel));
+      if (sourceOnlyChild &&
+          (plainOperator || propertyClock || propertyValue)) {
+        auto child = cast<SimVPIExpressionDeclOp>(target->second.operation);
+        bool eventSlot =
+            propertyClock ||
+            (plainOperator && reflection::vpiClockOperandPermitsEvent(
+                                  code, relation.getOrdinal()));
+        if (child.getVpiKind() != uint32_t(Kind::Operation) ||
+            child.getSourceFlags().value_or(0) ||
+            (!eventSlot &&
+             reflection::isVPIClockSyntax(child.getOpType().value_or(0))))
+          return expression.emitOpError(
+              "control slot requires an ordinary value or clock expression");
+      }
+      bool operand =
+          relation.getSelector() == uint32_t(Relation::OperandRel) ||
+          (property &&
+           (relation.getSelector() == uint32_t(Relation::ExprRel) ||
+            relation.getSelector() == uint32_t(Kind::CasePropertyItem)));
       if (relation.getMode() !=
           (operand ? VPIRelationMode::Iterate : VPIRelationMode::Handle))
         return expression.emitOpError(
@@ -874,6 +910,43 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
+      if (property) {
+        uint32_t count = 0;
+        for (const auto &group : children)
+          count += group.second.size();
+        if (!reflection::validVPIPropertyStructureArity(expression.getVpiKind(),
+                                                        count))
+          return expression.emitOpError("invalid property structure arity");
+        for (auto range : reflection::vpiPropertyOperandRanges(
+                 expression.getVpiKind(), count)) {
+          auto group = children.find(range.selector);
+          size_t size = group == children.end() ? 0 : group->second.size();
+          if (size != range.count)
+            return expression.emitOpError(
+                "property structure requires its exact child slots");
+        }
+        if (expression.getVpiKind() == uint32_t(Kind::CaseProperty)) {
+          bool seenDefault = false;
+          for (const Endpoint &target :
+               children[uint32_t(Kind::CasePropertyItem)]) {
+            auto arm =
+                dyn_cast_if_present<SimVPIExpressionDeclOp>(target.operation);
+            if (!arm)
+              return expression.emitOpError(
+                  "case item requires a compact occurrence");
+            auto item = outgoing.find(symbolic(arm.getSymNameAttr()));
+            bool hasLabels =
+                item != outgoing.end() &&
+                llvm::any_of(item->second, [](auto edge) {
+                  return edge.getSelector() == uint32_t(Relation::ExprRel);
+                });
+            if (!hasLabels && std::exchange(seenDefault, true))
+              return expression.emitOpError(
+                  "case property permits at most one default item");
+          }
+        }
+        continue;
+      }
       if (expression.getVpiKind() == uint32_t(Kind::Constant)) {
         if (!children.empty())
           return expression.emitOpError(

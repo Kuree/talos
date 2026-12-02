@@ -7,6 +7,7 @@
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -149,19 +150,25 @@ VPIExpressionMaterializer::resolve(Operation *expression,
                                    sim::VPIObjectRefAttr owner,
                                    uint32_t ownerKind, uint64_t scope,
                                    uint32_t selector, sim::VPIRelationMode mode,
-                                   uint64_t ordinal) {
+                                   uint64_t ordinal, bool sequenceOnly) {
   return resolveImpl(expression, owner, ownerKind, scope, selector, mode,
-                     ordinal, true);
+                     ordinal, true, sequenceOnly);
 }
 
 FailureOr<std::optional<SmallVector<VPIExpressionEndpoint>>>
 VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
                                         sim::VPIObjectRefAttr owner,
                                         uint32_t ownerKind, uint64_t scope,
-                                        uint32_t selector) {
+                                        uint32_t selector,
+                                        ArrayRef<bool> sequenceOnly) {
+  assert(sequenceOnly.empty() || sequenceOnly.size() == expressions.size());
+  auto inSequence = [&](size_t ordinal) {
+    return !sequenceOnly.empty() && sequenceOnly[ordinal];
+  };
   for (auto [ordinal, expression] : llvm::enumerate(expressions)) {
     auto result = resolveImpl(expression, owner, ownerKind, scope, selector,
-                              sim::VPIRelationMode::Iterate, ordinal, false);
+                              sim::VPIRelationMode::Iterate, ordinal, false,
+                              inSequence(ordinal));
     if (failed(result))
       return failure();
     if (!*result)
@@ -170,7 +177,8 @@ VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
   SmallVector<VPIExpressionEndpoint> targets;
   for (auto [ordinal, expression] : llvm::enumerate(expressions)) {
     auto result = resolveImpl(expression, owner, ownerKind, scope, selector,
-                              sim::VPIRelationMode::Iterate, ordinal, true);
+                              sim::VPIRelationMode::Iterate, ordinal, true,
+                              inSequence(ordinal));
     if (failed(result) || !*result)
       return failure();
     targets.push_back(**result);
@@ -333,12 +341,10 @@ static Operation *undelayedFirstSequence(Operation *source, unsigned count) {
 } // namespace
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
-VPIExpressionMaterializer::resolveImpl(Operation *expression,
-                                       sim::VPIObjectRefAttr owner,
-                                       uint32_t ownerKind, uint64_t scope,
-                                       uint32_t selector,
-                                       sim::VPIRelationMode mode,
-                                       uint64_t ordinal, bool materialize) {
+VPIExpressionMaterializer::resolveImpl(
+    Operation *expression, sim::VPIObjectRefAttr owner, uint32_t ownerKind,
+    uint64_t scope, uint32_t selector, sim::VPIRelationMode mode,
+    uint64_t ordinal, bool materialize, bool sequenceOnly) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
@@ -366,11 +372,29 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     SmallVector<unsigned> children{};
     bool sourceOnly = false;
     bool unqualifiedEvent = false;
+    bool clockEvent = false;
+    bool sequenceOnly = false;
     size_t parent = SIZE_MAX;
     std::optional<bool> sequenceStrength{};
   };
   SmallVector<Planned> plan;
   plan.push_back({expression, {}});
+  plan.front().clockEvent = selector == uint32_t(Rel::ClockingEventRel);
+  plan.front().sequenceOnly = sequenceOnly;
+  auto appendChild = [&](size_t parent, Planned child) -> FailureOr<unsigned> {
+    if (plan.size() >= std::numeric_limits<unsigned>::max())
+      return plan[parent].source->emitError(
+                 "VPI expression occurrence count exceeds the supported limit"),
+             failure();
+    unsigned index = static_cast<unsigned>(plan.size());
+    child.parent = parent;
+    child.clockEvent |= plan[parent].clockEvent;
+    child.sequenceOnly |=
+        plan[parent].sequenceOnly || plan[parent].sequenceStrength.has_value();
+    plan.push_back(std::move(child));
+    plan[parent].children.push_back(index);
+    return index;
+  };
   // The source AST is an owned tree. Each visit is a separate occurrence;
   // even repeated declaration leaves occupy distinct ordered operand slots.
   for (size_t index = 0; index != plan.size(); ++index) {
@@ -384,7 +408,7 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     // remains unavailable until its context can be represented exactly.
     llvm::SmallPtrSet<Operation *, 4> clockingEvents;
     for (;;) {
-      if (selector == uint32_t(Rel::ClockingEventRel) &&
+      if (plan[index].clockEvent &&
           isa<semantic::SVArbitrarySymbolExpressionOp>(source)) {
         auto reference = source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
         auto module = source->getParentOfType<ModuleOp>();
@@ -485,6 +509,51 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     SmallVector<Operation *> children;
     uint32_t kind = 0, code = 0;
     bool sourceOnly = false;
+    if (auto caseProperty = dyn_cast<semantic::SVCaseAssertionExprOp>(source)) {
+      if (plan[index].sequenceOnly || plan[index].sequenceStrength)
+        return unsupported();
+      auto body = getChildren(caseProperty);
+      if (body.size() < 2)
+        return unsupported();
+      plan[index].kind = uint32_t(Kind::CaseProperty);
+      plan[index].sourceOnly = true;
+      if (failed(appendChild(index, {body.front(), {}})))
+        return failure();
+      // Slang's flat children contain the labels of each arm, then its
+      // body. Store the body first in each item so the labels form a range.
+      size_t first = 1;
+      auto appendItem = [&](size_t labels) -> LogicalResult {
+        Planned item{body[first], {}};
+        item.kind = uint32_t(Kind::CasePropertyItem);
+        item.sourceOnly = true;
+        auto itemIndex = appendChild(index, std::move(item));
+        if (failed(itemIndex) ||
+            failed(appendChild(*itemIndex, {body[first + labels], {}})))
+          return failure();
+        for (size_t label = 0; label != labels; ++label)
+          if (failed(appendChild(*itemIndex, {body[first + label], {}})))
+            return failure();
+        first += labels + 1;
+        return success();
+      };
+      for (Attribute group : caseProperty.getItemGroupSizes()) {
+        auto labels = dyn_cast<IntegerAttr>(group);
+        if (!labels || labels.getInt() <= 0 ||
+            uint64_t(labels.getInt()) >= body.size() - first)
+          return unsupported();
+        if (failed(appendItem(labels.getInt())))
+          return failure();
+      }
+      if (caseProperty.getHasDefault()) {
+        if (body.size() - first != 1)
+          return unsupported();
+        if (failed(appendItem(0)))
+          return failure();
+      }
+      if (first != body.size() || plan[index].children.size() < 2)
+        return unsupported();
+      continue;
+    }
     auto temporal = temporalOperands(source, plan[index].sequenceCount);
     if (plan[index].sequenceStrength &&
         (!temporal || !reflection::vpiTemporalSequenceOperator(temporal->code)))
@@ -504,6 +573,16 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
       plan[index].sourceFlags = flags;
       if (!reflection::validVPITemporalArity(code, children.size() +
                                                        temporal->bounds.size()))
+        return unsupported();
+    } else if (isa<semantic::SVClockingAssertionExprOp>(source)) {
+      // A clock in a sequence-only operand needs the separate §37.56
+      // clocked-sequence graph.
+      if (plan[index].sequenceOnly)
+        return unsupported();
+      kind = uint32_t(Kind::ClockedProp);
+      sourceOnly = true;
+      children = getChildren(source);
+      if (children.size() != 2)
         return unsupported();
     } else if (auto signal =
                    dyn_cast<semantic::SVSignalEventControlOp>(source)) {
@@ -666,22 +745,17 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
         plan[index].frozen = *frozen;
       }
     }
-    auto appendChild = [&](Planned child) -> LogicalResult {
-      if (plan.size() >= std::numeric_limits<unsigned>::max())
-        return source->emitError(
-            "VPI expression occurrence count exceeds the supported limit");
-      unsigned childIndex = static_cast<unsigned>(plan.size());
-      child.parent = index;
-      plan.push_back(std::move(child));
-      plan[index].children.push_back(childIndex);
-      return success();
-    };
     for (auto [ordinal, child] : llvm::enumerate(children)) {
       Planned operand{child, {}};
       if (temporal && ordinal == 0)
         operand.sequenceCount = temporal->leftSequenceCount;
       operand.unqualifiedEvent = child == source && !operand.sequenceCount;
-      if (failed(appendChild(std::move(operand))))
+      operand.clockEvent = kind == uint32_t(Kind::ClockedProp) && ordinal == 0;
+      operand.sequenceOnly =
+          temporal && ((code >= 53 && code <= 61) ||
+                       (ordinal == 0 && (code == 51 || code == 52 ||
+                                         code == 87 || code == 88)));
+      if (failed(appendChild(index, std::move(operand))))
         return failure();
     }
     if (temporal)
@@ -705,7 +779,7 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
                                     builder.getIntegerAttr(type, 0)}),
               false);
         }
-        if (failed(appendChild(std::move(operand))))
+        if (failed(appendChild(index, std::move(operand))))
           return failure();
       }
   }
@@ -731,6 +805,28 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     return uint32_t(child == 1
                         ? (part ? Rel::LeftRangeRel : Rel::BaseExprRel)
                         : (part ? Rel::RightRangeRel : Rel::WidthExprRel));
+  };
+  struct ChildSlot {
+    uint32_t selector;
+    sim::VPIRelationMode mode;
+    uint64_t ordinal;
+  };
+  auto childSlot = [&](const Planned &node, unsigned child) -> ChildSlot {
+    if (reflection::isVPIPropertyStructure(node.kind)) {
+      for (auto range : reflection::vpiPropertyOperandRanges(
+               node.kind, node.children.size()))
+        if (child >= range.first && child - range.first < range.count)
+          return {range.selector,
+                  range.iterate ? sim::VPIRelationMode::Iterate
+                                : sim::VPIRelationMode::Handle,
+                  child - range.first};
+      llvm_unreachable("property expression has no operand slot");
+    }
+    bool operation = node.kind == uint32_t(Kind::Operation);
+    return {childSelector(node, child),
+            operation ? sim::VPIRelationMode::Iterate
+                      : sim::VPIRelationMode::Handle,
+            operation ? child : 0};
   };
   if (!legal(ownerKind, selector, mode, plan.front().kind))
     return unsupported();
@@ -839,13 +935,11 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
               node.code, *resultShape, operands.data(), operands.size()))
         return unsupported();
     }
-    auto childMode = node.kind == uint32_t(Kind::Operation)
-                         ? sim::VPIRelationMode::Iterate
-                         : sim::VPIRelationMode::Handle;
-    for (auto [index, child] : llvm::enumerate(node.children))
-      if (!legal(node.kind, childSelector(node, index), childMode,
-                 plan[child].kind))
+    for (auto [index, child] : llvm::enumerate(node.children)) {
+      auto slot = childSlot(node, index);
+      if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind))
         return unsupported();
+    }
   }
   if (!materialize)
     return std::optional<VPIExpressionEndpoint>(
@@ -889,11 +983,9 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
   incoming[0] = {owner, selector, mode, ordinal};
   for (const auto &node : plan)
     for (auto [index, child] : llvm::enumerate(node.children)) {
-      bool operand = node.kind == uint32_t(Kind::Operation);
-      incoming[child] = {node.endpoint->reference, childSelector(node, index),
-                         operand ? sim::VPIRelationMode::Iterate
-                                 : sim::VPIRelationMode::Handle,
-                         operand ? index : 0};
+      auto slot = childSlot(node, index);
+      incoming[child] = {node.endpoint->reference, slot.selector, slot.mode,
+                         slot.ordinal};
     }
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
@@ -1042,12 +1134,14 @@ static LogicalResult materializeAssertionProperties(
         FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
   };
   auto emitExpression = [&](sim::SimVPIObjectAnchorOp owner, uint32_t selector,
-                            Operation *expression) -> LogicalResult {
+                            Operation *expression,
+                            bool sequenceOnly = false) -> LogicalResult {
     if (!expression)
       return success();
     auto source = reference(owner);
-    auto target = materializer.resolve(expression, source, owner.getVpiKind(),
-                                       owner.getEnclosingScopeId(), selector);
+    auto target = materializer.resolve(
+        expression, source, owner.getVpiKind(), owner.getEnclosingScopeId(),
+        selector, sim::VPIRelationMode::Handle, 0, sequenceOnly);
     if (failed(target))
       return failure();
     if (*target)
@@ -1065,6 +1159,11 @@ static LogicalResult materializeAssertionProperties(
     return module ? declarations.lookup(symbols.lookupSymbolIn(
                         module, instance.getReferencedSymbolAttr()))
                   : sim::SimVPIObjectAnchorOp{};
+  };
+  auto isSequenceFormal = [](Operation *formal) {
+    auto type =
+        formal ? formal->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+    return type && isa<semantic::SequenceType>(type.getValue());
   };
   auto emitInstance = [&](Operation *expression,
                           sim::SimVPIObjectAnchorOp owner,
@@ -1119,9 +1218,13 @@ static LogicalResult materializeAssertionProperties(
 
     auto ownerRef = reference(instance);
     uint32_t argument = uint32_t(Rel::ArgumentRel);
-    auto group =
-        materializer.resolveGroup(operands, ownerRef, instance.getVpiKind(),
-                                  instance.getEnclosingScopeId(), argument);
+    SmallVector<bool> sequenceOnly;
+    for (Attribute symbol : declarationSlots)
+      sequenceOnly.push_back(isSequenceFormal(
+          symbols.lookupSymbolIn(module, cast<SymbolRefAttr>(symbol))));
+    auto group = materializer.resolveGroup(
+        operands, ownerRef, instance.getVpiKind(),
+        instance.getEnclosingScopeId(), argument, sequenceOnly);
     if (failed(group))
       return failure();
     if (*group)
@@ -1132,8 +1235,8 @@ static LogicalResult materializeAssertionProperties(
     return success();
   };
   auto emitSpec = [&](Operation *source, sim::SimVPIObjectAnchorOp owner,
-                      PropertySpecParts parts,
-                      Operation *disable) -> LogicalResult {
+                      PropertySpecParts parts, Operation *disable,
+                      bool sequenceOnly = false) -> LogicalResult {
     auto spec = create(source, Kind::PropertySpec, owner);
     if (failed(emitExpression(spec, uint32_t(Rel::ClockingEventRel),
                               parts.clock)) ||
@@ -1144,7 +1247,8 @@ static LogicalResult materializeAssertionProperties(
     if (auto declaration = declarationFor(expression))
       return emitInstance(expression, spec, declaration,
                           propertyDisable(expression));
-    return emitExpression(spec, uint32_t(Kind::PropertyExpr), expression);
+    return emitExpression(spec, uint32_t(Kind::PropertyExpr), expression,
+                          sequenceOnly);
   };
 
   for (auto [source, anchor] : assertions.propertyDeclarations) {
@@ -1174,7 +1278,8 @@ static LogicalResult materializeAssertionProperties(
       auto children = getChildren(formal);
       if (formal.getHasDefaultValue() && children.size() == 1 &&
           failed(emitExpression(port, uint32_t(Rel::ExprRel),
-                                simplePropertyOperand(children.front()))))
+                                simplePropertyOperand(children.front()),
+                                isSequenceFormal(formal))))
         return failure();
     }
     Operation *body = nullptr;
@@ -1219,7 +1324,9 @@ static LogicalResult materializeAssertionProperties(
       if (failed(
               emitInstance(expression, occurrence.owner, declaration, disable)))
         return failure();
-    } else if (failed(emitSpec(property, occurrence.owner, parts, disable))) {
+    } else if (failed(emitSpec(property, occurrence.owner, parts, disable,
+                               assertion.getAssertionKind() ==
+                                   semantic::SVAssertionKind::CoverSequence))) {
       return failure();
     }
   }

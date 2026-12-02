@@ -77,6 +77,54 @@ static void sequence(void) {
          second && b && vpi_compare_objects(second, b),
          last && a && vpi_compare_objects(last, a));
 }
+static void case_property(void) {
+  vpiHandle assertion = vpi_handle_by_name("top.pc", 0);
+  vpiHandle spec = assertion ? vpi_handle(vpiProperty, assertion) : 0;
+  vpiHandle root = spec ? vpi_handle(vpiPropertyExpr, spec) : 0;
+  if (!root)
+    return;
+  printf("case kind=%s", str(vpiType, root));
+  printf(" condition=%s\n", str(vpiName, vpi_handle(vpiCondition, root)));
+  vpiHandle items = vpi_iterate(vpiCasePropertyItem, root);
+  if (!items)
+    return;
+  vpiHandle item;
+  while ((item = vpi_scan(items))) {
+    printf("case item=%s labels", str(vpiType, item));
+    vpiHandle labels = vpi_iterate(vpiExpr, item);
+    if (!labels)
+      printf("-null");
+    else {
+      vpiHandle label;
+      while ((label = vpi_scan(labels)))
+        printf(" %d", integer(label));
+    }
+    vpiHandle body = vpi_handle(vpiPropertyExpr, item);
+    printf(" body=%s\n", str(vpiType, body));
+    if (body && vpi_get(vpiType, body) == vpiClockedProp) {
+      printf("nested event=%s",
+             str(vpiDecompile, vpi_handle(vpiClockingEvent, body)));
+      printf(" body=%s\n", str(vpiName, vpi_handle(vpiPropertyExpr, body)));
+    }
+  }
+}
+static void sequence_formal(void) {
+  vpiHandle declaration = vpi_handle_by_name("top.pseq", 0);
+  vpiHandle assertion = vpi_handle_by_name("top.pcall", 0);
+  if (!declaration || !assertion)
+    return;
+  vpiHandle formals = vpi_iterate(vpiPropFormalDecl, declaration);
+  vpiHandle instance = vpi_handle(vpiProperty, assertion);
+  if (!formals || !instance)
+    return;
+  vpiHandle formal = vpi_scan(formals);
+  vpiHandle value = formal ? vpi_handle(vpiExpr, formal) : 0;
+  vpiHandle args = vpi_iterate(vpiArgument, instance);
+  vpiHandle actual = args ? vpi_scan(args) : 0;
+  printf("sequence formal and actual use property clock=%d,%d\n",
+         value && vpi_get(vpiType, value) == vpiClockedProp,
+         actual && vpi_get(vpiType, actual) == vpiClockedProp);
+}
 void probe(void) {
   report("pa", "top.pa");
   report("pn", "top.pn");
@@ -85,4 +133,6 @@ void probe(void) {
   report("pe", "top.pe");
   report("pb", "top.pb");
   sequence();
+  case_property();
+  sequence_formal();
 }

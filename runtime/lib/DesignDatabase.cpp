@@ -6,6 +6,7 @@
 #include "VPIExpressionValue.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPIPropertyExpressionSlots.h"
 #include "talos/Reflection/VPITemporalBounds.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/StableHash.h"
@@ -4065,11 +4066,20 @@ bool validateExpressions(const Database &database,
         return false;
       Kind kind = static_cast<Kind>(read16(node));
       uint16_t code = read16(node + 2);
+      bool property = talos::reflection::isVPIPropertyStructure(uint32_t(kind));
+      auto propertySlots =
+          talos::reflection::vpiPropertyOperandRanges(uint32_t(kind), size);
+      if (property &&
+          (!sourceOnly || definitionDefault || code ||
+           read32(node + 28) != UINT32_MAX || !propertySlots[0].count))
+        return false;
       uint32_t sourceFlags =
           sourceOnly
               ? talos::reflection::expressionSourceFlags(read32(node + 28))
               : 0;
       bool temporal = sourceFlags & talos::reflection::expressionTemporal;
+      bool plainOperator =
+          sourceOnly && kind == Kind::Operation && !sourceFlags;
       uint32_t firstBound = temporal
                                 ? talos::reflection::firstVPITemporalBound(code)
                                 : UINT32_MAX;
@@ -4080,7 +4090,9 @@ bool validateExpressions(const Database &database,
         return false;
       if (sourceOnly) {
         using namespace talos::reflection;
-        if (kind == Kind::Constant) {
+        if (property) {
+          // The structure has no payload beyond its operand range.
+        } else if (kind == Kind::Constant) {
           if (definitionDefault || code != 10 || size ||
               read32(node + 28) != UINT32_MAX)
             return false;
@@ -4178,9 +4190,11 @@ bool validateExpressions(const Database &database,
               code, size, sourceFlags & talos::reflection::expressionStrong,
               readBound))
         return false;
+      bool seenDefault = false;
       for (uint32_t child = 0; child != size; ++child) {
         uint32_t operand = readOperand(child);
         uint32_t childKind = 0;
+        const uint8_t *childNode = nullptr;
         if (operand & kExpressionOperandLeafFlag) {
           uint32_t leafIndex = operand & ~kExpressionOperandLeafFlag;
           if (leafIndex >= leaves || leafUsed[leafIndex]++)
@@ -4213,7 +4227,7 @@ bool validateExpressions(const Database &database,
         } else {
           if (operand <= ordinal || operand >= count || owned[operand]++)
             return false;
-          const uint8_t *childNode = expressionNode(database, recipe, operand);
+          childNode = expressionNode(database, recipe, operand);
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
                                child < firstBound)))
@@ -4230,9 +4244,35 @@ bool validateExpressions(const Database &database,
                                                     : Rel::BaseExprRel)
                 : uint32_t(kind == Kind::PartSelect ? Rel::RightRangeRel
                                                     : Rel::WidthExprRel);
-        const auto *edge = talos::reflection::findVPITraversal(
-            uint32_t(kind), selector,
-            kind == Kind::Operation ? Mode::Iterate : Mode::Handle);
+        auto mode = kind == Kind::Operation ? Mode::Iterate : Mode::Handle;
+        if (property) {
+          auto slot = propertySlots[child >= propertySlots[1].first];
+          selector = slot.selector;
+          mode = slot.iterate ? Mode::Iterate : Mode::Handle;
+          if (selector == uint32_t(Kind::CasePropertyItem) &&
+              (!childNode || (read32(childNode + 12) == 1 &&
+                              std::exchange(seenDefault, true))))
+            return false;
+        }
+        if ((property || plainOperator) && childNode &&
+            read32(childNode + 4) == UINT32_MAX) {
+          bool propertyClock =
+              property && selector == uint32_t(Rel::ClockingEventRel);
+          bool eventSlot =
+              propertyClock ||
+              (plainOperator &&
+               talos::reflection::vpiClockOperandPermitsEvent(code, child));
+          if ((plainOperator || propertyClock ||
+               selector == uint32_t(Rel::ConditionRel) ||
+               selector == uint32_t(Rel::ExprRel)) &&
+              (childKind != uint32_t(Kind::Operation) ||
+               read32(childNode + 28) != UINT32_MAX ||
+               (!eventSlot &&
+                talos::reflection::isVPIClockSyntax(read16(childNode + 2)))))
+            return false;
+        }
+        const auto *edge =
+            talos::reflection::findVPITraversal(uint32_t(kind), selector, mode);
         if (!edge ||
             !talos::reflection::vpiObjectSetContains(edge->targets, childKind))
           return false;
@@ -11798,8 +11838,10 @@ talos_rt_status designVPIRelationRange(const Database &database,
     using Kind = talos::reflection::VPIObjectKind;
     using Rel = talos::reflection::VPIRelationKind;
     Kind kind = static_cast<Kind>(read16(node));
-    if (!iterate && (selector == uint32_t(Kind::Module) ||
-                     selector == uint32_t(Rel::InstanceRel))) {
+    bool property = talos::reflection::isVPIPropertyStructure(uint32_t(kind));
+    if (!property && !iterate &&
+        (selector == uint32_t(Kind::Module) ||
+         selector == uint32_t(Rel::InstanceRel))) {
       uint64_t instance = 0;
       uint32_t instanceKind = 0;
       bool module = selector == uint32_t(Kind::Module);
@@ -11832,8 +11874,19 @@ talos_rt_status designVPIRelationRange(const Database &database,
                                     outRange);
     }
     uint32_t child = UINT32_MAX, count = 1;
-    if (selector == uint32_t(Rel::OperandRel) && iterate &&
-        kind == Kind::Operation) {
+    if (property) {
+      for (auto slot : talos::reflection::vpiPropertyOperandRanges(
+               uint32_t(kind), read32(node + 12))) {
+        if (slot.selector != selector || slot.iterate != iterate)
+          continue;
+        child = slot.first;
+        count = slot.count;
+        break;
+      }
+      if (!count)
+        return TALOS_RT_EOF;
+    } else if (selector == uint32_t(Rel::OperandRel) && iterate &&
+               kind == Kind::Operation) {
       child = 0;
       count = read32(node + 12);
     } else if (talos::reflection::isVPIBitSelection(uint32_t(kind))) {
