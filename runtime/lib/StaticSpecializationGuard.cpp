@@ -9,6 +9,27 @@ talos_rt_v1_static_specialization_guard_roots(talos_rt_context *context,
     return 1;
   if (!context || !roots)
     return 0;
+  // With a live plan and no watched, dirty or deoptimized state, the query
+  // below grants each root that names a registered static state: no VPI
+  // client watches a writer, and a pending put, force or release (38.34,
+  // 10.6.2) would have marked its root dirty. Checking registration alone
+  // keeps the guard's answer and costs one dense table load per root.
+  if (context->nativeSchedulePlan && !context->observedWriters &&
+      !context->nativeScheduleDeoptimized &&
+      !context->nativeScheduleDirtyRootsPresent &&
+      !context->signalDiagnosticsEnabled) {
+    const auto &index = context->nativeScheduleStaticStateIndex;
+    for (uint64_t i = 0; i != count; ++i) {
+      uint32_t root = roots[i];
+      if (root == 0)
+        return 0;
+      if (root < index.size() && index[root].bitWidth != 0)
+        continue;
+      if (!findNativeStaticState(context, root))
+        return 0;
+    }
+    return 1;
+  }
   uint32_t allowed = 1;
   // LRM 38.34/10.6.2: retain each dependency's exact dirty/override query.
   // Inlining the existing scalar implementation removes repeated ABI and

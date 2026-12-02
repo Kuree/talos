@@ -6667,8 +6667,22 @@ TEST(Scheduler, StaticSpecializationRootBatchMatchesScalarQueries) {
   AOTTestState state;
   auto plan = makeAOTPlan(state);
   uint32_t specializationFast = 1;
+  // `mode` bit 4: a watched root; bit 5: a dense state table covering
+  // states 1 and 65 but not 65535, so lookups take both paths.
   for (bool installed : {false, true})
-    for (unsigned mode = 0; mode != 16; ++mode) {
+    for (unsigned mode = 0; mode != 64; ++mode) {
+      if (mode & 16) {
+        context->observedWriters = std::make_unique<NativeObservedWriters>();
+        context->observedWriters->rootUsers[65] = 1;
+      } else {
+        context->observedWriters.reset();
+      }
+      context->nativeScheduleStaticStateIndex.clear();
+      if (mode & 32) {
+        context->nativeScheduleStaticStateIndex.resize(100);
+        context->nativeScheduleStaticStateIndex[1] = {0, 8};
+        context->nativeScheduleStaticStateIndex[65] = {64, 8};
+      }
       context->nativeSchedulePlan = installed ? &plan : nullptr;
       context->nativeScheduleDeoptimized = mode & 1;
       context->nativeStateSpecializationFast =
@@ -6691,6 +6705,8 @@ TEST(Scheduler, StaticSpecializationRootBatchMatchesScalarQueries) {
         context->nativeSchedulePersistentDirtyMask[1] = 2;
       if (mode & 8)
         context->nativeSchedulePersistentDirtyRoots.insert(65535);
+      // The runtime raises this flag whenever it marks a root dirty.
+      context->nativeScheduleDirtyRootsPresent = (mode & 14) != 0;
       for (bool diagnostics : {false, true})
         for (uint64_t count = 0; count <= std::size(roots); ++count) {
           context->signalDiagnosticsEnabled = diagnostics;
@@ -6710,6 +6726,8 @@ TEST(Scheduler, StaticSpecializationRootBatchMatchesScalarQueries) {
           EXPECT_EQ(context->signalDiagnostics.aotStateSlowPaths, slow);
         }
     }
+  context->observedWriters.reset();
+  context->nativeScheduleStaticStateIndex.clear();
   context->nativeSchedulePlan = nullptr;
   talos_rt_v1_context_destroy(context);
 }
