@@ -23,6 +23,7 @@ add_mlir_library(TalosSimulationIR
   TalosDPIAttrsIncGen
   TalosDPIDialectIncGen
   TalosDPIEnumsIncGen
+  TalosDesignReflectionIncGen
   TalosNativeAttrsIncGen
   TalosNativeDialectIncGen
   TalosScheduleAttrsIncGen

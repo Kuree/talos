@@ -340,6 +340,7 @@ module attributes {
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 657 : i32, value = 1 : i32>,
           #simulation.vpi_property<selector = 664 : i32, value = 27 : i32>]>}
         loc("assertions.sv":41:5)
     simulation.vpi_statement_relation.decl code_unit 1 type 24 selector 104 ordinal 0 modes 1 to 2

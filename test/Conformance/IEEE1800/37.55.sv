@@ -1,6 +1,5 @@
 // CLAUSE: Immediate assertions: assert, assume and cover statements give their type, deferred and final flags, condition with its value, and action statements
-// XFAIL: *
-// Deferred/final flags are unset, and empty assertion actions still yield null-statement handles.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.55/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
@@ -12,6 +11,7 @@
 // CHECK: ic type=vpiImmediateCover deferred=0 final=0 expr=a value=1 stmt=vpiSysTaskCall else=null
 // CHECK: d0 type=vpiImmediateAssert deferred=1 final=0 expr=a value=1 stmt=null else=null
 // CHECK: df type=vpiImmediateAssert deferred=1 final=1 expr=a value=1 stmt=null else=null
+// CHECK: qe type=vpiImmediateAssert deferred=0 final=0 expr=a value=1 stmt=null else=vpiNullStmt
 
 // 16.4: assert #0 is an observed deferred assertion and assert final a final deferred assertion.
 module top;
@@ -23,6 +23,7 @@ module top;
     ic: cover (a) $display("covered");
     d0: assert #0 (a);
     df: assert final (a);
+    qe: assert (a) else ;
     probe();
     $finish;
   end

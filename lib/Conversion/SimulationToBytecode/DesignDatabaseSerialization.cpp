@@ -6013,6 +6013,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
           auto property = cast<sim::VPIPropertyAttr>(attribute);
           uint32_t selector = static_cast<uint32_t>(
               property.getSelector().getValue().getZExtValue());
+          if (isa<sim::SimStatementDeclOp>(operation) &&
+              statementAssertionFlag(selector))
+            continue;
           if (failed(addFixedProperty(operation, packedSource, exactKind,
                                       selector, property.getValue())))
             return failure();
@@ -6719,6 +6722,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
       flags |= TALOS_RT_DESIGN_STATEMENT_PROTECTED;
     if (statement.getIsScope())
       flags |= TALOS_RT_DESIGN_STATEMENT_SCOPE;
+    if (auto properties =
+            statement->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties"))
+      for (Attribute attribute : properties.getProperties()) {
+        auto property = cast<sim::VPIPropertyAttr>(attribute);
+        uint16_t flag = statementAssertionFlag(property.getSelector().getInt());
+        if (flag) {
+          flags |= statementAssertionTimingKnown;
+          if (cast<IntegerAttr>(property.getValue()).getInt())
+            flags |= flag;
+        }
+      }
     writer.setFlags(flags);
   }
   for (auto [index, entry] : llvm::enumerate(statementSites)) {

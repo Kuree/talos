@@ -1266,7 +1266,9 @@ def CompatibilityModeProperty : VPIProperty<"vpiCompatibilityMode", 654,
 def OpStrongProperty : VPIProperty<"vpiOpStrong", 656, BooleanProperty,
   PropertySpecificationObjects, "37.52">;
 def IsDeferredProperty : VPIProperty<"vpiIsDeferred", 657, IntegerProperty,
-  ImmediateAssertionPropertyObjects, "37.55">;
+  ImmediateAssertionPropertyObjects, "37.55", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  FixedImageProperty>;
 def AllocSchemeProperty : VPIProperty<"vpiAllocScheme", 658,
   IntegerProperty, AllConcreteObjects, "37.3.7", StaticProperty,
   DeniedWhenProtected, 0, DynamicAllocSchemeObjects, NoPropertyObjects,
@@ -1303,7 +1305,9 @@ def DPICIdentifierProperty : VPIProperty<"vpiDPICIdentifier", 668,
 def IsModPortProperty : VPIProperty<"vpiIsModPort", 669, BooleanProperty,
   InterfaceTypePropertyObjects, "37.29; 37.30">;
 def IsFinalProperty : VPIProperty<"vpiIsFinal", 670, IntegerProperty,
-  ImmediateAssertionPropertyObjects, "37.55">;
+  ImmediateAssertionPropertyObjects, "37.55", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  FixedImageProperty>;
 // Exact source-only identities that may occupy an immutable static-object
 // image record. Runtime-created handles, executable processes, statements,
 // nets, and ordinary design storage use their dedicated representations.

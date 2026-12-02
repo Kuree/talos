@@ -11,6 +11,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -88,6 +89,8 @@ static LogicalResult verifyVPIProperties(Operation *operation,
   if (!properties)
     return success();
   bool endLine = false, endColumn = false;
+  uint16_t assertionFlags = 0;
+  bool hasDeferredProperty = false, hasFinalProperty = false;
   for (Attribute attribute : properties.getProperties()) {
     auto property = cast<VPIPropertyAttr>(attribute);
     uint32_t selector =
@@ -131,9 +134,24 @@ static LogicalResult verifyVPIProperties(Operation *operation,
       endLine |= selector == 663;
       endColumn |= selector == 664;
     }
+    if (uint16_t flag = reflection::statementAssertionFlag(selector)) {
+      int64_t value = cast<IntegerAttr>(property.getValue()).getInt();
+      if (!isa<SimStatementDeclOp>(operation) || (value != 0 && value != 1))
+        return operation->emitOpError(
+            "assertion timing properties must be 0 or 1 on a statement");
+      if (value)
+        assertionFlags |= flag;
+      hasDeferredProperty |= flag == reflection::statementAssertionDeferred;
+      hasFinalProperty |= flag == reflection::statementAssertionFinal;
+    }
   }
   if (endLine && !endColumn)
     return operation->emitOpError("vpiEndLine requires vpiEndColumn");
+  if (hasFinalProperty && !hasDeferredProperty)
+    return operation->emitOpError("vpiIsFinal requires vpiIsDeferred");
+  if ((assertionFlags & reflection::statementAssertionFinal) &&
+      !(assertionFlags & reflection::statementAssertionDeferred))
+    return operation->emitOpError("a final assertion must also be deferred");
   return success();
 }
 

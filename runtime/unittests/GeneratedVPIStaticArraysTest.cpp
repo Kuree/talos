@@ -72,15 +72,14 @@ struct MutableStaticArraysImage {
 struct VPIContext {
   talos_rt_context *context = nullptr;
 
-  void start() {
-    ASSERT_NE(staticArraysDescriptor.execution, nullptr);
-    ASSERT_EQ(staticArraysDescriptor.execution->flags &
+  void start(const talos_rt_execution_descriptor_v1 *execution =
+                 staticArraysDescriptor.execution) {
+    ASSERT_NE(execution, nullptr);
+    ASSERT_EQ(execution->flags &
                   (TALOS_RT_EXECUTION_VPI_READ | TALOS_RT_EXECUTION_VPI_WRITE),
               TALOS_RT_EXECUTION_VPI_READ);
-    ASSERT_EQ(talos_rt_v1_design_validate(staticArraysDescriptor.execution),
-              TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_context_create_for_design(
-                  staticArraysDescriptor.execution, &context),
+    ASSERT_EQ(talos_rt_v1_design_validate(execution), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(execution, &context),
               TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
@@ -1158,6 +1157,8 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   ASSERT_NE(named, nullptr);
   ASSERT_NE(unnamed, nullptr);
   ASSERT_NE(immediate, nullptr);
+  EXPECT_EQ(vpi_get(vpiIsDeferred, immediate), 1);
+  EXPECT_EQ(vpi_get(vpiIsFinal, immediate), 0);
   vpiHandle expression = vpi_handle(vpiExpr, immediate);
   ASSERT_NE(expression, nullptr);
   char flags[] = "top.generated[-3].flags";
@@ -1208,6 +1209,60 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
     EXPECT_NE(vpi_get(vpiType, assertion), vpiAssume);
   }
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
+}
+
+TEST(GeneratedVPIStaticArrays, ValidatesPackedImmediateAssertionTiming) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint8_t *assertion = nullptr;
+  for (uint64_t index = 0; index < header.getStatementCount(); ++index) {
+    auto *bytes = image.bytes.data() + header.getStatementOffset() +
+                  index * StatementLayout.size;
+    StatementView statement(bytes);
+    if (statement.getVPIKind() != vpiImmediateAssert)
+      continue;
+    assertion = bytes;
+    break;
+  }
+  ASSERT_NE(assertion, nullptr);
+  uint16_t flags = StatementView(assertion).getFlags();
+  EXPECT_EQ(flags & statementAssertionTimingMask,
+            statementAssertionTimingKnown | statementAssertionDeferred);
+  flags &= ~statementAssertionTimingMask;
+  StatementWriter(assertion).setFlags(flags | statementAssertionTimingKnown |
+                                      statementAssertionFinal);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+
+  // Legacy records have no timing metadata, even when their assertion was
+  // deferred. A zero flag word must not report a simple-immediate mode.
+  StatementWriter(assertion).setFlags(flags);
+  image.seal();
+  talos_rt_execution_descriptor_v1 legacy{};
+  legacy.version = TALOS_RT_VERSION;
+  legacy.flags =
+      TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE | TALOS_RT_EXECUTION_VPI_READ;
+  legacy.design_database = image.bytes.data();
+  legacy.design_database_size = image.bytes.size();
+  legacy.state_bit_count = image.execution.state_bit_count;
+  VPIContext fixture;
+  fixture.start(&legacy);
+  ASSERT_NE(fixture.context, nullptr);
+  vpiHandle items = vpi_iterate(vpiAssertion, nullptr);
+  ASSERT_NE(items, nullptr);
+  unsigned checked = 0;
+  while (vpiHandle item = vpi_scan(items)) {
+    if (vpi_get(vpiType, item) == vpiImmediateAssert) {
+      EXPECT_EQ(vpi_get(vpiIsDeferred, item), vpiUndefined);
+      EXPECT_EQ(vpi_get(vpiIsFinal, item), vpiUndefined);
+      ++checked;
+    }
+    EXPECT_EQ(vpi_release_handle(item), 1);
+  }
+  EXPECT_EQ(checked, 1u);
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsAssertionEndLineWithoutColumn) {

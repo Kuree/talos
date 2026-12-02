@@ -2345,6 +2345,8 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiDPICIdentifier)
       expected = PropertyRealization::OptionalImage;
     if (descriptor.property == vpiIsProtected ||
+        descriptor.property == vpiIsDeferred ||
+        descriptor.property == vpiIsFinal ||
         descriptor.property == vpiDefFile ||
         descriptor.property == vpiDefLineNo ||
         descriptor.property == vpiAlwaysType ||

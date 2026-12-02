@@ -9,6 +9,25 @@
 
 namespace talos::reflection {
 
+// Statement.Flags has no separate property rows for immediate-assertion
+// timing modes (IEEE 1800-2023 16.4 and 37.55).
+inline constexpr uint16_t statementAssertionDeferred = UINT16_C(1) << 2;
+inline constexpr uint16_t statementAssertionFinal = UINT16_C(1) << 3;
+inline constexpr uint16_t statementAssertionTimingKnown = UINT16_C(1) << 4;
+inline constexpr uint16_t statementAssertionTimingMask =
+    statementAssertionDeferred | statementAssertionFinal |
+    statementAssertionTimingKnown;
+inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
+  switch (selector) {
+  case 657: // vpiIsDeferred
+    return statementAssertionDeferred;
+  case 670: // vpiIsFinal
+    return statementAssertionFinal;
+  default:
+    return 0;
+  }
+}
+
 // ExpressionRootBinding.Mode keeps the traversal mode in bit zero. Bit one
 // makes OwnerIndexAndTable a DefinitionMember index in its own namespace.
 inline constexpr uint16_t expressionRootDefinitionMember = UINT16_C(1) << 1;

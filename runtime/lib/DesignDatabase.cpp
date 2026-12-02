@@ -4794,6 +4794,8 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t selector = read16(record + 4);
     uint16_t kindAndFlags = read16(record + 6);
     uint64_t payload = read64(record + 8);
+    if (talos::reflection::statementAssertionFlag(selector))
+      return false;
     if ((selector == 663 || selector == 664) &&
         (payload == 0 || payload > INT32_MAX))
       return false;
@@ -7078,9 +7080,18 @@ bool validateDatabaseImpl(const Database &database) {
         scopeIndex >= database.scopeCount ||
         (parentIndex != UINT32_MAX && parentIndex >= database.statementCount) ||
         (flags & ~(TALOS_RT_DESIGN_STATEMENT_PROTECTED |
-                   TALOS_RT_DESIGN_STATEMENT_SCOPE)) != 0)
+                   TALOS_RT_DESIGN_STATEMENT_SCOPE |
+                   talos::reflection::statementAssertionTimingMask)) != 0)
       return false;
     previousStatementID = id;
+    using namespace talos::reflection;
+    if ((flags & statementAssertionTimingMask) &&
+        (!(flags & statementAssertionTimingKnown) ||
+         !vpiObjectSetContains(VPIObjectSetID::ImmediateAssertionObjects,
+                               vpiKind) ||
+         ((flags & statementAssertionFinal) &&
+          !(flags & statementAssertionDeferred))))
+      return false;
     const auto *kind = talos::reflection::findVPIObjectKind(vpiKind);
     if (!kind || kind->role != talos::reflection::VPIObjectRole::Concrete ||
         (kind->families & talos::reflection::vpiFamilyMask(
@@ -10867,6 +10878,21 @@ talos_rt_status designVPIFixedProperty(const Database &database,
   *outValue = {};
   if (selector > UINT16_MAX)
     return TALOS_RT_EOF;
+  if (uint16_t flag = talos::reflection::statementAssertionFlag(selector)) {
+    if (!isStatementOffset(database, cursor.offset))
+      return TALOS_RT_EOF;
+    const uint8_t *statement = database.data + cursor.offset;
+    if (!talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::ImmediateAssertionObjects,
+            read16(statement + 36)))
+      return TALOS_RT_EOF;
+    uint16_t flags = read16(statement + 38);
+    if (!(flags & talos::reflection::statementAssertionTimingKnown))
+      return TALOS_RT_EOF;
+    outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
+    outValue->payload = (flags & flag) != 0;
+    return TALOS_RT_OK;
+  }
   uint32_t expressionRootIndex = 0, expressionOrdinal = 0;
   const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
   if (expressionForCursor(database, cursor.offset, expressionRootIndex,

@@ -291,10 +291,18 @@ statementShape(Operation *source,
     if (next + statement.getHasPassAction() + statement.getHasFailAction() !=
         children.size())
       return std::nullopt;
-    if (statement.getHasPassAction())
-      shape.children.push_back({children[next++]});
+    // The terminating semicolon can omit the pass action. An explicit
+    // else with a null statement still supplies a fail action (16.3).
+    if (statement.getHasPassAction()) {
+      Operation *action = children[next++];
+      if (!isa<semantic::SVEmptyStatementOp>(action))
+        shape.children.push_back({action});
+    }
     if (statement.getHasFailAction())
       shape.children.push_back({children[next], Relation::ElseStmtRel});
+    addIntegerProperty(shape, source, 657, statement.getIsDeferred());
+    if (statement.getIsFinal())
+      addIntegerProperty(shape, source, 670, 1);
     return shape;
   }
   if (auto statement =
@@ -634,6 +642,10 @@ LogicalResult materializeProceduralStatements(
               reflection::VPIObjectSetID::ImmediateAssertionObjects,
               targetKind)) {
         appendAssertionEndLocation(work.source, shape->properties);
+        llvm::sort(shape->properties, [](Attribute a, Attribute b) {
+          return cast<sim::VPIPropertyAttr>(a).getSelector().getInt() <
+                 cast<sim::VPIPropertyAttr>(b).getSelector().getInt();
+        });
         for (Operation *parent = work.source->getParentOp(); parent;
              parent = parent->getParentOp()) {
           if (isa<semantic::SVInstanceBodySymbolOp>(parent))
