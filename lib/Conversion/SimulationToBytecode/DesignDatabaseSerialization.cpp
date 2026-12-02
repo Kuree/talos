@@ -893,6 +893,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
               static_cast<uint32_t>(VPIObjectKind::Operation);
       bool primitiveTerminal =
           anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
+      bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
       bool compact =
           !sourceExpression &&
           hasVPIObjectRepresentation(anchor.getVpiKind(),
@@ -917,12 +918,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                  std::move(name), anchor.getVpiKind(),
                                  staticFlags, sourceFor(anchor), anchor});
       else
-        objects.push_back(
-            {TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, anchor.getVpiKind(),
-             staticFlags, *id, anchor.getEnclosingScopeId(), std::move(name),
-             Type{}, 0, sourceFor(anchor),
-             !specializedOwner && !sourceExpression && !primitiveTerminal,
-             anchor});
+        objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                           anchor.getVpiKind(), staticFlags, *id,
+                           anchor.getEnclosingScopeId(), std::move(name),
+                           Type{}, 0, sourceFor(anchor), indexName, anchor});
     } else if (auto member =
                    dyn_cast<sim::SimVPIClassMemberDeclOp>(operation)) {
       if (!includeStatements)

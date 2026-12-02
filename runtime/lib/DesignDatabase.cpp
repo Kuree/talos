@@ -4620,10 +4620,16 @@ bool validateDatabaseImpl(const Database &database) {
     bool primitiveTerminal =
         kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
         intrinsicKind == static_cast<uint32_t>(VPIKind::PrimTerm);
+    bool primitive =
+        kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::PrimitiveConcreteObjects,
+            intrinsicKind);
     if (!getString(database, nameOffset, name) ||
         (sourceExpression || primitiveTerminal
              ? !name.empty()
-             : name.empty() && !unnamedTypespec && !unnamedInheritance))
+             : name.empty() && !unnamedTypespec && !unnamedInheritance &&
+                   !primitive))
       return false;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE) {
       if (caps != TALOS_RT_DESIGN_CAP_ITERATE ||
@@ -9568,11 +9574,21 @@ bool validateDatabaseImpl(const Database &database) {
         database.data + database.objects + uint64_t{sourceIndex} * kObjectSize;
     uint64_t elementCount = read64(source + 56);
     uint32_t sourceKind = recordVPIKind(source);
-    uint32_t targetKind = recordVPIKind(
+    const uint8_t *target =
         database.data +
         (targetTable == talos::reflection::TableKind::Scope
              ? database.scopes + uint64_t{targetIndex} * kScopeSize
-             : database.objects + uint64_t{targetIndex} * kObjectSize));
+             : database.objects + uint64_t{targetIndex} * kObjectSize);
+    uint32_t targetKind = recordVPIKind(target);
+    // IEEE 1800-2023 28.3. A primitive's array dimensions are part of its
+    // instance name, so a member of a primitive array is always named.
+    if (talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::PrimitiveConcreteObjects,
+            targetKind)) {
+      std::string_view name;
+      if (!getString(database, read64(target + 40), name) || name.empty())
+        return false;
+    }
     const auto *access = talos::reflection::findVPIIndexedAccess(sourceKind);
     if (ordinal >= elementCount || !access)
       return false;
@@ -9621,7 +9637,7 @@ bool validateDatabaseImpl(const Database &database) {
     const uint8_t *entry = database.data + database.index + index * kIndexSize;
     uint64_t hash = read64(entry);
     std::string_view name;
-    if (!getString(database, read64(entry + 8), name))
+    if (!getString(database, read64(entry + 8), name) || name.empty())
       return false;
     const uint8_t *record;
     uint64_t recordOffset = read64(entry + 16);

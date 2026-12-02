@@ -1002,6 +1002,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     return emitOpError("VPI kind is not a concrete object");
   using Kind = reflection::VPIObjectKind;
   Kind anchorKind = static_cast<Kind>(getVpiKind());
+  const bool primitive = anchorKind == Kind::Gate ||
+                         anchorKind == Kind::Switch || anchorKind == Kind::Udp;
   const bool sourceExpression =
       anchorKind == Kind::Constant || anchorKind == Kind::Operation;
   if (sourceExpression || anchorKind == Kind::PrimTerm) {
@@ -1010,7 +1012,11 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       return emitOpError("source expression or primitive terminal requires "
                          "unnamed immutable ownership");
   } else if (getHierarchicalName().empty()) {
-    return emitOpError("requires a nonempty source hierarchy name");
+    // IEEE 1800-2023 28.3 and 37.35. A scalar primitive can be discovered
+    // by its owner even when the source supplies no name.
+    if (!primitive || !getDebugName().empty() || !getParentAttr() ||
+        getMemberIndicesAttr())
+      return emitOpError("requires a nonempty source hierarchy name");
   }
   if (anchorKind == Kind::Parameter || anchorKind == Kind::Task ||
       anchorKind == Kind::Function)
@@ -1085,8 +1091,6 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       break;
     return emitOpError("kind cannot be a persistent lexical source anchor");
   }
-  bool primitive = anchorKind == Kind::Gate || anchorKind == Kind::Switch ||
-                   anchorKind == Kind::Udp;
   if (primitive != static_cast<bool>(getPrimitiveInputCountAttr()))
     return emitOpError(
         primitive ? "scalar primitive anchor requires an input count"

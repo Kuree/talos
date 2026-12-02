@@ -244,6 +244,14 @@ module attributes {
         ordinal 2 hierarchy "top.conditional.value" debug "value" <{
       backing = #simulation.vpi_backing<kind = storage, id = 2 : i64>
     }>
+    simulation.vpi_object.anchor @anonymous_gate0 id 40 type 21 in 1 parent @conditional
+        ordinal 3 hierarchy "" debug "" <{
+      primitive_input_count = 2 : i64
+    }> loc("primitives.sv":10:5)
+    simulation.vpi_object.anchor @anonymous_gate1 id 41 type 21 in 1 parent @conditional
+        ordinal 4 hierarchy "" debug "" <{
+      primitive_input_count = 2 : i64
+    }> loc("primitives.sv":11:5)
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.func @static_arrays_process(

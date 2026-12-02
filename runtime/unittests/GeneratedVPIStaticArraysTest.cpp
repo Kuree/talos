@@ -507,6 +507,79 @@ TEST(GeneratedVPIStaticArrays, TraversesPrimitiveArraysAndLexicalModules) {
   EXPECT_EQ(vpi_release_handle(top), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, DiscoversDistinctUnnamedPrimitives) {
+  VPIContext fixture;
+  fixture.start();
+
+  // IEEE 1800-2023 28.3 and 37.35. Even without names, each gate has
+  // its own identity and is discoverable through its enclosing scope.
+  char scopeName[] = "top.conditional";
+  char moduleName[] = "top";
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
+  ASSERT_NE(scope, nullptr);
+  ASSERT_NE(module, nullptr);
+  vpiHandle iterator = vpi_iterate(vpiPrimitive, scope);
+  ASSERT_NE(iterator, nullptr);
+  std::array<vpiHandle, 2> primitives{};
+  for (auto &primitive : primitives) {
+    primitive = vpi_scan(iterator);
+    ASSERT_NE(primitive, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, primitive), vpiGate);
+    EXPECT_EQ(vpi_get(vpiSize, primitive), 2);
+    EXPECT_EQ(vpi_get_str(vpiName, primitive), nullptr);
+    EXPECT_EQ(vpi_get_str(vpiFullName, primitive), nullptr);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, primitive), module), 1);
+  }
+  EXPECT_EQ(vpi_scan(iterator), nullptr);
+  EXPECT_EQ(vpi_compare_objects(primitives[0], primitives[1]), 0);
+  EXPECT_NE(vpi_get(vpiLineNo, primitives[0]),
+            vpi_get(vpiLineNo, primitives[1]));
+  char empty[] = "";
+  EXPECT_EQ(vpi_handle_by_name(empty, nullptr), nullptr);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsUnnamedPrimitiveArrayMember) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint64_t emptyName = 0;
+  for (uint64_t index = 0; index != header.getObjectCount(); ++index) {
+    ObjectView object(image.bytes.data() + header.getObjectOffset() +
+                      index * ObjectLayout.size);
+    if (object.getKindAndVPIKind() >> 16 == vpiGate &&
+        image.bytes[object.getName()] == 0) {
+      emptyName = object.getName();
+      break;
+    }
+  }
+  ASSERT_NE(emptyName, 0u);
+
+  const uint64_t indexCount = header.getIndexCount();
+  bool removedName = false;
+  for (uint64_t index = 0; index != indexCount; ++index) {
+    uint64_t offset = header.getIndexOffset() + index * IndexLayout.size;
+    IndexView row(image.bytes.data() + offset);
+    const auto *name =
+        reinterpret_cast<const char *>(image.bytes.data() + row.getName());
+    if (std::strcmp(name, "top.ga[3]") != 0)
+      continue;
+    ObjectWriter(image.bytes.data() + row.getRecord()).setName(emptyName);
+    std::move(image.bytes.begin() + offset + IndexLayout.size,
+              image.bytes.begin() + header.getIndexOffset() +
+                  indexCount * IndexLayout.size,
+              image.bytes.begin() + offset);
+    HeaderWriter(image.bytes.data()).setIndexCount(indexCount - 1);
+    removedName = true;
+    break;
+  }
+  ASSERT_TRUE(removedName);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, TraversesNamedEventArraysAndEventTypespecs) {
   VPIContext fixture;
   fixture.start();

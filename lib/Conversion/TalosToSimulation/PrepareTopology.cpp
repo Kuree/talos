@@ -2137,9 +2137,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           indexedHierarchy += "[" + std::to_string(index) + "]";
         hierarchy = builder.getStringAttr(indexedHierarchy).getValue();
       }
-    if (hierarchy.empty() && parent)
+    StringRef debugName = getDebugName(source);
+    const bool unnamedPrimitive =
+        isa<semantic::SVPrimitiveInstanceSymbolOp>(source) &&
+        debugName.empty() && memberIndices.empty();
+    // IEEE 1800-2023 28.3 allows a primitive without an instance name.
+    // Slang's path for such a primitive is the enclosing scope's path.
+    if (unnamedPrimitive)
+      hierarchy = {};
+    else if (hierarchy.empty() && parent)
       hierarchy = getHierarchyName(parent);
-    if (hierarchy.empty()) {
+    if (hierarchy.empty() && !unnamedPrimitive) {
       emitError(getSemanticLocation(source))
           << "VPI source object is missing a hierarchy name";
       invalid = true;
@@ -2181,7 +2189,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         anchorSymbols.lookup(source).getValue(), inventoryId,
         static_cast<uint32_t>(anchorKinds.lookup(source)), scopeId,
         parentSymbol, ordinal, builder.getStringAttr(hierarchy),
-        builder.getStringAttr(getDebugName(source)),
+        builder.getStringAttr(debugName),
         isa<semantic::SVCompilationUnitSymbolOp>(source) ? builder.getUnitAttr()
                                                          : UnitAttr{},
         backing, indexRanges, DenseI64ArrayAttr{}, sparseIndices,
