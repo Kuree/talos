@@ -4258,10 +4258,16 @@ bool validateExpressions(const Database &database,
         recipe)
       return false;
     auto table = talos::reflection::unpackTableIndexKind(read32(root));
+    bool assertionClock =
+        read16(root + 12) == uint16_t(Rel::ClockingEventRel) &&
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+            ownerKind);
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
-        ownerKind != uint32_t(Kind::PrimTerm) && !callArgument)
+        ownerKind != uint32_t(Kind::PrimTerm) && !callArgument &&
+        !assertionClock)
       return false;
     uint32_t ownerIndex = talos::reflection::unpackTableIndex(read32(root));
     uint64_t physical = lowerBoundRelation(database, table, ownerIndex,

@@ -530,7 +530,7 @@ void appendAssertionEndLocation(Operation *source,
 LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<Operation *> &semanticSymbols,
-    const PreparedAssertionActions &assertionActions, OpBuilder &builder) {
+    const PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
   uint64_t nextID = 1;
   for (auto existing :
        design.getBody().front().getOps<sim::SimStatementDeclOp>())
@@ -598,16 +598,19 @@ LogicalResult materializeProceduralStatements(
       Operation *body = nullptr;
     };
     SmallVector<Work> worklist;
-    if (auto found = assertionActions.find(source);
-        found != assertionActions.end()) {
-      for (auto [assertion, anchor] : found->second) {
+    if (auto found = assertions.actionsByUnit.find(source);
+        found != assertions.actionsByUnit.end()) {
+      for (size_t index : found->second) {
+        const auto &occurrence = assertions.entries[index];
+        auto assertion = occurrence.source;
+        auto anchor = occurrence.owner;
+        size_t count =
+            assertion.getHasPassAction() + assertion.getHasFailAction();
         // IEEE 1800-2023 37.50. The code unit executes the existing source
         // actions, while the assertion is their VPI containment owner.
         auto children = getChildren(assertion);
-        size_t count =
-            assertion.getHasPassAction() + assertion.getHasFailAction();
         if (children.size() <= count)
-          return assertion.emitError("malformed concurrent assertion actions");
+          return assertion->emitError("malformed concurrent assertion actions");
         Owner owner{sim::VPIStatementSourceKind::Anchor,
                     anchor.getInventoryId(), Kind(anchor.getVpiKind())};
         size_t next = children.size() - count;

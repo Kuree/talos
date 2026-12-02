@@ -78,7 +78,7 @@ private:
 mlir::LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
-    mlir::OpBuilder &builder);
+    const PreparedConcurrentAssertions &assertions, mlir::OpBuilder &builder);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.
 std::string getExplicitDelayedSignalPath(llvm::StringRef sourcePath);

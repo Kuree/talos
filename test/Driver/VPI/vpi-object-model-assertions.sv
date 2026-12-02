@@ -21,7 +21,7 @@
 // occurrences. Immediate labels and timing flags are carried by their assertion
 // statements. A bare assertion terminator has no pass action handle. All
 // assertion directives return their enclosing instance. Static directives
-// expose their source action statements, including an explicit null else.
+// expose their source action statements and resolved clock expressions.
 
 // IEEE 1800-2023 37.48-37.57: clocking blocks, immediate and concurrent
 // assertions, property and sequence declarations, multiclock sequences, let.
@@ -58,7 +58,7 @@ module top;
 
   checked_p: assert property (p(a, b)) else $error("failed");
   inferred: assert property (a |=> b);
-  assumed: assume property (@(posedge clk) a) else ;
+  assumed: assume property (@(cb iff a) a) else ;
   covered_s: cover sequence (@(posedge clk) s(a, b)) begin : on_cover
   end
   multiclock mc(.clk(clk), .clk2(clk2), .a(a), .b(b));
@@ -87,7 +87,7 @@ endmodule
 // CHECK-NEXT: vpiNamedBegin objects=6 properties=7/7 relations=2/21 answers=53
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=1 properties=5/6 relations=1/3 answers=6
-// CHECK-NEXT: vpiOperation objects=3 properties=7/11 relations=4/7 answers=33
+// CHECK-NEXT: vpiOperation objects=9 properties=7/11 relations=4/7 answers=81
 // CHECK-NEXT: vpiPort objects=4 properties=12/14 relations=5/7 answers=68
 // CHECK-NEXT: vpiReg objects=6 properties=21/24 relations=8/24 answers=169
 // CHECK-NEXT: vpiSysTaskCall objects=2 properties=7/9 relations=1/6 answers=16
@@ -98,9 +98,9 @@ endmodule
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
-// CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=3/8 answers=40
-// CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=3/8 answers=14
-// CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=3/7 answers=14
+// CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=4/8 answers=43
+// CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=4/8 answers=15
+// CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=4/7 answers=15
 // CHECK-NEXT: vpiImmediateAssume objects=1 properties=12/12 relations=3/8 answers=15
 // CHECK-NEXT: vpiImmediateCover objects=1 properties=12/12 relations=3/7 answers=15
 // CHECK-NEXT: audit end

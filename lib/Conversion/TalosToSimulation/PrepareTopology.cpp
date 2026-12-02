@@ -1060,7 +1060,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
     bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
     PreparedProceduralTypes &proceduralTypes,
-    PreparedAssertionActions &assertionActions,
+    PreparedConcurrentAssertions &assertions,
     llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
     OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
@@ -1385,7 +1385,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
       labeledAssertionSources;
   llvm::DenseSet<Operation *> labeledAssertions;
-  module.walk([&](semantic::SVBlockStatementOp block) {
+  llvm::DenseMap<IntegerAttr, Operation *> assertionClocks;
+  module.walk([&](Operation *operation) {
+    if (isa<semantic::SVConcurrentAssertionStatementOp>(operation))
+      if (auto id = sim::get<sim::metadata::VpiAssertionClock>(operation))
+        assertionClocks.try_emplace(id, nullptr);
+    auto block = dyn_cast<semantic::SVBlockStatementOp>(operation);
+    if (!block)
+      return;
     if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
         label && !label.getValue())
       return;
@@ -1618,6 +1625,11 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<Operation *> anchorSources;
   llvm::DenseMap<Operation *, VPIKind> anchorKinds;
   module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
+    if (isa<semantic::SVSignalEventControlOp,
+            semantic::SVEventListControlOp>(operation))
+      if (auto id = operation->getAttrOfType<IntegerAttr>("node_id"))
+        if (auto found = assertionClocks.find(id); found != assertionClocks.end())
+          found->second = operation;
     std::optional<VPIKind> kind = sourceAnchorKind(operation);
     if (!kind)
       return;
@@ -2282,13 +2294,19 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       if (auto found = labeledAssertionSources.find(getHierarchyName(source));
           found != labeledAssertionSources.end())
         assertion = found->second.second;
-    // Group action-bearing assertions by their executing unit while the
-    // source anchor is available. Labels and actions share the exact handle.
-    if (assertion &&
-        (assertion.getHasPassAction() || assertion.getHasFailAction()))
-      if (auto procedure =
-              assertion->getParentOfType<semantic::SVProceduralBlockSymbolOp>())
-        assertionActions[procedure].push_back({assertion, anchor});
+    // Keep the exact assertion behind a label. The same anchor owns the
+    // clock expression and action statements.
+    if (assertion) {
+      auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
+      if (assertion.getHasPassAction() || assertion.getHasFailAction())
+        if (auto procedure =
+                assertion
+                    ->getParentOfType<semantic::SVProceduralBlockSymbolOp>())
+          assertions.actionsByUnit[procedure].push_back(
+              assertions.entries.size());
+      assertions.entries.push_back(
+          {assertion, anchor, id ? assertionClocks.lookup(id) : nullptr});
+    }
   }
 
   // IO declarations are source-definition members, not the per-instance

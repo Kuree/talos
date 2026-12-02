@@ -744,10 +744,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         !caseLabel && !callArgument)
       return expression.emitOpError(
           "compact root requires a singular, case-label or call-argument slot");
+    bool assertionClock =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        reflection::vpiObjectSetContains(
+            reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+            owner->second.kind) &&
+        expression.getSelector() == uint32_t(Relation::ClockingEventRel);
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
-        !callArgument)
+        !callArgument && !assertionClock)
       return expression.emitOpError("owner must be an expression, statement, "
-                                    "port, terminal or ordinary call");
+                                    "port, terminal, ordinary call, or "
+                                    "concurrent assertion clock");
     uint64_t scope = owner->second.scope;
     if (ownerPort &&
         expression.getSelector() == uint32_t(Relation::HighConnRel)) {

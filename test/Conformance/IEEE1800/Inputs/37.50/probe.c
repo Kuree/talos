@@ -14,8 +14,10 @@ static void concurrent(const char *name) {
   }
   printf(" inferred=%d", vpi_get(vpiIsClockInferred, a));
   printf(" event=%s", str(vpiDecompile, vpi_handle(vpiClockingEvent, a)));
-  printf(" disable=%s", str(vpiDecompile, vpi_handle(vpiDisableCondition, a)));
-  printf(" property=%s", str(vpiType, vpi_handle(vpiProperty, a)));
+  vpiHandle property = vpi_handle(vpiProperty, a);
+  vpiHandle disable = property ? vpi_handle(vpiDisableCondition, property) : 0;
+  printf(" disable=%s", str(vpiDecompile, disable));
+  printf(" property=%s", str(vpiType, property));
   printf(" else=%s\n", str(vpiType, vpi_handle(vpiElseStmt, a)));
 }
 static void cover(const char *name) {

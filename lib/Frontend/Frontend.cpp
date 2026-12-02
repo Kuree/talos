@@ -1473,6 +1473,19 @@ public:
                          SymbolRefAttr::get(builder.getContext(),
                                             target->second.front(), nested));
     }
+    for (auto [assertion, event] : deferredAssertionClocks) {
+      auto source = externalAssertionEvents.lookup(event);
+      Operation *timing = source.context ? source.context : source.block;
+      if (!timing)
+        continue;
+      sim::set<sim::metadata::VpiAssertionClock>(
+          assertion, timing->getAttrOfType<IntegerAttr>("node_id"));
+      // Checker instantiations may import the same bound context more than
+      // once. Preparation will select the local clone for each assertion.
+      if (source.context)
+        sim::set<sim::metadata::VpiAssertionClockInferred>(
+            assertion, builder.getBoolAttr(true));
+    }
     return success(!sawInvalidNode);
   }
 
@@ -2290,13 +2303,24 @@ private:
     }
   }
 
+  static const slang::ast::Scope *
+  getProcedureAnalysisScope(const slang::ast::Symbol &symbol) {
+    const auto *scope = symbol.getParentScope();
+    // Slang publishes generate members in their containing analyzed scope.
+    while (scope &&
+           (scope->asSymbol().kind == slang::ast::SymbolKind::GenerateBlock ||
+            scope->asSymbol().kind == slang::ast::SymbolKind::GenerateBlockArray))
+      scope = scope->asSymbol().getParentScope();
+    return scope;
+  }
+
   const slang::analysis::AnalyzedProcedure *
   getAnalyzedProcedure(const slang::ast::Symbol &symbol) {
     if (symbol.kind == slang::ast::SymbolKind::Subroutine)
       return analysisManager.getAnalyzedSubroutine(
           symbol.as<slang::ast::SubroutineSymbol>());
 
-    const slang::ast::Scope *scope = symbol.getParentScope();
+    const auto *scope = getProcedureAnalysisScope(symbol);
     if (!scope)
       return nullptr;
     if (indexedAnalysisScopes.insert(scope).second)
@@ -2314,11 +2338,10 @@ private:
       return;
     const slang::analysis::AnalyzedProcedure *procedure =
         getAnalyzedProcedure(symbol);
-    if (!procedure)
-      return;
-    const slang::ast::TimingControl *clock = procedure->getInferredClock();
-    const slang::analysis::SensitivityList &sensitivity =
-        procedure->getSensitivityList();
+    const slang::ast::TimingControl *clock =
+        procedure ? procedure->getInferredClock() : nullptr;
+    const auto *block = symbol.as_if<slang::ast::ProceduralBlockSymbol>();
+    bool isProcedural = !block || !block->isFromAssertion;
     for (const slang::analysis::AnalyzedAssertion *assertion :
          analysisManager.getAnalyzedAssertions(symbol)) {
       const auto *statement =
@@ -2326,9 +2349,18 @@ private:
               &assertion->astNode);
       if (!statement)
         continue;
-      proceduralAssertions.insert(*statement);
       const slang::ast::TimingControl *semanticClock =
           assertion->getSemanticLeadingClock();
+      if (semanticClock) {
+        assertionClocks.try_emplace(
+            *statement, AssertionClock{semanticClock, semanticClock == clock});
+        if (!procedure)
+          checkerProcedureClocks.insert(semanticClock);
+      }
+      if (!procedure || !isProcedural)
+        continue;
+      const auto &sensitivity = procedure->getSensitivityList();
+      proceduralAssertions.insert(*statement);
       if (clock && semanticClock == clock)
         contextualAssertionClocks.try_emplace(*statement, clock);
       if (clock && semanticClock &&
@@ -2340,6 +2372,30 @@ private:
           semanticClock->isEquivalentTo(*clock))
         proceduralAssertionsStartingOnCurrentClock.insert(*statement);
     }
+  }
+
+  static bool
+  matchesExpandedAssertionClock(const slang::ast::TimingControl &source,
+                                const slang::ast::TimingControl &resolved) {
+    if (&source == &resolved)
+      return true;
+    if (const auto *signal = source.as_if<slang::ast::SignalEventControl>())
+      if (const auto *call = signal->expr.as_if<slang::ast::CallExpression>())
+        return call->isSystemCall() &&
+               call->getSubroutineName() == "$inferred_clock";
+    // Slang's inferred-clock expansion rebuilds the list with the original
+    // range. Match its ordered members to the bound source occurrence.
+    auto *left = source.as_if<slang::ast::EventListControl>();
+    auto *right = resolved.as_if<slang::ast::EventListControl>();
+    if (!left || !right || !left->sourceRange.start().valid() ||
+        left->sourceRange.start() != right->sourceRange.start() ||
+        left->sourceRange.end() != right->sourceRange.end() ||
+        left->events.size() != right->events.size())
+      return false;
+    for (auto [a, b] : llvm::zip_equal(left->events, right->events))
+      if (!matchesExpandedAssertionClock(*a, *b))
+        return false;
+    return true;
   }
 
   static bool hasNamedOutermostProcessScope(const slang::ast::Symbol &symbol) {
@@ -6121,7 +6177,9 @@ private:
       SET_OP_ATTR(HasFailAction, builder.getBoolAttr(node.ifFalse != nullptr));
     } else if constexpr (std::same_as<
                              T, slang::ast::ConcurrentAssertionStatement>) {
-      if (!currentProcedures.empty())
+      if (currentAssertionProcedure)
+        cacheContextualAssertionClocks(*currentAssertionProcedure);
+      else if (!currentProcedures.empty())
         cacheContextualAssertionClocks(*currentProcedures.back());
       bool isProcedural = proceduralAssertions.contains(&node);
       bool hasContextualClock = contextualAssertionClocks.contains(&node);
@@ -7856,6 +7914,26 @@ private:
                               attrs.getAttrs());
     Block &body = operation.getBody().emplaceBlock();
 
+    if constexpr (std::derived_from<Node, slang::ast::TimingControl>) {
+      if (isa_and_nonnull<slangir::ClockingBlockSymbolOp>(
+              operation->getParentOp()))
+        externalAssertionEvents[&node].block = operation;
+      else if (isa_and_nonnull<slangir::ProceduralCheckerStatementOp>(
+                   operation->getParentOp()) ||
+               (!activeAssertionClock &&
+                checkerProcedureClocks.contains(&node)))
+        externalAssertionEvents[&node].context = operation;
+      if (activeAssertionClock) {
+        const auto *clock = activeAssertionClock->event;
+        if (&node == clock && !activeAssertionClock->exact) {
+          activeAssertionClock->exact = operation;
+        } else if (!activeAssertionClock->expanded &&
+                   node.kind == slang::ast::TimingControlKind::EventList &&
+                   matchesExpandedAssertionClock(node, *clock)) {
+          activeAssertionClock->expanded = operation;
+        }
+      }
+    }
     if constexpr (std::derived_from<Node, slang::ast::Symbol>) {
       currentSymbolPath.push_back(getInternalSymbolName(node).getValue().str());
       emittedSymbolPaths.try_emplace(&node, currentSymbolPath);
@@ -7874,7 +7952,18 @@ private:
     if constexpr (std::derived_from<Node, slang::ast::Scope>)
       currentScopes.push_back(&node);
     bool pushedProcedure = false;
+    const auto *savedAssertionProcedure = currentAssertionProcedure;
     if constexpr (std::same_as<T, slang::ast::ProceduralBlockSymbol>) {
+      currentAssertionProcedure = &node;
+      const slang::ast::Scope *scope = getProcedureAnalysisScope(node);
+      const auto *checker =
+          scope
+              ? scope->asSymbol().as_if<slang::ast::CheckerInstanceBodySymbol>()
+              : nullptr;
+      // A checker procedure's sensitivity precedes its assertions. Index its
+      // selected timing nodes before their import.
+      if (checker && checker->isProcedural)
+        cacheContextualAssertionClocks(node);
       if (!node.isFromAssertion) {
         currentProcedures.push_back(&node);
         pushedProcedure = true;
@@ -8138,6 +8227,10 @@ private:
             clock->visit(*this);
     } else if constexpr (std::same_as<
                              T, slang::ast::ConcurrentAssertionStatement>) {
+      auto analysis = assertionClocks.lookup(&node);
+      ImportedAssertionClock imported{analysis.event};
+      auto *savedClock = activeAssertionClock;
+      activeAssertionClock = imported.event ? &imported : nullptr;
       if (const slang::ast::Expression *disable = getCurrentDefaultDisable())
         disable->visit(*this);
       auto contextualClock = contextualAssertionClocks.find(&node);
@@ -8156,6 +8249,18 @@ private:
                 *this);
       }
       this->visitDefault(node);
+      activeAssertionClock = savedClock;
+      if (imported.event) {
+        if (analysis.inferred)
+          sim::set<sim::metadata::VpiAssertionClockInferred>(
+              operation, builder.getBoolAttr(true));
+        if (Operation *timing =
+                imported.exact ? imported.exact : imported.expanded)
+          sim::set<sim::metadata::VpiAssertionClock>(
+              operation, timing->getAttrOfType<IntegerAttr>("node_id"));
+        else
+          deferredAssertionClocks.emplace_back(operation, imported.event);
+      }
     } else if constexpr (std::same_as<T, slang::ast::ConstraintBlockSymbol>) {
       // Importing the body placeholder of a prototype would reject the whole
       // compilation as invalid. Leave the body region empty instead and keep
@@ -8219,6 +8324,8 @@ private:
     }
     if (pushedProcedure)
       currentProcedures.pop_back();
+    if constexpr (std::same_as<T, slang::ast::ProceduralBlockSymbol>)
+      currentAssertionProcedure = savedAssertionProcedure;
     if constexpr (std::derived_from<Node, slang::ast::Scope>)
       currentScopes.pop_back();
     if constexpr (std::derived_from<Node, slang::ast::Symbol>)
@@ -8675,6 +8782,30 @@ private:
   llvm::DenseMap<const slang::ast::Symbol *, StringAttr> internalSymbolNames;
   llvm::DenseMap<const slang::ast::Symbol *, SmallVector<std::string, 8>>
       emittedSymbolPaths;
+  struct AssertionClock {
+    const slang::ast::TimingControl *event = nullptr;
+    bool inferred = false;
+  };
+  struct ImportedAssertionClock {
+    const slang::ast::TimingControl *event;
+    Operation *exact = nullptr;
+    Operation *expanded = nullptr;
+  };
+  const slang::ast::ProceduralBlockSymbol *currentAssertionProcedure = nullptr;
+  ImportedAssertionClock *activeAssertionClock = nullptr;
+  llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
+                 AssertionClock>
+      assertionClocks;
+  struct ExternalAssertionEvent {
+    Operation *block = nullptr;
+    Operation *context = nullptr;
+  };
+  llvm::DenseMap<const slang::ast::TimingControl *, ExternalAssertionEvent>
+      externalAssertionEvents;
+  llvm::SmallPtrSet<const slang::ast::TimingControl *, 8>
+      checkerProcedureClocks;
+  SmallVector<std::pair<Operation *, const slang::ast::TimingControl *>>
+      deferredAssertionClocks;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  const slang::ast::TimingControl *>
       contextualAssertionClocks;

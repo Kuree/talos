@@ -209,6 +209,7 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     SmallVector<unsigned> children{};
     bool sourceOnly = false;
     bool unqualifiedEvent = false;
+    size_t parent = SIZE_MAX;
   };
   SmallVector<Planned> plan;
   plan.push_back({expression, {}});
@@ -221,7 +222,36 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     // carry Slang's propagated type, while declaration leaves retain their
     // declared type and are resized by the operator. Unsized X/Z filling
     // remains unavailable until its context can be represented exactly.
+    llvm::SmallPtrSet<Operation *, 4> clockingEvents;
     for (;;) {
+      if (selector == uint32_t(Rel::ClockingEventRel) &&
+          isa<semantic::SVArbitrarySymbolExpressionOp>(source)) {
+        auto reference = source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        auto module = source->getParentOfType<ModuleOp>();
+        auto *declaration =
+            reference && module
+                ? sourceSymbols.lookupSymbolIn(module, reference)
+                : nullptr;
+        auto block = dyn_cast_or_null<semantic::SVClockingBlockSymbolOp>(
+            declaration);
+        if (!block)
+          return unsupported();
+        auto members = getChildren(block);
+        auto event = llvm::find_if(members, [](Operation *member) {
+          return isa<semantic::SVSignalEventControlOp,
+                     semantic::SVEventListControlOp>(member);
+        });
+        if (event == members.end() || !clockingEvents.insert(*event).second)
+          return unsupported();
+        for (size_t ancestor = plan[index].parent; ancestor != SIZE_MAX;
+             ancestor = plan[ancestor].parent)
+          if (plan[ancestor].source == *event)
+            return unsupported();
+        // Replace just the reference. The assertion's surrounding edge,
+        // event-list and iff operators remain intact.
+        source = *event;
+        continue;
+      }
       auto children = getChildren(source);
       if (auto signal = dyn_cast<semantic::SVSignalEventControlOp>(source);
           signal && signal.getEdgeKind() == semantic::EdgeKind::Change &&
@@ -445,6 +475,7 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
       }
       unsigned childIndex = static_cast<unsigned>(plan.size());
       plan.push_back({child, {}});
+      plan.back().parent = index;
       plan.back().unqualifiedEvent = child == source;
       plan[index].children.push_back(childIndex);
     }
@@ -670,7 +701,8 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
 
 LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
-    const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder) {
+    const llvm::StringMap<DescriptorInfo> &descriptors,
+    const PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
   using Relation = reflection::VPIRelationKind;
   using Mode = reflection::VPITraversalMode;
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
@@ -682,7 +714,7 @@ LogicalResult materializeProceduralExpressionRelations(
   llvm::StringMap<sim::SimVPICallDeclOp> calls;
   for (auto call : design.getOps<sim::SimVPICallDeclOp>())
     calls[call.getSymName()] = call;
-  if (statements.empty() && calls.empty())
+  if (statements.empty() && calls.empty() && assertions.entries.empty())
     return success();
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint64_t> caseItems;
   for (auto relation : design.getOps<sim::SimVPIStatementRelationDeclOp>())
@@ -700,6 +732,25 @@ LogicalResult materializeProceduralExpressionRelations(
       uses[relation.getSource()].push_back(relation.getTarget());
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
+  for (const auto &occurrence : assertions.entries) {
+    Operation *clock = occurrence.clock;
+    if (!clock)
+      continue;
+    // 37.50 detail 1. Preserve the selected semantic event, including
+    // clocks originating in a default block or called property.
+    auto anchor = occurrence.owner;
+    auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                            FlatSymbolRefAttr::get(anchor));
+    uint32_t selector = uint32_t(Relation::ClockingEventRel);
+    auto target = materializer.resolve(clock, owner, anchor.getVpiKind(),
+                                       anchor.getEnclosingScopeId(), selector);
+    if (failed(target))
+      return failure();
+    if (*target)
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(clock), owner, selector,
+          sim::VPIRelationMode::Handle, 0, (*target)->reference);
+  }
   llvm::DenseSet<uint64_t> visited;
   for (const PreparedUnit &unit : units.units) {
     if (!isa<semantic::SVProceduralBlockSymbolOp,
@@ -1178,6 +1229,18 @@ void bindProceduralCheckerClocks(semantic::SVRootSymbolOp root,
     auto position = children.begin();
     if (assertion.getHasDefaultDisable())
       ++position;
+    auto selected = sim::get<sim::metadata::VpiAssertionClock>(assertion);
+    auto inferred =
+        sim::get<sim::metadata::VpiAssertionClockInferred>(assertion);
+    // Procedural inference replaces a previously inherited default. Leave
+    // a selected explicit clock in the property tree in place.
+    if ((inferred && inferred.getValue()) ||
+        (selected && selected == source->getAttr("node_id"))) {
+      sim::set<sim::metadata::VpiAssertionClock>(
+          assertion, clock->getAttrOfType<IntegerAttr>("node_id"));
+      sim::set<sim::metadata::VpiAssertionClockInferred>(
+          assertion, builder.getBoolAttr(true));
+    }
     children.getOperations().insert(position, clock);
     assertion->setAttr("has_contextual_clock", builder.getBoolAttr(true));
   };
@@ -2353,8 +2416,11 @@ LogicalResult resolveInferredAssertionQueries(semantic::SVRootSymbolOp root,
         invalid = true;
         continue;
       }
+      Operation *replacement = cloneWithFreshNodes(source);
+      if (auto identity = event->getAttrOfType<IntegerAttr>("node_id"))
+        replacement->setAttr("node_id", identity);
       event->getBlock()->getOperations().insert(event->getIterator(),
-                                                cloneWithFreshNodes(source));
+                                                replacement);
       event->erase();
     }
   });

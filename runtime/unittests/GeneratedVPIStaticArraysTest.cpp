@@ -1232,6 +1232,30 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsConcurrentAssertionClockExpression) {
+  VPIContext fixture;
+  fixture.start();
+
+  char assertionName[] = "top.check";
+  vpiHandle assertion = vpi_handle_by_name(assertionName, nullptr);
+  ASSERT_NE(assertion, nullptr);
+  vpiHandle clock = vpi_handle(vpiClockingEvent, assertion);
+  ASSERT_NE(clock, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, clock), vpiOperation);
+  EXPECT_EQ(vpi_get(vpiOpType, clock), vpiPosedgeOp);
+  vpiHandle iterator = vpi_iterate(vpiOperand, clock);
+  ASSERT_NE(iterator, nullptr);
+  vpiHandle operand = vpi_scan(iterator);
+  ASSERT_NE(operand, nullptr);
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(signal, nullptr);
+  EXPECT_EQ(vpi_compare_objects(operand, signal), 1);
+  EXPECT_EQ(vpi_scan(iterator), nullptr);
+  for (vpiHandle handle : {assertion, clock, operand, signal})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
 TEST(GeneratedVPIStaticArrays, TraversesConcurrentAssertionActions) {
   VPIContext fixture;
   fixture.start();

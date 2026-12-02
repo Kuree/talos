@@ -342,6 +342,14 @@ module attributes {
     simulation.vpi_object.anchor @other_package id 52 type 600 in 0
         ordinal 3 hierarchy "other::" debug "other"
 
+    simulation.vpi_expression.decl @assertion_clock id 2 type 39 in 1
+        owned_by <kind = symbol, symbol = @named_assertion> selector 690 handle ordinal 0
+        <{op_type = 39 : i32, source_only}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @named_assertion>
+        selector 690 handle ordinal 0 to <kind = symbol, symbol = @assertion_clock>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @assertion_clock>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

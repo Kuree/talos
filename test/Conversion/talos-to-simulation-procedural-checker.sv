@@ -3,11 +3,24 @@
 // RUN: talos -emit-slang -DGENERATE %s | FileCheck %s --check-prefix=GENERATE
 // RUN: talos -emit-slang -DINFER %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INFER
 // RUN: talos -emit-slang -DLOOP %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LOOP
+// RUN: talos -emit-slang -DVPICLOCKS %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK
 
 // IEEE 1800-2023 17.3, 17.4: a procedural checker instance's procedures run at
 // every time step, on the clock of the instantiation when a formal infers it,
 // while its static assertions are queued when the instantiation is reached.
-`ifdef LOOP
+`ifdef VPICLOCKS
+// Both sites inherit the same clock and retain separate assertion occurrences.
+checker c(bit value, input event e = $inferred_clock);
+  a: assert property (@e value);
+endchecker
+module top;
+  bit clk, value;
+  always @(posedge clk) begin
+    c first(value);
+    c second(value);
+  end
+endmodule
+`elsif LOOP
 // A child checker's static assertions count as instantiated in the parent, and
 // each pass of the loop queues the parent's and the child's with the automatic
 // values of that pass.
@@ -103,3 +116,8 @@ endmodule
 // INFER: simulation.suspend.edge posedge %[[P]]
 // INFER: simulation.func private @unit_1.fork.{{[0-9]+}}.0.48({{.*}}%[[Q:arg[0-9]+]]: !simulation.ref<i1> {{{[^}]*}}descriptor_id = 2 : i64}
 // INFER: simulation.suspend.edge negedge %[[Q]]
+
+// §37.50: each retained assertion has a root event expression whose source
+// clock survived the checker instantiation rewrite.
+// VPICLOCK-COUNT-2: simulation.vpi_expression.decl {{.*}}type 39{{.*}}selector 690 handle ordinal 0
+// VPICLOCK-NOT: simulation.vpi_expression.decl {{.*}}selector 690 handle ordinal 0

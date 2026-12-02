@@ -628,6 +628,9 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$vpi_implicit_generate,
     // Distinguishes a statement label from a named block containing it.
     "::mlir::BoolAttr":$vpi_assertion_label,
+    // The bound semantic timing node used by a concurrent assertion.
+    "::mlir::IntegerAttr":$vpi_assertion_clock,
+    "::mlir::BoolAttr":$vpi_assertion_clock_inferred,
     // Annex E directive state in force at the module declaration: the VPI
     // delay mode constant (vpiDelayModeNone when no directive applies), the
     // `default_decay_time operand in module time units (infinity for
