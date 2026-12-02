@@ -123,6 +123,14 @@ materializeProceduralTypes(mlir::ModuleOp module, sim::SimDesignOp design,
                            const PreparedProceduralTypes &types,
                            mlir::OpBuilder &builder);
 
+struct PreparedAssertionAction {
+  ir::SVConcurrentAssertionStatementOp source;
+  sim::SimVPIObjectAnchorOp owner;
+};
+using PreparedAssertionActions =
+    llvm::DenseMap<mlir::Operation *,
+                   mlir::SmallVector<PreparedAssertionAction, 1>>;
+
 /// Materialize design storage/net/event descriptors and resolve all aliases.
 mlir::FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     mlir::ModuleOp module, sim::SimDesignOp design,
@@ -131,6 +139,7 @@ mlir::FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
     bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
     PreparedProceduralTypes &proceduralTypes,
+    PreparedAssertionActions &assertionActions,
     llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
         &primitiveTerminals,
     mlir::OpBuilder &builder);

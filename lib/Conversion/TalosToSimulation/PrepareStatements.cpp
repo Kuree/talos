@@ -529,7 +529,8 @@ void appendAssertionEndLocation(Operation *source,
 
 LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
-    const llvm::StringMap<Operation *> &semanticSymbols, OpBuilder &builder) {
+    const llvm::StringMap<Operation *> &semanticSymbols,
+    const PreparedAssertionActions &assertionActions, OpBuilder &builder) {
   uint64_t nextID = 1;
   for (auto existing :
        design.getBody().front().getOps<sim::SimStatementDeclOp>())
@@ -596,10 +597,36 @@ LogicalResult materializeProceduralStatements(
       std::optional<Kind> grouping = std::nullopt;
       Operation *body = nullptr;
     };
-    SmallVector<Work> worklist{
+    SmallVector<Work> worklist;
+    if (auto found = assertionActions.find(source);
+        found != assertionActions.end()) {
+      for (auto [assertion, anchor] : found->second) {
+        // IEEE 1800-2023 37.50. The code unit executes the existing source
+        // actions, while the assertion is their VPI containment owner.
+        auto children = getChildren(assertion);
+        size_t count =
+            assertion.getHasPassAction() + assertion.getHasFailAction();
+        if (children.size() <= count)
+          return assertion.emitError("malformed concurrent assertion actions");
+        Owner owner{sim::VPIStatementSourceKind::Anchor,
+                    anchor.getInventoryId(), Kind(anchor.getVpiKind())};
+        size_t next = children.size() - count;
+        if (assertion.getHasPassAction()) {
+          Operation *action = children[next++];
+          if (!isa<semantic::SVEmptyStatementOp>(action))
+            worklist.push_back({action, owner, Relation::StmtRel});
+        }
+        if (assertion.getHasFailAction())
+          worklist.push_back({children[next], owner, Relation::ElseStmtRel});
+      }
+    }
+    // Materialize the main body first so action roots can reuse the exact
+    // enclosing statement and its local declarations.
+    std::reverse(worklist.begin(), worklist.end());
+    worklist.push_back(
         {body.front(),
          {sim::VPIStatementSourceKind::CodeUnit, unit.id, ownerKind},
-         Relation::StmtRel}};
+         Relation::StmtRel});
     std::map<std::tuple<sim::VPIStatementSourceKind, uint64_t, uint32_t>,
              uint64_t>
         ordinals;
@@ -629,13 +656,18 @@ LogicalResult materializeProceduralStatements(
       uint64_t id = nextID++;
       Location location = getSemanticLocation(work.source);
       bool scope = shape->isScope || shape->kind == Kind::ForeachStmt;
+      IntegerAttr parentID;
+      if (work.owner.category == sim::VPIStatementSourceKind::Statement)
+        parentID = builder.getI64IntegerAttr(work.owner.id);
+      if (work.owner.category == sim::VPIStatementSourceKind::Anchor)
+        for (Operation *parent = work.source->getParentOp();
+             parent && parent != source; parent = parent->getParentOp())
+          if ((parentID = sim::get<sim::metadata::VpiStatementId>(parent)))
+            break;
       auto declaration = sim::SimStatementDeclOp::create(
           builder, location, id, builder.getI64IntegerAttr(unit.id), scopeID,
-          targetKind,
-          work.owner.category == sim::VPIStatementSourceKind::Statement
-              ? builder.getI64IntegerAttr(work.owner.id)
-              : IntegerAttr{},
-          shape->name, scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
+          targetKind, parentID, shape->name,
+          scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
       // A physical instance ID does not identify a generate or package
       // scope. Keep the exact lexical anchor for the assertion inventory.
       if (reflection::vpiObjectSetContains(

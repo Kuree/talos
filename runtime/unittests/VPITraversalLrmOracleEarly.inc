@@ -715,7 +715,7 @@ add("37.11", S({vpiGateArray, vpiSwitchArray, vpiUdpArray}), vpiDelay,
        vpiPackedArrayNet,
        vpiLetExpr}),
     Order::None);
-add("37.50", S({vpiAssert}), vpiElseStmt, Mode::Handle,
+add("37.50", S({vpiAssert, vpiAssume}), vpiElseStmt, Mode::Handle,
     S({vpiAssignStmt,
        vpiAssignment,
        vpiBegin,

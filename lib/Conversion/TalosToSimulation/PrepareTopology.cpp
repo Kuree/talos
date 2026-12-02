@@ -1060,6 +1060,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
     bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
     PreparedProceduralTypes &proceduralTypes,
+    PreparedAssertionActions &assertionActions,
     llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
     OpBuilder &builder) {
   OpBuilder::InsertionGuard insertionGuard(builder);
@@ -1380,7 +1381,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     }
     return std::nullopt;
   };
-  llvm::StringMap<VPIKind> assertionLabelKinds;
+  llvm::StringMap<
+      std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
+      labeledAssertionSources;
   llvm::DenseSet<Operation *> labeledAssertions;
   module.walk([&](semantic::SVBlockStatementOp block) {
     if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
@@ -1395,7 +1398,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     if (!path || !assertion)
       return;
     if (auto kind = concurrentAssertionKind(assertion.getAssertionKind())) {
-      assertionLabelKinds[path.getValue()] = *kind;
+      labeledAssertionSources[path.getValue()] = {*kind, assertion};
       labeledAssertions.insert(assertion);
     }
   });
@@ -1427,9 +1430,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
              semantic::SVStatementBlockSymbolOp>(operation))
       return std::nullopt;
     if (isa<semantic::SVStatementBlockSymbolOp>(operation)) {
-      auto found = assertionLabelKinds.find(getHierarchyName(operation));
-      return found == assertionLabelKinds.end() ? std::nullopt
-                                                : std::optional(found->second);
+      auto found = labeledAssertionSources.find(getHierarchyName(operation));
+      return found == labeledAssertionSources.end()
+                 ? std::nullopt
+                 : std::optional(found->second.first);
     }
     // Slang materializes interface bodies solely to describe parameterized
     // virtual-interface types.  They have no run-time instance identity and
@@ -2272,6 +2276,19 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             identityProperties(source, sourceKind))
       anchor->setAttr("vpi_properties", properties);
     sim::set<sim::metadata::VpiAnchor>(source, anchorSymbols.lookup(source));
+    auto assertion =
+        dyn_cast<semantic::SVConcurrentAssertionStatementOp>(source);
+    if (isa<semantic::SVStatementBlockSymbolOp>(source))
+      if (auto found = labeledAssertionSources.find(getHierarchyName(source));
+          found != labeledAssertionSources.end())
+        assertion = found->second.second;
+    // Group action-bearing assertions by their executing unit while the
+    // source anchor is available. Labels and actions share the exact handle.
+    if (assertion &&
+        (assertion.getHasPassAction() || assertion.getHasFailAction()))
+      if (auto procedure =
+              assertion->getParentOfType<semantic::SVProceduralBlockSymbolOp>())
+        assertionActions[procedure].push_back({assertion, anchor});
   }
 
   // IO declarations are source-definition members, not the per-instance

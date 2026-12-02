@@ -76,7 +76,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
   EXPECT_FALSE(hasRefObjectTypespecActual(vpiParameter));
 }
 
-constexpr size_t kExpectedTraversalCount = 1955;
+constexpr size_t kExpectedTraversalCount = 1956;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
 constexpr size_t kExpectedPropertyCount = 2341;
@@ -3683,17 +3683,16 @@ TEST(VPIObjectModel, ClassesConstraintsAndPrimitivesUseExactNodeKinds) {
   expectTargetsExactly(vpiUdpArray, vpiPrimitive, Mode::Iterate, {vpiUdp});
 }
 
-// 37.50: restrict has no action statement.  Assert alone has a fail action;
-// the disable condition belongs to the referenced property object rather than
-// directly to each concurrent assertion statement.
+// 37.50: restrict has no action statement. Assert and assume have optional
+// fail actions. The disable condition belongs to the referenced property.
 TEST(VPIObjectModel, ConcurrentAssertionEdgesMatchEachStatementKind) {
   expectAbsent(vpiRestrict, vpiStmt, Mode::Handle);
   expectAbsent(vpiCover, vpiElseStmt, Mode::Handle);
-  expectAbsent(vpiAssume, vpiElseStmt, Mode::Handle);
   expectAbsent(vpiRestrict, vpiElseStmt, Mode::Handle);
   for (uint32_t source : {vpiAssert, vpiAssume, vpiCover})
     EXPECT_NE(findVPITraversal(source, vpiStmt, Mode::Handle), nullptr);
-  EXPECT_NE(findVPITraversal(vpiAssert, vpiElseStmt, Mode::Handle), nullptr);
+  for (uint32_t source : {vpiAssert, vpiAssume})
+    EXPECT_NE(findVPITraversal(source, vpiElseStmt, Mode::Handle), nullptr);
   for (uint32_t source : {vpiAssert, vpiAssume, vpiCover, vpiRestrict})
     expectAbsent(source, vpiDisableCondition, Mode::Handle);
 }

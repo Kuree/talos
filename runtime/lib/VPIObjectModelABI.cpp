@@ -305,8 +305,8 @@ static_assert(!vpiObjectSetContains(findVPITraversal(vpiDelayTerm, vpiDriver,
                                     vpiAssignStmt));
 static_assert(hasVPITraversal(vpiAssert, vpiElseStmt,
                               VPITraversalMode::Handle));
-static_assert(findVPITraversal(vpiAssume, vpiElseStmt,
-                               VPITraversalMode::Handle) == nullptr);
+static_assert(hasVPITraversal(vpiAssume, vpiElseStmt,
+                              VPITraversalMode::Handle));
 static_assert(findVPITraversal(vpiAssert, vpiDisableCondition,
                                VPITraversalMode::Handle) == nullptr);
 static_assert(!vpiObjectSetContains(

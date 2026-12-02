@@ -1232,6 +1232,74 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
 }
 
+TEST(GeneratedVPIStaticArrays, TraversesConcurrentAssertionActions) {
+  VPIContext fixture;
+  fixture.start();
+
+  char named[] = "top.check";
+  vpiHandle assertion = vpi_handle_by_name(named, nullptr);
+  ASSERT_NE(assertion, nullptr);
+  vpiHandle pass = vpi_handle(vpiStmt, assertion);
+  vpiHandle fail = vpi_handle(vpiElseStmt, assertion);
+  ASSERT_NE(pass, nullptr);
+  ASSERT_NE(fail, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, pass), vpiNamedBegin);
+  EXPECT_STREQ(vpi_get_str(vpiName, pass), "pass_action");
+  EXPECT_EQ(vpi_get(vpiType, fail), vpiNullStmt);
+
+  vpiHandle statements = vpi_iterate(vpiStmt, pass);
+  ASSERT_NE(statements, nullptr);
+  vpiHandle child = vpi_scan(statements);
+  ASSERT_NE(child, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, child), vpiNullStmt);
+  EXPECT_EQ(vpi_scan(statements), nullptr);
+  vpiHandle scope = vpi_handle(vpiScope, child);
+  ASSERT_NE(scope, nullptr);
+  EXPECT_EQ(vpi_compare_objects(scope, pass), 1);
+
+  char assumeName[] = "standalone.check";
+  vpiHandle assume = vpi_handle_by_name(assumeName, nullptr);
+  ASSERT_NE(assume, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, assume), vpiAssume);
+  EXPECT_EQ(vpi_handle(vpiStmt, assume), nullptr);
+  vpiHandle assumeElse = vpi_handle(vpiElseStmt, assume);
+  ASSERT_NE(assumeElse, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, assumeElse), vpiNullStmt);
+  for (vpiHandle handle :
+       {assertion, pass, fail, child, scope, assume, assumeElse})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsConcurrentActionFromAnotherInstance) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint8_t *moduleElse = nullptr;
+  uint8_t *programElse = nullptr;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + header.getRelationOffset() +
+                     index * RelationLayout.size;
+    RelationView row(bytes);
+    if (row.getSelector() != vpiElseStmt)
+      continue;
+    uint32_t kind = unpackRelationSourceKind(row.getSourceKindAndTable());
+    if (kind == vpiAssert)
+      moduleElse = bytes;
+    if (kind == vpiAssume)
+      programElse = bytes;
+  }
+  ASSERT_NE(moduleElse, nullptr);
+  ASSERT_NE(programElse, nullptr);
+  uint32_t moduleTarget = RelationView(moduleElse).getTargetIndexAndTable();
+  uint32_t programTarget = RelationView(programElse).getTargetIndexAndTable();
+  RelationWriter(moduleElse).setTargetIndexAndTable(programTarget);
+  RelationWriter(programElse).setTargetIndexAndTable(moduleTarget);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, TraversesPackageAssertionInstance) {
   VPIContext fixture;
   fixture.start();

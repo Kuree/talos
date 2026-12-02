@@ -5759,6 +5759,17 @@ LogicalResult SimDesignOp::verifyRegions() {
           return relation.emitOpError(
               "backed anchor source must use its canonical scope or "
               "code-unit ID");
+        if (reflection::vpiObjectSetContains(
+                reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+                relation.getSourceVpiKind())) {
+          if (!target->second.getCodeUnitId() ||
+              target->second.getScopeId() !=
+                  source->second.getEnclosingScopeId())
+            return relation.emitOpError(
+                "concurrent assertion action needs a code unit in the same "
+                "scope");
+          break;
+        }
         if ((sourceKind->families &
              reflection::vpiFamilyMask(reflection::VPIObjectFamily::Scope)) ==
             0)

@@ -9130,6 +9130,18 @@ bool validateDatabaseImpl(const Database &database) {
     uint32_t targetOwner = read32(target + 8);
     uint32_t targetScope = read32(target + 12);
     uint32_t targetParent = read32(target + 16);
+    if ((sourceTable == Table::Object || sourceTable == Table::StaticObject) &&
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+            sourceKind)) {
+      // The assertion contains the action in the VPI model. The statement
+      // still carries its executable unit and enclosing lexical statement.
+      if (targetOwner == UINT32_MAX ||
+          recordedScopeOffset(database, sourceTable, sourceRecord) !=
+              database.scopes + uint64_t{targetScope} * kScopeSize)
+        return false;
+      continue;
+    }
     switch (sourceTable) {
     case talos::reflection::TableKind::Scope:
       if (targetOwner != UINT32_MAX || targetParent != UINT32_MAX ||

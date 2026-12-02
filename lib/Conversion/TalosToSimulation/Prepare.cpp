@@ -3115,12 +3115,13 @@ void TalosSimPreparePass::runOnOperation() {
     return abort();
 
   PreparedProceduralTypes proceduralTypes;
+  PreparedAssertionActions assertionActions;
   llvm::DenseMap<Operation *, FlatSymbolRefAttr> primitiveTerminals;
   FailureOr<llvm::StringMap<DescriptorInfo>> preparedDescriptors =
       materializeDesignDescriptors(
           module, design, semanticRoot, *portAliases, *scopes, *classes,
           designPrecisionFs, preserveVPIMethodBindings, preserveVPIBoxBindings,
-          proceduralTypes, primitiveTerminals, builder);
+          proceduralTypes, assertionActions, primitiveTerminals, builder);
   if (failed(preparedDescriptors))
     return abort();
   llvm::StringMap<DescriptorInfo> &descriptors = *preparedDescriptors;
@@ -5273,8 +5274,8 @@ void TalosSimPreparePass::runOnOperation() {
       module, semanticRoot, sourceUnits, semanticSymbols, *scopes, builder);
   if (failed(preparedUnits))
     return abort();
-  if (failed(materializeProceduralStatements(design, *preparedUnits,
-                                             semanticSymbols, builder)))
+  if (failed(materializeProceduralStatements(
+          design, *preparedUnits, semanticSymbols, assertionActions, builder)))
     return abort();
   if (failed(
           materializeProceduralTypes(module, design, proceduralTypes, builder)))

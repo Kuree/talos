@@ -4,6 +4,7 @@
 #ifndef TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARESTATEMENTS_H
 #define TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARESTATEMENTS_H
 
+#include "PrepareTopology.h"
 #include "PrepareUnits.h"
 
 namespace talos::simlowering {
@@ -15,7 +16,7 @@ void appendAssertionEndLocation(mlir::Operation *source,
 mlir::LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
-    mlir::OpBuilder &builder);
+    const PreparedAssertionActions &assertionActions, mlir::OpBuilder &builder);
 /// Preserve every source call occurrence, independently of statement shape.
 mlir::LogicalResult materializeProceduralCalls(
     sim::SimDesignOp design, const PreparedUnits &units,

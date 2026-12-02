@@ -371,6 +371,24 @@ module attributes {
         <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
       simulation.return
     }
+    simulation.statement.decl 5 in 1 scope 1 type 33 name "pass_action"
+        <{is_scope}> loc("assertions.sv":20:15)
+    simulation.statement.decl 6 in 1 scope 1 type 38 parent 5 loc("assertions.sv":21:7)
+    simulation.statement.decl 7 in 1 scope 1 type 38 loc("assertions.sv":22:10)
+    simulation.statement_site.decl 1 on 5 phase 0
+    simulation.vpi_statement_relation.decl anchor 48 type 686 selector 104 ordinal 0 modes 1 to 5
+    simulation.vpi_statement_relation.decl statement 5 type 33 selector 104 ordinal 0 modes 2 to 6
+    simulation.vpi_statement_relation.decl anchor 48 type 686 selector 73 ordinal 0 modes 1 to 7
+
+    simulation.code_unit.decl 4 in 10 initial hierarchy "standalone.run"
+    simulation.statement.decl 8 in 4 scope 10 type 38 loc("assertions.sv":70:10)
+    simulation.vpi_statement_relation.decl anchor 50 type 687 selector 73 ordinal 0 modes 1 to 8
+    simulation.func private @standalone_run(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
+      simulation.return
+    }
+
     simulation.func @static_arrays_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {

@@ -1053,7 +1053,7 @@ def VPIEarlyConcurrentStmt : VPITraversalEdge<
   VPIObjectSet<"EarlyConcurrentStatementSources", [Assert, Assume, Cover]>,
   StmtRel, HandleMode, StatementObjects, NoOrder, "37.50", 1>;
 def VPIEarlyConcurrentElseStmt : VPITraversalEdge<
-  VPIObjectSet<"EarlyConcurrentElseSources", [Assert]>, ElseStmtRel,
+  VPIObjectSet<"EarlyConcurrentElseSources", [Assert, Assume]>, ElseStmtRel,
   HandleMode, StatementObjects, NoOrder, "37.50", 1>;
 def VPIEarlyConcurrentProperty : VPITraversalEdge<
   VPIEarlyConcurrentAssertions, PropertyRel, HandleMode,
