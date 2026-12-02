@@ -272,12 +272,16 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
   unsigned paths = 0, terms = 0;
-  uint64_t firstTerm = 0;
+  uint64_t firstTerm = 0, firstPathRecord = 0;
   for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
     uint64_t offset =
         directory.getStaticObjectOffset() + i * StaticObjectLayout.size;
     StaticObjectView object(image.data() + offset);
-    paths += object.getVPIKind() == vpiModPath;
+    if (object.getVPIKind() == vpiModPath) {
+      if (!firstPathRecord)
+        firstPathRecord = offset;
+      ++paths;
+    }
     if (object.getVPIKind() == vpiPathTerm) {
       if (!firstTerm)
         firstTerm = offset;
@@ -327,11 +331,34 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
   ASSERT_TRUE(swapped);
   rejects(std::move(malformed));
 
+  uint64_t firstTimingPayload = UINT64_MAX;
+  unsigned timingValues = 0;
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    FrozenValueView frozen(image.data() + directory.getFrozenValueOffset() +
+                           i * FrozenValueLayout.size);
+    if (!isVPIPathTiming(frozen.getKindAndFlags()))
+      continue;
+    if (firstTimingPayload == UINT64_MAX)
+      firstTimingPayload = frozen.getPayloadOffset();
+    ++timingValues;
+  }
+  EXPECT_EQ(timingValues, 4u); // The two instances share the same four banks.
+  ASSERT_NE(firstTimingPayload, UINT64_MAX);
+  malformed = image;
+  malformed[directory.getFrozenValuePayloadOffset() + firstTimingPayload + 7] |=
+      0x80; // A delay bank cannot contain a negative tick count.
+  rejects(std::move(malformed));
+
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
             TALOS_RT_OK);
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_NE(firstPathRecord, 0u);
+  talos_rt_design_info_v1 pathInfo{};
+  ASSERT_EQ(talos_rt_cached_design_info(raw, {firstPathRecord}, &pathInfo),
+            TALOS_RT_OK);
+  EXPECT_EQ(pathInfo.bit_width, 0u);
   ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
@@ -359,6 +386,37 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     EXPECT_NE(expression, nullptr);
     return expression;
   };
+  auto checkDelays = [](vpiHandle path, int count, bool pulse, bool mtm,
+                        mlir::ArrayRef<uint32_t> expected) {
+    std::array<s_vpi_time, 108> values{};
+    for (auto &value : values) {
+      value.type = vpiSuppressTime;
+      value.low = UINT32_MAX;
+    }
+    s_vpi_delay request{};
+    request.da = values.data();
+    request.no_of_delays = count;
+    request.time_type = vpiSimTime;
+    request.append_flag = 1;
+    request.pulsere_flag = pulse;
+    request.mtm_flag = mtm;
+    vpi_get_delays(path, &request);
+    if (expected.empty()) {
+      EXPECT_NE(vpi_chk_error(nullptr), 0);
+    } else {
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      ASSERT_EQ(expected.size(), count * (pulse ? 3u : 1u) * (mtm ? 3u : 1u));
+      for (size_t i = 0; i != expected.size(); ++i) {
+        EXPECT_EQ(values[i].type, vpiSimTime);
+        EXPECT_EQ(values[i].high, 0u);
+        EXPECT_EQ(values[i].low, expected[i]) << i;
+      }
+    }
+    for (size_t i = expected.size(); i != values.size(); ++i) {
+      EXPECT_EQ(values[i].type, vpiSuppressTime);
+      EXPECT_EQ(values[i].low, UINT32_MAX);
+    }
+  };
   vpiHandle firstPath = nullptr;
   for (std::string prefix : {"top.first", "top.second"}) {
     auto instance = lookup(prefix);
@@ -379,6 +437,11 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     EXPECT_EQ(vpi_get(vpiDataPolarity, parallel), vpiUnknown);
     EXPECT_EQ(vpi_handle(vpiCondition, parallel), nullptr);
     EXPECT_EQ(vpi_iterate(vpiModDataPathIn, parallel), nullptr);
+    checkDelays(parallel, 2, true, true,
+                {3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 4000,
+                 4000, 4000, 4000, 4000, 4000, 4000, 4000, 4000});
+    checkDelays(parallel, 1, false, false, {});
+    checkDelays(parallel, 4, false, false, {});
     auto selectedInput = scan(vpiModPathIn, parallel);
     auto selectedOutput = scan(vpiModPathOut, parallel);
     ASSERT_EQ(selectedInput.size(), 1u);
@@ -414,13 +477,23 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
         ASSERT_NE(condition, nullptr);
         EXPECT_EQ(vpi_get(vpiType, condition), vpiOperation);
         EXPECT_EQ(vpi_get(vpiOpType, condition), vpiLogAndOp);
+        checkDelays(path, 3, false, false, {2000, 2000, 2000});
       } else {
         EXPECT_EQ(condition, nullptr);
+        checkDelays(path, 1, false, false, {2000});
+        checkDelays(path, 1, false, true, {});
       }
     }
     auto edgePath = modulePaths.back();
     EXPECT_EQ(vpi_get(vpiPolarity, edgePath), vpiUnknown);
     EXPECT_EQ(vpi_get(vpiDataPolarity, edgePath), vpiNegative);
+    checkDelays(edgePath, 12, false, false,
+                {6000, 7000, 8000, 9000, 10000, 11000, 6000, 9000, 7000, 11000,
+                 10000, 9000});
+    checkDelays(edgePath, 6, true, false,
+                {6000, 1000, 2000, 7000, 1000, 2000, 8000, 1000, 2000, 9000,
+                 1000, 2000, 10000, 1000, 2000, 11000, 1000, 2000});
+    checkDelays(edgePath, 3, false, false, {});
     auto inputs = scan(vpiModPathIn, edgePath);
     auto outputs = scan(vpiModPathOut, edgePath);
     auto data = scan(vpiModDataPathIn, edgePath);
@@ -433,6 +506,57 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
             lookup(prefix + ".q"));
     compare(checkTerm(edgePath, data[0], vpiInput, vpiNoEdge),
             lookup(prefix + ".d"));
+  }
+}
+
+TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, -9, -12, 0},
+      {1, 0, "top", 3, -8, -12, 0},
+      {2, 1, "top.dut", 7, -9, -12, 0}};
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = -12;
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char name[] = "top.dut";
+  auto instance = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(instance, nullptr);
+  auto paths = vpi_iterate(vpiModPath, instance);
+  ASSERT_NE(paths, nullptr);
+  auto path = vpi_scan(paths);
+  ASSERT_NE(path, nullptr);
+  EXPECT_EQ(vpi_scan(paths), nullptr);
+  std::array<s_vpi_time, 6> values{};
+  s_vpi_delay request{};
+  request.da = values.data();
+  request.no_of_delays = 2;
+  request.time_type = vpiSimTime;
+  request.pulsere_flag = 1;
+  vpi_get_delays(path, &request);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  constexpr std::array<uint32_t, 6> ticks{5500, 1100, 2750, 7000, 1400, 3500};
+  for (size_t i = 0; i != values.size(); ++i) {
+    EXPECT_EQ(values[i].type, vpiSimTime);
+    EXPECT_EQ(values[i].high, 0u);
+    EXPECT_EQ(values[i].low, ticks[i]);
+  }
+  request.time_type = vpiScaledRealTime;
+  vpi_get_delays(path, &request);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  const std::array<double, 6> scaled{5.5, 1.1, 2.75, 7, 1.4, 3.5};
+  for (size_t i = 0; i != values.size(); ++i) {
+    EXPECT_EQ(values[i].type, vpiScaledRealTime);
+    EXPECT_DOUBLE_EQ(values[i].real, scaled[i]);
   }
 }
 

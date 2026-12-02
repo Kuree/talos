@@ -1,0 +1,11 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "sdf_path_leaf")
+    (INSTANCE dut)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH a y (5) (6))
+        (PATHPULSEPERCENT a y (20) (50)))
+      (INCREMENT (IOPATH a y (0.5) (1))))))

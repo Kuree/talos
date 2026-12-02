@@ -196,7 +196,28 @@ enum class FrozenValueKind : uint8_t {
   RealLiteral = 3,
   Real = 4,
   String = 5,
+  PathTiming = 6,
 };
+
+// PathTiming holds one bank of signed 64-bit design precision ticks followed
+// by the optional reject and error banks. BitWidth records one bank's width.
+inline constexpr uint32_t pathTimingReject = UINT32_C(1) << 8;
+inline constexpr uint32_t pathTimingError = UINT32_C(1) << 9;
+inline constexpr uint32_t pathTimingDelayInvariant = UINT32_C(1) << 10;
+inline constexpr uint32_t pathTimingPulseInvariant = UINT32_C(1) << 11;
+inline constexpr uint32_t pathTimingFlags =
+    pathTimingReject | pathTimingError | pathTimingDelayInvariant |
+    pathTimingPulseInvariant;
+inline constexpr bool isVPIPathTiming(uint32_t kindAndFlags) {
+  return (kindAndFlags & ~pathTimingFlags) == uint32_t(FrozenValueKind::PathTiming);
+}
+inline constexpr unsigned pathTimingBankIndex(uint32_t flags, unsigned bank) {
+  if (bank == 1)
+    return (flags & pathTimingReject) ? 1 : 0;
+  if (bank == 2 && (flags & pathTimingError))
+    return (flags & pathTimingReject) ? 2 : 1;
+  return 0;
+}
 
 // IEEE 1800-2023 37.83. The attribute's name and definition location
 // occupy the ordinary compact record fields, with one bit for provenance.

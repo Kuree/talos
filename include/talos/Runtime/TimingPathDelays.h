@@ -1,0 +1,57 @@
+//===- TimingPathDelays.h - Canonical specify-path transitions -*- C++ -*-===//
+
+#ifndef TALOS_RUNTIME_TIMINGPATHDELAYS_H
+#define TALOS_RUNTIME_TIMINGPATHDELAYS_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+
+namespace talos::timing {
+
+constexpr bool isPathDelayCount(size_t count) {
+  return count == 1 || count == 2 || count == 3 || count == 6 || count == 12;
+}
+
+/// IEEE 1800-2023 Tables 30-2 and 30-3. The caller has checked the arity.
+/// The ordering is 01, 10, 0z, z1, 1z, z0, 0x, x1, 1x, x0, xz, zx.
+template <typename T, typename Minimum, typename Maximum>
+std::array<T, 12> expandPathDelays(const T *values, size_t count,
+                                   Minimum minimum, Maximum maximum) {
+  std::array<T, 12> result{};
+  if (count == 1) {
+    result.fill(values[0]);
+  } else if (count != 12) {
+    const T rise = values[0], fall = values[1];
+    const T zeroToZ = count == 2 ? rise : values[2];
+    const T oneToZ = count == 2 ? fall : count == 3 ? values[2] : values[4];
+    const T zToOne = count == 6 ? values[3] : rise;
+    const T zToZero = count == 6 ? values[5] : fall;
+    result = {rise,
+              fall,
+              zeroToZ,
+              zToOne,
+              oneToZ,
+              zToZero,
+              minimum(rise, zeroToZ),
+              maximum(rise, zToOne),
+              minimum(fall, oneToZ),
+              maximum(fall, zToZero),
+              maximum(oneToZ, zeroToZ),
+              minimum(zToOne, zToZero)};
+  } else {
+    std::copy_n(values, result.size(), result.begin());
+  }
+  return result;
+}
+
+template <typename T>
+std::array<T, 12> expandPathDelays(const T *values, size_t count) {
+  return expandPathDelays(
+      values, count, [](T a, T b) { return std::min(a, b); },
+      [](T a, T b) { return std::max(a, b); });
+}
+
+} // namespace talos::timing
+
+#endif

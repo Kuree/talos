@@ -8,6 +8,7 @@
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Slang/SlangOps.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -408,65 +409,11 @@ expandTimingDelays(ArrayRef<std::optional<int64_t>> values) {
   auto maximum = [](OptionalDelay lhs, OptionalDelay rhs) -> OptionalDelay {
     return lhs && rhs ? OptionalDelay(std::max(*lhs, *rhs)) : std::nullopt;
   };
-  SmallVector<OptionalDelay, 12> result;
-  switch (values.size()) {
-  case 1:
-    result.assign(12, values[0]);
-    break;
-  case 2: {
-    OptionalDelay rise = values[0], fall = values[1];
-    result = {rise,
-              fall,
-              rise,
-              rise,
-              fall,
-              fall,
-              rise,
-              rise,
-              fall,
-              fall,
-              maximum(rise, fall),
-              minimum(rise, fall)};
-    break;
-  }
-  case 3: {
-    OptionalDelay rise = values[0], fall = values[1], turnOff = values[2];
-    result = {rise,
-              fall,
-              turnOff,
-              rise,
-              turnOff,
-              fall,
-              minimum(rise, turnOff),
-              rise,
-              minimum(fall, turnOff),
-              fall,
-              turnOff,
-              minimum(rise, fall)};
-    break;
-  }
-  case 6: {
-    OptionalDelay rise = values[0], fall = values[1], zeroToZ = values[2];
-    OptionalDelay zToOne = values[3], oneToZ = values[4], zToZero = values[5];
-    result = {rise,
-              fall,
-              zeroToZ,
-              zToOne,
-              oneToZ,
-              zToZero,
-              minimum(rise, zeroToZ),
-              maximum(rise, zToOne),
-              minimum(fall, oneToZ),
-              maximum(fall, zToZero),
-              maximum(oneToZ, zeroToZ),
-              minimum(zToOne, zToZero)};
-    break;
-  }
-  case 12:
-    result.assign(values.begin(), values.end());
-    break;
-  }
-  return result;
+  if (!timing::isPathDelayCount(values.size()))
+    return {};
+  auto result =
+      timing::expandPathDelays(values.data(), values.size(), minimum, maximum);
+  return {result.begin(), result.end()};
 }
 
 slangir::ArgumentDirection
@@ -3517,10 +3464,15 @@ private:
       uint64_t precisionFs = getFemtoseconds(scale.precision);
       SmallVector<int64_t, 12> delays;
       bool sdfAnnotated = false;
+      bool literalDelays = true;
       bool staticDelays = unitFs != 0 && precisionFs != 0 &&
                           unitFs >= precisionFs && unitFs % precisionFs == 0;
       slang::ast::EvalContext evalContext(node);
       for (const slang::ast::Expression *expression : node.getDelays()) {
+        using Kind = slang::ast::ExpressionKind;
+        literalDelays &= expression->kind == Kind::IntegerLiteral ||
+                         expression->kind == Kind::RealLiteral ||
+                         expression->kind == Kind::TimeLiteral;
         slang::ConstantValue value =
             evalFrozenDelay(*expression, evalContext, node);
         long double amount = 0;
@@ -3676,6 +3628,8 @@ private:
         llvm::fill(delays, int64_t{0});
       if (staticDelays)
         attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
+      if (staticDelays && literalDelays && !sdfAnnotated)
+        attrs.set("timing_delay_invariant", builder.getUnitAttr());
 
       if (const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node)) {
         // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over

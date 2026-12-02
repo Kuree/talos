@@ -732,6 +732,22 @@ def SimTimingPathProceduralAttr
   let genVerifyDecl = 1;
 }
 
+def SimVPIPathTimingAttr : SimAttr<"VPIPathTiming", "vpi_path_timing"> {
+  let summary = "effective delay and pulse limit banks of one authored path";
+  let description = [{
+    Values use design precision ticks in IEEE 1800-2023 Table 30-2 order.
+    Omitted pulse banks equal the delay bank. The invariant flags establish
+    that the corresponding bank is independent of the selected timing phase.
+  }];
+  let parameters = (ins "::mlir::DenseI64ArrayAttr":$delays,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$reject,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$error,
+      DefaultValuedParameter<"bool", "false">:$delayInvariant,
+      DefaultValuedParameter<"bool", "false">:$pulseInvariant);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
 def SimTimingPathRuleAttr : SimAttr<"TimingPathRule", "timing_path_rule"> {
   let summary = "one module path delay applied to a path destination";
   let description = [{

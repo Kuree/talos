@@ -19,6 +19,7 @@
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHandle.h"
+#include "talos/Runtime/TimingPathDelays.h"
 #include "talos/Version.h"
 
 // Native VPI startup finds tables in libraries already linked into the image.
@@ -18235,6 +18236,98 @@ static void getProceduralDelays(__vpiHandle *control, p_vpi_delay destination) {
   std::copy_n(delays.begin(), count, destination->da);
 }
 
+static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
+  using namespace talos::reflection;
+  VPIState *state = path->owner;
+  if (!talos::timing::isPathDelayCount(destination->no_of_delays)) {
+    setError(state, "VPI module-path delay count must be 1, 2, 3, 6, or 12");
+    return;
+  }
+  const size_t count = destination->no_of_delays;
+  const size_t bankCount = destination->pulsere_flag ? 3 : 1;
+  const size_t phaseCount = destination->mtm_flag ? 3 : 1;
+  if (destination->time_type == vpiSuppressTime) {
+    s_vpi_time result{};
+    result.type = vpiSuppressTime;
+    std::fill_n(destination->da, count * bankCount * phaseCount, result);
+    return;
+  }
+
+  VPIFrozenValue value{};
+  if (talos_rt_cached_vpi_frozen_value(state->context, path->cursor, &value) !=
+          TALOS_RT_OK ||
+      !isVPIPathTiming(value.kindAndFlags)) {
+    setError(state, "VPI module-path timing is unavailable", vpiNotice);
+    return;
+  }
+  uint32_t flags = value.kindAndFlags;
+  if (destination->mtm_flag &&
+      (!(flags & pathTimingDelayInvariant) ||
+       (destination->pulsere_flag && !(flags & pathTimingPulseInvariant)))) {
+    setError(state, "VPI module-path timing alternatives are unavailable",
+             vpiNotice);
+    return;
+  }
+
+  // §38.10 requests transition groups in source order. An explicit smaller
+  // arity can select rise/fall or the first six transitions of a longer tuple.
+  // A common delay or common turn-off slot requires that the corresponding
+  // transitions actually agree.
+  std::array<std::array<int64_t, 12>, 3> banks{};
+  size_t storedCount = value.bitWidth / 64;
+  for (size_t bank = 0; bank != bankCount; ++bank) {
+    const uint8_t *encoded =
+        value.payload + (storedCount * 8) * pathTimingBankIndex(flags, bank);
+    std::array<int64_t, 12> ticks{};
+    for (size_t index = 0; index != storedCount; ++index)
+      ticks[index] = detail::readU64LE(encoded + index * 8);
+    banks[bank] = talos::timing::expandPathDelays(ticks.data(), storedCount);
+    const auto &transitions = banks[bank];
+    if ((count == 1 &&
+         !std::all_of(transitions.begin(), transitions.end(),
+                      [&](int64_t tick) { return tick == transitions[0]; })) ||
+        (count == 3 && transitions[2] != transitions[4])) {
+      setError(state, "VPI module-path transitions have no common delay",
+               vpiNotice);
+      return;
+    }
+  }
+
+  uint64_t scale = 1;
+  if (destination->time_type == vpiScaledRealTime) {
+    int32_t precision = 0;
+    if (!globalTimeExponent(state, precision))
+      return;
+    auto scope = timeScopeFor(path);
+    scale =
+        scope ? proceduralDelayTimeFactor(int64_t(scope->timeUnit) - precision)
+              : 0;
+    if (!scale) {
+      setError(state, "VPI module-path time unit is unavailable", vpiNotice);
+      return;
+    }
+  }
+  // Table 38-2 orders the destination slots by transition, delay/reject/error
+  // and then min/typ/max. The stored phase-invariant banks need no copies in
+  // the image. Publish only after every requested bank and time unit resolves.
+  s_vpi_time *result = destination->da;
+  for (size_t transition = 0; transition != count; ++transition)
+    for (size_t bank = 0; bank != bankCount; ++bank) {
+      uint64_t ticks = banks[bank][transition];
+      s_vpi_time time{};
+      time.type = destination->time_type;
+      if (time.type == vpiScaledRealTime)
+        time.real =
+            static_cast<double>(static_cast<long double>(ticks) / scale);
+      else {
+        time.high = static_cast<PLI_UINT32>(ticks >> 32);
+        time.low = static_cast<PLI_UINT32>(ticks);
+      }
+      std::fill_n(result, phaseCount, time);
+      result += phaseCount;
+    }
+}
+
 extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
                                                 p_vpi_delay destination) {
   VPICallScope vpiCallScope;
@@ -18251,6 +18344,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   const bool interModPath = handle->kind == VPIHandleKind::InterModPath;
   const bool procedural =
       handle->statement && vpiTypeForHandle(handle) == vpiDelayControl;
+  const bool modulePath = handle->kind == VPIHandleKind::Object &&
+                          !handle->statement &&
+                          vpiTypeForHandle(handle) == vpiModPath;
   if (!interModPath && !allowProtectedSource(handle, "vpi_get_delays"))
     return;
   if (!interModPath && handle->kind != VPIHandleKind::Object) {
@@ -18258,7 +18354,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     return;
   }
   talos_rt_design_info_v1 info{};
-  if (!interModPath && !procedural) {
+  if (!interModPath && !procedural && !modulePath) {
     if (!infoFor(handle, info))
       return;
     if (info.kind != TALOS_RT_DESIGN_RECORD_NET) {
@@ -18267,8 +18363,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     }
   }
   const PLI_INT32 minimumDelayCount = interModPath ? 2 : 1;
-  if (!procedural && (destination->no_of_delays < minimumDelayCount ||
-                      destination->no_of_delays > 3)) {
+  if (!procedural && !modulePath &&
+      (destination->no_of_delays < minimumDelayCount ||
+       destination->no_of_delays > 3)) {
     setError(state,
              interModPath
                  ? "VPI intermodule-path delay count must be two or three"
@@ -18290,6 +18387,10 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   }
   if (procedural) {
     getProceduralDelays(handle, destination);
+    return;
+  }
+  if (modulePath) {
+    getModulePathDelays(handle, destination);
     return;
   }
 

@@ -10,6 +10,7 @@
 #include "talos/Reflection/VPITemporalBounds.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
 #include <array>
@@ -7844,6 +7845,30 @@ bool validateDatabaseImpl(const Database &database) {
       if (reserved || payloadSize > UINT64_MAX / 8 ||
           bitWidth != payloadSize * 8)
         return false;
+    } else if (isVPIPathTiming(kindAndFlags)) {
+      bool reject = (kindAndFlags & pathTimingReject) != 0;
+      bool error = (kindAndFlags & pathTimingError) != 0;
+      bool delayInvariant = (kindAndFlags & pathTimingDelayInvariant) != 0;
+      bool pulseInvariant = (kindAndFlags & pathTimingPulseInvariant) != 0;
+      uint64_t count = bitWidth / 64;
+      if (reserved || bitWidth % 64 ||
+          !talos::timing::isPathDelayCount(count) ||
+          payloadSize != count * 8 * (1 + reject + error) ||
+          (pulseInvariant && !delayInvariant && (!reject || !error)))
+        return false;
+      uint64_t bankSize = count * 8;
+      const auto *rejects =
+          payload + bankSize * pathTimingBankIndex(kindAndFlags, 1);
+      const auto *errors =
+          payload + bankSize * pathTimingBankIndex(kindAndFlags, 2);
+      if ((reject && std::memcmp(payload, rejects, bankSize) == 0) ||
+          (error && std::memcmp(payload, errors, bankSize) == 0))
+        return false;
+      for (uint64_t offset = 0; offset != bankSize; offset += 8)
+        if (read64(payload + offset) > INT64_MAX ||
+            read64(errors + offset) > INT64_MAX ||
+            read64(rejects + offset) > read64(errors + offset))
+          return false;
     } else {
       if (reserved ||
           (kindAndFlags & frozenValueKindMask) !=
@@ -7911,16 +7936,23 @@ bool validateDatabaseImpl(const Database &database) {
     using namespace talos::reflection;
     auto objectKind =
         VPIObjectKind(objectReferenceVPIKind(database, objectOffset));
-    bool attribute = objectKind == VPIObjectKind::Attribute;
-    if (!attribute && objectKind != VPIObjectKind::Parameter &&
-        objectKind != VPIObjectKind::EnumConst &&
-        sourceExpressionConstants.count(packedSource) == 0)
-      return false;
     previousFrozenSource = packedSource;
     frozenValueReferenced[valueIndex] = 1;
     const uint8_t *record = database.data + database.frozenValues +
                             uint64_t{valueIndex} * kFrozenValueSize;
     uint32_t kindAndFlags = read32(record);
+    if (objectKind == VPIObjectKind::ModPath || isVPIPathTiming(kindAndFlags)) {
+      if (objectKind != VPIObjectKind::ModPath ||
+          !isStaticObjectOffset(database, objectOffset) ||
+          !isVPIPathTiming(kindAndFlags))
+        return false;
+      continue;
+    }
+    bool attribute = objectKind == VPIObjectKind::Attribute;
+    if (!attribute && objectKind != VPIObjectKind::Parameter &&
+        objectKind != VPIObjectKind::EnumConst &&
+        sourceExpressionConstants.count(packedSource) == 0)
+      return false;
     uint32_t semanticRoot = 0;
     if (!findSemanticRootBinding(database, packedSource, semanticRoot))
       return false;
@@ -12044,7 +12076,8 @@ talos_rt_status designInfo(const Database &database,
              talos::reflection::VPIObjectFamily::Typespec)) != 0)
       outInfo->capabilities |= TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC;
     outInfo->handle = {TALOS_RT_DESCRIPTOR_INVALID, 0, read64(record)};
-    if (outInfo->capabilities & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL)
+    if (exactKind == uint16_t(talos::reflection::VPIObjectKind::ModPath) ||
+        (outInfo->capabilities & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
       return TALOS_RT_OK;
     uint32_t packedSource = 0;
     VPIFrozenValue frozen{};

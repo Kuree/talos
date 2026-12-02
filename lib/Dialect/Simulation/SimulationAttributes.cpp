@@ -10,6 +10,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -854,6 +855,29 @@ verifyTimingPathTerminals(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+LogicalResult
+VPIPathTimingAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                          DenseI64ArrayAttr delays, DenseI64ArrayAttr reject,
+                          DenseI64ArrayAttr error, bool delayInvariant,
+                          bool pulseInvariant) {
+  auto validBank = [&](DenseI64ArrayAttr bank) {
+    return bank.size() == delays.size() &&
+           llvm::all_of(bank.asArrayRef(),
+                        [](int64_t tick) { return tick >= 0; });
+  };
+  if (!timing::isPathDelayCount(delays.size()) || !validBank(delays) ||
+      (reject && (!validBank(reject) || reject == delays)) ||
+      (error && (!validBank(error) || error == delays)) ||
+      (pulseInvariant && !delayInvariant && (!reject || !error)))
+    return emitError() << "invalid VPI module-path delay banks";
+  auto rejects = (reject ? reject : delays).asArrayRef();
+  auto errors = (error ? error : delays).asArrayRef();
+  for (auto [r, e] : llvm::zip_equal(rejects, errors))
+    if (r > e)
+      return emitError() << "module-path reject limit exceeds error limit";
+  return success();
+}
+
 LogicalResult TimingPathRuleAttr::verify(
     function_ref<InFlightDiagnostic()> emitError, ArrayAttr inputs,
     ArrayAttr snapshots, uint32_t polarity, DenseI64ArrayAttr delays,
@@ -864,8 +888,7 @@ LogicalResult TimingPathRuleAttr::verify(
                                        edge)))
     return failure();
   size_t count = delays.size();
-  if (polarity > 2 ||
-      (count != 1 && count != 2 && count != 3 && count != 6 && count != 12) ||
+  if (polarity > 2 || !timing::isPathDelayCount(count) ||
       llvm::any_of(delays.asArrayRef(),
                    [](int64_t delay) { return delay < 0; }))
     return emitError() << "timing path delays are malformed";

@@ -3777,6 +3777,40 @@ void TalosSimPreparePass::runOnOperation() {
         }
       }
     }
+    if (preserveVPIMethodBindings && path->hasAttr("timing_source_terminals")) {
+      // Freeze the effective banks on the authored path before splitting the
+      // executable rules by pulse style, output bit range, or driver.
+      auto ticks = [&](ArrayRef<int64_t> femtoseconds) -> DenseI64ArrayAttr {
+        SmallVector<int64_t, 12> values;
+        for (int64_t value : femtoseconds) {
+          if (value < 0 || uint64_t(value) % designPrecisionFs)
+            return {};
+          values.push_back(uint64_t(value) / designPrecisionFs);
+        }
+        return builder.getDenseI64ArrayAttr(values);
+      };
+      auto active = ticks(normalizedDelays);
+      auto reject = ticks(rejectLimits);
+      auto error = ticks(errorLimits);
+      if (!active || !reject || !error) {
+        path.emitError("module-path timing is not in design precision ticks");
+        invalid = true;
+        return;
+      }
+      bool delayInvariant = path->hasAttr("timing_delay_invariant");
+      bool pulseInvariant = delayInvariant && !selectedPulse && !sdfReject &&
+                            !sdfError && !sdfRejectPercent && !sdfErrorPercent;
+      auto timing = sim::VPIPathTimingAttr::getChecked(
+          [&] { return path.emitError(); }, builder.getContext(), active,
+          reject == active ? DenseI64ArrayAttr{} : reject,
+          error == active ? DenseI64ArrayAttr{} : error, delayInvariant,
+          pulseInvariant);
+      if (!timing) {
+        invalid = true;
+        return;
+      }
+      path->setAttr("vpi_path_timing", timing);
+    }
     SmallVector<uint64_t, 6> pulseBoundaries{
         outputTerminal->low, outputTerminal->low + outputTerminal->width};
     ArrayRef<PulseStyleRange> outputStyles;

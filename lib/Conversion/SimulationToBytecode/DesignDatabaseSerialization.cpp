@@ -5563,6 +5563,42 @@ SmallVector<uint8_t> serializeDesignDatabase(
             ImageObjectRef{TableKind::Object, index->second,
                            static_cast<uint32_t>(VPIObjectKind::EnumConst)});
       }
+    auto internFrozenBytes =
+        [&](Operation *source, uint32_t kindAndFlags, uint64_t width,
+            ArrayRef<uint8_t> payload,
+            StringAttr spelling) -> std::optional<uint32_t> {
+      if (frozenValuePayload.size() > UINT64_MAX - payload.size()) {
+        source->emitOpError("immutable VPI value payload exceeds image limits");
+        return std::nullopt;
+      }
+
+      // StringMap owns arbitrary byte keys, including NULs. Prefixing the
+      // canonical payload with fixed little-endian metadata makes equality
+      // exact rather than relying on a hash collision policy.
+      std::string key;
+      key.reserve(12 + payload.size());
+      for (unsigned byte = 0; byte != 4; ++byte)
+        key.push_back(static_cast<char>(kindAndFlags >> (byte * 8)));
+      for (unsigned byte = 0; byte != 8; ++byte)
+        key.push_back(static_cast<char>(width >> (byte * 8)));
+      key.append(reinterpret_cast<const char *>(payload.data()),
+                 payload.size());
+      if (spelling)
+        key.append(spelling.getValue().data(), spelling.getValue().size());
+      auto [entry, inserted] = frozenValueIndices.try_emplace(
+          key, static_cast<uint32_t>(frozenValues.size()));
+      if (inserted) {
+        FrozenValueRecord record;
+        record.kindAndFlags = kindAndFlags;
+        record.bitWidth = width;
+        record.payloadOffset = frozenValuePayload.size();
+        record.payloadSize = payload.size();
+        record.literalSpelling = spelling;
+        frozenValues.push_back(record);
+        llvm::append_range(frozenValuePayload, payload);
+      }
+      return entry->second;
+    };
     auto internFrozenValue =
         [&](Operation *source,
             sim::FrozenConstantAttr frozen) -> std::optional<uint32_t> {
@@ -5625,37 +5661,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         appendPlane(payload, cast<IntegerAttr>(planes[1]).getValue(),
                     planeBytes);
       }
-      if (frozenValuePayload.size() > UINT64_MAX - payload.size()) {
-        source->emitOpError("immutable VPI value payload exceeds image limits");
-        return std::nullopt;
-      }
-
-      // StringMap owns arbitrary byte keys, including NULs. Prefixing the
-      // canonical payload with fixed little-endian metadata makes equality
-      // exact rather than relying on a hash collision policy.
-      std::string key;
-      key.reserve(12 + payload.size());
-      for (unsigned byte = 0; byte != 4; ++byte)
-        key.push_back(static_cast<char>(kindAndFlags >> (byte * 8)));
-      for (unsigned byte = 0; byte != 8; ++byte)
-        key.push_back(static_cast<char>(width >> (byte * 8)));
-      key.append(reinterpret_cast<const char *>(payload.data()),
-                 payload.size());
-      if (spelling)
-        key.append(spelling.getValue().data(), spelling.getValue().size());
-      auto [entry, inserted] = frozenValueIndices.try_emplace(
-          key, static_cast<uint32_t>(frozenValues.size()));
-      if (inserted) {
-        FrozenValueRecord record;
-        record.kindAndFlags = kindAndFlags;
-        record.bitWidth = width;
-        record.payloadOffset = frozenValuePayload.size();
-        record.payloadSize = payload.size();
-        record.literalSpelling = spelling;
-        frozenValues.push_back(record);
-        llvm::append_range(frozenValuePayload, payload);
-      }
-      return entry->second;
+      return internFrozenBytes(source, kindAndFlags, width, payload, spelling);
     };
     for (auto [source, frozen, reference] : immutableSources) {
       uint32_t packedSource = 0;
@@ -5664,6 +5670,37 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       }
       auto value = internFrozenValue(source, frozen);
+      if (!value)
+        return {};
+      frozenValueBindings.push_back({packedSource, *value});
+    }
+    for (auto anchor : anchors) {
+      auto timing =
+          anchor->getAttrOfType<sim::VPIPathTimingAttr>("vpi_path_timing");
+      if (!timing)
+        continue;
+      auto reference = anchorRefs.lookup(anchor);
+      uint32_t packedSource = 0;
+      if (reference.table != TableKind::StaticObject ||
+          reference.vpiKind != uint32_t(VPIObjectKind::ModPath) ||
+          !tryPackTableIndex(reference.table, reference.index, packedSource)) {
+        anchor.emitOpError("VPI module-path timing has no compact anchor");
+        return {};
+      }
+      uint32_t flags =
+          uint32_t(FrozenValueKind::PathTiming) |
+          (timing.getReject() ? pathTimingReject : 0) |
+          (timing.getError() ? pathTimingError : 0) |
+          (timing.getDelayInvariant() ? pathTimingDelayInvariant : 0) |
+          (timing.getPulseInvariant() ? pathTimingPulseInvariant : 0);
+      SmallVector<uint8_t, 12 * 3 * 8> payload;
+      for (auto bank :
+           {timing.getDelays(), timing.getReject(), timing.getError()})
+        if (bank)
+          for (int64_t tick : bank.asArrayRef())
+            appendPlane(payload, APInt(64, uint64_t(tick)), 8);
+      auto value = internFrozenBytes(
+          anchor, flags, timing.getDelays().size() * 64, payload, StringAttr{});
       if (!value)
         return {};
       frozenValueBindings.push_back({packedSource, *value});

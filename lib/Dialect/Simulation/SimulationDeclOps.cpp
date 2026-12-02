@@ -1088,6 +1088,11 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     return emitOpError("VPI kind is not a concrete object");
   using Kind = reflection::VPIObjectKind;
   Kind anchorKind = static_cast<Kind>(getVpiKind());
+  if (Attribute pathTiming = (*this)->getAttr("vpi_path_timing");
+      pathTiming &&
+      (anchorKind != Kind::ModPath || !isa<VPIPathTimingAttr>(pathTiming)))
+    return emitOpError(
+        "vpi_path_timing requires a module path and typed banks");
   const bool primitive = anchorKind == Kind::Gate ||
                          anchorKind == Kind::Switch || anchorKind == Kind::Udp;
   const bool sourceExpression =

@@ -14,6 +14,7 @@
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
@@ -6342,63 +6343,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                         : delayValues.size() == 2 ? std::min(rise, fall)
                                                   : delayValues[2];
       state.legacyDelays = {rise, fall, turnoff};
-      auto normalizeTransitionValues = [](ArrayRef<int64_t> values,
-                                          std::array<int64_t, 12> &result) {
-        int64_t v1 = values[0];
-        int64_t v2 = values.size() == 1 ? v1 : values[1];
-        if (values.size() == 1)
-          result.fill(v1);
-        else if (values.size() == 2)
-          result = {v1,
-                    v2,
-                    v1,
-                    v1,
-                    v2,
-                    v2,
-                    v1,
-                    v1,
-                    v2,
-                    v2,
-                    std::max(v1, v2),
-                    std::min(v1, v2)};
-        else if (values.size() == 3) {
-          int64_t v3 = values[2];
-          result = {v1,
-                    v2,
-                    v3,
-                    v1,
-                    v3,
-                    v2,
-                    std::min(v1, v3),
-                    v1,
-                    std::min(v2, v3),
-                    v2,
-                    v3,
-                    std::min(v1, v2)};
-        } else if (values.size() == 6) {
-          int64_t v3 = values[2], v4 = values[3];
-          int64_t v5 = values[4], v6 = values[5];
-          result = {v1,
-                    v2,
-                    v3,
-                    v4,
-                    v5,
-                    v6,
-                    std::min(v1, v3),
-                    std::max(v1, v4),
-                    std::min(v2, v5),
-                    std::max(v2, v6),
-                    std::max(v5, v3),
-                    std::min(v4, v6)};
-        } else
-          llvm::copy(values, result.begin());
+      auto expand = [](ArrayRef<int64_t> values) {
+        return timing::expandPathDelays(values.data(), values.size());
       };
-      normalizeTransitionValues(delayValues, state.delays);
-      normalizeTransitionValues(pulseReject ? pulseReject.asArrayRef()
-                                            : delayValues,
-                                state.pulseReject);
-      normalizeTransitionValues(
-          pulseError ? pulseError.asArrayRef() : delayValues, state.pulseError);
+      state.delays = expand(delayValues);
+      state.pulseReject =
+          expand(pulseReject ? pulseReject.asArrayRef() : delayValues);
+      state.pulseError =
+          expand(pulseError ? pulseError.asArrayRef() : delayValues);
       if (sim::TimingPathConditionAttr condition = rule.getCondition()) {
         state.conditionKind = static_cast<int32_t>(condition.getKind());
         state.conditionGroup = static_cast<int32_t>(condition.getGroup());

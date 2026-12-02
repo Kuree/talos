@@ -2347,7 +2347,7 @@ LogicalResult materializeVPIModulePaths(
     anchor->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
                                           builder.getContext(),
                                           builder.getArrayAttr(properties)));
-    return FlatSymbolRefAttr::get(anchor);
+    return anchor;
   };
   auto polarity = [](ir::SVTimingPathSymbolOp path, StringRef name) {
     auto value = path->getAttrOfType<IntegerAttr>(name);
@@ -2367,7 +2367,7 @@ LogicalResult materializeVPIModulePaths(
       return path.emitError("cannot retain the authored VPI module path");
     uint64_t scope = instance.getEnclosingScopeId();
     bool ifnone = path->hasAttr("timing_ifnone");
-    auto pathName =
+    auto pathAnchor =
         add(path, Kind::ModPath, scope, owner,
             {integerProperty(34, polarity(path, "timing_polarity")),
              integerProperty(35, polarity(path, "timing_edge_polarity")),
@@ -2375,6 +2375,10 @@ LogicalResult materializeVPIModulePaths(
              sim::VPIPropertyAttr::get(builder.getContext(),
                                        builder.getI32IntegerAttr(71),
                                        builder.getBoolAttr(ifnone))});
+    if (auto timing =
+            path->getAttrOfType<sim::VPIPathTimingAttr>("vpi_path_timing"))
+      pathAnchor->setAttr("vpi_path_timing", timing);
+    auto pathName = FlatSymbolRefAttr::get(pathAnchor);
     sim::set<sim::metadata::VpiAnchor>(path, pathName);
     auto pathRef = reference(pathName);
     if (operands->condition) {
@@ -2396,11 +2400,11 @@ LogicalResult materializeVPIModulePaths(
                            uint32_t ordinal) -> LogicalResult {
       bool output = role == Relation::ModPathOutRel;
       auto location = getSemanticLocation(source);
-      auto name =
+      auto term =
           add(source, Kind::PathTerm, scope, pathName,
               {integerProperty(20, output ? 2 : 1),
                integerProperty(36, role == Relation::ModPathInRel ? edge : 0)});
-      auto termRef = reference(name);
+      auto termRef = reference(FlatSymbolRefAttr::get(term));
       sim::SimVPIRelationDeclOp::create(builder, location, pathRef,
                                         uint32_t(role), Mode::Iterate, ordinal,
                                         termRef);
