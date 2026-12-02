@@ -72,6 +72,278 @@ static std::optional<uint64_t> getUnsigned64(IntegerAttr attribute) {
   return attribute.getValue().getZExtValue();
 }
 
+using SparsePathBank = std::array<std::optional<int64_t>, 12>;
+using PathBank = std::array<int64_t, 12>;
+
+struct SDFPulsePercent {
+  StringRef digits;
+  unsigned fractionalDigits;
+};
+
+static std::optional<SDFPulsePercent> parseSDFPulsePercent(StringRef value) {
+  auto [digits, exponent] = value.split('e');
+  int order = 0;
+  if (digits.empty() || digits.size() > 16384 ||
+      exponent.getAsInteger(10, order) || order > 2 || order < -16402 ||
+      (digits.size() > 1 && (digits.front() == '0' || digits.back() == '0')) ||
+      !llvm::all_of(
+          digits, [](char digit) { return digit >= '0' && digit <= '9'; }))
+    return std::nullopt;
+  int magnitude = static_cast<int>(digits.size()) + order;
+  if (magnitude > 3 || (magnitude == 3 && digits != "1"))
+    return std::nullopt;
+  return SDFPulsePercent{digits, static_cast<unsigned>(2 - order)};
+}
+
+// Multiply in decimal by the target's integral tick count. Splitting the
+// multiplicand by ten keeps the carry in sixty-four bits, even for INT64_MIN
+// and long percentages. Retain the first discarded digit for rounding, as
+// in the SDF delay parser. No allocation or wide integer division is needed.
+static std::optional<int64_t> scaleSDFPulse(int64_t value, uint64_t precision,
+                                            SDFPulsePercent percent) {
+  uint64_t magnitude =
+      value < 0 ? uint64_t{0} - uint64_t(value) : uint64_t(value);
+  if (magnitude % precision)
+    return std::nullopt;
+  if (percent.digits == "0")
+    return 0;
+  if (percent.digits == "100" && percent.fractionalDigits == 2)
+    return value;
+  uint64_t ticks = magnitude / precision;
+  if (percent.fractionalDigits > percent.digits.size() + 19)
+    return 0;
+  uint64_t result = 0, place = 1;
+  unsigned position = 0, roundingDigit = 0;
+  auto retainDigit = [&](unsigned digit) {
+    if (position++ < percent.fractionalDigits) {
+      roundingDigit = digit;
+      return true;
+    }
+    if (digit && (!place || digit > (UINT64_MAX - result) / place))
+      return false;
+    result += digit * place;
+    place = place <= UINT64_MAX / 10 ? place * 10 : 0;
+    return true;
+  };
+  uint64_t carry = 0;
+  for (char ch : llvm::reverse(percent.digits)) {
+    unsigned digit = ch - '0';
+    uint64_t low = carry % 10 + digit * (ticks % 10);
+    carry = carry / 10 + digit * (ticks / 10) + low / 10;
+    if (!retainDigit(low % 10))
+      return std::nullopt;
+  }
+  while (carry) {
+    if (!retainDigit(carry % 10))
+      return std::nullopt;
+    carry /= 10;
+  }
+  uint64_t limit = uint64_t(INT64_MAX) + unsigned(value < 0);
+  if (position >= percent.fractionalDigits && roundingDigit >= 5) {
+    if (result == UINT64_MAX)
+      return std::nullopt;
+    ++result;
+  }
+  if (result > limit / precision)
+    return std::nullopt;
+  uint64_t scaled = result * precision;
+  if (scaled > uint64_t(INT64_MAX))
+    return INT64_MIN;
+  return value < 0 ? -static_cast<int64_t>(scaled)
+                   : static_cast<int64_t>(scaled);
+}
+
+static SparsePathBank
+expandSparsePathBank(ArrayRef<std::optional<int64_t>> values) {
+  auto minimum = [](auto left, auto right) {
+    return left && right ? std::min(left, right) : std::optional<int64_t>{};
+  };
+  auto maximum = [](auto left, auto right) {
+    return left && right ? std::max(left, right) : std::optional<int64_t>{};
+  };
+  return timing::expandPathDelays(values.data(), values.size(), minimum,
+                                  maximum);
+}
+
+static std::optional<SmallVector<std::optional<int64_t>, 12>>
+readSDFPulseFields(ArrayAttr attr, bool increment) {
+  if (!attr || !timing::isPathDelayCount(attr.size()))
+    return std::nullopt;
+  SmallVector<std::optional<int64_t>, 12> fields;
+  for (Attribute value : attr) {
+    if (isa<UnitAttr>(value)) {
+      fields.push_back(std::nullopt);
+      continue;
+    }
+    auto integer = dyn_cast<IntegerAttr>(value);
+    if (!integer || !integer.getType().isSignlessInteger(64) ||
+        (!increment && integer.getInt() < 0))
+      return std::nullopt;
+    fields.push_back(integer.getInt());
+  }
+  return fields;
+}
+
+struct ReplayedPathTiming {
+  PathBank delays, reject, error;
+};
+
+static std::optional<ReplayedPathTiming>
+replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
+                   std::optional<std::pair<int64_t, int64_t>> sourcePulse,
+                   bool sourcePulseKnown, uint64_t rejectPercent,
+                   uint64_t errorPercent) {
+  if (!plan || plan.size() < 2 || !precision || rejectPercent > 100 ||
+      errorPercent > 100)
+    return std::nullopt;
+  auto source = readSDFPulseFields(dyn_cast<ArrayAttr>(plan[0]), false);
+  if (!source)
+    return std::nullopt;
+  SparsePathBank delays = expandSparsePathBank(*source);
+  SparsePathBank reject, error;
+  const std::string rejectDigits = std::to_string(rejectPercent);
+  const std::string errorDigits = std::to_string(errorPercent);
+  SDFPulsePercent rejectRatio{rejectDigits, 2};
+  SDFPulsePercent errorRatio{errorDigits, 2};
+  auto scale = [&](std::optional<int64_t> delay, SDFPulsePercent ratio,
+                   std::optional<int64_t> &limit) {
+    if (delay) {
+      limit = scaleSDFPulse(*delay, precision, ratio);
+      return bool(limit);
+    }
+    limit = ratio.digits == "0" ? std::optional<int64_t>(0) : std::nullopt;
+    return true;
+  };
+  if (sourcePulseKnown) {
+    if (sourcePulse) {
+      reject.fill(sourcePulse->first);
+      error.fill(sourcePulse->second);
+    } else {
+      for (auto [delay, r, e] : llvm::zip_equal(delays, reject, error))
+        if (!scale(delay, rejectRatio, r) || !scale(delay, errorRatio, e))
+          return std::nullopt;
+    }
+  }
+  auto update = [](SparsePathBank &current,
+                   ArrayRef<std::optional<int64_t>> raw, bool increment,
+                   bool clamp) {
+    SparsePathBank fields = expandSparsePathBank(raw);
+    for (auto [prior, value] : llvm::zip_equal(current, fields)) {
+      if (!value)
+        continue; // An empty SDF field preserves the current value.
+      if (!increment) {
+        prior = value;
+      } else if (prior) {
+        if (*value > 0 && *prior > INT64_MAX - *value)
+          return false;
+        if (*value < 0 && *value < -*prior) {
+          if (!clamp)
+            return false;
+          prior = 0;
+        } else {
+          prior = *prior + *value;
+        }
+      }
+    }
+    return true;
+  };
+  for (Attribute attr : plan.getValue().drop_front()) {
+    auto record = dyn_cast<DictionaryAttr>(attr);
+    if (!record)
+      return std::nullopt;
+    if (auto values = record.getAs<ArrayAttr>("delay")) {
+      bool increment = bool(record.getAs<UnitAttr>("increment"));
+      auto fields = readSDFPulseFields(values, increment);
+      auto explicitMask = record.getAs<IntegerAttr>("explicit");
+      if (!fields ||
+          record.size() != 1 + unsigned(increment) + (explicitMask ? 3u : 0u))
+        return std::nullopt;
+      unsigned mask = 0;
+      SmallVector<std::optional<int64_t>, 12> r(fields->size()),
+          e(fields->size());
+      if (explicitMask) {
+        auto explicitReject =
+            readSDFPulseFields(record.getAs<ArrayAttr>("reject"), increment);
+        auto explicitError =
+            readSDFPulseFields(record.getAs<ArrayAttr>("error"), increment);
+        if (!explicitMask.getType().isSignlessInteger(32) || !explicitReject ||
+            !explicitError || explicitReject->size() != fields->size() ||
+            explicitError->size() != fields->size() ||
+            explicitMask.getUInt() == 0 ||
+            explicitMask.getUInt() >= (1u << fields->size()))
+          return std::nullopt;
+        mask = explicitMask.getUInt();
+        r = std::move(*explicitReject);
+        e = std::move(*explicitError);
+      }
+      // Apply flat defaults and explicit overrides before the min/max
+      // expansion in Table 32-4. Each declared transition has its own form.
+      for (auto [index, field] : llvm::enumerate(*fields)) {
+        if (mask & (1u << index))
+          continue;
+        r[index].reset();
+        e[index].reset();
+        if (field && (!scale(field, rejectRatio, r[index]) ||
+                      !scale(field, errorRatio, e[index])))
+          return std::nullopt;
+      }
+      if (!update(delays, *fields, increment, false) ||
+          !update(reject, r, increment, true) ||
+          !update(error, e, increment, true))
+        return std::nullopt;
+    } else if (auto limits = record.getAs<ArrayAttr>("limits")) {
+      auto fields = readSDFPulseFields(limits, false);
+      if (!fields || fields->size() != 2 || record.size() != 1)
+        return std::nullopt;
+      if ((*fields)[0])
+        reject.fill((*fields)[0]);
+      if ((*fields)[1])
+        error.fill((*fields)[1]);
+    } else if (auto limits = record.getAs<ArrayAttr>("percent")) {
+      if (limits.size() != 2 || record.size() != 1)
+        return std::nullopt;
+      const std::array banks{&reject, &error};
+      for (auto [field, bank] : llvm::zip_equal(limits, banks)) {
+        if (isa<UnitAttr>(field))
+          continue;
+        auto string = dyn_cast<StringAttr>(field);
+        auto ratio =
+            string ? parseSDFPulsePercent(string.getValue()) : std::nullopt;
+        if (!ratio)
+          return std::nullopt;
+        // PATHPULSEPERCENT is relative to the delay when it is applied.
+        for (auto [delay, limit] : llvm::zip_equal(delays, *bank))
+          if (!scale(delay, *ratio, limit))
+            return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+  }
+  ReplayedPathTiming result;
+  for (unsigned index = 0; index != delays.size(); ++index) {
+    if (!delays[index] || !reject[index] || !error[index] ||
+        *reject[index] < 0 || *error[index] < *reject[index])
+      return std::nullopt;
+    result.delays[index] = *delays[index];
+    result.reject[index] = *reject[index];
+    result.error[index] = *error[index];
+  }
+  return result;
+}
+
+static bool fitsPathArity(const PathBank &bank, size_t arity) {
+  return arity == bank.size() ||
+         timing::expandPathDelays(bank.data(), arity) == bank;
+}
+
+static bool fitsPathArity(const ReplayedPathTiming &bank, size_t arity) {
+  return fitsPathArity(bank.delays, arity) &&
+         fitsPathArity(bank.reject, arity) && fitsPathArity(bank.error, arity);
+}
+
+constexpr std::array<size_t, 5> pathArities{1, 2, 3, 6, 12};
+
 static uint32_t getStableDPIID(StringRef cIdentifier) {
   uint64_t hash = talos_stable_hash(cIdentifier.data(), cIdentifier.size());
   uint32_t result = static_cast<uint32_t>(hash ^ (hash >> 32));
@@ -3702,33 +3974,33 @@ void TalosSimPreparePass::runOnOperation() {
     SmallVector<int64_t, 12> normalizedDelays(delays.asArrayRef());
     auto globalReject = sim::get<sim::metadata::PulseRejectPercent>(module);
     auto globalError = sim::get<sim::metadata::PulseErrorPercent>(module);
-    // A percentage of a delay need not be a whole time step, so it rounds to
-    // the design precision like any other time value (IEEE 1800-2023 3.14.1).
-    auto roundToPrecision = [&](int64_t femtoseconds) {
-      uint64_t value = static_cast<uint64_t>(femtoseconds);
-      return static_cast<int64_t>((value + designPrecisionFs / 2) /
-                                  designPrecisionFs * designPrecisionFs);
-    };
-    auto percentLimits = [&](ArrayRef<int64_t> delays, IntegerAttr percent) {
+    uint64_t pulsePrecision = designPrecisionFs;
+    if (auto instance =
+            path->getParentOfType<semantic::SVInstanceBodySymbolOp>())
+      if (auto scale =
+              instance->getAttrOfType<IntegerAttr>("time_precision_fs"))
+        pulsePrecision = getUnsigned64(scale).value_or(0);
+    uint64_t rejectPercent = globalReject ? globalReject.getUInt() : 100;
+    uint64_t errorPercent = globalError ? globalError.getUInt() : 100;
+    if (!pulsePrecision || rejectPercent > errorPercent || errorPercent > 100) {
+      path.emitError("invalid specify path pulse precision or percentages");
+      invalid = true;
+      return;
+    }
+    // IEEE 1800-2023 3.14.1, 30.7.2 and 32.7. A path's time precision
+    // applies both to its original default limits and to SDF updates.
+    auto percentLimits = [&](ArrayRef<int64_t> delays, uint64_t numerator,
+                             unsigned fractionalDigits = 2) {
+      const std::string digits = std::to_string(numerator);
       SmallVector<int64_t, 12> result;
       result.reserve(delays.size());
-      uint64_t value = percent ? percent.getUInt() : 100;
-      for (int64_t delay : delays) {
-        uint64_t unsignedDelay = static_cast<uint64_t>(delay);
-        result.push_back(roundToPrecision(
-            static_cast<int64_t>((unsignedDelay / 100) * value +
-                                 ((unsignedDelay % 100) * value) / 100)));
-      }
+      for (int64_t delay : delays)
+        result.push_back(
+            scaleSDFPulse(delay, pulsePrecision, {digits, fractionalDigits})
+                .value_or(-1));
       return result;
     };
-    // IEEE 1800-2017 30.7 and 30.7.2 default both limits to 100% of
-    // each transition delay and apply the two global percentages per
-    // transition. Compute in quotient/remainder form to avoid overflowing
-    // large but otherwise valid static femtosecond delays.
-    SmallVector<int64_t, 12> rejectLimits =
-        percentLimits(normalizedDelays, globalReject);
-    SmallVector<int64_t, 12> errorLimits =
-        percentLimits(normalizedDelays, globalError);
+    SmallVector<int64_t, 12> rejectLimits, errorLimits;
     auto leafName = [](StringRef value) { return value.rsplit('.').second; };
     const PathPulseLimit *selectedPulse = nullptr;
     for (const PathPulseLimit &pulse : pathPulseLimits[path->getParentOp()]) {
@@ -3738,47 +4010,72 @@ void TalosSimPreparePass::runOnOperation() {
       if (matches && (!selectedPulse || !pulse.source.empty()))
         selectedPulse = &pulse;
     }
-    if (selectedPulse) {
-      rejectLimits.assign(normalizedDelays.size(), selectedPulse->reject);
-      errorLimits.assign(normalizedDelays.size(), selectedPulse->error);
-    }
-    // IEEE 1800-2023 30.7.3: SDF PATHPULSE annotation overrides both the
-    // PATHPULSE$ specparams and the default limits.
+    auto sdfPlan = path->getAttrOfType<ArrayAttr>("sdf_pulse_plan");
+    // Legacy semantic IR can already contain selected scalar SDF limits.
     auto sdfReject = path->getAttrOfType<IntegerAttr>("sdf_pulse_reject_fs");
     auto sdfError = path->getAttrOfType<IntegerAttr>("sdf_pulse_error_fs");
-    if (sdfReject)
-      rejectLimits.assign(normalizedDelays.size(), sdfReject.getInt());
-    if (sdfError)
-      errorLimits.assign(normalizedDelays.size(), sdfError.getInt());
-    // PATHPULSEPERCENT (IEEE 1800-2023 Table 32-1) scales each transition delay
-    // as the global percentages above do.
-    auto scaledLimits = [&](IntegerAttr millipercent,
-                            SmallVectorImpl<int64_t> &limits) {
-      // In two parts, as a 128-bit division needs a compiler runtime helper
-      // that not every tool links on Windows.
-      for (auto [limit, delay] : llvm::zip_equal(limits, normalizedDelays))
-        limit =
-            roundToPrecision(delay / 100000 * millipercent.getInt() +
-                             delay % 100000 * millipercent.getInt() / 100000);
-    };
     auto sdfRejectPercent =
         path->getAttrOfType<IntegerAttr>("sdf_pulse_reject_millipercent");
     auto sdfErrorPercent =
         path->getAttrOfType<IntegerAttr>("sdf_pulse_error_millipercent");
-    if (sdfRejectPercent)
-      scaledLimits(sdfRejectPercent, rejectLimits);
-    if (sdfErrorPercent)
-      scaledLimits(sdfErrorPercent, errorLimits);
-    if (sdfReject || sdfError || sdfRejectPercent || sdfErrorPercent) {
-      for (auto [reject, error] : llvm::zip_equal(rejectLimits, errorLimits)) {
+    std::optional<ReplayedPathTiming> sdfTiming;
+    std::optional<std::pair<int64_t, int64_t>> sourcePulse;
+    if (sdfPlan) {
+      if (selectedPulse)
+        sourcePulse = {selectedPulse->reject, selectedPulse->error};
+      sdfTiming = replaySDFPulsePlan(sdfPlan, pulsePrecision, sourcePulse,
+                                     /*sourcePulseKnown=*/true, rejectPercent,
+                                     errorPercent);
+      if (!sdfTiming || sdfTiming->delays !=
+                            timing::expandPathDelays(normalizedDelays.data(),
+                                                     normalizedDelays.size())) {
+        path.emitError("cannot replay SDF module-path delays and pulse limits");
+        invalid = true;
+        return;
+      }
+      size_t count = *llvm::find_if(pathArities, [&](size_t arity) {
+        return fitsPathArity(*sdfTiming, arity);
+      });
+      normalizedDelays.assign(sdfTiming->delays.begin(),
+                              sdfTiming->delays.begin() + count);
+      rejectLimits.assign(sdfTiming->reject.begin(),
+                          sdfTiming->reject.begin() + count);
+      errorLimits.assign(sdfTiming->error.begin(),
+                         sdfTiming->error.begin() + count);
+    } else {
+      auto selectLimits = [&](IntegerAttr absolute, IntegerAttr percentage,
+                              int64_t authored, uint64_t defaultPercent,
+                              SmallVectorImpl<int64_t> &limits) {
+        if (percentage) {
+          uint64_t value = percentage.getUInt();
+          if (value > 100000)
+            return false;
+          limits = percentLimits(normalizedDelays, value, 5);
+        } else if (absolute || selectedPulse) {
+          limits.assign(normalizedDelays.size(),
+                        absolute ? absolute.getInt() : authored);
+        } else {
+          limits = percentLimits(normalizedDelays, defaultPercent);
+        }
+        return true;
+      };
+      if (!selectLimits(sdfReject, sdfRejectPercent,
+                        selectedPulse ? selectedPulse->reject : 0,
+                        rejectPercent, rejectLimits) ||
+          !selectLimits(sdfError, sdfErrorPercent,
+                        selectedPulse ? selectedPulse->error : 0, errorPercent,
+                        errorLimits)) {
+        path.emitError("invalid SDF path pulse percentages");
+        invalid = true;
+        return;
+      }
+      for (auto [reject, error] : llvm::zip_equal(rejectLimits, errorLimits))
         if (reject < 0 || error < reject) {
-          emitError(getSemanticLocation(path))
-              << "SDF PATHPULSE reject and error limits must be nonnegative "
-                 "and ordered";
+          path.emitError(
+              "path reject and error limits must be nonnegative and ordered");
           invalid = true;
           return;
         }
-      }
     }
     if (preserveVPIMethodBindings && path->hasAttr("timing_source_terminals")) {
       // Freeze the effective banks on the authored path before splitting the
@@ -3794,21 +4091,82 @@ void TalosSimPreparePass::runOnOperation() {
       };
       auto corners =
           path->getAttrOfType<DenseI64ArrayAttr>("timing_delay_corners_fs");
-      const int64_t compactCornerCount = 3 * normalizedDelays.size();
+      const int64_t compactCornerCount = 3 * delays.size();
       if (corners && corners.size() != compactCornerCount &&
           corners.size() != 36) {
         path.emitError("module-path timing corner arity does not match");
         invalid = true;
         return;
       }
-      // A sparse inactive SDF corner can need explicit transitions even
-      // when the active executable path uses its compact source arity.
-      bool expand = corners && corners.size() != compactCornerCount;
+      bool delayInvariant = path->hasAttr("timing_delay_invariant");
+      std::optional<std::array<ReplayedPathTiming, 3>> sdfCorners;
+      auto plans = path->getAttrOfType<ArrayAttr>("sdf_pulse_corner_plans");
+      if (sdfTiming && plans && (corners || delayInvariant)) {
+        auto selected =
+            plans.size() == 4 ? dyn_cast<IntegerAttr>(plans[0]) : IntegerAttr{};
+        if (!selected || !selected.getType().isSignlessInteger(32) ||
+            selected.getUInt() >= 3 ||
+            !isa<UnitAttr>(plans[1 + selected.getUInt()])) {
+          path.emitError("invalid SDF pulse corner plans");
+          invalid = true;
+          return;
+        }
+        auto &replayed = sdfCorners.emplace();
+        for (unsigned index = 0; index != replayed.size(); ++index) {
+          Attribute candidate = plans[index + 1];
+          auto plan = isa<UnitAttr>(candidate) ? sdfPlan
+                                               : dyn_cast<ArrayAttr>(candidate);
+          auto result =
+              index == selected.getUInt()
+                  ? sdfTiming
+                  : replaySDFPulsePlan(plan, pulsePrecision, {}, !sourcePulse,
+                                       rejectPercent, errorPercent);
+          ArrayRef<int64_t> expected = normalizedDelays;
+          if (corners) {
+            size_t arity = corners.size() / 3;
+            expected = corners.asArrayRef().slice(index * arity, arity);
+          }
+          if (!result ||
+              result->delays !=
+                  timing::expandPathDelays(expected.data(), expected.size())) {
+            sdfCorners.reset();
+            break;
+          }
+          replayed[index] = *result;
+        }
+      }
+      // Alternate corners can require explicit transitions even when the
+      // active executable rule retains its compact representation.
+      size_t count = normalizedDelays.size();
+      size_t reflectionArity =
+          corners && size_t(corners.size()) != 3 * count ? 12 : count;
+      if (sdfTiming) {
+        const size_t delayArity = corners ? corners.size() / 3 : count;
+        reflectionArity = *llvm::find_if(pathArities, [&](size_t arity) {
+          if (!fitsPathArity(*sdfTiming, arity))
+            return false;
+          if (sdfCorners)
+            return llvm::all_of(*sdfCorners, [&](const auto &corner) {
+              return fitsPathArity(corner, arity);
+            });
+          // Delay-only alternatives can remain available when a pulse
+          // corner depends on an unavailable authored limit.
+          if (corners)
+            for (unsigned index = 0; index != 3; ++index)
+              if (!fitsPathArity(
+                      timing::expandPathDelays(corners.asArrayRef().data() +
+                                                   index * delayArity,
+                                               delayArity),
+                      arity))
+                return false;
+          return true;
+        });
+      }
       auto reflected = [&](ArrayRef<int64_t> bank) -> DenseI64ArrayAttr {
-        if (!expand)
+        if (bank.size() == reflectionArity)
           return ticks(bank);
         auto expanded = timing::expandPathDelays(bank.data(), bank.size());
-        return ticks(expanded);
+        return ticks(ArrayRef(expanded).take_front(reflectionArity));
       };
       auto active = reflected(normalizedDelays);
       auto reject = reflected(rejectLimits);
@@ -3818,14 +4176,27 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         return;
       }
-      bool delayInvariant = path->hasAttr("timing_delay_invariant");
       bool defaultPulse = !selectedPulse && !sdfReject && !sdfError &&
-                          !sdfRejectPercent && !sdfErrorPercent &&
+                          !sdfRejectPercent && !sdfErrorPercent && !sdfPlan &&
                           !path->hasAttr("sdf_unselected_pulse_limits");
       bool pulseInvariant = delayInvariant && defaultPulse;
       DenseI64ArrayAttr delayCorners, rejectCorners, errorCorners;
       if (corners) {
-        delayCorners = ticks(corners.asArrayRef());
+        SmallVector<int64_t, 36> values;
+        size_t arity = corners.size() / 3;
+        for (unsigned index = 0; index != 3; ++index) {
+          auto valuesAtCorner =
+              corners.asArrayRef().slice(index * arity, arity);
+          if (arity == reflectionArity) {
+            llvm::append_range(values, valuesAtCorner);
+          } else {
+            auto expanded =
+                timing::expandPathDelays(valuesAtCorner.data(), arity);
+            llvm::append_range(values,
+                               ArrayRef(expanded).take_front(reflectionArity));
+          }
+        }
+        delayCorners = ticks(values);
         if (!delayCorners) {
           path.emitError(
               "module-path timing corner is not in design precision ticks");
@@ -3833,10 +4204,32 @@ void TalosSimPreparePass::runOnOperation() {
           return;
         }
         if (defaultPulse) {
-          rejectCorners =
-              ticks(percentLimits(corners.asArrayRef(), globalReject));
-          errorCorners =
-              ticks(percentLimits(corners.asArrayRef(), globalError));
+          rejectCorners = ticks(percentLimits(values, rejectPercent));
+          errorCorners = ticks(percentLimits(values, errorPercent));
+        }
+      }
+      if (sdfCorners) {
+        pulseInvariant =
+            (delayInvariant || (reject != active && error != active)) &&
+            llvm::all_of(*sdfCorners, [&](const auto &corner) {
+              return corner.reject == sdfTiming->reject &&
+                     corner.error == sdfTiming->error;
+            });
+        if (!pulseInvariant) {
+          SmallVector<int64_t, 36> rejects, errors;
+          for (const auto &corner : *sdfCorners) {
+            llvm::append_range(
+                rejects, ArrayRef(corner.reject).take_front(reflectionArity));
+            llvm::append_range(
+                errors, ArrayRef(corner.error).take_front(reflectionArity));
+          }
+          rejectCorners = ticks(rejects);
+          errorCorners = ticks(errors);
+          if (!rejectCorners || !errorCorners) {
+            path.emitError("SDF pulse corner is not in design precision ticks");
+            invalid = true;
+            return;
+          }
         }
       }
       auto timing = sim::VPIPathTimingAttr::getChecked(

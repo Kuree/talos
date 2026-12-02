@@ -1,0 +1,18 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "pulse_leaf")
+    (INSTANCE)
+    (DELAY
+      (PATHPULSE a q (1) (2))
+      (PATHPULSEPERCENT b r (25) (50))
+      (ABSOLUTE
+        (IOPATH a q (20))
+        (IOPATH b r ((20) () ()))
+        (IOPATH c s ((10) (3)))
+        (IOPATH d t (8) ((20) (3) (4)) (12))
+        (IOPATH f v (7))
+        (IOPATH g x ()))
+      (PATHPULSEPERCENT e u (25.00003125) (50))
+      (PATHPULSE f v (2)))))

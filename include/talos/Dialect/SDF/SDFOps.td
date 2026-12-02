@@ -56,11 +56,16 @@ def SDFPathDelayOp : SDFOp<"path_delay", [HasParent<"SDFCellOp">]> {
     Records an IOPATH, COND, or CONDELSE annotation between input and output
     ports, in absolute or incremental mode. COND requires a condition; the
     other kinds forbid one. The delay list has 1, 2, 3, 6, or 12 entries.
+    Pulse fields identify delay entries with explicit reject/error values.
+    An explicit empty value preserves the corresponding prior pulse limit.
   }];
   let arguments = (ins SDFDelayMode:$mode, SDFPathKind:$kind,
       SDFPortAttr:$input, SDFPortAttr:$output,
       OptionalAttr<SDFConditionAttr>:$condition,
-      SDFDelayValueArrayAttr:$delays);
+      SDFDelayValueArrayAttr:$delays,
+      OptionalAttr<DenseBoolArrayAttr>:$pulse_fields,
+      OptionalAttr<SDFDelayValueArrayAttr>:$reject_limits,
+      OptionalAttr<SDFDelayValueArrayAttr>:$error_limits);
   let assemblyFormat = [{
     $mode $kind qualified($input) `to` qualified($output)
     (`when` qualified($condition)^)? `delays` $delays attr-dict

@@ -1,0 +1,11 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "pulse_leaf")
+    (INSTANCE)
+    (DELAY
+      (INCREMENT
+        (IOPATH c s (() (-4) (-5)))
+        (IOPATH c s (-2))
+        (IOPATH d t (2) (4) ())))))

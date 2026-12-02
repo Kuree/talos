@@ -503,6 +503,8 @@ struct ParsedIOPath {
     std::optional<ExactDecimal> max;
   };
   SmallVector<DelayValue, 12> delays;
+  SmallVector<DelayValue, 0> rejectLimits, errorLimits;
+  uint16_t pulseFields = 0;
   unsigned line = 1;
   unsigned column = 1;
 };
@@ -595,7 +597,8 @@ static std::optional<size_t> countParsedSDFEntries(const ParsedSDF &sdf) {
         !add(cell.unsupportedTimingData.size()))
       return std::nullopt;
     for (const ParsedIOPath &path : cell.paths)
-      if (!add(path.delays.size()))
+      if (!add(path.delays.size()) || !add(path.rejectLimits.size()) ||
+          !add(path.errorLimits.size()))
         return std::nullopt;
   }
   return count;
@@ -1075,29 +1078,47 @@ static bool pathMatches(const slang::ast::TimingPathSymbol &path,
 
 /// Select the MTM member and round it to the target precision. An empty SDF
 /// field leaves `out` empty (IEEE 1800-2023 32.3). False on a rounding failure.
+static const std::optional<ExactDecimal> &
+selectDecimal(const ParsedIOPath::DelayValue &value, SDFMTMSelection mtm) {
+  if (value.form == sdf::DelayValueForm::Triple) {
+    if (mtm == SDFMTMSelection::Minimum)
+      return value.min;
+    if (mtm == SDFMTMSelection::Maximum)
+      return value.max;
+  }
+  return value.typ;
+}
+
 static bool selectDelayValue(const ParsedIOPath::DelayValue &value,
                              SDFMTMSelection mtm, uint64_t sdfScaleFs,
                              uint64_t precisionFs,
                              std::optional<int64_t> &out) {
-  const std::optional<ExactDecimal> *selected = &value.typ;
-  if (value.form == sdf::DelayValueForm::Triple) {
-    if (mtm == SDFMTMSelection::Minimum)
-      selected = &value.min;
-    else if (mtm == SDFMTMSelection::Maximum)
-      selected = &value.max;
-  }
+  const auto &selected = selectDecimal(value, mtm);
   out.reset();
-  if (!*selected)
+  if (!selected)
     return true;
-  out = roundDelay(**selected, sdfScaleFs, precisionFs);
+  out = roundDelay(*selected, sdfScaleFs, precisionFs);
   return out.has_value();
 }
 
-static void
-retainInactiveSDFFields(SDFAnnotationDatabase::DelayAnnotation &update,
-                        ArrayRef<ParsedIOPath::DelayValue> values,
-                        SDFMTMSelection active, uint64_t scale,
-                        uint64_t precision) {
+static bool isPulsePercent(const ExactDecimal &value) {
+  int64_t order = addDecimalOrder(value.exponent10, value.significand.size());
+  return !value.negative &&
+         (order < 3 || (order == 3 && value.significand == "1"));
+}
+
+static std::string freezePulsePercent(const ExactDecimal &value) {
+  int64_t order = addDecimalOrder(value.exponent10, value.significand.size());
+  // Such a ratio of even the largest signed delay rounds to zero.
+  if (order <= -18 || value.significand == "0")
+    return "0e0";
+  return (Twine(value.significand) + "e" + Twine(value.exponent10)).str();
+}
+
+static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
+                                    ArrayRef<ParsedIOPath::DelayValue> values,
+                                    SDFMTMSelection active, uint64_t scale,
+                                    uint64_t precision) {
   if (llvm::none_of(values, [](const auto &value) {
         return value.form == sdf::DelayValueForm::Triple;
       }))
@@ -1123,7 +1144,7 @@ retainInactiveSDFFields(SDFAnnotationDatabase::DelayAnnotation &update,
   if (!distinct)
     return;
   update.inactive =
-      std::make_unique<SDFAnnotationDatabase::DelayAnnotation::InactiveBanks>();
+      std::make_unique<SDFAnnotationDatabase::DelayFields::InactiveBanks>();
   for (auto [index, bank] : llvm::enumerate(rounded)) {
     if (!bank)
       continue;
@@ -1924,6 +1945,14 @@ private:
 
   void parseDelaySection(const SDFNode &section) {
     for (const SDFNode &modeNode : ArrayRef(section.children).drop_front()) {
+      if (formHead(modeNode, "PATHPULSE")) {
+        parsePulse(modeNode, sdf::PulseKind::Absolute);
+        continue;
+      }
+      if (formHead(modeNode, "PATHPULSEPERCENT")) {
+        parsePulse(modeNode, sdf::PulseKind::Percent);
+        continue;
+      }
       sdf::DelayMode mode;
       if (formHead(modeNode, "ABSOLUTE"))
         mode = sdf::DelayMode::Absolute;
@@ -1985,12 +2014,44 @@ private:
     }
     auto input = parsePort(record.children[1]);
     auto output = parsePort(record.children[2]);
+    auto values = ArrayRef(record.children).drop_front(3);
+    SmallVector<mlir::Attribute, 12> delays, reject, errorLimits;
+    SmallVector<bool, 12> explicitFields;
+    auto empty = sdf::DelayValueAttr::get(
+        builder.getContext(), sdf::DelayValueForm::Empty, {}, {}, {});
+    for (const auto &value : values) {
+      auto group = ArrayRef(value.children);
+      bool nested = value.kind == SDFNode::Kind::List && !group.empty() &&
+                    group.front().kind == SDFNode::Kind::List;
+      if (nested && (group.size() < 2 || group.size() > 3)) {
+        error(
+            value,
+            "nested IOPATH value expects a delay and one or two pulse limits");
+        return;
+      }
+      auto delay = parseDelayValue(nested ? group.front() : value);
+      bool explicitField = nested;
+      auto r = explicitField ? parseDelayValue(group[1]) : empty;
+      auto e =
+          explicitField && group.size() == 3 ? parseDelayValue(group[2]) : r;
+      if (!delay || !r || !e)
+        return;
+      delays.push_back(delay);
+      reject.push_back(r);
+      errorLimits.push_back(e);
+      explicitFields.push_back(explicitField);
+    }
     SmallVector<mlir::NamedAttribute> attrs{
         named("mode", builder.getI32IntegerAttr(static_cast<int32_t>(mode))),
         named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind))),
         named("input", input), named("output", output),
-        named("delays",
-              parseDelayList(ArrayRef(record.children).drop_front(3)))};
+        named("delays", builder.getArrayAttr(delays))};
+    if (llvm::is_contained(explicitFields, true)) {
+      attrs.push_back(
+          named("pulse_fields", builder.getDenseBoolArrayAttr(explicitFields)));
+      attrs.push_back(named("reject_limits", builder.getArrayAttr(reject)));
+      attrs.push_back(named("error_limits", builder.getArrayAttr(errorLimits)));
+    }
     if (condition)
       attrs.push_back(named("condition", condition));
     createOp<sdf::SDFPathDelayOp>(record, attrs);
@@ -2037,18 +2098,21 @@ private:
   void parsePulse(const SDFNode &record, sdf::PulseKind kind) {
     size_t cursor = 1;
     sdf::PortAttr input, output;
-    if (record.children.size() >= 5) {
+    if (record.children.size() >= 4) {
       input = parsePort(record.children[cursor++]);
       output = parsePort(record.children[cursor++]);
     }
-    if (record.children.size() - cursor != 2) {
-      error(record, "pulse record requires reject and error limits");
+    size_t count = record.children.size() - cursor;
+    if (count != 1 && count != 2) {
+      error(record, "pulse record requires one or two limits");
       return;
     }
+    auto reject = parseDelayValue(record.children[cursor]);
+    auto errorLimit =
+        count == 2 ? parseDelayValue(record.children[cursor + 1]) : reject;
     SmallVector<mlir::NamedAttribute> attrs{
         named("kind", builder.getI32IntegerAttr(static_cast<int32_t>(kind))),
-        named("reject", parseDelayValue(record.children[cursor])),
-        named("error", parseDelayValue(record.children[cursor + 1]))};
+        named("reject", reject), named("error", errorLimit)};
     if (input) {
       attrs.push_back(named("input", input));
       attrs.push_back(named("output", output));
@@ -2264,7 +2328,9 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
     cell.wildcard = static_cast<bool>(cellOp.getWildcardAttr());
     for (mlir::Operation &operation : cellOp.getBody().front()) {
       auto convertValue = [&](mlir::Operation *at, sdf::DelayValueAttr value,
-                              bool allowNegative)
+                              bool allowNegative,
+                              StringRef negativeDiagnostic =
+                                  "invalid SDF delay value")
           -> std::optional<ParsedIOPath::DelayValue> {
         ParsedIOPath::DelayValue parsed;
         parsed.form = value.getForm();
@@ -2274,7 +2340,9 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
             return true;
           destination = parseDecimal(attr.getSpelling().getValue());
           if (!destination || (!allowNegative && destination->negative)) {
-            sdfIRDiagnostic(file, at, "invalid SDF delay value");
+            sdfIRDiagnostic(file, at,
+                            destination ? negativeDiagnostic
+                                        : "invalid SDF delay value");
             return false;
           }
           return true;
@@ -2365,6 +2433,14 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
             convertValue(pulse, pulse.getError(), false);
         if (!reject || !error)
           return std::nullopt;
+        if (parsed.percent)
+          for (const auto *limits : {&*reject, &*error})
+            for (const auto *field : {&limits->min, &limits->typ, &limits->max})
+              if (*field && !isPulsePercent(**field)) {
+                sdfIRDiagnostic(file, pulse,
+                                "SDF pulse percentage is outside 0–100");
+                return std::nullopt;
+              }
         parsed.reject = std::move(*reject);
         parsed.error = std::move(*error);
         cell.pulses.push_back(std::move(parsed));
@@ -2446,36 +2522,29 @@ static std::optional<ParsedSDF> consumeSDFIR(mlir::ModuleOp module) {
         if (terminal.getTerminal())
           path.output = copyPortAttr(*terminal.getTerminal());
       }
-      for (mlir::Attribute attribute :
-           pathOp ? pathOp.getDelays() : terminal.getDelays()) {
-        auto value = cast<sdf::DelayValueAttr>(attribute);
-        ParsedIOPath::DelayValue parsedValue;
-        parsedValue.form = value.getForm();
-        auto parseMember = [&](sdf::DecimalAttr member,
-                               std::optional<ExactDecimal> &destination) {
-          if (!member)
-            return true;
-          destination = parseDecimal(member.getSpelling().getValue());
-          if (!destination) {
-            sdfIRDiagnostic(file, &operation, "invalid SDF delay value");
+      bool increment =
+          path.kind == SDFAnnotationDatabase::DelayAnnotation::Kind::Increment;
+      auto copyDelays = [&](mlir::ArrayAttr values, auto &destination) {
+        for (auto value : values.getAsRange<sdf::DelayValueAttr>()) {
+          auto parsed = convertValue(&operation, value, increment,
+                                     "invalid nonnegative SDF delay value");
+          if (!parsed)
             return false;
-          }
-          if (path.kind ==
-                  SDFAnnotationDatabase::DelayAnnotation::Kind::Absolute &&
-              destination->negative) {
-            // IEEE 1800-2017 32.5/.6: only INCREMENT is signed. Check every
-            // preserved MTM member while precise transient-IR location remains.
-            sdfIRDiagnostic(file, &operation,
-                            "invalid nonnegative SDF delay value");
-            return false;
-          }
-          return true;
-        };
-        if (!parseMember(value.getMin(), parsedValue.min) ||
-            !parseMember(value.getTyp(), parsedValue.typ) ||
-            !parseMember(value.getMax(), parsedValue.max))
+          destination.push_back(std::move(*parsed));
+        }
+        return true;
+      };
+      if (!copyDelays(pathOp ? pathOp.getDelays() : terminal.getDelays(),
+                      path.delays))
+        return std::nullopt;
+      if (pathOp && pathOp.getPulseFieldsAttr()) {
+        for (auto [index, explicitField] :
+             llvm::enumerate(pathOp.getPulseFieldsAttr().asArrayRef()))
+          if (explicitField)
+            path.pulseFields |= 1u << index;
+        if (!copyDelays(pathOp.getRejectLimitsAttr(), path.rejectLimits) ||
+            !copyDelays(pathOp.getErrorLimitsAttr(), path.errorLimits))
           return std::nullopt;
-        path.delays.push_back(std::move(parsedValue));
       }
       cell.paths.push_back(std::move(path));
     }
@@ -2867,24 +2936,35 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             update.line = annotation.line;
             update.column = annotation.column;
             update.fileOrder = fileOrder;
-            for (const ParsedIOPath::DelayValue &value : annotation.delays) {
-              std::optional<int64_t> rounded;
-              if (!selectDelayValue(value, *mtm, sdf->timeScaleFs, precisionFs,
-                                    rounded)) {
-                errs() << *filename << ':' << annotation.line << ':'
-                       << annotation.column
-                       << ": error: SDF delay is incompatible with target "
-                          "precision\n";
-                invalid = true;
-                break;
+            auto roundFields = [&](SDFAnnotationDatabase::DelayFields &fields,
+                                   ArrayRef<ParsedIOPath::DelayValue> values) {
+              for (const auto &value : values) {
+                std::optional<int64_t> rounded;
+                if (!selectDelayValue(value, *mtm, sdf->timeScaleFs,
+                                      precisionFs, rounded))
+                  return false;
+                fields.delays.push_back(rounded);
               }
-              update.delays.push_back(rounded);
-            }
-            if (update.delays.size() != annotation.delays.size())
+              if (followsTool && collectTimingCorners)
+                retainInactiveSDFFields(fields, values, *mtm, sdf->timeScaleFs,
+                                        precisionFs);
+              return true;
+            };
+            update.explicitPulseFields = annotation.pulseFields;
+            if (update.explicitPulseFields)
+              update.limits = std::make_unique<
+                  std::array<SDFAnnotationDatabase::DelayFields, 2>>();
+            if (!roundFields(update, annotation.delays) ||
+                (update.limits &&
+                 (!roundFields((*update.limits)[0], annotation.rejectLimits) ||
+                  !roundFields((*update.limits)[1], annotation.errorLimits)))) {
+              errs() << *filename << ':' << annotation.line << ':'
+                     << annotation.column
+                     << ": error: SDF delay is incompatible with target "
+                        "precision\n";
+              invalid = true;
               continue;
-            if (followsTool && collectTimingCorners)
-              retainInactiveSDFFields(update, annotation.delays, *mtm,
-                                      sdf->timeScaleFs, precisionFs);
+            }
             // IEEE 1800-2017 32.5/.6 make ABSOLUTE replacement and INCREMENT
             // addition observable in annotation order. Retain only this
             // bounded compile-time sequence; semantic import folds it into
@@ -3136,6 +3216,22 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         // of the matching path, or of every path when no ports are given.
         for (const ParsedPulse &annotation : cell.pulses) {
           bool matched = false;
+          std::shared_ptr<
+              const SDFAnnotationDatabase::DelayAnnotation::PercentLimits>
+              percentLimits;
+          const std::array fields{annotation.reject, annotation.error};
+          if (annotation.percent) {
+            auto banks = std::make_shared<
+                SDFAnnotationDatabase::DelayAnnotation::PercentLimits>();
+            for (auto [corner, bank] : llvm::enumerate(*banks))
+              for (auto [index, field] : llvm::enumerate(fields))
+                if (const auto &value =
+                        selectDecimal(field, followsTool && collectTimingCorners
+                                                 ? SDFMTMSelection(corner)
+                                                 : *mtm))
+                  bank[index] = freezePulsePercent(*value);
+            percentLimits = std::move(banks);
+          }
           for (const slang::ast::TimingPathSymbol *path : cached->second) {
             if (!chargeWork(annotation.line, annotation.column))
               return nullptr;
@@ -3152,28 +3248,37 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             update.filename = annotationFilename;
             update.line = annotation.line;
             update.column = annotation.column;
-            std::optional<int64_t> reject, error;
-            // A percentage is not a time: keep three decimal places of it,
-            // in thousandths of a percent.
-            auto roundLimit = [&](const ParsedIOPath::DelayValue &value,
-                                  std::optional<int64_t> &out) {
-              if (annotation.percent)
-                return selectDelayValue(value, *mtm, 1000, 1, out);
-              return roundValue(value, annotation.line, annotation.column, out);
-            };
-            if (!roundLimit(annotation.reject, reject) ||
-                !roundLimit(annotation.error, error))
+            update.fileOrder = fileOrder;
+            update.percentLimits = percentLimits;
+            bool valid = true;
+            if (!annotation.percent) {
+              for (const auto &field : fields) {
+                std::optional<int64_t> rounded;
+                if (!selectDelayValue(field, *mtm, sdf->timeScaleFs,
+                                      precisionFs, rounded)) {
+                  valid = false;
+                  break;
+                }
+                update.delays.push_back(rounded);
+              }
+              if (followsTool && collectTimingCorners)
+                retainInactiveSDFFields(update, fields, *mtm, sdf->timeScaleFs,
+                                        precisionFs);
+            }
+            if (!valid) {
+              errs() << *filename << ':' << annotation.line << ':'
+                     << annotation.column
+                     << ": error: SDF pulse limit is out of range\n";
+              invalid = true;
               break;
-            update.delays = {reject, error};
-            update.percent = annotation.percent;
-            auto hasInactive = [](const ParsedIOPath::DelayValue &value,
-                                  std::optional<int64_t> selected) {
-              return !selected && value.form == sdf::DelayValueForm::Triple &&
-                     (value.min || value.typ || value.max);
-            };
-            update.hasUnselectedPulseLimits =
-                followsTool && (hasInactive(annotation.reject, reject) ||
-                                hasInactive(annotation.error, error));
+            }
+            if (matchedDelayUpdates == maxMatchedDelayUpdates) {
+              errs() << *filename << ':' << annotation.line << ':'
+                     << annotation.column
+                     << ": error: static SDF annotation-update resource limit "
+                        "exceeded\n";
+              return nullptr;
+            }
             ++matchedDelayUpdates;
             matched = true;
             result->pathPulseAnnotations[path].push_back(std::move(update));

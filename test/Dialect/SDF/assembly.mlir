@@ -4,7 +4,8 @@
 // RUN: diff %t %t.again
 
 #a = #sdf.port<name = "a", hasIndex = false, index = 0, edge = none>
-#z = #sdf.port<name = "z", hasIndex = true, index = 2, edge = posedge>
+#z = #sdf.port<name = "z", hasIndex = true, index = 2, edge = none>
+#posedge_a = #sdf.port<name = "a", hasIndex = false, index = 0, edge = posedge>
 #delay = #sdf.delay_value<form = scalar, typ = <"1.25">>
 #empty = #sdf.delay_value<form = empty>
 #condition = #sdf.condition<tokens = [
@@ -19,7 +20,9 @@ module {
       // CHECK: sdf.path_delay absolute iopath
       // CHECK-SAME: to #sdf.port
       // CHECK-SAME: delays [#sdf.delay_value<form = scalar, typ = <"1.25">>]
-      sdf.path_delay absolute iopath #a to #z delays [#delay]
+      // CHECK-SAME: pulse_fields = array<i1: true>
+      sdf.path_delay absolute iopath #posedge_a to #z delays [#delay]
+        {error_limits = [#delay], pulse_fields = array<i1: true>, reject_limits = [#empty]}
       // CHECK: sdf.path_delay increment cond
       // CHECK-SAME: when #sdf.condition
       // CHECK-SAME: delays [#sdf.delay_value<form = empty>]

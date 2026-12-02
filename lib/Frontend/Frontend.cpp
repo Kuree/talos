@@ -513,6 +513,57 @@ static std::optional<SmallVector<int64_t, 12>> applySDFPathDelays(
   return complete(current);
 }
 
+// A plan remains in semantic IR only until Prepare seeds the path's pulse
+// limits from PATHPULSE$ and the invocation percentages. Each field retains
+// its source arity, so derived transitions use Table 32-4 after the default
+// and explicit limits for that update have been combined.
+static ArrayAttr buildSDFPulsePlan(
+    Builder &builder, ArrayRef<std::optional<int64_t>> source,
+    ArrayRef<std::pair<const SDFAnnotationDatabase::DelayAnnotation *, bool>>
+        updates,
+    unsigned corner, unsigned active) {
+  auto bank = [&](ArrayRef<std::optional<int64_t>> values) {
+    SmallVector<Attribute, 12> fields;
+    for (auto value : values)
+      fields.push_back(value ? Attribute(builder.getI64IntegerAttr(*value))
+                             : Attribute(builder.getUnitAttr()));
+    return builder.getArrayAttr(fields);
+  };
+  using Annotation = SDFAnnotationDatabase::DelayAnnotation;
+  SmallVector<Attribute> records;
+  records.push_back(bank(source));
+  for (auto [annotation, delay] : updates) {
+    if (annotation->percentLimits) {
+      SmallVector<Attribute, 2> fields;
+      for (const auto &value : (*annotation->percentLimits)[corner])
+        fields.push_back(value ? Attribute(builder.getStringAttr(*value))
+                               : Attribute(builder.getUnitAttr()));
+      records.push_back(builder.getDictionaryAttr(
+          {builder.getNamedAttr("percent", builder.getArrayAttr(fields))}));
+      continue;
+    }
+    auto values = annotation->fieldsForCorner(corner, active);
+    if (!values)
+      return {};
+    NamedAttrList record;
+    record.set(delay ? "delay" : "limits", bank(*values));
+    if (annotation->kind == Annotation::Kind::Increment)
+      record.set("increment", builder.getUnitAttr());
+    if (annotation->limits) {
+      auto reject = (*annotation->limits)[0].fieldsForCorner(corner, active);
+      auto error = (*annotation->limits)[1].fieldsForCorner(corner, active);
+      if (!reject || !error)
+        return {};
+      record.set("explicit",
+                 builder.getI32IntegerAttr(annotation->explicitPulseFields));
+      record.set("reject", bank(*reject));
+      record.set("error", bank(*error));
+    }
+    records.push_back(record.getDictionary(builder.getContext()));
+  }
+  return builder.getArrayAttr(records);
+}
+
 slangir::ArgumentDirection
 convertEnum(slang::ast::ArgumentDirection direction) {
   switch (direction) {
@@ -3988,6 +4039,7 @@ private:
       ArrayRef<const slang::ast::Expression *> expressions(authored.data(),
                                                            authored.size());
       const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
+      const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node);
       bool sdfAnnotated = annotations != nullptr;
       const unsigned activeCorner = minTypMaxPhase();
       PathDelayLabelUse activeLabels =
@@ -4045,12 +4097,20 @@ private:
       // delay in force (30.6).
       int32_t delayMode = delayModeOf(node);
       bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
+      std::array<SDFAnnotationDatabase::DelayVector, 3> pulseSources;
+      bool retainPulseSources =
+          (annotations || pulses) && collectVPIPathDelayCorners && !disabled;
+      bool havePulseSources = false;
       if (staticDelays && disabled)
         llvm::fill(delays, int64_t{0});
       if (staticDelays)
         attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
       if (staticDelays && (disabled || (literalDelays && !sdfAnnotated))) {
         attrs.set("timing_delay_invariant", builder.getUnitAttr());
+        if (retainPulseSources) {
+          pulseSources.fill(source);
+          havePulseSources = true;
+        }
       } else if (staticDelays && collectVPIPathDelayCorners &&
                  exactActiveLabels) {
         std::array<SmallVector<int64_t, 12>, 3> banks;
@@ -4059,6 +4119,8 @@ private:
           if (corner == activeCorner && !sdfAnnotated &&
               !activeLabels.annotated) {
             banks[corner] = delays;
+            if (retainPulseSources)
+              pulseSources[corner] = source;
             continue;
           }
           const SDFAnnotationDatabase::DelayAnnotation *first = nullptr;
@@ -4079,6 +4141,23 @@ private:
             exact = false;
             break;
           }
+          // A percentage annotation may read the current delay before the
+          // first IOPATH. Later LABELs prevent an exact pulse replay even
+          // when the ordinary delay corners can be retained.
+          if (retainPulseSources && pulses &&
+              sdfAnnotations.hasSpecparamAnnotations())
+            for (const auto &pulse : *pulses) {
+              if (!pulse.percentLimits || (first && !pulse.precedes(*first)))
+                continue;
+              if (llvm::none_of((*pulse.percentLimits)[corner],
+                                [](const auto &value) { return bool(value); }))
+                continue;
+              auto pulseLabels =
+                  findPathDelayLabels(expressions, corner, &pulse);
+              if (pulseLabels.late || pulseLabels.opaque)
+                retainPulseSources = false;
+              break;
+            }
           slang::ast::EvalContext context(node);
           DelayCornerEvaluation evaluation(options.maxConstexprSteps,
                                            options.maxConstexprDepth);
@@ -4101,6 +4180,8 @@ private:
           }
           expand |= bank->size() != delays.size();
           banks[corner] = std::move(*bank);
+          if (retainPulseSources)
+            pulseSources[corner] = std::move(fields);
         }
         if (exact) {
           SmallVector<int64_t, 12> expected = delays;
@@ -4117,6 +4198,7 @@ private:
           // Only publish alternatives when exact replay also reconstructs
           // the effective active delay from the selected annotation pipeline.
           if (banks[activeCorner] == expected) {
+            havePulseSources = retainPulseSources;
             if (llvm::all_of(banks, [&](const auto &bank) {
                   return bank == expected;
                 })) {
@@ -4132,32 +4214,64 @@ private:
         }
       }
 
-      if (const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node)) {
+      if (staticDelays && !disabled && (annotations || pulses)) {
+        using Annotation = SDFAnnotationDatabase::DelayAnnotation;
+        SmallVector<std::pair<const Annotation *, bool>, 4> updates;
+        if (annotations)
+          for (const auto &annotation : *annotations)
+            updates.emplace_back(&annotation, true);
+        if (pulses)
+          for (const auto &pulse : *pulses)
+            updates.emplace_back(&pulse, false);
+        llvm::stable_sort(updates, [](auto left, auto right) {
+          return left.first->precedes(*right.first);
+        });
+        ArrayAttr plan = buildSDFPulsePlan(builder, source, updates,
+                                           activeCorner, activeCorner);
+        assert(plan && "selected SDF fields must be available");
+        attrs.set("sdf_pulse_plan", plan);
+        if (havePulseSources) {
+          SmallVector<Attribute, 4> plans{
+              builder.getI32IntegerAttr(activeCorner)};
+          for (unsigned corner = 0; corner != 3; ++corner) {
+            ArrayAttr candidate =
+                corner == activeCorner
+                    ? plan
+                    : buildSDFPulsePlan(builder, pulseSources[corner], updates,
+                                        corner, activeCorner);
+            if (!candidate)
+              break;
+            plans.push_back(candidate == plan ? Attribute(builder.getUnitAttr())
+                                              : Attribute(candidate));
+          }
+          if (plans.size() == 4)
+            attrs.set("sdf_pulse_corner_plans", builder.getArrayAttr(plans));
+        }
+      } else if (pulses) {
         // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
         // the specparam and default limits; an empty SDF field keeps the
         // value from earlier annotations.
         std::optional<int64_t> reject, error;
-        bool rejectPercent = false, errorPercent = false;
         for (const auto &pulse : *pulses) {
-          if (pulse.hasUnselectedPulseLimits)
+          if (pulse.inactive)
             attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
-          if (pulse.delays[0]) {
+          if (pulse.percentLimits) {
+            // The disabled path has zero delay at every transition.
+            if ((*pulse.percentLimits)[activeCorner][0])
+              reject = 0;
+            if ((*pulse.percentLimits)[activeCorner][1])
+              error = 0;
+            continue;
+          }
+          if (pulse.delays[0])
             reject = pulse.delays[0];
-            rejectPercent = pulse.percent;
-          }
-          if (pulse.delays[1]) {
+          if (pulse.delays[1])
             error = pulse.delays[1];
-            errorPercent = pulse.percent;
-          }
         }
         if (reject)
-          attrs.set(rejectPercent ? "sdf_pulse_reject_millipercent"
-                                  : "sdf_pulse_reject_fs",
-                    builder.getI64IntegerAttr(*reject));
+          attrs.set("sdf_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
         if (error)
-          attrs.set(errorPercent ? "sdf_pulse_error_millipercent"
-                                 : "sdf_pulse_error_fs",
-                    builder.getI64IntegerAttr(*error));
+          attrs.set("sdf_pulse_error_fs", builder.getI64IntegerAttr(*error));
       }
 
       bool shapeSupported = false;

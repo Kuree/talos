@@ -41,14 +41,8 @@ class SDFAnnotationDatabase {
 public:
   using DelayVector = llvm::SmallVector<std::optional<int64_t>, 12>;
 
-  struct DelayAnnotation {
-    enum class Kind { Absolute, Increment } kind = Kind::Absolute;
-    /// PATHPULSEPERCENT: `delays` holds thousandths of a percent of each
-    /// transition delay rather than femtoseconds.
-    bool percent = false;
-    // An active hole need not mean that an inactive pulse field is empty.
-    bool hasUnselectedPulseLimits = false;
-    DelayVector delays;
+  struct DelayFields {
+    llvm::SmallVector<std::optional<int64_t>, 3> delays;
     // Null means all corners use delays. A missing inactive bank means that
     // a present field could not be represented. Empty fields inside a bank
     // leave the corresponding preannotation timing value alone.
@@ -57,11 +51,6 @@ public:
       uint8_t sameAsActive = 0;
     };
     std::unique_ptr<InactiveBanks> inactive;
-    std::shared_ptr<const std::string> filename;
-    uint64_t fileOrder = 0;
-    unsigned line = 1;
-    unsigned column = 1;
-
     std::optional<llvm::ArrayRef<std::optional<int64_t>>>
     fieldsForCorner(unsigned corner, unsigned active) const {
       if (!inactive || corner == active)
@@ -74,6 +63,21 @@ public:
         return std::nullopt;
       return llvm::ArrayRef(*bank);
     }
+  };
+
+  struct DelayAnnotation : DelayFields {
+    enum class Kind { Absolute, Increment } kind = Kind::Absolute;
+    /// PATHPULSEPERCENT preserves exact decimal ratios until the current
+    /// path delay is known. Each bank has the reject and error values.
+    using PercentLimits = std::array<std::array<std::optional<std::string>, 2>, 3>;
+    std::shared_ptr<const PercentLimits> percentLimits;
+    // IOPATH entries with explicit pulse limits, including empty fields.
+    uint16_t explicitPulseFields = 0;
+    std::unique_ptr<std::array<DelayFields, 2>> limits;
+    std::shared_ptr<const std::string> filename;
+    uint64_t fileOrder = 0;
+    unsigned line = 1;
+    unsigned column = 1;
 
     bool precedes(const DelayAnnotation &other) const {
       return std::tie(fileOrder, line, column) <
@@ -93,7 +97,7 @@ public:
   getSpecparamAnnotations(const slang::ast::SpecparamSymbol &specparam) const;
   bool altersActiveSpecparam(const slang::ast::SpecparamSymbol &specparam) const;
   bool hasSpecparamAnnotations() const { return !specparamAnnotations.empty(); }
-  /// IEEE 1800-2023 30.7.3: `delays` holds the reject and error limits.
+  /// IEEE 1800-2023 30.7.3: the banks hold the reject and error limits.
   const DelayAnnotations *
   getPathPulseAnnotations(const slang::ast::TimingPathSymbol &path) const;
   /// IEEE 1800-2023 32.4.4: `delays` holds rise, fall, and turn-off delays

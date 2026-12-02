@@ -238,10 +238,28 @@ LogicalResult SDFCellOp::verify() {
 LogicalResult SDFPathDelayOp::verify() {
   if (!hasLegalDelayArity(getDelays()))
     return emitOpError("requires 1, 2, 3, 6, or 12 delay values");
+  if (getOutput().getEdge() != Edge::None)
+    return emitOpError("output cannot specify an edge");
   bool hasCondition = static_cast<bool>(getConditionAttr());
   if (hasCondition != (getKind() == PathKind::Cond))
     return emitOpError(
         "COND requires, and IOPATH/CONDELSE forbid, a condition");
+  auto fields = getPulseFieldsAttr();
+  auto reject = getRejectLimitsAttr();
+  auto error = getErrorLimitsAttr();
+  if (fields || reject || error) {
+    size_t count = getDelays().size();
+    if (!fields || !reject || !error || fields.asArrayRef().size() != count ||
+        reject.size() != count || error.size() != count ||
+        !llvm::is_contained(fields.asArrayRef(), true))
+      return emitOpError("pulse fields and limits must align with the delays");
+    for (auto [explicitField, r, e] : llvm::zip_equal(
+             fields.asArrayRef(), reject.getAsRange<DelayValueAttr>(),
+             error.getAsRange<DelayValueAttr>()))
+      if (!explicitField && (r.getForm() != DelayValueForm::Empty ||
+                             e.getForm() != DelayValueForm::Empty))
+        return emitOpError("default pulse fields cannot have explicit limits");
+  }
   return success();
 }
 
@@ -287,6 +305,9 @@ LogicalResult SDFTerminalDelayOp::verify() {
 LogicalResult SDFPulseOp::verify() {
   if (static_cast<bool>(getInputAttr()) != static_cast<bool>(getOutputAttr()))
     return emitOpError("path endpoints must be both present or both absent");
+  if (getInputAttr() && (getInputAttr().getEdge() != Edge::None ||
+                         getOutputAttr().getEdge() != Edge::None))
+    return emitOpError("path pulse endpoints cannot specify edges");
   return success();
 }
 

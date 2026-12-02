@@ -784,8 +784,10 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelayCorners) {
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
 
-  auto check = [&](vpiHandle path, std::array<uint32_t, 6> expected,
-                   bool pulseAvailable = true) {
+  using Corners = std::array<uint32_t, 6>;
+  auto check = [&](vpiHandle path, Corners expected,
+                   std::optional<Corners> reject = {},
+                   std::optional<Corners> error = {}) {
     ASSERT_NE(path, nullptr);
     std::array<s_vpi_time, 18> output{};
     s_vpi_delay query{};
@@ -795,34 +797,28 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelayCorners) {
     query.mtm_flag = 1;
     query.pulsere_flag = 1;
     vpi_get_delays(path, &query);
-    if (!pulseAvailable) {
-      EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
-      for (const auto &value : output)
-        EXPECT_EQ(value.type, 0);
-      query.pulsere_flag = 0;
-      vpi_get_delays(path, &query);
-    }
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
-    unsigned banks = pulseAvailable ? 3 : 1;
+    std::array banks{expected, reject.value_or(expected),
+                     error.value_or(expected)};
     for (unsigned delay = 0; delay != 2; ++delay)
-      for (unsigned bank = 0; bank != banks; ++bank)
+      for (unsigned bank = 0; bank != banks.size(); ++bank)
         for (unsigned phase = 0; phase != 3; ++phase) {
-          auto &value = output[(delay * banks + bank) * 3 + phase];
+          auto &value = output[(delay * banks.size() + bank) * 3 + phase];
           EXPECT_EQ(value.type, vpiSimTime);
           EXPECT_EQ(value.high, 0u);
-          EXPECT_EQ(value.low, expected[delay * 3 + phase]);
+          EXPECT_EQ(value.low, banks[bank][delay * 3 + phase]);
         }
     query.mtm_flag = 0;
-    query.pulsere_flag = 0;
     vpi_get_delays(path, &query);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
-    EXPECT_EQ(output[0].low, expected[selected]);
-    EXPECT_EQ(output[1].low, expected[3 + selected]);
+    for (unsigned delay = 0; delay != 2; ++delay)
+      for (unsigned bank = 0; bank != banks.size(); ++bank)
+        EXPECT_EQ(output[delay * banks.size() + bank].low,
+                  banks[bank][delay * 3 + selected]);
   };
-  auto checkInstance = [&](const char *name, std::array<uint32_t, 6> first,
-                           std::array<uint32_t, 6> second,
-                           std::array<uint32_t, 6> cast,
-                           bool pulseAvailable = false) {
+  auto checkInstance = [&](const char *name, Corners first, Corners second,
+                           Corners cast, std::optional<Corners> reject = {},
+                           std::optional<Corners> error = {}) {
     auto instance = vpi_handle_by_name(const_cast<char *>(name), nullptr);
     ASSERT_NE(instance, nullptr);
     auto paths = vpi_iterate(vpiModPath, instance);
@@ -847,8 +843,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelayCorners) {
       for (size_t i = 0; i != typical.size(); ++i)
         EXPECT_EQ(output[i * 3 + 1].low, typical[i]);
     }
-    check(vpi_scan(paths), {2000, 3000, 4000, 2000, 3000, 4000},
-          pulseAvailable);
+    check(vpi_scan(paths), {2000, 3000, 4000, 2000, 3000, 4000}, reject, error);
     auto castPath = vpi_scan(paths);
     check(castPath, cast);
     auto authored = vpi_handle(vpiDelay, castPath);
@@ -862,13 +857,17 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelayCorners) {
   };
   checkInstance("top.follow", {9500, 5000, 14500, 41000, 51000, 61000},
                 {1000, 5000, 2000, 4000, 6000, 8000},
-                {41000, 101000, 45000, 41000, 101000, 45000});
+                {41000, 101000, 45000, 41000, 101000, 45000},
+                Corners{1000, 3000, 3000, 1000, 3000, 3000},
+                Corners{4000, 3000, 6000, 4000, 3000, 6000});
   checkInstance("top.pinned_min", {9500, 9500, 9500, 41000, 41000, 41000},
                 {1000, 1000, 1000, 4000, 4000, 4000},
-                {41000, 41000, 41000, 41000, 41000, 41000});
+                {41000, 41000, 41000, 41000, 41000, 41000},
+                Corners{1000, 1000, 1000, 1000, 1000, 1000},
+                Corners{4000, 4000, 4000, 4000, 4000, 4000});
   checkInstance("top.pinned_typ", {3000, 5000, 7000, 51000, 51000, 51000},
                 {3000, 5000, 7000, 6000, 6000, 6000},
-                {101000, 101000, 101000, 101000, 101000, 101000}, true);
+                {101000, 101000, 101000, 101000, 101000, 101000});
 }
 
 TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
@@ -930,7 +929,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   request.pulsere_flag = 1;
   vpi_get_delays(path, &request);
   EXPECT_EQ(vpi_chk_error(nullptr), 0);
-  constexpr std::array<uint32_t, 6> ticks{5500, 1100, 2750, 7000, 1400, 3500};
+  constexpr std::array<uint32_t, 6> ticks{5500, 1500, 3000, 7000, 2200, 4000};
   for (size_t i = 0; i != values.size(); ++i) {
     EXPECT_EQ(values[i].type, vpiSimTime);
     EXPECT_EQ(values[i].high, 0u);
@@ -939,7 +938,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   request.time_type = vpiScaledRealTime;
   vpi_get_delays(path, &request);
   EXPECT_EQ(vpi_chk_error(nullptr), 0);
-  const std::array<double, 6> scaled{5.5, 1.1, 2.75, 7, 1.4, 3.5};
+  const std::array<double, 6> scaled{5.5, 1.5, 3, 7, 2.2, 4};
   for (size_t i = 0; i != values.size(); ++i) {
     EXPECT_EQ(values[i].type, vpiScaledRealTime);
     EXPECT_DOUBLE_EQ(values[i].real, scaled[i]);
@@ -952,6 +951,81 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
   for (const auto &time : values)
     EXPECT_DOUBLE_EQ(time.real, -1.0);
+}
+
+TEST(GeneratedDesignDatabase, ModulePathSDFPulseOrder) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  std::vector<uint32_t> widths;
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    FrozenValueView frozen(image.data() + directory.getFrozenValueOffset() +
+                           i * FrozenValueLayout.size);
+    if (isVPIPathTiming(frozen.getKindAndFlags()))
+      widths.push_back(frozen.getBitWidth());
+  }
+  llvm::sort(widths);
+  EXPECT_EQ(widths, (std::vector<uint32_t>{64, 64, 64, 64, 64, 64, 768}));
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char instanceName[] = "top.dut";
+  auto dut = vpi_handle_by_name(instanceName, nullptr);
+  ASSERT_NE(dut, nullptr);
+  auto paths = vpi_iterate(vpiModPath, dut);
+  ASSERT_NE(paths, nullptr);
+  auto check = [&](llvm::ArrayRef<uint32_t> delays,
+                   llvm::ArrayRef<uint32_t> reject,
+                   llvm::ArrayRef<uint32_t> error) {
+    vpiHandle path = vpi_scan(paths);
+    ASSERT_NE(path, nullptr);
+    std::array<s_vpi_time, 108> output{};
+    s_vpi_delay query{};
+    query.da = output.data();
+    query.no_of_delays = delays.size();
+    query.time_type = vpiSimTime;
+    query.mtm_flag = 1;
+    query.pulsere_flag = 1;
+    vpi_get_delays(path, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t transition = 0; transition != delays.size(); ++transition) {
+      uint32_t values[] = {delays[transition], reject[transition],
+                           error[transition]};
+      for (size_t bank = 0; bank != 3; ++bank)
+        for (size_t phase = 0; phase != 3; ++phase) {
+          auto &time = output[transition * 9 + bank * 3 + phase];
+          EXPECT_EQ(time.type, vpiSimTime);
+          EXPECT_EQ(time.high, 0u);
+          EXPECT_EQ(time.low, values[bank] * 1000)
+              << "transition " << transition << ", bank " << bank;
+        }
+    }
+    vpi_release_handle(path);
+  };
+  check({20}, {5}, {10});
+  check({20}, {3}, {5});
+  check({8}, {0}, {0});
+  check({10, 24, 12, 10, 12, 24, 8, 10, 12, 24, 12, 10},
+        {3, 4, 3, 3, 3, 4, 2, 3, 3, 4, 3, 3},
+        {5, 6, 6, 5, 6, 6, 4, 5, 4, 6, 6, 5});
+  check({2000000}, {500001}, {1000000});
+  check({7}, {2}, {2});
+  // An empty update and an unannotated path share the same local-precision
+  // defaults, including the reject limit's half-nanosecond tie.
+  check({2}, {1}, {1});
+  check({2}, {1}, {1});
+  EXPECT_EQ(vpi_scan(paths), nullptr);
+  vpi_release_handle(dut);
 }
 
 TEST(GeneratedDesignDatabase, InterfaceModulePathOwner) {

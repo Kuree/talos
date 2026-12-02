@@ -59,7 +59,7 @@ endmodule
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 9000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 6000000>
 // CHECK: slang.symbol.timing_path {{.*}}delay_fs = array<i64: 6000000>
-// CHECK: slang.symbol.timing_path {{.*}}sdf_pulse_error_millipercent = 50000{{.*}}sdf_pulse_reject_millipercent = 20000{{.*}}delay_fs = array<i64: 10000000>
+// CHECK: slang.symbol.timing_path {{.*}}sdf_pulse_plan = {{\[\[}}10000000], {percent = ["2e1", "5e1"]}]{{.*}}delay_fs = array<i64: 10000000>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 2000000, 3000000, 0>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 1000000, 1000000, 0>
 // CHECK: timing_check_arg_time_fs = array<i64: 0, 0, 4000000, 0>
