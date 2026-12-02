@@ -34,6 +34,7 @@
 #include "slang/ast/SemanticFacts.h"
 #include "slang/ast/SystemSubroutine.h"
 #include "slang/ast/TypeProvider.h"
+#include "slang/ast/expressions/ConversionExpression.h"
 #include "slang/ast/expressions/Operator.h"
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/SubroutineSymbols.h"
@@ -414,6 +415,41 @@ expandTimingDelays(ArrayRef<std::optional<int64_t>> values) {
   auto result =
       timing::expandPathDelays(values.data(), values.size(), minimum, maximum);
   return {result.begin(), result.end()};
+}
+
+static std::optional<int64_t>
+pathDelayFemtoseconds(const slang::ConstantValue &value, uint64_t unit,
+                      uint64_t precision) {
+  if (!unit || !precision || unit % precision)
+    return std::nullopt;
+  if (value.isInteger()) {
+    const slang::SVInt &integer = value.integer();
+    if (integer.hasUnknown())
+      return std::nullopt;
+    // IEEE 1800-2023 30.5.1. Negative path delays are zero.
+    if (integer.isSigned() && integer.isNegative())
+      return 0;
+    auto converted = integer.as<uint64_t>();
+    if (!converted || *converted > uint64_t(INT64_MAX) / unit)
+      return std::nullopt;
+    return static_cast<int64_t>(*converted * unit);
+  }
+  long double amount;
+  if (value.isReal())
+    amount = static_cast<long double>(value.real());
+  else if (value.isShortReal())
+    amount = static_cast<long double>(value.shortReal());
+  else
+    return std::nullopt;
+  if (!std::isfinite(amount))
+    return std::nullopt;
+  long double femtoseconds =
+      std::round(std::max(0.0L, amount) *
+                 static_cast<long double>(unit / precision)) *
+      precision;
+  if (femtoseconds >= 0x1p63L)
+    return std::nullopt;
+  return static_cast<int64_t>(femtoseconds);
 }
 
 slangir::ArgumentDirection
@@ -1210,11 +1246,13 @@ public:
                    const slang::ast::Compilation &compilation,
                    const slang::analysis::AnalysisManager &analysisManager,
                    const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
-                   ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF)
+                   ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
+                   bool collectVPIPathDelayCorners)
       : builder(module.getContext()), sourceManager(sourceManager),
         compilation(compilation), analysisManager(analysisManager),
         sdfAnnotations(sdfAnnotations), twoState(twoState),
         compilerBuffers(compilerBuffers), enableUPF(enableUPF),
+        collectVPIPathDelayCorners(collectVPIPathDelayCorners),
         typeConverter(
             module.getContext(),
             [this](const slang::ast::Symbol &symbol) {
@@ -3118,6 +3156,133 @@ private:
     return value;
   }
 
+  struct DelayCornerEvaluation {
+    DelayCornerEvaluation(size_t steps, unsigned depth)
+        : remainingSteps(steps), depthLimit(depth) {}
+    llvm::DenseMap<const slang::ast::Symbol *, slang::ConstantValue>
+        initializers;
+    size_t remainingSteps;
+    unsigned depthLimit;
+  };
+
+  /// Evaluate exact inactive numeric syntax. Slang contextually converts its
+  /// active min/typ/max branch, so a differently typed inactive operand cannot
+  /// be reused inside an operator without separately binding that expression.
+  slang::ConstantValue delayAtCorner(const slang::ast::Expression &expression,
+                                     slang::ast::EvalContext &context,
+                                     unsigned corner,
+                                     DelayCornerEvaluation &state,
+                                     unsigned depth = 0,
+                                     bool selfDetermined = false) {
+    if (depth >= state.depthLimit || !state.remainingSteps)
+      return {};
+    --state.remainingSteps;
+    using namespace slang::ast;
+    using Kind = ExpressionKind;
+    auto numeric = [](const slang::ConstantValue &value) {
+      return value.isInteger() || value.isReal() || value.isShortReal();
+    };
+    switch (expression.kind) {
+    case Kind::IntegerLiteral:
+    case Kind::UnbasedUnsizedIntegerLiteral:
+    case Kind::RealLiteral:
+    case Kind::TimeLiteral:
+      return expression.eval(context);
+    case Kind::MinTypMax: {
+      const auto &mtm = expression.as<MinTypMaxExpression>();
+      const Expression *choices[] = {&mtm.min(), &mtm.typ(), &mtm.max()};
+      const Expression &choice = *choices[corner];
+      if (!selfDetermined && !choice.type->isMatching(*mtm.selected().type)) {
+        // A leaf has no intermediate arithmetic that contextual propagation
+        // could change. Reuse Slang's exact conversion when the active arm
+        // shows how the context was applied to the matching source type.
+        auto *conversion = mtm.selected().as_if<ConversionExpression>();
+        if (!conversion || !conversion->isImplicit() ||
+            &conversion->operand() != choices[minTypMaxPhase()] ||
+            !choice.type->isMatching(*conversion->operand().type) ||
+            (choice.kind != Kind::IntegerLiteral &&
+             choice.kind != Kind::RealLiteral &&
+             choice.kind != Kind::TimeLiteral))
+          return {};
+        return ConversionExpression::convert(
+            context, *choice.type, *mtm.selected().type, choice.sourceRange,
+            choice.eval(context), conversion->conversionKind);
+      }
+      return delayAtCorner(choice, context, corner, state, depth + 1,
+                           selfDetermined);
+    }
+    case Kind::NamedValue: {
+      const Symbol &symbol = expression.as<NamedValueExpression>().symbol;
+      const ValueSymbol *declaration = nullptr;
+      if (auto *specparam = symbol.as_if<SpecparamSymbol>()) {
+        if (sdfAnnotations.getSpecparamAnnotations(*specparam))
+          return {};
+        declaration = specparam;
+      } else if (auto *parameter = symbol.as_if<ParameterSymbol>()) {
+        if (parameter->isOverridden() || parameter->isFromGenvar())
+          return {};
+        declaration = parameter;
+      } else
+        return {};
+      const Expression *init = declaration->getInitializer();
+      if (!init || !init->type->isMatching(*expression.type))
+        return {};
+      // A declaration can have many references in one delay expression.
+      // An empty entry also detects reentry before resolving its initializer.
+      auto [entry, inserted] = state.initializers.try_emplace(&symbol);
+      if (!inserted)
+        return entry->second;
+      EvalContext initializer(symbol);
+      auto value = delayAtCorner(*init, initializer, corner, state, depth + 1);
+      state.initializers[&symbol] = value;
+      return value;
+    }
+    case Kind::Conversion: {
+      const auto &conversion = expression.as<ConversionExpression>();
+      auto value = delayAtCorner(conversion.operand(), context, corner, state,
+                                 depth + 1);
+      return numeric(value) ? conversion.applyTo(context, std::move(value))
+                            : slang::ConstantValue{};
+    }
+    case Kind::BinaryOp: {
+      const auto &binary = expression.as<BinaryExpression>();
+      auto left =
+          delayAtCorner(binary.left(), context, corner, state, depth + 1);
+      if (!numeric(left))
+        return {};
+      // Match Slang's constant short-circuit semantics.
+      if (binary.op == BinaryOperator::LogicalOr && left.isTrue())
+        return slang::SVInt(true);
+      if (binary.op == BinaryOperator::LogicalAnd && left.isFalse())
+        return slang::SVInt(false);
+      if (binary.op == BinaryOperator::LogicalImplication && left.isFalse())
+        return slang::SVInt(true);
+      auto right =
+          delayAtCorner(binary.right(), context, corner, state, depth + 1);
+      return numeric(right) ? OpInfo::eval(binary.op, left, right)
+                            : slang::ConstantValue{};
+    }
+    case Kind::UnaryOp: {
+      const auto &unary = expression.as<UnaryExpression>();
+      auto value =
+          delayAtCorner(unary.operand(), context, corner, state, depth + 1);
+      if (!numeric(value))
+        return {};
+      if (unary.op == UnaryOperator::Plus)
+        return value;
+      if (unary.op != UnaryOperator::Minus)
+        return {};
+      if (value.isInteger())
+        return -value.integer();
+      if (value.isReal())
+        return slang::real_t(-double(value.real()));
+      return slang::shortreal_t(-float(value.shortReal()));
+    }
+    default:
+      return {};
+    }
+  }
+
   /// IEEE 1800-2023 32.4.4: an interconnect delay delays the signal that the
   /// load port's internal net receives. Fold the ordered annotations into the
   /// net's own propagation delay (rise, fall, turn-off).
@@ -3475,58 +3640,14 @@ private:
         literalDelays &= expression->kind == Kind::IntegerLiteral ||
                          expression->kind == Kind::RealLiteral ||
                          expression->kind == Kind::TimeLiteral;
-        slang::ConstantValue value =
-            evalFrozenDelay(*expression, evalContext, node);
-        long double amount = 0;
-        if (value.isInteger()) {
-          const slang::SVInt &integer = value.integer();
-          std::optional<uint64_t> converted;
-          if (!integer.hasUnknown() &&
-              !(integer.isSigned() && integer.isNegative()))
-            converted = integer.as<uint64_t>();
-          if (!converted) {
-            staticDelays = false;
-            break;
-          }
-          // Preserve all 64 integer bits even on hosts whose long double is
-          // binary64. SDF INCREMENT must see the exact pre-annotation delay.
-          if (unitFs != 0 &&
-              *converted > std::numeric_limits<uint64_t>::max() / unitFs) {
-            staticDelays = false;
-            break;
-          }
-          uint64_t femtoseconds = *converted * unitFs;
-          if (femtoseconds >
-              static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-            staticDelays = false;
-            break;
-          }
-          delays.push_back(static_cast<int64_t>(femtoseconds));
-          continue;
-        }
-        if (value.isReal()) {
-          amount = static_cast<long double>(value.real());
-        } else if (value.isShortReal()) {
-          amount = static_cast<long double>(value.shortReal());
-        } else {
+        auto delay = pathDelayFemtoseconds(
+            evalFrozenDelay(*expression, evalContext, node), unitFs,
+            precisionFs);
+        if (!delay) {
           staticDelays = false;
           break;
         }
-        if (!std::isfinite(amount)) {
-          staticDelays = false;
-          break;
-        }
-        if (amount < 0)
-          amount = 0;
-        long double steps =
-            amount * static_cast<long double>(unitFs / precisionFs);
-        long double femtoseconds = std::round(steps) * precisionFs;
-        if (!std::isfinite(femtoseconds) || femtoseconds < 0 ||
-            femtoseconds >= 0x1p63L) {
-          staticDelays = false;
-          break;
-        }
-        delays.push_back(static_cast<int64_t>(femtoseconds));
+        delays.push_back(*delay);
       }
       if (const auto *annotations =
               sdfAnnotations.getTimingPathAnnotations(node)) {
@@ -3625,13 +3746,49 @@ private:
       // Only path mode and the default use the delays of module paths (see
       // addStaticPropagationDelay). A zero path delay leaves the distributed
       // delay in force (30.6).
-      if (int32_t delayMode = delayModeOf(node);
-          staticDelays && (delayMode == 3 || delayMode == 4 || delayMode == 5))
+      int32_t delayMode = delayModeOf(node);
+      bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
+      if (staticDelays && disabled)
         llvm::fill(delays, int64_t{0});
       if (staticDelays)
         attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
-      if (staticDelays && literalDelays && !sdfAnnotated)
+      if (staticDelays && (disabled || (literalDelays && !sdfAnnotated))) {
         attrs.set("timing_delay_invariant", builder.getUnitAttr());
+      } else if (staticDelays && !sdfAnnotated && collectVPIPathDelayCorners) {
+        // SDF retains only its selected fields at present. Never derive
+        // effective inactive corners from an already annotated active bank.
+        SmallVector<int64_t, 36> corners;
+        bool exact = true, invariant = true;
+        for (unsigned corner = 0; corner != 3 && exact; ++corner) {
+          if (corner == minTypMaxPhase()) {
+            llvm::append_range(corners, delays);
+            continue;
+          }
+          slang::ast::EvalContext context(node);
+          const auto &options = compilation.getOptions();
+          DelayCornerEvaluation evaluation(options.maxConstexprSteps,
+                                           options.maxConstexprDepth);
+          for (auto [index, expression] : llvm::enumerate(node.getDelays())) {
+            auto value = pathDelayFemtoseconds(
+                delayAtCorner(*expression, context, corner, evaluation, 0,
+                              true),
+                unitFs, precisionFs);
+            if (!value) {
+              exact = false;
+              break;
+            }
+            invariant &= *value == delays[index];
+            corners.push_back(*value);
+          }
+        }
+        if (exact) {
+          if (invariant)
+            attrs.set("timing_delay_invariant", builder.getUnitAttr());
+          else
+            attrs.set("timing_delay_corners_fs",
+                      builder.getDenseI64ArrayAttr(corners));
+        }
+      }
 
       if (const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node)) {
         // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
@@ -9074,6 +9231,7 @@ private:
   // actual source buffers so a user's file name can never trigger exclusion.
   ArrayRef<slang::BufferID> compilerBuffers;
   bool enableUPF;
+  bool collectVPIPathDelayCorners;
   SlangTypeConverter typeConverter;
   // Type conversion caches source type pointers; keep projected types alive
   // throughout import, including repeated references to one declared type.
@@ -9661,7 +9819,8 @@ endpackage
   }
   SlangASTImporter importer(*module, driver.sourceManager, *compilation,
                             *analysisManager, *sdfAnnotations, options.twoState,
-                            compilerBuffers, options.enableUPF);
+                            compilerBuffers, options.enableUPF,
+                            options.collectVPIPathDelayCorners);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

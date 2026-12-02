@@ -78,6 +78,8 @@ struct FrontendOptions {
   std::optional<std::string> timeScale;
   std::optional<uint32_t> numThreads;
   bool collectCoverageSourceFiles = false;
+  /// Keep independently known module-path timing corners for later VPI.
+  bool collectVPIPathDelayCorners = true;
   SDFResourceLimits sdfLimits;
 };
 

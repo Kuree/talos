@@ -342,8 +342,7 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
       firstTimingPayload = frozen.getPayloadOffset();
     ++timingValues;
   }
-  // Two different authored expressions share an effective delay bank.
-  EXPECT_EQ(timingValues, 3u);
+  EXPECT_EQ(timingValues, 4u);
   unsigned delayLists = 0;
   for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
     ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset() +
@@ -560,7 +559,7 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
         EXPECT_EQ(integerValue(alternatives[1]), 2);
         EXPECT_EQ(integerValue(alternatives[2]), 3);
         checkDelays(path, 1, false, false, {2000});
-        checkDelays(path, 1, false, true, {});
+        checkDelays(path, 1, false, true, {1000, 2000, 3000});
       }
     }
     auto edgePath = modulePaths.back();
@@ -591,6 +590,7 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
                 {6000, 1000, 2000, 7000, 1000, 2000, 8000, 1000, 2000, 9000,
                  1000, 2000, 10000, 1000, 2000, 11000, 1000, 2000});
     checkDelays(edgePath, 3, false, false, {});
+    checkDelays(edgePath, 6, true, true, {});
     auto inputs = scan(vpiModPathIn, edgePath);
     auto outputs = scan(vpiModPathOut, edgePath);
     auto data = scan(vpiModDataPathIn, edgePath);
@@ -604,6 +604,125 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     compare(checkTerm(edgePath, data[0], vpiInput, vpiNoEdge),
             lookup(prefix + ".d"));
   }
+}
+
+TEST(GeneratedDesignDatabase, ModulePathDelayCorners) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *corner = std::getenv("TALOS_TEST_CORNER");
+  ASSERT_NE(corner, nullptr);
+  unsigned selected = std::string_view(corner) == "min"   ? 0
+                      : std::string_view(corner) == "typ" ? 1
+                                                          : 2;
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, selected == 0 ? "read" : "full"));
+
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  uint64_t cornerMap = 0;
+  unsigned phaseRecords = 0;
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    FrozenValueView frozen(image.data() + directory.getFrozenValueOffset() +
+                           i * FrozenValueLayout.size);
+    if (!isVPIPathTiming(frozen.getKindAndFlags()) ||
+        !(frozen.getKindAndFlags() & pathTimingCornerMap))
+      continue;
+    ++phaseRecords;
+    if (frozen.getBitWidth() == 128) {
+      // The active delay/reject/error are already present among the nine
+      // corner banks. Store those banks once and one 8-byte map.
+      EXPECT_EQ(frozen.getPayloadSize(), 9 * 16 + 8);
+      cornerMap = directory.getFrozenValuePayloadOffset() +
+                  frozen.getPayloadOffset() + frozen.getPayloadSize() - 8;
+    }
+  }
+  EXPECT_EQ(phaseRecords, 2u);
+  ASSERT_NE(cornerMap, 0u);
+  auto rejects = [&](auto malformed) {
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  auto malformed = image;
+  malformed[cornerMap] = (malformed[cornerMap] & 0xf0) | 14;
+  rejects(std::move(malformed));
+  // Rotate only the delay indices. All banks are valid and still referenced,
+  // but the active delays and pulse limits differ in their selected corner.
+  malformed = image;
+  uint64_t map = detail::readU64LE(malformed.data() + cornerMap);
+  uint64_t rotated = ((map & 0xf) << 8) | ((map >> 4) & 0xff);
+  detail::writeU64LE(malformed.data() + cornerMap,
+                     (map & ~UINT64_C(0xfff)) | rotated);
+  rejects(std::move(malformed));
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char top[] = "top";
+  auto instance = vpi_handle_by_name(top, nullptr);
+  ASSERT_NE(instance, nullptr);
+  auto paths = vpi_iterate(vpiModPath, instance);
+  ASSERT_NE(paths, nullptr);
+  auto pair = vpi_scan(paths), clamped = vpi_scan(paths),
+       mixed = vpi_scan(paths);
+  ASSERT_NE(pair, nullptr);
+  ASSERT_NE(clamped, nullptr);
+  ASSERT_NE(mixed, nullptr);
+  EXPECT_EQ(vpi_scan(paths), nullptr);
+  auto check = [](vpiHandle path, int count, bool mtm, bool pulse,
+                  mlir::ArrayRef<uint32_t> expected) {
+    std::array<s_vpi_time, 18> output{};
+    for (auto &time : output)
+      time.low = UINT32_MAX;
+    s_vpi_delay query{};
+    query.da = output.data();
+    query.no_of_delays = count;
+    query.mtm_flag = mtm;
+    query.pulsere_flag = pulse;
+    query.time_type = vpiSimTime;
+    vpi_get_delays(path, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t i = 0; i != expected.size(); ++i) {
+      EXPECT_EQ(output[i].type, vpiSimTime);
+      EXPECT_EQ(output[i].high, 0u);
+      EXPECT_EQ(output[i].low, expected[i]) << i;
+    }
+    for (size_t i = expected.size(); i != output.size(); ++i)
+      EXPECT_EQ(output[i].low, UINT32_MAX);
+  };
+  check(pair, 2, true, true,
+        {3000, 5000, 7000, 1500, 2500, 3500, 2250, 3750, 5250, 10000, 10000,
+         10000, 5000, 5000, 5000, 7500, 7500, 7500});
+  check(pair, 2, false, false, {3000u + 2000u * selected, 10000});
+  check(clamped, 1, true, false, {0, 0, 2000});
+  check(clamped, 1, false, false, {selected == 2 ? 2000u : 0u});
+  constexpr std::array<uint32_t, 3> mixedActive{22000, 150000, 200000};
+  check(mixed, 1, false, false, {mixedActive[selected]});
+
+  // The active minimum arm's explicit 8-bit cast does not narrow the other
+  // arms. Those alternatives need independently rebound enclosing arithmetic.
+  std::array<s_vpi_time, 3> unknown{};
+  for (auto &time : unknown)
+    time.low = UINT32_MAX;
+  s_vpi_delay query{};
+  query.da = unknown.data();
+  query.no_of_delays = 1;
+  query.time_type = vpiSimTime;
+  query.mtm_flag = 1;
+  vpi_get_delays(mixed, &query);
+  EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+  for (const auto &time : unknown)
+    EXPECT_EQ(time.low, UINT32_MAX);
 }
 
 TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
@@ -679,6 +798,14 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
     EXPECT_EQ(values[i].type, vpiScaledRealTime);
     EXPECT_DOUBLE_EQ(values[i].real, scaled[i]);
   }
+  request.mtm_flag = 1;
+  request.pulsere_flag = 0;
+  for (auto &time : values)
+    time.real = -1.0;
+  vpi_get_delays(path, &request);
+  EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+  for (const auto &time : values)
+    EXPECT_DOUBLE_EQ(time.real, -1.0);
 }
 
 TEST(GeneratedDesignDatabase, InterfaceModulePathOwner) {

@@ -855,27 +855,47 @@ verifyTimingPathTerminals(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
-LogicalResult
-VPIPathTimingAttr::verify(function_ref<InFlightDiagnostic()> emitError,
-                          DenseI64ArrayAttr delays, DenseI64ArrayAttr reject,
-                          DenseI64ArrayAttr error, bool delayInvariant,
-                          bool pulseInvariant) {
-  auto validBank = [&](DenseI64ArrayAttr bank) {
-    return bank.size() == delays.size() &&
+LogicalResult VPIPathTimingAttr::verify(
+    function_ref<InFlightDiagnostic()> emitError, DenseI64ArrayAttr delays,
+    DenseI64ArrayAttr reject, DenseI64ArrayAttr error, bool delayInvariant,
+    bool pulseInvariant, DenseI64ArrayAttr delayCorners,
+    DenseI64ArrayAttr rejectCorners, DenseI64ArrayAttr errorCorners) {
+  auto validBank = [&](DenseI64ArrayAttr bank, unsigned phases = 1) {
+    return bank.size() == phases * delays.size() &&
            llvm::all_of(bank.asArrayRef(),
                         [](int64_t tick) { return tick >= 0; });
   };
   if (!timing::isPathDelayCount(delays.size()) || !validBank(delays) ||
       (reject && (!validBank(reject) || reject == delays)) ||
       (error && (!validBank(error) || error == delays)) ||
-      (pulseInvariant && !delayInvariant && (!reject || !error)))
+      (pulseInvariant && !delayInvariant && (!reject || !error)) ||
+      (delayCorners && (delayInvariant || !validBank(delayCorners, 3))) ||
+      (bool(rejectCorners) != bool(errorCorners)) ||
+      (rejectCorners && (pulseInvariant || !validBank(rejectCorners, 3) ||
+                         !validBank(errorCorners, 3))))
     return emitError() << "invalid VPI module-path delay banks";
   auto rejects = (reject ? reject : delays).asArrayRef();
   auto errors = (error ? error : delays).asArrayRef();
   for (auto [r, e] : llvm::zip_equal(rejects, errors))
     if (r > e)
       return emitError() << "module-path reject limit exceeds error limit";
-  return success();
+  if (rejectCorners)
+    for (auto [r, e] :
+         llvm::zip_equal(rejectCorners.asArrayRef(), errorCorners.asArrayRef()))
+      if (r > e)
+        return emitError()
+               << "module-path corner reject limit exceeds error limit";
+  auto matches = [&](DenseI64ArrayAttr corners, ArrayRef<int64_t> active,
+                     unsigned corner) {
+    return !corners || corners.asArrayRef().slice(corner * delays.size(),
+                                                  delays.size()) == active;
+  };
+  for (unsigned corner = 0; corner != 3; ++corner)
+    if (matches(delayCorners, delays.asArrayRef(), corner) &&
+        matches(rejectCorners, rejects, corner) &&
+        matches(errorCorners, errors, corner))
+      return success();
+  return emitError() << "active path timing does not match a retained corner";
 }
 
 LogicalResult TimingPathRuleAttr::verify(

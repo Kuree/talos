@@ -211,9 +211,13 @@ inline constexpr uint32_t pathTimingReject = UINT32_C(1) << 8;
 inline constexpr uint32_t pathTimingError = UINT32_C(1) << 9;
 inline constexpr uint32_t pathTimingDelayInvariant = UINT32_C(1) << 10;
 inline constexpr uint32_t pathTimingPulseInvariant = UINT32_C(1) << 11;
+// Optional additional banks are followed by a 64-bit map. Each of the nine
+// low nibbles selects a bank, in delay/reject/error then min/typ/max order.
+inline constexpr uint32_t pathTimingCornerMap = UINT32_C(1) << 12;
+inline constexpr unsigned pathTimingMissingCorner = 15;
 inline constexpr uint32_t pathTimingFlags =
     pathTimingReject | pathTimingError | pathTimingDelayInvariant |
-    pathTimingPulseInvariant;
+    pathTimingPulseInvariant | pathTimingCornerMap;
 inline constexpr bool isVPIPathTiming(uint32_t kindAndFlags) {
   return (kindAndFlags & ~pathTimingFlags) == uint32_t(FrozenValueKind::PathTiming);
 }
@@ -223,6 +227,14 @@ inline constexpr unsigned pathTimingBankIndex(uint32_t flags, unsigned bank) {
   if (bank == 2 && (flags & pathTimingError))
     return (flags & pathTimingReject) ? 2 : 1;
   return 0;
+}
+inline constexpr unsigned pathTimingCornerShift(unsigned bank,
+                                                 unsigned corner) {
+  return 4 * (bank * 3 + corner);
+}
+inline constexpr unsigned pathTimingCornerIndex(uint64_t map, unsigned bank,
+                                                 unsigned corner) {
+  return (map >> pathTimingCornerShift(bank, corner)) & 15;
 }
 
 // IEEE 1800-2023 37.83. The attribute's name and definition location

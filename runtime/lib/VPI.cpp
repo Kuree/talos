@@ -18268,35 +18268,51 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
     return;
   }
   uint32_t flags = value.kindAndFlags;
-  if (destination->mtm_flag &&
-      (!(flags & pathTimingDelayInvariant) ||
-       (destination->pulsere_flag && !(flags & pathTimingPulseInvariant)))) {
-    setError(state, "VPI module-path timing alternatives are unavailable",
-             vpiNotice);
-    return;
-  }
+  bool hasMap = destination->mtm_flag && (flags & pathTimingCornerMap);
+  uint64_t map =
+      hasMap ? detail::readU64LE(value.payload + value.payloadSize - 8) : 0;
 
   // §38.10 requests transition groups in source order. An explicit smaller
   // arity can select rise/fall or the first six transitions of a longer tuple.
   // A common delay or common turn-off slot requires that the corresponding
   // transitions actually agree.
-  std::array<std::array<int64_t, 12>, 3> banks{};
+  std::array<std::array<int64_t, 12>, 12> banks;
+  std::array<unsigned, 9> requested{};
+  unsigned loaded = 0;
   size_t storedCount = value.bitWidth / 64;
-  for (size_t bank = 0; bank != bankCount; ++bank) {
-    const uint8_t *encoded =
-        value.payload + (storedCount * 8) * pathTimingBankIndex(flags, bank);
-    std::array<int64_t, 12> ticks{};
-    for (size_t index = 0; index != storedCount; ++index)
-      ticks[index] = detail::readU64LE(encoded + index * 8);
-    banks[bank] = talos::timing::expandPathDelays(ticks.data(), storedCount);
-    const auto &transitions = banks[bank];
-    if ((count == 1 &&
-         !std::all_of(transitions.begin(), transitions.end(),
-                      [&](int64_t tick) { return tick == transitions[0]; })) ||
-        (count == 3 && transitions[2] != transitions[4])) {
-      setError(state, "VPI module-path transitions have no common delay",
-               vpiNotice);
-      return;
+  for (unsigned bank = 0; bank != bankCount; ++bank) {
+    bool invariant =
+        flags & (bank ? pathTimingPulseInvariant : pathTimingDelayInvariant);
+    for (unsigned phase = 0; phase != phaseCount; ++phase) {
+      unsigned index = pathTimingBankIndex(flags, bank);
+      if (hasMap)
+        index = pathTimingCornerIndex(map, bank, phase);
+      else if (destination->mtm_flag && !invariant)
+        index = pathTimingMissingCorner;
+      if (index == pathTimingMissingCorner) {
+        setError(state, "VPI module-path timing alternatives are unavailable",
+                 vpiNotice);
+        return;
+      }
+      requested[bank * phaseCount + phase] = index;
+      if (loaded & (1u << index))
+        continue;
+      const uint8_t *encoded = value.payload + (storedCount * 8) * index;
+      std::array<int64_t, 12> ticks{};
+      for (size_t transition = 0; transition != storedCount; ++transition)
+        ticks[transition] = detail::readU64LE(encoded + transition * 8);
+      auto &transitions = banks[index];
+      transitions = talos::timing::expandPathDelays(ticks.data(), storedCount);
+      if ((count == 1 && !std::all_of(transitions.begin(), transitions.end(),
+                                      [&](int64_t tick) {
+                                        return tick == transitions[0];
+                                      })) ||
+          (count == 3 && transitions[2] != transitions[4])) {
+        setError(state, "VPI module-path transitions have no common delay",
+                 vpiNotice);
+        return;
+      }
+      loaded |= 1u << index;
     }
   }
 
@@ -18315,12 +18331,12 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
     }
   }
   // Table 38-2 orders the destination slots by transition, delay/reject/error
-  // and then min/typ/max. The stored phase-invariant banks need no copies in
-  // the image. Publish only after every requested bank and time unit resolves.
+  // and then min/typ/max. Publish only after every requested bank and time
+  // unit resolves.
   s_vpi_time *result = destination->da;
   for (size_t transition = 0; transition != count; ++transition)
-    for (size_t bank = 0; bank != bankCount; ++bank) {
-      uint64_t ticks = banks[bank][transition];
+    for (size_t slot = 0; slot != bankCount * phaseCount; ++slot) {
+      uint64_t ticks = banks[requested[slot]][transition];
       s_vpi_time time{};
       time.type = destination->time_type;
       if (time.type == vpiScaledRealTime)
@@ -18330,8 +18346,7 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
         time.high = static_cast<PLI_UINT32>(ticks >> 32);
         time.low = static_cast<PLI_UINT32>(ticks);
       }
-      std::fill_n(result, phaseCount, time);
-      result += phaseCount;
+      *result++ = time;
     }
 }
 

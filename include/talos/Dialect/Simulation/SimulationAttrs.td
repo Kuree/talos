@@ -738,12 +738,17 @@ def SimVPIPathTimingAttr : SimAttr<"VPIPathTiming", "vpi_path_timing"> {
     Values use design precision ticks in IEEE 1800-2023 Table 30-2 order.
     Omitted pulse banks equal the delay bank. The invariant flags establish
     that the corresponding bank is independent of the selected timing phase.
+    When present, the corner arrays contain three complete banks in
+    minimum, typical, maximum order.
   }];
   let parameters = (ins "::mlir::DenseI64ArrayAttr":$delays,
       OptionalParameter<"::mlir::DenseI64ArrayAttr">:$reject,
       OptionalParameter<"::mlir::DenseI64ArrayAttr">:$error,
       DefaultValuedParameter<"bool", "false">:$delayInvariant,
-      DefaultValuedParameter<"bool", "false">:$pulseInvariant);
+      DefaultValuedParameter<"bool", "false">:$pulseInvariant,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$delayCorners,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$rejectCorners,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$errorCorners);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

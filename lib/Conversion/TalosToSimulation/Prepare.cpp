@@ -3708,11 +3708,11 @@ void TalosSimPreparePass::runOnOperation() {
       return static_cast<int64_t>((value + designPrecisionFs / 2) /
                                   designPrecisionFs * designPrecisionFs);
     };
-    auto percentLimits = [&](IntegerAttr percent) {
+    auto percentLimits = [&](ArrayRef<int64_t> delays, IntegerAttr percent) {
       SmallVector<int64_t, 12> result;
-      result.reserve(normalizedDelays.size());
+      result.reserve(delays.size());
       uint64_t value = percent ? percent.getUInt() : 100;
-      for (int64_t delay : normalizedDelays) {
+      for (int64_t delay : delays) {
         uint64_t unsignedDelay = static_cast<uint64_t>(delay);
         result.push_back(roundToPrecision(
             static_cast<int64_t>((unsignedDelay / 100) * value +
@@ -3724,8 +3724,10 @@ void TalosSimPreparePass::runOnOperation() {
     // each transition delay and apply the two global percentages per
     // transition. Compute in quotient/remainder form to avoid overflowing
     // large but otherwise valid static femtosecond delays.
-    SmallVector<int64_t, 12> rejectLimits = percentLimits(globalReject);
-    SmallVector<int64_t, 12> errorLimits = percentLimits(globalError);
+    SmallVector<int64_t, 12> rejectLimits =
+        percentLimits(normalizedDelays, globalReject);
+    SmallVector<int64_t, 12> errorLimits =
+        percentLimits(normalizedDelays, globalError);
     auto leafName = [](StringRef value) { return value.rsplit('.').second; };
     const PathPulseLimit *selectedPulse = nullptr;
     for (const PathPulseLimit &pulse : pathPulseLimits[path->getParentOp()]) {
@@ -3798,13 +3800,36 @@ void TalosSimPreparePass::runOnOperation() {
         return;
       }
       bool delayInvariant = path->hasAttr("timing_delay_invariant");
-      bool pulseInvariant = delayInvariant && !selectedPulse && !sdfReject &&
-                            !sdfError && !sdfRejectPercent && !sdfErrorPercent;
+      bool defaultPulse = !selectedPulse && !sdfReject && !sdfError &&
+                          !sdfRejectPercent && !sdfErrorPercent;
+      bool pulseInvariant = delayInvariant && defaultPulse;
+      DenseI64ArrayAttr delayCorners, rejectCorners, errorCorners;
+      if (auto corners = path->getAttrOfType<DenseI64ArrayAttr>(
+              "timing_delay_corners_fs")) {
+        if (corners.size() != 3 * active.size()) {
+          path.emitError("module-path timing corner arity does not match");
+          invalid = true;
+          return;
+        }
+        delayCorners = ticks(corners.asArrayRef());
+        if (!delayCorners) {
+          path.emitError(
+              "module-path timing corner is not in design precision ticks");
+          invalid = true;
+          return;
+        }
+        if (defaultPulse) {
+          rejectCorners =
+              ticks(percentLimits(corners.asArrayRef(), globalReject));
+          errorCorners =
+              ticks(percentLimits(corners.asArrayRef(), globalError));
+        }
+      }
       auto timing = sim::VPIPathTimingAttr::getChecked(
           [&] { return path.emitError(); }, builder.getContext(), active,
           reject == active ? DenseI64ArrayAttr{} : reject,
           error == active ? DenseI64ArrayAttr{} : error, delayInvariant,
-          pulseInvariant);
+          pulseInvariant, delayCorners, rejectCorners, errorCorners);
       if (!timing) {
         invalid = true;
         return;

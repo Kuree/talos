@@ -5697,12 +5697,42 @@ SmallVector<uint8_t> serializeDesignDatabase(
           (timing.getError() ? pathTimingError : 0) |
           (timing.getDelayInvariant() ? pathTimingDelayInvariant : 0) |
           (timing.getPulseInvariant() ? pathTimingPulseInvariant : 0);
-      SmallVector<uint8_t, 12 * 3 * 8> payload;
+      SmallVector<ArrayRef<int64_t>, 12> banks;
       for (auto bank :
            {timing.getDelays(), timing.getReject(), timing.getError()})
         if (bank)
-          for (int64_t tick : bank.asArrayRef())
-            appendPlane(payload, APInt(64, uint64_t(tick)), 8);
+          banks.push_back(bank.asArrayRef());
+      uint64_t cornerMap = 0;
+      if (timing.getDelayCorners() || timing.getRejectCorners() ||
+          timing.getErrorCorners()) {
+        flags |= pathTimingCornerMap;
+        const std::array cornerBanks{timing.getDelayCorners(),
+                                     timing.getRejectCorners(),
+                                     timing.getErrorCorners()};
+        for (auto [role, values] : llvm::enumerate(cornerBanks)) {
+          bool invariant =
+              role ? timing.getPulseInvariant() : timing.getDelayInvariant();
+          size_t count = timing.getDelays().size();
+          for (unsigned corner = 0; corner != 3; ++corner) {
+            unsigned index = pathTimingMissingCorner;
+            if (values) {
+              auto bank = values.asArrayRef().slice(corner * count, count);
+              auto existing = llvm::find(banks, bank);
+              index = existing - banks.begin();
+              if (existing == banks.end())
+                banks.push_back(bank);
+            } else if (invariant)
+              index = pathTimingBankIndex(flags, role);
+            cornerMap |= uint64_t(index) << pathTimingCornerShift(role, corner);
+          }
+        }
+      }
+      SmallVector<uint8_t, 12 * 3 * 8> payload;
+      for (auto bank : banks)
+        for (int64_t tick : bank)
+          appendPlane(payload, APInt(64, uint64_t(tick)), 8);
+      if (flags & pathTimingCornerMap)
+        appendPlane(payload, APInt(64, cornerMap), 8);
       auto value = internFrozenBytes(
           anchor, flags, timing.getDelays().size() * 64, payload, StringAttr{});
       if (!value)

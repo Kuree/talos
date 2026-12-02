@@ -2044,6 +2044,90 @@ bool frozenValueAt(const Database &database, uint32_t valueIndex,
   return true;
 }
 
+bool validPathTimingPayload(const uint8_t *payload, uint32_t flags,
+                            uint64_t width, uint64_t size) {
+  using namespace talos::reflection;
+  uint64_t count = width / 64;
+  if (width % 64 || count > 12 || !talos::timing::isPathDelayCount(count))
+    return false;
+  unsigned active =
+      1 + bool(flags & pathTimingReject) + bool(flags & pathTimingError);
+  bool hasMap = flags & pathTimingCornerMap;
+  uint64_t bankSize = count * 8, mapSize = hasMap ? 8 : 0;
+  if (size < active * bankSize + mapSize || (size - mapSize) % bankSize ||
+      (size - mapSize) / bankSize > 12 ||
+      (!hasMap && size != active * bankSize) ||
+      ((flags & pathTimingPulseInvariant) &&
+       !(flags & pathTimingDelayInvariant) &&
+       (!(flags & pathTimingReject) || !(flags & pathTimingError))))
+    return false;
+  unsigned banks = (size - mapSize) / bankSize;
+  auto at = [&](unsigned bank) { return payload + bankSize * bank; };
+  for (unsigned bank = 0; bank != banks; ++bank) {
+    for (uint64_t offset = 0; offset != bankSize; offset += 8)
+      if (read64(at(bank) + offset) > INT64_MAX)
+        return false;
+    // Active reject and error can be equal to each other in older images.
+    for (unsigned other = 0; other != bank; ++other)
+      if ((bank >= active || other == 0) &&
+          std::memcmp(at(bank), at(other), bankSize) == 0)
+        return false;
+  }
+  auto ordered = [&](unsigned reject, unsigned error) {
+    for (uint64_t offset = 0; offset != bankSize; offset += 8)
+      if (read64(at(reject) + offset) > read64(at(error) + offset))
+        return false;
+    return true;
+  };
+  if (!ordered(pathTimingBankIndex(flags, 1), pathTimingBankIndex(flags, 2)))
+    return false;
+  if (!hasMap)
+    return true;
+  uint64_t map = read64(payload + size - mapSize);
+  if (map >> 36)
+    return false;
+  unsigned used = (1u << active) - 1;
+  std::array<unsigned, 3> available{};
+  bool explicitCorners = false;
+  for (unsigned bank = 0; bank != 3; ++bank) {
+    bool invariant =
+        flags & (bank ? pathTimingPulseInvariant : pathTimingDelayInvariant);
+    for (unsigned corner = 0; corner != 3; ++corner) {
+      unsigned index = pathTimingCornerIndex(map, bank, corner);
+      if (invariant && index != pathTimingBankIndex(flags, bank))
+        return false;
+      if (index == pathTimingMissingCorner)
+        continue;
+      if (index >= banks)
+        return false;
+      used |= 1u << index;
+      ++available[bank];
+      explicitCorners |= !invariant;
+    }
+    if (available[bank] && available[bank] != 3)
+      return false;
+  }
+  if (!explicitCorners || used != (1u << banks) - 1 ||
+      available[1] != available[2])
+    return false;
+  if (available[1])
+    for (unsigned corner = 0; corner != 3; ++corner)
+      if (!ordered(pathTimingCornerIndex(map, 1, corner),
+                   pathTimingCornerIndex(map, 2, corner)))
+        return false;
+  for (unsigned corner = 0; corner != 3; ++corner) {
+    bool match = true;
+    for (unsigned bank = 0; bank != 3; ++bank)
+      if (available[bank])
+        match &= std::memcmp(at(pathTimingBankIndex(flags, bank)),
+                             at(pathTimingCornerIndex(map, bank, corner)),
+                             bankSize) == 0;
+    if (match)
+      return true;
+  }
+  return false;
+}
+
 bool realSpellingMatchesBits(std::string_view spelling, uint64_t expected) {
   // The string table supplies the NUL terminator. Only spellings containing
   // digit separators need a temporary buffer.
@@ -7883,29 +7967,9 @@ bool validateDatabaseImpl(const Database &database) {
           bitWidth != payloadSize * 8)
         return false;
     } else if (isVPIPathTiming(kindAndFlags)) {
-      bool reject = (kindAndFlags & pathTimingReject) != 0;
-      bool error = (kindAndFlags & pathTimingError) != 0;
-      bool delayInvariant = (kindAndFlags & pathTimingDelayInvariant) != 0;
-      bool pulseInvariant = (kindAndFlags & pathTimingPulseInvariant) != 0;
-      uint64_t count = bitWidth / 64;
-      if (reserved || bitWidth % 64 ||
-          !talos::timing::isPathDelayCount(count) ||
-          payloadSize != count * 8 * (1 + reject + error) ||
-          (pulseInvariant && !delayInvariant && (!reject || !error)))
+      if (reserved ||
+          !validPathTimingPayload(payload, kindAndFlags, bitWidth, payloadSize))
         return false;
-      uint64_t bankSize = count * 8;
-      const auto *rejects =
-          payload + bankSize * pathTimingBankIndex(kindAndFlags, 1);
-      const auto *errors =
-          payload + bankSize * pathTimingBankIndex(kindAndFlags, 2);
-      if ((reject && std::memcmp(payload, rejects, bankSize) == 0) ||
-          (error && std::memcmp(payload, errors, bankSize) == 0))
-        return false;
-      for (uint64_t offset = 0; offset != bankSize; offset += 8)
-        if (read64(payload + offset) > INT64_MAX ||
-            read64(errors + offset) > INT64_MAX ||
-            read64(rejects + offset) > read64(errors + offset))
-          return false;
     } else {
       if (reserved ||
           (kindAndFlags & frozenValueKindMask) !=
