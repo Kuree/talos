@@ -4,15 +4,18 @@
 #include "RuntimeInternal.h"
 #include "talos/Runtime/StableHash.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((weak))
@@ -1057,6 +1060,37 @@ extern "C" talos_rt_status talos_rt_v1_context_seed(talos_rt_context *context,
   });
 }
 
+namespace {
+std::atomic<InvocationArguments *> processInvocation{nullptr};
+
+// Publishes the first argument vector a context is configured with. Startup
+// only; a failed allocation leaves nothing recorded.
+void recordProcessInvocation(int argc, const char *const *argv) noexcept {
+  if (processInvocation.load(std::memory_order_acquire))
+    return;
+  TALOS_RT_TRY {
+    auto arguments = std::make_unique<InvocationArguments>();
+    arguments->strings.reserve(argc == 0 ? 1 : static_cast<size_t>(argc));
+    for (int index = 0; index < argc; ++index)
+      arguments->strings.emplace_back(argv[index] ? argv[index] : "talos");
+    if (arguments->strings.empty())
+      arguments->strings.emplace_back("talos");
+    arguments->pointers.reserve(arguments->strings.size());
+    for (std::string &argument : arguments->strings)
+      arguments->pointers.push_back(argument.data());
+    InvocationArguments *expected = nullptr;
+    if (processInvocation.compare_exchange_strong(expected, arguments.get(),
+                                                  std::memory_order_acq_rel))
+      (void)arguments.release();
+  }
+  TALOS_RT_CATCH_ALL {}
+}
+} // namespace
+
+InvocationArguments *talos_rt_process_invocation_arguments() noexcept {
+  return processInvocation.load(std::memory_order_acquire);
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
                                    const char *const *argv) {
@@ -1065,6 +1099,7 @@ talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
   for (int index = 1; index < argc; ++index)
     if (!argv[index])
       return TALOS_RT_INVALID_ARGUMENT;
+  recordProcessInvocation(argc, argv);
 
   return guarded(context, [&] {
     std::vector<std::string> plusargs;

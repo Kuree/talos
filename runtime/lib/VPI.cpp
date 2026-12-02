@@ -16524,10 +16524,32 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get_vlog_info(p_vpi_vlog_info info) {
   VPICallScope vpiCallScope;
   static char product[] = "talos";
   static char version[] = TALOS_VERSION_STRING;
-  VPIState *state = requireState();
-  if (!state || !info)
+  static char tool[] = "talos";
+  static char *toolOnly[] = {tool};
+  // Extension: this routine also answers in startup routines, where IEEE
+  // 1800-2023 36.10.2 allows only vpi_register_systf() and vpi_register_cb(),
+  // and with no VPI context at all (--vpi=off, or a thread the simulator is
+  // not running). It reads no model state (H.9.5 lets even a non-context DPI
+  // import call it), and cocotb and UVM's DPI code read their options this
+  // way.
+  VPIState *state = currentState();
+  if (!info)
     return 0;
   *info = {};
+  if (!state) {
+    // At most argc entries, so the count fits.
+    InvocationArguments *arguments = talos_rt_process_invocation_arguments();
+    if (arguments) {
+      info->argc = static_cast<PLI_INT32>(arguments->pointers.size());
+      info->argv = arguments->pointers.data();
+    } else {
+      info->argc = 1;
+      info->argv = toolOnly;
+    }
+    info->product = product;
+    info->version = version;
+    return 1;
+  }
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(state->context->mutex);
     state->vlogArgumentScratch = state->context->vpiArguments;

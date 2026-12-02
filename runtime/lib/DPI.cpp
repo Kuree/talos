@@ -392,8 +392,16 @@ extern "C" talos_rt_status talos_rt_v1_import_call_noncontext_guarded(
 extern "C" talos_rt_status
 talos_rt_v1_dpi_string_copy(talos_rt_context *context, const char *string,
                             talos_rt_string_v1 *outString) {
-  if (!context || !string || !outString)
+  if (!context || !outString)
     return TALOS_RT_INVALID_ARGUMENT;
+  // Extension: a null C string reads as "". IEEE 1800-2023 H.8.10 has the C
+  // side write "a valid and initialized const char* address" for an output
+  // string (and H.8.10.1 for aggregate members), but UVM's DPI code and other
+  // simulators return NULL for an empty string.
+  if (!string) {
+    *outString = 0;
+    return TALOS_RT_OK;
+  }
   talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
   if (!lane)
     return TALOS_RT_INVALID_LIFECYCLE;

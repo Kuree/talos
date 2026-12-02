@@ -6313,8 +6313,8 @@ void talos_rt_v1_dpi_export_pack_vector(void *destination, const void *value,
                                         const void *unknown, uint32_t width,
                                         uint32_t four_state);
 // Copy one null-terminated DPI C string into simulator-owned managed storage.
-// A null C pointer is invalid: IEEE 1800 requires a valid initialized string
-// address for a string result or copy-out.
+// A null C pointer copies as the empty string, an extension of IEEE 1800-2023
+// H.8.10, which requires a valid initialized address for a string copy-out.
 talos_rt_status talos_rt_v1_dpi_string_copy(talos_rt_context *context,
                                             const char *string,
                                             talos_rt_string_v1 *out_string);

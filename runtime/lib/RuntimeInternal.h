@@ -2685,6 +2685,19 @@ struct NativeScopedWriteState {
 // schedulerFinishRequested after the Final phase consumed a pending request.
 inline constexpr uint32_t kSchedulerFinishConsumedByFinals = 2;
 
+/// Tool invocation options as vpi_get_vlog_info reports them (IEEE 1800-2023
+/// 38.17): the argument strings, entry zero the tool's name, and the argv
+/// array that points at them.
+struct InvocationArguments {
+  std::vector<std::string> strings;
+  std::vector<char *> pointers;
+};
+
+/// The arguments of the first context the process configured with an argument
+/// vector, or null before one. The record is kept, unchanged and never freed,
+/// for the rest of the process.
+InvocationArguments *talos_rt_process_invocation_arguments() noexcept;
+
 struct talos_rt_context {
   // Mutable state is guarded separately from logical execution. Evaluator
   // callbacks release `mutex` while arbitrary user code runs, but retain the
@@ -2707,7 +2720,8 @@ struct talos_rt_context {
   std::vector<std::string> plusargs;
   // Full invocation arguments are retained only for a VPI-readable design.
   // They are never consulted by execution or the scheduler; vpi_get_vlog_info
-  // snapshots them on explicit request.
+  // snapshots them on explicit request. Without an active VPI context it
+  // reports talos_rt_process_invocation_arguments() instead.
   std::vector<std::string> vpiArguments;
   std::vector<PlusargIndexNode> plusargIndexNodes;
   std::vector<PlusargIndexEdge> plusargIndexEdges;

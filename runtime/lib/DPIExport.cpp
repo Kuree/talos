@@ -392,9 +392,10 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_export_call(
         continue;
       convertedInputs[index].value = &roots[root];
       uint64_t pointerWord = *inputs[index].value;
-      // Generated wrappers use a null raw pointer only for output formals,
-      // whose incoming value is intentionally absent. Input and inout
-      // strings always carry their initialized C address.
+      // Generated wrappers use a null raw pointer for output formals, whose
+      // incoming value is intentionally absent. A C caller's null input or
+      // inout string reads as "", the extension talos_rt_v1_dpi_string_copy
+      // makes for strings returned from C (IEEE 1800-2023 H.8.10).
       if (pointerWord != 0) {
         if (pointerWord > std::numeric_limits<uintptr_t>::max())
           return fail(TALOS_RT_INVALID_ARGUMENT);
