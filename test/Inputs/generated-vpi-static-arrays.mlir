@@ -14,6 +14,8 @@
     isFourState = false, range = [0, 2], children = [#real], childNames = []>
 #nettype_array = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
     isFourState = false, range = [3, 2], children = [#datum], childNames = []>
+#nettype_grid = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = false, range = [-1, 0], children = [#nettype_array], childNames = []>
 #nettype_net = #simulation.vpi_properties<[
   #simulation.vpi_property<selector = 22 : i32, value = 14 : i32>]>
 #index = #simulation.vpi_type<kind = int, isSigned = true,
@@ -53,6 +55,10 @@ module attributes {
     simulation.net.decl 5 in 1
         : !simulation.unpacked_array<3 : 2 x !simulation.unpacked_array<0 : 2 x f64>> design
         hierarchy "top.atomic_nets" <{nettype = @atomic_type, vpi_type = #nettype_array}>
+        {vpi_properties = #nettype_net}
+    simulation.net.decl 6 in 1
+        : !simulation.unpacked_array<-1 : 0 x !simulation.unpacked_array<3 : 2 x !simulation.unpacked_array<0 : 2 x f64>>> design
+        hierarchy "top.atomic_grid" <{nettype = @atomic_type, vpi_type = #nettype_grid}>
         {vpi_properties = #nettype_net}
 
     simulation.statement.decl 1 scope 1 type 8

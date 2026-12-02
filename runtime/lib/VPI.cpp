@@ -5828,12 +5828,10 @@ bool fixedArrayShape(__vpiHandle *source, VPIFixedArrayShape &shape) {
   }
 }
 
-bool flatIteratorShape(__vpiHandle *source, PLI_INT32 selector,
-                       VPIFixedArrayShape &shape) {
+bool netArrayShape(__vpiHandle *source, VPIFixedArrayShape &shape) {
   if (!fixedArrayShape(source, shape))
     return false;
-  if (selector != vpiNet ||
-      std::any_of(
+  if (std::any_of(
           source->selectionSteps.begin(), source->selectionSteps.end(),
           [](const VPISelectionStep &step) { return step.memberSelection; }))
     return true;
@@ -5881,6 +5879,12 @@ bool flatIteratorShape(__vpiHandle *source, PLI_INT32 selector,
     shape.dimensions.pop_back();
   }
   return true;
+}
+
+bool flatIteratorShape(__vpiHandle *source, PLI_INT32 selector,
+                       VPIFixedArrayShape &shape) {
+  return selector == vpiNet ? netArrayShape(source, shape)
+                            : fixedArrayShape(source, shape);
 }
 
 vpiHandle makeFlatArrayElement(__vpiHandle *source, uint64_t ordinal,
@@ -14250,6 +14254,14 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       if (!managedArrayElementCount(handle, semantic, count))
         return vpiUndefined;
       return static_cast<PLI_INT32>(std::min<uint64_t>(count, INT32_MAX));
+    }
+    if (exactType == vpiNetArray) {
+      // IEEE 1800-2023 37.16 detail 24 counts the nets declared in an
+      // array, including when the value of each net is itself an array.
+      VPIFixedArrayShape shape;
+      if (netArrayShape(handle, shape) && !shape.dimensions.empty())
+        return static_cast<PLI_INT32>(
+            std::min<uint64_t>(shape.count, INT32_MAX));
     }
     if ((exactType == vpiRegArray || exactType == vpiNetArray ||
          exactType == vpiInterconnectArray) &&

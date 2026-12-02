@@ -979,16 +979,19 @@ TEST(GeneratedVPIStaticArrays, KeepsArrayValuedNetsAtomic) {
   char singleName[] = "top.atomic_net";
   vpiHandle single = vpi_handle_by_name(singleName, nullptr);
   ASSERT_NE(single, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, single), 3);
   EXPECT_EQ(vpi_iterate(vpiNet, single), nullptr);
 
   char arrayName[] = "top.atomic_nets";
   vpiHandle array = vpi_handle_by_name(arrayName, nullptr);
   ASSERT_NE(array, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, array), 2);
   vpiHandle leaves = vpi_iterate(vpiNet, array);
   ASSERT_NE(leaves, nullptr);
   std::vector<std::string> names;
   while (vpiHandle leaf = vpi_scan(leaves)) {
     EXPECT_EQ(vpi_get(vpiType, leaf), vpiNetArray);
+    EXPECT_EQ(vpi_get(vpiSize, leaf), 3);
     EXPECT_EQ(vpi_iterate(vpiNet, leaf), nullptr);
     const char *name = vpi_get_str(vpiFullName, leaf);
     ASSERT_NE(name, nullptr);
@@ -997,6 +1000,21 @@ TEST(GeneratedVPIStaticArrays, KeepsArrayValuedNetsAtomic) {
   std::sort(names.begin(), names.end());
   EXPECT_EQ(names, (std::vector<std::string>{"top.atomic_nets[2]",
                                              "top.atomic_nets[3]"}));
+}
+
+TEST(GeneratedVPIStaticArrays, CountsNetsInAnArrayOfAtomicValues) {
+  VPIContext fixture;
+  fixture.start();
+
+  char gridName[] = "top.atomic_grid";
+  vpiHandle grid = vpi_handle_by_name(gridName, nullptr);
+  ASSERT_NE(grid, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, grid), 4);
+  vpiHandle row = vpi_handle_by_index(grid, -1);
+  ASSERT_NE(row, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, row), 2);
+  auto elements = scanNames(vpi_iterate(vpiNet, row));
+  EXPECT_EQ(elements.size(), 2u);
 }
 
 TEST(GeneratedVPIStaticArrays, KeepsVariablesInTheirGenerateScope) {
