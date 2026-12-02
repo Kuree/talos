@@ -281,7 +281,7 @@ bool emitDirectDynamicPackedStore(
     mlir::ConversionPatternRewriter &rewriter, mlir::Location location,
     mlir::Value handle, mlir::Value value, mlir::Value unknown,
     const NativeStateLayout *layout, bool assumeClean, bool continuous,
-    bool twoState, schedule::SourceOwnerAttr sourceOwner,
+    bool logicValue, bool twoState, schedule::SourceOwnerAttr sourceOwner,
     const NativeStateAccessInfo *access = nullptr, bool nbaEquivalent = false);
 
 /// Compiler-side field indices for talos_rt_native_schedule_plan. Keep all

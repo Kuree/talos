@@ -1004,9 +1004,22 @@ static void emitResolvedDynamicPackedStore(
     DirectDynamicStateRange range, Value value, Value unknown,
     const NativeStateLayout *layout, bool twoState,
     schedule::SourceOwnerAttr sourceOwner,
-    std::optional<PackedAccessUnit> accessUnit, bool nbaEquivalent) {
+    std::optional<PackedAccessUnit> accessUnit, bool nbaEquivalent,
+    bool continuous, bool logicValue) {
   auto inputType = cast<IntegerType>(value.getType());
   bool needsNotification = layout->transitionHandles.contains(range.staticID);
+  // As in storeStatePlane: a continuous assignment also writes its retained
+  // contribution, all of its selected bits, so a later force and release
+  // restores it (IEEE 1800-2023 10.6.2). The retained unknown plane exists
+  // only for a four-state store of a logic value.
+  bool retain = continuous && layout->directContinuous;
+  bool retainUnknown = retain && logicValue && !twoState;
+  auto allOnes = [&]() -> Value {
+    return arith::ConstantOp::create(
+        rewriter, location, inputType,
+        rewriter.getIntegerAttr(inputType,
+                                APInt::getAllOnes(inputType.getWidth())));
+  };
   if (auto function = rewriter.getInsertionBlock()->getParentOp())
     if (auto roots = native::get<native::NoTransitionRoots>(function))
       needsNotification &= !llvm::is_contained(
@@ -1120,7 +1133,12 @@ static void emitResolvedDynamicPackedStore(
         rewriter, location, valid, mask,
         llvmConstant(rewriter, location, windowType, 0));
     // Typed accesses to a plane's window at the dynamic byte.
-    auto store = [&](schedule::StatePlane statePlane, Value input) {
+    // The retained planes span exactly the state's limbs, without the tail
+    // guard of the state planes, so their windows end at the last byte of
+    // the selected bits (or of the access unit), and only a partial merge
+    // reads their old bytes.
+    auto store = [&](schedule::StatePlane statePlane, Value input,
+                     bool retained = false) {
       Value positioned = input
                              ? resize(input, windowType)
                              : llvmConstant(rewriter, location, windowType, 0);
@@ -1136,7 +1154,7 @@ static void emitResolvedDynamicPackedStore(
         bool wholeUnit = accessUnit && accessUnit->bitOffset == 0 &&
                          (inputType.getWidth() == accessUnit->width ||
                           accessUnit->ownsPadding);
-        bool readOld = !wholeUnit || needsNotification;
+        bool readOld = !wholeUnit || (needsNotification && !retained);
         Value old = llvmConstant(rewriter, location, windowType, 0);
         if (readOld) {
           auto load = schedule::NativeStateLoadOp::create(
@@ -1174,9 +1192,10 @@ static void emitResolvedDynamicPackedStore(
                    inputType)};
       };
       unsigned minimumWidth = llvm::alignTo(accessWidth, uint64_t{8});
-      if (nativeWindowWidth)
+      unsigned exactWidth = llvm::alignTo(accessWidth + 7, uint64_t{8});
+      if (nativeWindowWidth && (accessUnit || !retained))
         return writeWindow(nativeWindowWidth);
-      if (minimumWidth == windowType.getWidth())
+      if (minimumWidth == exactWidth)
         return writeWindow(minimumWidth);
       // Larger windows retain byte-precise accesses. The native scalar guard
       // proof does not apply to them.
@@ -1193,8 +1212,8 @@ static void emitResolvedDynamicPackedStore(
           rewriter, location, arith::CmpIPredicate::ugt, bit,
           llvmConstant(rewriter, location, i64, minimumWidth - accessWidth));
       cf::CondBranchOp::create(rewriter, location, needsWide, wide, narrow);
-      for (auto [block, width] : {std::pair{narrow, minimumWidth},
-                                  std::pair{wide, windowType.getWidth()}}) {
+      for (auto [block, width] :
+           {std::pair{narrow, minimumWidth}, std::pair{wide, exactWidth}}) {
         rewriter.setInsertionPointToEnd(block);
         auto [previous, next] = writeWindow(width);
         cf::BranchOp::create(rewriter, location, join,
@@ -1203,6 +1222,12 @@ static void emitResolvedDynamicPackedStore(
       rewriter.setInsertionPointToStart(join);
       return std::pair<Value, Value>{old, updated};
     };
+    if (retain) {
+      store(schedule::StatePlane::ContributionValue, value, true);
+      if (retainUnknown)
+        store(schedule::StatePlane::ContributionUnknown, unknown, true);
+      store(schedule::StatePlane::ContributionMask, allOnes(), true);
+    }
     auto [oldValue, newValue] = store(schedule::StatePlane::Value, value);
     Value oldUnknown = llvmConstant(rewriter, location, inputType, 0);
     Value newUnknown = oldUnknown;
@@ -1311,6 +1336,17 @@ static void emitResolvedDynamicPackedStore(
                : LLVM::TruncOp::create(rewriter, location, rootType, merged)
                      .getResult();
   };
+  if (retain) {
+    auto keep = [&](schedule::StatePlane plane, Value input) {
+      storeDirectPackedPlane(rewriter, location, merge(load(plane), input),
+                             plane, range.rootOffset, false,
+                             range.containerWidth);
+    };
+    keep(schedule::StatePlane::ContributionValue, value);
+    if (retainUnknown)
+      keep(schedule::StatePlane::ContributionUnknown, unknown);
+    keep(schedule::StatePlane::ContributionMask, allOnes());
+  }
   Value oldValue = load(schedule::StatePlane::Value);
   Value newValue = merge(oldValue, value);
   Value oldUnknown = twoState ? llvmConstant(rewriter, location, rootType, 0)
@@ -1339,7 +1375,7 @@ static void emitResolvedDynamicPackedStore(
 bool emitDirectDynamicPackedStore(
     ConversionPatternRewriter &rewriter, Location location, Value handle,
     Value value, Value unknown, const NativeStateLayout *layout,
-    bool assumeClean, bool continuous, bool twoState,
+    bool assumeClean, bool continuous, bool logicValue, bool twoState,
     schedule::SourceOwnerAttr sourceOwner, const NativeStateAccessInfo *access,
     bool nbaEquivalent) {
   auto accessUnit = access ? access->accessUnit : std::nullopt;
@@ -1354,7 +1390,7 @@ bool emitDirectDynamicPackedStore(
     accessUnit.reset();
   emitResolvedDynamicPackedStore(rewriter, location, *range, value, unknown,
                                  layout, twoState, sourceOwner, accessUnit,
-                                 nbaEquivalent);
+                                 nbaEquivalent, continuous, logicValue);
   return true;
 }
 
@@ -1410,7 +1446,8 @@ bool emitUnwatchedFrameStore(ConversionPatternRewriter &rewriter,
       true,
       bound->containerWidth};
   emitResolvedDynamicPackedStore(rewriter, location, range, value, {}, layout,
-                                 true, {}, std::nullopt, false);
+                                 true, {}, std::nullopt, false, continuous,
+                                 /*logicValue=*/false);
   cf::BranchOp::create(rewriter, location, next);
   rewriter.setInsertionPointToEnd(checked);
   schedule::NativeStateFrameStoreOp::create(rewriter, location, value, Value{},

@@ -1034,7 +1034,18 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                     (allowGuarded &&
                      stateLayout->guardedHandles.contains(decoded.id)));
           };
-          auto directDynamicStore = [&](Value destination) {
+          // A guarded root's direct dynamic store runs only in the clean
+          // eval clone, which the owner guard enters only while none of the
+          // owner's roots is watched, dirty or deoptimized: a put, force or
+          // release before the activation has either marked its root dirty
+          // or, for a deposit, already reached the state planes (38.34,
+          // 10.6.2). The store then acts as a static store to the root
+          // would. A continuous assignment's contribution must also survive
+          // for a later release (10.6.2); the direct store keeps it in the
+          // retained planes, which the layout addresses directly only with
+          // direct static state.
+          auto directDynamicStore = [&](sim::SimRefStoreOp store) {
+            Value destination = store.getReference();
             auto target = writeAnalysis.lookup(destination);
             if (!writeAnalysis.hasDirectDynamicSelection(destination))
               return false;
@@ -1043,9 +1054,15 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             if (!isa_and_nonnull<IntegerType, sim::LogicType>(
                     sim::getPackedScalarType(element)))
               return false;
-            return certified(stateLayout->storage, target.descriptor,
-                             vpi.requiresPublicationGuards() &&
-                                 !vpi.allowsWrite() && !hasLanguageOverride);
+            sim::EntryKind kind = current.getEntryKind();
+            bool continuous = sim::has<sim::metadata::ContinuousStore>(store) ||
+                              kind == sim::EntryKind::Continuous ||
+                              kind == sim::EntryKind::PortInput ||
+                              kind == sim::EntryKind::PortOutput;
+            return certified(
+                stateLayout->storage, target.descriptor,
+                vpi.requiresPublicationGuards() && !hasLanguageOverride &&
+                    (!vpi.allowsWrite() || !continuous || directStaticState));
           };
           // IEEE 1800-2023 10.6.2: with a procedural force or assign in the
           // design no net has a direct-state certificate (planState), so an
@@ -1062,16 +1079,18 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                        schedule::ComputeResourceKind::Net ||
                    uncertifiedNet(*found->second.descriptor);
           };
+          // `dynamicStore`, when given, is the blocking store to
+          // `destination`, which may then keep a direct dynamic selection.
           auto runtimeStore = [&](Value destination,
                                   bool requireStaticAccess = true,
                                   bool requireStaticNBA = false,
-                                  bool allowDirectDynamicStore = false) {
+                                  sim::SimRefStoreOp dynamicStore = {}) {
             if (locals.lookup(destination))
               return false;
             auto found = provenance.find(destination);
             if (found == provenance.end() || !found->second.descriptor ||
                 (requireStaticAccess && found->second.dynamic &&
-                 !(allowDirectDynamicStore && directDynamicStore(destination))))
+                 !(dynamicStore && directDynamicStore(dynamicStore))))
               return true;
             // LRM 9.4.2: blocking writes must preserve the executing actor's
             // identity when publishing to runtime waits. NBA staging does
@@ -1227,7 +1246,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                       : managedRootAccess(store.getReference(),
                                           store.getValue().getType()) ||
                             runtimeStore(store.getReference(), true, false,
-                                         true);
+                                         store);
             else if (auto copy = dyn_cast<sim::SimRefCopyOp>(operation)) {
               Type copied = cast<sim::RefType>(copy.getDestination().getType())
                                 .getElementType();

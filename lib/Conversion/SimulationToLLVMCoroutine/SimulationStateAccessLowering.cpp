@@ -1005,7 +1005,8 @@ public:
         emitDirectDynamicPackedStore(
             rewriter, op.getLoc(), adaptor.getReference().front(), storedValue,
             adaptor.getValue().size() == 2 ? adaptor.getValue()[1] : Value{},
-            directLayout, assumeClean, continuous, twoState,
+            directLayout, assumeClean, continuous, containsLogic(valueType),
+            twoState,
             ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
             access, nbaEquivalent)) {
       rewriter.eraseOp(op);
