@@ -2419,6 +2419,17 @@ talos_rt_v1_scheduler_priority_signal_flag(const talos_rt_context *context) {
   return context ? &context->prioritySignalPending : &idle;
 }
 
+/// Whether the VPI Pre-NBA point (cbNBASynch callbacks and scheduled puts,
+/// talos_rt_vpi_dispatch_sync_callbacks_unlocked) is due and may run now: the
+/// test runScheduler makes before it selects a region.
+static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
+  return context->nextVPISyncCallback &&
+         *context->nextVPISyncCallback <= context->schedulerTime &&
+         !context->vpiTimeCallbackActive && !context->schedulerRunningFinals &&
+         !context->schedulerDrainingReactive &&
+         talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_PRE_NBA);
+}
+
 extern "C" uint32_t
 talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
                                            uint32_t region) {
@@ -2430,13 +2441,18 @@ talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
   // `region` (continuous, gate and path delays; not the coordinator's own
   // staging). A false positive costs one more coordinator call: the runtime
   // then finds nothing to run and passes FIRST_CUT (runScheduler).
+  // The VPI Pre-NBA point precedes the NBA commit (IEEE 1800-2023 4.4.3.3):
+  // a cbNBASynch callback or a scheduled put due there (applyScheduledPuts)
+  // runs before the coordinator commits its staged NBA updates.
   return !context->nativePollCandidates.empty() ||
                  !context->designPollCandidates.empty() ||
                  (context->designReadyCohort &&
                   context->designReadyCohort->valid) ||
                  nextDueNBABarrierRegionUnlocked(context,
                                                  /*includeGenerated=*/false) <
-                     region
+                     region ||
+                 (region > TALOS_RT_REGION_NBA &&
+                  vpiPreNBASyncDueUnlocked(context))
              ? 1
              : 0;
 }
@@ -6399,9 +6415,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
       setSchedulerDrainingReactive(context, false);
       continue;
     }
+    // A coordinator that yielded at its NBA commit cut (Observed) also waits
+    // for a due VPI Pre-NBA point (talos_rt_v1_scheduler_runtime_work_pending).
+    const bool vpiPreNBABelowCut =
+        vpiPreNBASyncPending &&
+        vpiPreNBASyncKey < std::tuple{evalCutRegion, uint32_t{0}, uint64_t{0}};
     if ((deferredEvalIngress ||
          (options.stopBeforeNBA && !context->schedulerRunningFinals)) &&
-        nativeRegion >= evalCutRegion && barrierRegion >= evalCutRegion) {
+        nativeRegion >= evalCutRegion && barrierRegion >= evalCutRegion &&
+        !vpiPreNBABelowCut) {
       // IEEE 1800-2023 4.4, 4.5, 10.4.2: a generated coordinator includes its
       // NBA drain. Finish current runtime Active work before invoking it, so
       // a clocked testbench still reads the pre-NBA state of that edge.
@@ -6411,7 +6433,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
       }
       // A generated eval continuation on the stack, or a checkpoint drain's
       // plan entry, resumes the closure; do not cross the NBA barrier in
-      // between (LRM 4.4-4.5, 10.4.2).
+      // between (LRM 4.4-4.5, 10.4.2). A due VPI Pre-NBA point precedes the
+      // continuation's captured NBA events (4.4.3.3) and runs foreign code:
+      // as for a timed callback above, the continuation exports them, and
+      // the runtime runs the rest of the simulation.
+      if (options.stopBeforeNBA && vpiPreNBASyncPending)
+        return TALOS_RT_TIER_UNAVAILABLE;
       if (options.returnGeneratedIngress || options.stopBeforeNBA)
         return TALOS_RT_OK;
       ContextMutexLock lock(context);

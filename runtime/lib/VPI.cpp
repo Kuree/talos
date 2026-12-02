@@ -464,6 +464,9 @@ struct VPIPutTarget {
 // it lands. The application may release its object handle meanwhile.
 struct VPIScheduledPut {
   uint64_t dueTime = 0;
+  // Whether the put holds the observation demand while it is pending (see
+  // scheduledPutNeedsLease).
+  bool leased = true;
   VPIPutTarget target;
   __vpiHandle object;
   talos_rt_design_cursor_v1 storage{};
@@ -763,6 +766,9 @@ struct VPIState {
   std::map<uint64_t, VPIScheduledPut> scheduledPuts;
   std::set<std::pair<uint64_t, uint64_t>> scheduledPutQueue;
   std::set<std::tuple<VPIPutTarget, uint64_t, uint64_t>> scheduledPutTargets;
+  // The pending puts that hold the observation demand, and whether the demand
+  // is held for them (updateScheduledPutDemand).
+  size_t leasedScheduledPuts = 0;
   bool scheduledPutDemand = false;
   // Lands the due puts (applyScheduledPuts). Set by the first scheduled put,
   // so the scheduler's synchronization point links the VPI write path only
@@ -1707,28 +1713,38 @@ void noteCountedCallback(VPIState *state, PLI_INT32 reason, bool added) {
 }
 
 bool observesRunningState(const VPIState *state, PLI_INT32 reason) {
-  // These end-of-slot reads observe settled state (4.10, 38.36.2). Their
-  // deadlines participate in the ordinary calendar without an observation
-  // lease during earlier slots. A value subscription guards its producers.
-  if (state->context->execution &&
-      (state->context->execution->flags &
-       TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS) &&
-      (reason == cbReadOnlySynch || reason == cbAtEndOfSimTime ||
-       reason == cbValueChange))
-    return false;
   // Keep the complete live-observation classification here so enabling
   // statement, value, or synchronization registration cannot accidentally
   // bypass the Tier-1 lease. Lifecycle callbacks run only at cold phase
   // boundaries and never observe an executing scheduler.
   switch (reason) {
-  case cbValueChange:
-  case cbStmt:
   case cbReadWriteSynch:
+  case cbAtEndOfSimTime:
   case cbReadOnlySynch:
+    // These run where the runtime scheduler already holds the time slot:
+    // generated code has handed it back once the slot's NBA updates and the
+    // work they woke are done. They run in Post-NBA (cbReadWriteSynch here,
+    // see syncCallbackStage), Pre-Postponed (cbAtEndOfSimTime) and Postponed
+    // (cbReadOnlySynch) (IEEE 1800-2023 Table 4-1, 4.4.3.4, 4.4.3.9,
+    // 4.4.3.10). Their reads use the canonical or generated state planes
+    // exactly as a cbAfterDelay callback's reads do, and a write from them
+    // takes the external-write path a cbAfterDelay write takes. So they take
+    // no lease. Their deadlines join the ordinary calendar.
+    return false;
+  case cbValueChange:
+    // A value subscription guards its producers where the executable
+    // publishes its watched writers.
+    return !state->context->execution ||
+           !(state->context->execution->flags &
+             TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS);
+  case cbNBASynch:
+    // cbNBASynch runs "immediately before the nonblocking assignment events
+    // are processed" (38.36.2), in Pre-NBA (4.4.3.3). Generated code runs a
+    // slot's NBA region itself, so only the lease makes the runtime run the
+    // slot region by region and reach that point.
+  case cbStmt:
   case cbNextSimTime:
   case cbAtStartOfSimTime:
-  case cbNBASynch:
-  case cbAtEndOfSimTime:
     return true;
   default:
     return false;
@@ -8575,23 +8591,61 @@ bool scheduledPutDueTime(__vpiHandle *handle, const s_vpi_time *time,
   return true;
 }
 
-void eraseScheduledPut(VPIState *state, uint64_t id) {
-  auto found = state->scheduledPuts.find(id);
-  if (found == state->scheduledPuts.end())
-    return;
+/// Removes the pending put `found` from the event queue and returns it.
+std::map<uint64_t, VPIScheduledPut>::node_type
+takeScheduledPut(VPIState *state,
+                 std::map<uint64_t, VPIScheduledPut>::iterator found) {
+  const uint64_t id = found->first;
   const VPIScheduledPut &put = found->second;
   state->scheduledPutQueue.erase({put.dueTime, id});
   state->scheduledPutTargets.erase({put.target, put.dueTime, id});
-  state->scheduledPuts.erase(found);
+  state->leasedScheduledPuts -= put.leased;
+  return state->scheduledPuts.extract(found);
 }
 
-// A pending put lands in the middle of a time slot, where a cbNBASynch
-// callback runs and may write. While any put is pending, hold the
-// observation demand a synchronization callback holds, so that the put lands
-// in the same execution state as that callback's vpiNoDelay put would. A run
-// with no pending put pays nothing.
+void eraseScheduledPut(VPIState *state, uint64_t id) {
+  auto found = state->scheduledPuts.find(id);
+  if (found != state->scheduledPuts.end())
+    takeScheduledPut(state, found);
+}
+
+// A pending put lands where the Pre-NBA callbacks (cbNBASynch) run
+// (applyScheduledPuts), a point generated code passes by when it runs a
+// slot's NBA region itself. A put due in a later slot, or made from anywhere
+// else (cbAfterDelay, cbValueChange, cbNBASynch, a DPI import), needs the
+// observation demand a cbNBASynch callback holds (observesRunningState), so
+// that the runtime reaches that point and the put lands in the same
+// execution state as a cbNBASynch callback's vpiNoDelay put would.
+//
+// A zero-delay put made from a cbReadWriteSynch callback (Post-NBA here) or a
+// cbAtEndOfSimTime callback (Pre-Postponed) does not need it. Such a callback
+// runs only from the runtime scheduler's own region selection, once the
+// slot's NBA region and the work it woke are done and generated code has
+// handed the slot back (IEEE 1800-2023 4.4.3.4, 4.4.3.9, 4.5). The put makes
+// the slot's Pre-NBA point due at once: the scheduler neither ends the slot
+// nor advances time while it is due (4.5: "while (any region in [Active ...
+// Pre-Postponed] is nonempty)"), and it selects that point ahead of every
+// NBA update. So the runtime lands the put on the slot's next pass, before
+// that pass's NBA updates. An immediate write from the same callback can
+// wake generated clocked code, whose coordinator then runs that pass's
+// Active work; it stops before committing its NBA updates while the Pre-NBA
+// point is due (talos_rt_v1_scheduler_runtime_work_pending), or, on a
+// runtime-calendar plan, hands them back to the runtime at its NBA cut
+// (runScheduler with stopBeforeNBA), which ends generated eval for the rest
+// of the run. Either way the put still lands first. A worker thread acting
+// for the simulation inside such a callback (docs/vpi.md) makes its put from
+// the same point, which activeTimeReason records.
+bool scheduledPutNeedsLease(const VPIState *state, uint64_t dueTime) {
+  if (dueTime != state->context->schedulerTime)
+    return true;
+  return state->activeTimeReason != cbReadWriteSynch &&
+         state->activeTimeReason != cbAtEndOfSimTime;
+}
+
+// Holds the observation demand while any pending put needs it
+// (scheduledPutNeedsLease). A run with no such put pays nothing.
 void updateScheduledPutDemand(VPIState *state) {
-  const bool pending = !state->scheduledPuts.empty();
+  const bool pending = state->leasedScheduledPuts != 0;
   if (pending == state->scheduledPutDemand)
     return;
   state->scheduledPutDemand = pending;
@@ -8634,6 +8688,8 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
   const uint64_t id = state->nextCallbackId++;
   const VPIPutTarget target = put.target;
   const uint64_t dueTime = put.dueTime;
+  const bool leased = scheduledPutNeedsLease(state, dueTime);
+  put.leased = leased;
   // Made first: a failed put changes nothing, not even by removing events.
   vpiHandle event = nullptr;
   if (returnEvent && !(event = makeScheduledEventHandle(state, id)))
@@ -8658,6 +8714,7 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
           removed.push_back(std::get<2>(*entry));
       }
       state->scheduledPuts.emplace(id, std::move(put));
+      state->leasedScheduledPuts += leased;
       state->scheduledPutQueue.emplace(dueTime, id);
       state->scheduledPutTargets.emplace(target, dueTime, id);
       // Removed once nothing can fail.
@@ -8752,10 +8809,8 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
       auto found = state->scheduledPuts.find(id);
       if (found == state->scheduledPuts.end())
         continue;
-      auto node = state->scheduledPuts.extract(found);
+      auto node = takeScheduledPut(state, found);
       VPIScheduledPut &put = node.mapped();
-      state->scheduledPutQueue.erase({put.dueTime, id});
-      state->scheduledPutTargets.erase({put.target, put.dueTime, id});
       refreshSyncCallbackDeadline(state);
       // Errors are reported as for the application's own put.
       VPICallScope vpiCallScope;

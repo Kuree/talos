@@ -1,0 +1,9 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-put-readwrite-fanout.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-put-readwrite-fanout.sv
+
+// The bytecode tier lands a zero-delay put made from cbReadWriteSynch in the
+// same slot, with the same fanout, as the native tier does (see
+// vpi-put-readwrite-fanout.sv).

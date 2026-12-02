@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-put-clock-write-order.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-put-clock-write-order.sv
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/calendar.sv %t/plugin.so -o %t/calendar
+// RUN: %t/calendar | FileCheck %S/vpi-put-clock-write-order.sv
+
+// The bytecode tier orders the Pre-NBA point against a clocked block woken by
+// a callback's immediate write as the native tier does, for both designs of
+// vpi-put-clock-write-order.sv.
