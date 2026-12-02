@@ -630,7 +630,20 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
                 {6000, 1000, 2000, 7000, 1000, 2000, 8000, 1000, 2000, 9000,
                  1000, 2000, 10000, 1000, 2000, 11000, 1000, 2000});
     checkDelays(edgePath, 3, false, false, {});
-    checkDelays(edgePath, 6, true, true, {});
+    constexpr std::array<std::array<uint32_t, 3>, 6> delayCorners{
+        {{6000, 6000, 6000},
+         {7000, 7000, 7000},
+         {7000, 8000, 9000},
+         {9000, 9000, 9000},
+         {10000, 10000, 10000},
+         {11000, 11000, 11000}}};
+    llvm::SmallVector<uint32_t, 54> timing;
+    for (auto delays : delayCorners) {
+      llvm::append_range(timing, delays);
+      timing.append(3, 1000);
+      timing.append(3, 2000);
+    }
+    checkDelays(edgePath, 6, true, true, timing);
     auto inputs = scan(vpiModPathIn, edgePath);
     auto outputs = scan(vpiModPathOut, edgePath);
     auto data = scan(vpiModDataPathIn, edgePath);
@@ -1026,6 +1039,108 @@ TEST(GeneratedDesignDatabase, ModulePathSDFPulseOrder) {
   check({2}, {1}, {1});
   EXPECT_EQ(vpi_scan(paths), nullptr);
   vpi_release_handle(dut);
+}
+
+TEST(GeneratedDesignDatabase, AuthoredPathPulseCorners) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *corner = std::getenv("TALOS_TEST_CORNER");
+  ASSERT_NE(corner, nullptr);
+  unsigned active = std::string_view(corner) == "min"   ? 0
+                    : std::string_view(corner) == "typ" ? 1
+                                                        : 2;
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, active == 0 ? "read" : "full"));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  unsigned invariantPulses = 0;
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    FrozenValueView value(image.data() + directory.getFrozenValueOffset() +
+                          i * FrozenValueLayout.size);
+    if (isVPIPathTiming(value.getKindAndFlags()) &&
+        (value.getKindAndFlags() & pathTimingPulseInvariant)) {
+      ++invariantPulses;
+      EXPECT_EQ(value.getBitWidth(), 64u);
+      EXPECT_FALSE(value.getKindAndFlags() & pathTimingCornerMap);
+    }
+  }
+  EXPECT_EQ(invariantPulses, 1u);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  using Bank = std::array<uint32_t, 3>;
+  auto check = [&](vpiHandle paths, Bank delay, Bank reject, Bank error,
+                   bool retained = true) {
+    auto path = vpi_scan(paths);
+    ASSERT_NE(path, nullptr);
+    std::array<s_vpi_time, 9> times{};
+    s_vpi_delay query{};
+    query.da = times.data();
+    query.no_of_delays = 1;
+    query.time_type = vpiSimTime;
+    query.mtm_flag = query.pulsere_flag = 1;
+    vpi_get_delays(path, &query);
+    if (!retained) {
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+      for (const auto &time : times)
+        EXPECT_EQ(time.type, 0);
+      query.pulsere_flag = 0;
+      vpi_get_delays(path, &query);
+    }
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    std::array banks{delay, reject, error};
+    for (size_t bank = 0; bank != (retained ? 3u : 1u); ++bank)
+      for (size_t i = 0; i != delay.size(); ++i) {
+        const auto &time = times[bank * 3 + i];
+        EXPECT_EQ(time.type, vpiSimTime);
+        EXPECT_EQ(time.high, 0u);
+        EXPECT_EQ(time.low, banks[bank][i])
+            << "bank " << bank << ", corner " << i;
+      }
+    query.mtm_flag = 0;
+    query.pulsere_flag = 1;
+    vpi_get_delays(path, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t bank = 0; bank != banks.size(); ++bank)
+      EXPECT_EQ(times[bank].low, banks[bank][active]);
+    vpi_release_handle(path);
+  };
+  auto same = [](uint32_t ticks) -> Bank { return {ticks, ticks, ticks}; };
+  for (bool annotated : {false, true}) {
+    char plain[] = "top.plain", withSDF[] = "top.annotated";
+    SCOPED_TRACE(annotated ? withSDF : plain);
+    auto instance = vpi_handle_by_name(annotated ? withSDF : plain, nullptr);
+    ASSERT_NE(instance, nullptr);
+    auto paths = vpi_iterate(vpiModPath, instance);
+    ASSERT_NE(paths, nullptr);
+    check(paths, same(10000), {1000, 1500, 2000}, {3000, 4600, 6000});
+    check(paths, annotated ? same(18000) : Bank{15000, 16000, 17000},
+          {1000, 2000, 3000},
+          annotated ? Bank{7000, 8000, 9000} : Bank{1000, 2000, 3000});
+    check(paths, same(12000), {1000, 2000, 3000}, {4000, 5000, 6000});
+    // The source error expression is opaque to alternate-corner evaluation.
+    // An explicit SDF error bank recovers it while keeping the reject values.
+    check(paths, same(10000), {1000, 2000, 3000},
+          annotated ? Bank{7000, 8000, 9000} : same(6000), annotated);
+    check(paths, same(13000), {4000, 5000, 6000}, {4000, 5000, 6000});
+    check(paths, same(14000), {1000, 3000, 3000}, {4000, 5000, 7000});
+    // The function's fixed return type still proves the error bank, so an
+    // SDF reject-only update can recover the opposite missing field.
+    check(paths, same(12000), annotated ? Bank{4000, 5000, 6000} : same(2000),
+          {6000, 7000, 8000}, annotated);
+    check(paths, same(20000), same(5000), same(6000));
+    EXPECT_EQ(vpi_scan(paths), nullptr);
+    vpi_release_handle(instance);
+  }
 }
 
 TEST(GeneratedDesignDatabase, InterfaceModulePathOwner) {

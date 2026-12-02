@@ -3689,6 +3689,193 @@ private:
     }
   }
 
+  void addAuthoredPathPulse(NamedAttrList &attrs,
+                            const slang::ast::SpecparamSymbol &node) {
+    using namespace slang::ast;
+    using namespace slang::syntax;
+    StringRef name(node.name);
+    if (!name.consume_front("PATHPULSE$"))
+      return;
+    auto *scope = node.getParentScope();
+    if (!scope || scope->asSymbol().kind != SymbolKind::SpecifyBlock)
+      return;
+    const auto scale = scope->getTimeScale().value_or(slang::TimeScale{});
+    auto freeze = [&](const slang::ConstantValue &value) {
+      return pathDelayFemtoseconds(value, getFemtoseconds(scale.base),
+                                   getFemtoseconds(scale.precision));
+    };
+    auto reject = freeze(node.getValue());
+    auto error = node.isPathPulse ? freeze(node.getPulseErrorLimit()) : reject;
+    attrs.set("path_pulse_name", builder.getStringAttr(node.name));
+    if (!reject || !error)
+      return;
+    attrs.set("path_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
+    attrs.set("path_pulse_error_fs", builder.getI64IntegerAttr(*error));
+
+    if (!name.empty()) {
+      auto [sourceName, destinationName] = name.split('$');
+      const auto *instance = scope->asSymbol().getParentScope();
+      const Symbol *source = node.isPathPulse ? node.getPathSource() : nullptr;
+      const Symbol *dest = node.isPathPulse ? node.getPathDest() : nullptr;
+      // Slang resolves terminals for the two-limit declaration. A
+      // single-limit declaration has the same module-scope lookup rules.
+      if (!node.isPathPulse && instance && !sourceName.empty() &&
+          !destinationName.empty()) {
+        using Direction = SpecifyBlockSymbol::SpecifyTerminalDir;
+        auto lookup = [&](StringRef terminal, slang::SourceLocation loc,
+                          Direction direction) -> const Symbol * {
+          slang::SourceRange range(loc, loc + terminal.size());
+          const auto *symbol = Lookup::unqualifiedAt(
+              *instance, terminal, LookupLocation::after(scope->asSymbol()),
+              range);
+          const auto *value = symbol ? symbol->as_if<ValueSymbol>() : nullptr;
+          if (!value ||
+              !SpecifyBlockSymbol::checkPathTerminal(
+                  *value, value->getType(), *instance, direction, range))
+            return nullptr;
+          return symbol;
+        };
+        auto location = node.location + StringRef("PATHPULSE$").size();
+        source = lookup(sourceName, location, Direction::Input);
+        dest = lookup(destinationName, location + sourceName.size() + 1,
+                      Direction::Output);
+      }
+      if (!source || !dest) {
+        emitError(sourceLocation(node.location))
+            << "PATHPULSE$ requires valid module path input and output "
+               "terminals";
+        sawInvalidNode = true;
+        return;
+      }
+      attrs.set("path_pulse_input",
+                builder.getStringAttr(getSymbolPath(*source)));
+      attrs.set("path_pulse_output",
+                builder.getStringAttr(getSymbolPath(*dest)));
+    }
+    if (!collectVPIPathDelayCorners)
+      return;
+
+    const auto *declaration =
+        node.getSyntax() ? node.getSyntax()->as_if<SpecparamDeclaratorSyntax>()
+                         : nullptr;
+    const auto *typeSyntax = node.getDeclaredType()->getTypeSyntax();
+    if (!declaration || !typeSyntax || !node.getInitializer())
+      return;
+    // An inferred type follows the selected reject expression. An explicit
+    // packed range can be reused only when its dimensions are
+    // phase-independent.
+    struct StableRange : SyntaxVisitor<StableRange> {
+      bool stable = true;
+      void handle(const MinTypMaxExpressionSyntax &) { stable = false; }
+      void visitToken(slang::parsing::Token token) {
+        using slang::parsing::TokenKind;
+        if (token.kind == TokenKind::Identifier ||
+            token.kind == TokenKind::SystemIdentifier)
+          stable = false;
+      }
+    } range;
+    const auto *implicit = typeSyntax->as_if<ImplicitTypeSyntax>();
+    if (implicit)
+      for (const auto *dimension : implicit->dimensions)
+        dimension->visit(range);
+    if (!range.stable)
+      return;
+
+    auto selectSyntax = [](const ExpressionSyntax *value, unsigned corner) {
+      // Bind the selected root arm in its real assignment context. Slang
+      // only propagates that context into its current compilation's arm.
+      for (;;) {
+        if (const auto *paren = value->as_if<ParenthesizedExpressionSyntax>())
+          value = paren->expression;
+        else if (const auto *mtm = value->as_if<MinTypMaxExpressionSyntax>()) {
+          const ExpressionSyntax *choices[] = {mtm->min, mtm->typ, mtm->max};
+          value = choices[corner];
+        } else
+          return value;
+      }
+    };
+    auto cornerValue = [&](const Expression &expression, unsigned corner) {
+      // Initial limits must describe the authored values. LABEL-dependent
+      // pulses need a separate ordered derivation alongside the path delay.
+      auto uses = findPathDelayLabels({&expression}, corner);
+      if (uses.annotated || uses.opaque)
+        return std::optional<int64_t>{};
+      const auto &options = compilation.getOptions();
+      EvalContext context(node);
+      DelayCornerEvaluation evaluation(options.maxConstexprSteps,
+                                       options.maxConstexprDepth);
+      return freeze(delayAtCorner(expression, context, corner, evaluation));
+    };
+    auto hasFixedCallType = [](const Expression *expression) {
+      // The result value can be opaque while an explicit scalar function
+      // return type still fixes the context for the second limit.
+      while (const auto *conversion =
+                 expression->as_if<ConversionExpression>()) {
+        if (!conversion->isImplicit())
+          return false;
+        expression = &conversion->operand();
+      }
+      const auto *call = expression->as_if<CallExpression>();
+      const auto *target =
+          call ? std::get_if<const SubroutineSymbol *>(&call->subroutine)
+               : nullptr;
+      const auto *syntax =
+          target ? (*target)->declaredReturnType.getTypeSyntax() : nullptr;
+      const auto *integer =
+          syntax ? syntax->as_if<IntegerTypeSyntax>() : nullptr;
+      return integer && integer->dimensions.empty();
+    };
+    const unsigned active = minTypMaxPhase();
+    std::array<int64_t, 6> banks;
+    banks.fill(-1);
+    banks[active * 2] = *reject;
+    banks[active * 2 + 1] = *error;
+    for (unsigned corner = 0; corner != 3; ++corner) {
+      if (corner == active)
+        continue;
+      auto flags = ASTFlags::SpecparamInitializer | ASTFlags::UnevaluatedBranch;
+      auto lookup = LookupLocation::before(node);
+      ASTContext rejectContext(*scope, lookup,
+                               flags | ASTFlags::SpecifyBlock |
+                                   ASTFlags::StaticInitializer);
+      ASTContext errorContext(*scope, lookup, flags);
+      const auto *syntax = selectSyntax(declaration->value1, corner);
+      const Expression *bound = node.getInitializer();
+      const slang::ast::Type *type = &node.getType();
+      if (syntax != declaration->value1) {
+        if (implicit)
+          std::tie(bound, type) = Expression::bindImplicitParam(
+              *typeSyntax, *syntax, declaration->equals.range(), rejectContext,
+              rejectContext);
+        else
+          bound = &Expression::bindRValue(
+              *type, *syntax, declaration->equals.range(), rejectContext);
+      }
+      if (!bound || bound->bad() || !type || type->isError())
+        continue;
+      auto r = cornerValue(*bound, corner);
+      auto e = r;
+      if (declaration->value2) {
+        e.reset();
+        if (r || (implicit && !implicit->dimensions.empty()) ||
+            hasFixedCallType(bound)) {
+          const auto &boundError = Expression::bindRValue(
+              *type, *selectSyntax(declaration->value2, corner),
+              declaration->equals.range(), errorContext);
+          if (!boundError.bad())
+            e = cornerValue(boundError, corner);
+        }
+      }
+      banks[corner * 2] = r.value_or(-1);
+      banks[corner * 2 + 1] = e.value_or(-1);
+    }
+    if (banks == std::array<int64_t, 6>{*reject, *error, *reject, *error,
+                                        *reject, *error})
+      attrs.set("path_pulse_invariant", builder.getUnitAttr());
+    else
+      attrs.set("path_pulse_corners_fs", builder.getDenseI64ArrayAttr(banks));
+  }
+
   /// IEEE 1800-2023 32.4.4: an interconnect delay delays the signal that the
   /// load port's internal net receives. Fold the ordered annotations into the
   /// net's own propagation delay (rise, fall, turn-off).
@@ -4778,70 +4965,8 @@ private:
         attrs.set("pulse_style_terminals", builder.getArrayAttr(terminals));
     }
 
-    if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>) {
-      // IEEE 1800-2017 30.7.1 defines PATHPULSE$ limits as constant timing
-      // data, and 22.7 requires delay values to be rounded to the current time
-      // precision. Freeze the rounded femtoseconds beside the semantic
-      // declaration so path preparation never reparses source text and the
-      // runtime never performs a name or timing-scale lookup.
-      if (node.name.starts_with("PATHPULSE$")) {
-        slang::TimeScale scale;
-        if (const slang::ast::Scope *scope = node.getParentScope())
-          scale = scope->getTimeScale().value_or(slang::TimeScale{});
-        uint64_t unitFs = getFemtoseconds(scale.base);
-        uint64_t precisionFs = getFemtoseconds(scale.precision);
-        auto freezeLimit =
-            [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
-          if (unitFs == 0 || precisionFs == 0 || unitFs < precisionFs ||
-              unitFs % precisionFs != 0 || !value)
-            return std::nullopt;
-          long double amount = 0;
-          if (value.isInteger()) {
-            const slang::SVInt &integer = value.integer();
-            if (integer.hasUnknown())
-              return std::nullopt;
-            if (integer.isSigned() && integer.isNegative())
-              amount = 0;
-            else {
-              std::optional<uint64_t> converted = integer.as<uint64_t>();
-              if (!converted)
-                return std::nullopt;
-              amount = static_cast<long double>(*converted);
-            }
-          } else if (value.isReal()) {
-            amount = static_cast<long double>(value.real());
-          } else if (value.isShortReal()) {
-            amount = static_cast<long double>(value.shortReal());
-          } else {
-            return std::nullopt;
-          }
-          if (!std::isfinite(amount))
-            return std::nullopt;
-          if (amount < 0)
-            amount = 0;
-          long double steps =
-              amount * static_cast<long double>(unitFs / precisionFs);
-          long double femtoseconds = std::round(steps) * precisionFs;
-          if (!std::isfinite(femtoseconds) || femtoseconds < 0 ||
-              femtoseconds >= 0x1p63L)
-            return std::nullopt;
-          return static_cast<int64_t>(femtoseconds);
-        };
-        std::optional<int64_t> reject = freezeLimit(node.getValue());
-        std::optional<int64_t> error = reject;
-        if (node.isPathPulse) {
-          reject = freezeLimit(node.getPulseRejectLimit());
-          if (std::optional<int64_t> second =
-                  freezeLimit(node.getPulseErrorLimit()))
-            error = second;
-        }
-        attrs.set("path_pulse_name", builder.getStringAttr(node.name));
-        if (reject && error) {
-          attrs.set("path_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
-          attrs.set("path_pulse_error_fs", builder.getI64IntegerAttr(*error));
-        }
-      }
-    }
+    if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>)
+      addAuthoredPathPulse(attrs, node);
 
     if constexpr (std::same_as<T, slang::ast::RootSymbol>) {
       if (std::optional<uint64_t> precision =

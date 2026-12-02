@@ -188,11 +188,15 @@ struct ReplayedPathTiming {
   PathBank delays, reject, error;
 };
 
+struct AuthoredPulseSeed {
+  std::optional<int64_t> reject;
+  std::optional<int64_t> error;
+};
+
 static std::optional<ReplayedPathTiming>
 replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
-                   std::optional<std::pair<int64_t, int64_t>> sourcePulse,
-                   bool sourcePulseKnown, uint64_t rejectPercent,
-                   uint64_t errorPercent) {
+                   std::optional<AuthoredPulseSeed> sourcePulse,
+                   uint64_t rejectPercent, uint64_t errorPercent) {
   if (!plan || plan.size() < 2 || !precision || rejectPercent > 100 ||
       errorPercent > 100)
     return std::nullopt;
@@ -214,15 +218,13 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
     limit = ratio.digits == "0" ? std::optional<int64_t>(0) : std::nullopt;
     return true;
   };
-  if (sourcePulseKnown) {
-    if (sourcePulse) {
-      reject.fill(sourcePulse->first);
-      error.fill(sourcePulse->second);
-    } else {
-      for (auto [delay, r, e] : llvm::zip_equal(delays, reject, error))
-        if (!scale(delay, rejectRatio, r) || !scale(delay, errorRatio, e))
-          return std::nullopt;
-    }
+  if (sourcePulse) {
+    reject.fill(sourcePulse->reject);
+    error.fill(sourcePulse->error);
+  } else {
+    for (auto [delay, r, e] : llvm::zip_equal(delays, reject, error))
+      if (!scale(delay, rejectRatio, r) || !scale(delay, errorRatio, e))
+        return std::nullopt;
   }
   auto update = [](SparsePathBank &current,
                    ArrayRef<std::optional<int64_t>> raw, bool increment,
@@ -3837,17 +3839,39 @@ void TalosSimPreparePass::runOnOperation() {
   // module-wide value; either overrides the default limits inherited from the
   // path delay. SDF gets the final precedence later under 30.7.3 and 32.5.
   struct PathPulseLimit {
-    std::string source;
-    std::string destination;
+    StringRef source;
+    StringRef destination;
     int64_t reject;
     int64_t error;
+    DenseI64ArrayAttr corners;
+    bool invariant;
+    bool exactTerminals;
+
+    AuthoredPulseSeed atCorner(unsigned corner) const {
+      if (invariant)
+        return {reject, error};
+      if (!corners)
+        return {};
+      auto known = [](int64_t value) -> std::optional<int64_t> {
+        return value < 0 ? std::nullopt : std::optional(value);
+      };
+      auto values = corners.asArrayRef();
+      return {known(values[corner * 2]), known(values[corner * 2 + 1])};
+    }
+  };
+  auto pulseOwner = [](Operation *operation) -> Operation * {
+    if (auto instance =
+            operation->getParentOfType<semantic::SVInstanceBodySymbolOp>())
+      return instance.getOperation();
+    return operation->getParentOp();
   };
   llvm::DenseMap<Operation *, SmallVector<PathPulseLimit, 2>> pathPulseLimits;
   semanticRoot->walk([&](semantic::SVSpecparamSymbolOp specparam) {
     auto name = specparam->getAttrOfType<StringAttr>("path_pulse_name");
     auto reject = specparam->getAttrOfType<IntegerAttr>("path_pulse_reject_fs");
     auto error = specparam->getAttrOfType<IntegerAttr>("path_pulse_error_fs");
-    if (!name)
+    if (!name ||
+        isa<semantic::SVInstanceBodySymbolOp>(specparam->getParentOp()))
       return;
     if (!reject || reject.getInt() < 0 || !error || error.getInt() < 0 ||
         error.getInt() < reject.getInt()) {
@@ -3857,14 +3881,39 @@ void TalosSimPreparePass::runOnOperation() {
       invalid = true;
       return;
     }
-    StringRef suffix =
-        name.getValue().drop_front(StringRef("PATHPULSE$").size());
+    StringRef suffix = name.getValue();
+    if (!suffix.consume_front("PATHPULSE$")) {
+      specparam.emitError("malformed PATHPULSE$ declaration");
+      invalid = true;
+      return;
+    }
+    auto corners =
+        specparam->getAttrOfType<DenseI64ArrayAttr>("path_pulse_corners_fs");
+    bool invariant = specparam->hasAttr("path_pulse_invariant");
+    if (corners && (invariant || corners.size() != 6 ||
+                    llvm::any_of(corners.asArrayRef(),
+                                 [](int64_t value) { return value < -1; }))) {
+      specparam.emitError("invalid PATHPULSE$ corner limits");
+      invalid = true;
+      return;
+    }
+    auto input = specparam->getAttrOfType<StringAttr>("path_pulse_input");
+    auto output = specparam->getAttrOfType<StringAttr>("path_pulse_output");
+    if (bool(input) != bool(output) ||
+        (input && (suffix.empty() || input.getValue().empty() ||
+                   output.getValue().empty()))) {
+      specparam.emitError("invalid PATHPULSE$ terminal metadata");
+      invalid = true;
+      return;
+    }
     StringRef source;
     StringRef destination;
-    if (!suffix.empty()) {
+    if (input) {
+      source = input.getValue();
+      destination = output.getValue();
+    } else if (!suffix.empty()) {
       auto split = suffix.split('$');
-      if (split.first.empty() || split.second.empty() ||
-          split.second.contains('$')) {
+      if (split.first.empty() || split.second.empty()) {
         emitError(getSemanticLocation(specparam))
             << "PATHPULSE$ path name is malformed";
         invalid = true;
@@ -3873,8 +3922,9 @@ void TalosSimPreparePass::runOnOperation() {
       source = split.first;
       destination = split.second;
     }
-    pathPulseLimits[specparam->getParentOp()].push_back(
-        {source.str(), destination.str(), reject.getInt(), error.getInt()});
+    pathPulseLimits[pulseOwner(specparam)].push_back(
+        {source, destination, reject.getInt(), error.getInt(), corners,
+         invariant, bool(input)});
   });
 
   llvm::StringMap<SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
@@ -4003,13 +4053,21 @@ void TalosSimPreparePass::runOnOperation() {
     SmallVector<int64_t, 12> rejectLimits, errorLimits;
     auto leafName = [](StringRef value) { return value.rsplit('.').second; };
     const PathPulseLimit *selectedPulse = nullptr;
-    for (const PathPulseLimit &pulse : pathPulseLimits[path->getParentOp()]) {
-      bool matches = pulse.source.empty() ||
-                     (leafName(inputPaths.front().path) == pulse.source &&
-                      leafName(outputTerminal->path) == pulse.destination);
-      if (matches && (!selectedPulse || !pulse.source.empty()))
-        selectedPulse = &pulse;
-    }
+    auto ownerPulses = pathPulseLimits.find(pulseOwner(path));
+    if (ownerPulses != pathPulseLimits.end())
+      for (const PathPulseLimit &pulse : ownerPulses->second) {
+        StringRef source = inputPaths.front().path,
+                  destination = outputTerminal->path;
+        if (!pulse.exactTerminals) {
+          source = leafName(source);
+          destination = leafName(destination);
+        }
+        bool matches =
+            pulse.source.empty() ||
+            (source == pulse.source && destination == pulse.destination);
+        if (matches && (!selectedPulse || !pulse.source.empty()))
+          selectedPulse = &pulse;
+      }
     auto sdfPlan = path->getAttrOfType<ArrayAttr>("sdf_pulse_plan");
     // Legacy semantic IR can already contain selected scalar SDF limits.
     auto sdfReject = path->getAttrOfType<IntegerAttr>("sdf_pulse_reject_fs");
@@ -4019,13 +4077,13 @@ void TalosSimPreparePass::runOnOperation() {
     auto sdfErrorPercent =
         path->getAttrOfType<IntegerAttr>("sdf_pulse_error_millipercent");
     std::optional<ReplayedPathTiming> sdfTiming;
-    std::optional<std::pair<int64_t, int64_t>> sourcePulse;
     if (sdfPlan) {
+      std::optional<AuthoredPulseSeed> sourcePulse;
       if (selectedPulse)
-        sourcePulse = {selectedPulse->reject, selectedPulse->error};
+        sourcePulse =
+            AuthoredPulseSeed{selectedPulse->reject, selectedPulse->error};
       sdfTiming = replaySDFPulsePlan(sdfPlan, pulsePrecision, sourcePulse,
-                                     /*sourcePulseKnown=*/true, rejectPercent,
-                                     errorPercent);
+                                     rejectPercent, errorPercent);
       if (!sdfTiming || sdfTiming->delays !=
                             timing::expandPathDelays(normalizedDelays.data(),
                                                      normalizedDelays.size())) {
@@ -4099,7 +4157,16 @@ void TalosSimPreparePass::runOnOperation() {
         return;
       }
       bool delayInvariant = path->hasAttr("timing_delay_invariant");
-      std::optional<std::array<ReplayedPathTiming, 3>> sdfCorners;
+      bool legacyPulseOverrides = sdfReject || sdfError || sdfRejectPercent ||
+                                  sdfErrorPercent ||
+                                  path->hasAttr("sdf_unselected_pulse_limits");
+      std::optional<std::array<ReplayedPathTiming, 3>> pathTimingCorners;
+      auto delaysAt = [&](unsigned corner) -> ArrayRef<int64_t> {
+        if (!corners)
+          return normalizedDelays;
+        size_t arity = corners.size() / 3;
+        return corners.asArrayRef().slice(corner * arity, arity);
+      };
       auto plans = path->getAttrOfType<ArrayAttr>("sdf_pulse_corner_plans");
       if (sdfTiming && plans && (corners || delayInvariant)) {
         auto selected =
@@ -4111,28 +4178,41 @@ void TalosSimPreparePass::runOnOperation() {
           invalid = true;
           return;
         }
-        auto &replayed = sdfCorners.emplace();
+        auto &replayed = pathTimingCorners.emplace();
         for (unsigned index = 0; index != replayed.size(); ++index) {
           Attribute candidate = plans[index + 1];
           auto plan = isa<UnitAttr>(candidate) ? sdfPlan
                                                : dyn_cast<ArrayAttr>(candidate);
-          auto result =
-              index == selected.getUInt()
-                  ? sdfTiming
-                  : replaySDFPulsePlan(plan, pulsePrecision, {}, !sourcePulse,
-                                       rejectPercent, errorPercent);
-          ArrayRef<int64_t> expected = normalizedDelays;
-          if (corners) {
-            size_t arity = corners.size() / 3;
-            expected = corners.asArrayRef().slice(index * arity, arity);
-          }
+          std::optional<AuthoredPulseSeed> seed;
+          if (selectedPulse)
+            seed = selectedPulse->atCorner(index);
+          auto result = index == selected.getUInt()
+                            ? sdfTiming
+                            : replaySDFPulsePlan(plan, pulsePrecision, seed,
+                                                 rejectPercent, errorPercent);
+          auto expected = delaysAt(index);
           if (!result ||
               result->delays !=
                   timing::expandPathDelays(expected.data(), expected.size())) {
-            sdfCorners.reset();
+            pathTimingCorners.reset();
             break;
           }
           replayed[index] = *result;
+        }
+      } else if (!sdfPlan && selectedPulse && !legacyPulseOverrides &&
+                 (corners || delayInvariant)) {
+        auto &retained = pathTimingCorners.emplace();
+        for (unsigned index = 0; index != retained.size(); ++index) {
+          auto pulse = selectedPulse->atCorner(index);
+          if (!pulse.reject || !pulse.error || *pulse.reject > *pulse.error) {
+            pathTimingCorners.reset();
+            break;
+          }
+          auto values = delaysAt(index);
+          retained[index].delays =
+              timing::expandPathDelays(values.data(), values.size());
+          retained[index].reject.fill(*pulse.reject);
+          retained[index].error.fill(*pulse.error);
         }
       }
       // Alternate corners can require explicit transitions even when the
@@ -4140,13 +4220,17 @@ void TalosSimPreparePass::runOnOperation() {
       size_t count = normalizedDelays.size();
       size_t reflectionArity =
           corners && size_t(corners.size()) != 3 * count ? 12 : count;
-      if (sdfTiming) {
+      if (sdfTiming || pathTimingCorners) {
         const size_t delayArity = corners ? corners.size() / 3 : count;
+        ReplayedPathTiming active{
+            timing::expandPathDelays(normalizedDelays.data(), count),
+            timing::expandPathDelays(rejectLimits.data(), count),
+            timing::expandPathDelays(errorLimits.data(), count)};
         reflectionArity = *llvm::find_if(pathArities, [&](size_t arity) {
-          if (!fitsPathArity(*sdfTiming, arity))
+          if (!fitsPathArity(active, arity))
             return false;
-          if (sdfCorners)
-            return llvm::all_of(*sdfCorners, [&](const auto &corner) {
+          if (pathTimingCorners)
+            return llvm::all_of(*pathTimingCorners, [&](const auto &corner) {
               return fitsPathArity(corner, arity);
             });
           // Delay-only alternatives can remain available when a pulse
@@ -4176,9 +4260,7 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         return;
       }
-      bool defaultPulse = !selectedPulse && !sdfReject && !sdfError &&
-                          !sdfRejectPercent && !sdfErrorPercent && !sdfPlan &&
-                          !path->hasAttr("sdf_unselected_pulse_limits");
+      bool defaultPulse = !selectedPulse && !sdfPlan && !legacyPulseOverrides;
       bool pulseInvariant = delayInvariant && defaultPulse;
       DenseI64ArrayAttr delayCorners, rejectCorners, errorCorners;
       if (corners) {
@@ -4208,16 +4290,20 @@ void TalosSimPreparePass::runOnOperation() {
           errorCorners = ticks(percentLimits(values, errorPercent));
         }
       }
-      if (sdfCorners) {
+      if (pathTimingCorners) {
+        PathBank activeReject =
+            timing::expandPathDelays(rejectLimits.data(), count);
+        PathBank activeError =
+            timing::expandPathDelays(errorLimits.data(), count);
         pulseInvariant =
             (delayInvariant || (reject != active && error != active)) &&
-            llvm::all_of(*sdfCorners, [&](const auto &corner) {
-              return corner.reject == sdfTiming->reject &&
-                     corner.error == sdfTiming->error;
+            llvm::all_of(*pathTimingCorners, [&](const auto &corner) {
+              return corner.reject == activeReject &&
+                     corner.error == activeError;
             });
         if (!pulseInvariant) {
           SmallVector<int64_t, 36> rejects, errors;
-          for (const auto &corner : *sdfCorners) {
+          for (const auto &corner : *pathTimingCorners) {
             llvm::append_range(
                 rejects, ArrayRef(corner.reject).take_front(reflectionArity));
             llvm::append_range(
@@ -4226,7 +4312,7 @@ void TalosSimPreparePass::runOnOperation() {
           rejectCorners = ticks(rejects);
           errorCorners = ticks(errors);
           if (!rejectCorners || !errorCorners) {
-            path.emitError("SDF pulse corner is not in design precision ticks");
+            path.emitError("pulse corner is not in design precision ticks");
             invalid = true;
             return;
           }
