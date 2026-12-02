@@ -1,7 +1,0 @@
-// REQUIRES: native-elf
-// The bytecode tier loads the same VPI startup libraries as vpi.sv.
-// RUN: mkdir -p %t.dir/lib %t.dir/bin
-// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_test.so -o %t.dir/lib/libtalos_vpi_test.so
-// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_second.so -o %t.dir/lib/libtalos_vpi_second.so
-// RUN: cd %t.dir && talos --execution-tier=bytecode --vpi=full %S/vpi.sv lib/libtalos_vpi_test.so lib/libtalos_vpi_second.so -o bin/simulator-bytecode
-// RUN: %t.dir/bin/simulator-bytecode | FileCheck %S/vpi.sv --check-prefix=OUTPUT

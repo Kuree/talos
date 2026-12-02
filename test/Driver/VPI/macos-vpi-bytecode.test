@@ -1,0 +1,4 @@
+// REQUIRES: native-macho
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -dynamiclib -Wl,-undefined,dynamic_lookup -Wl,-install_name,@rpath/first.dylib %S/Inputs/vpi_startup.c -I%resource_dir/include -o %t.dir/lib/first.dylib
+// RUN: cd %t.dir && %talos --execution-tier=bytecode --vpi=full %S/vpi-force-release.sv lib/first.dylib -o bin/simulator-bc && ./bin/simulator-bc | FileCheck %S/vpi-force-release.sv

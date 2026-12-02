@@ -1,0 +1,5 @@
+// REQUIRES: native-macho
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -dynamiclib -Wl,-undefined,dynamic_lookup -Wl,-install_name,@rpath/first.dylib %S/Inputs/vpi_startup_first.c -I%resource_dir/include -o %t.dir/lib/first.dylib
+// RUN: %target_clang -dynamiclib -Wl,-undefined,dynamic_lookup -Wl,-install_name,@rpath/second.dylib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -o %t.dir/lib/second.dylib
+// RUN: cd %t.dir && %talos --execution-tier=bytecode --vpi=full %S/vpi-startup-link.sv lib/first.dylib lib/first.dylib lib/second.dylib -o bin/simulator && ./bin/simulator | FileCheck %S/vpi-startup-link.sv --check-prefix=OUTPUT

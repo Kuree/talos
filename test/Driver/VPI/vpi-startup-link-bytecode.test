@@ -1,0 +1,8 @@
+// REQUIRES: native-elf
+// The bytecode tier runs the startup tables and lifecycle callbacks of
+// vpi-startup-link.sv in the same order.
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_first.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_first.so -o %t.dir/lib/libtalos_vpi_first.so
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_second.so -o %t.dir/lib/libtalos_vpi_second.so
+// RUN: cd %t.dir && talos --execution-tier=bytecode --vpi=full %S/vpi-startup-link.sv lib/libtalos_vpi_first.so lib/libtalos_vpi_first.so lib/libtalos_vpi_second.so -o bin/simulator
+// RUN: %t.dir/bin/simulator | FileCheck %S/vpi-startup-link.sv --check-prefix=OUTPUT

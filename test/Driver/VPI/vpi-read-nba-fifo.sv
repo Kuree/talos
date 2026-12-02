@@ -4,8 +4,8 @@
 // RUN: talos -O3 --vpi=read --mlir-timing %t/top.sv %t/client.so -o %t/sim 2>%t/plan && FileCheck %s --check-prefix=PLAN < %t/plan
 // RUN: %t/sim | FileCheck %s && env WATCH=1 %t/sim | FileCheck %s --check-prefix=WATCH
 // RUN: talos -O3 --vpi=read --execution-tier=bytecode %t/top.sv %t/client.so -o %t/bc && env WATCH=1 %t/bc | FileCheck %s --check-prefix=WATCH
-// RUN: talos -O3 --vpi=read %S/native-copy-activation.sv %t/client.so -o %t/force && %t/force | FileCheck %S/native-copy-activation.sv
-// RUN: talos -O3 --vpi=read --execution-tier=bytecode %S/native-copy-activation.sv %t/client.so -o %t/force-bc && %t/force-bc | FileCheck %S/native-copy-activation.sv
+// RUN: talos -O3 --vpi=read %S/../native-copy-activation.sv %t/client.so -o %t/force && %t/force | FileCheck %S/../native-copy-activation.sv
+// RUN: talos -O3 --vpi=read --execution-tier=bytecode %S/../native-copy-activation.sv %t/client.so -o %t/force-bc && %t/force-bc | FileCheck %S/../native-copy-activation.sv
 // PLAN: talos native unchanged NBA roots: {{.*}}exclusive-fifo={{[1-9][0-9]*}}
 // CHECK: pulses=5 q=00 neighbor=72
 // CHECK: changes=0

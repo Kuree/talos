@@ -1,0 +1,4 @@
+// REQUIRES: native-macho
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -dynamiclib -Wl,-undefined,dynamic_lookup -Wl,-install_name,@rpath/second.dylib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -o %t.dir/lib/second.dylib
+// RUN: not %talos --vpi=off %S/vpi-startup-off.sv %t.dir/lib/second.dylib -o %t.dir/off 2>&1 | FileCheck %S/vpi-startup-off.sv

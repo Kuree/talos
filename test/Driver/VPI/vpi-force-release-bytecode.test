@@ -1,0 +1,7 @@
+// REQUIRES: native-elf
+// The bytecode tier runs the same startup library and force/release calls as
+// vpi-force-release.sv.
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_test.so -o %t.dir/lib/libtalos_vpi_test.so
+// RUN: cd %t.dir && talos --execution-tier=bytecode --vpi=full %S/vpi-force-release.sv lib/libtalos_vpi_test.so -o bin/simulator-bytecode
+// RUN: %t.dir/bin/simulator-bytecode | FileCheck %S/vpi-force-release.sv

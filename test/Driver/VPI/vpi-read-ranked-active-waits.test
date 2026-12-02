@@ -1,11 +1,11 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
 // RUN: %target_clang -fPIC -shared -nostdlib %t/reader.c -I%resource_dir/include -o %t/reader.so
-// RUN: talos -O3 --vpi=read --native-scheduler=eval --nba-queue=generic --mlir-timing %S/eval-ranked-active-waits.sv %t/reader.so -o %t/sim 2> %t/plan
-// RUN: FileCheck %S/eval-ranked-active-waits.sv --check-prefix=PLAN < %t/plan
-// RUN: %t/sim > %t/out && FileCheck %S/eval-ranked-active-waits.sv < %t/out && FileCheck %s < %t/out
-// RUN: talos -O3 --vpi=read --native-scheduler=generic %S/eval-ranked-active-waits.sv %t/reader.so -o %t/framed && %t/framed | diff -u %t/out -
-// RUN: talos -O3 --vpi=read --execution-tier=bytecode %S/eval-ranked-active-waits.sv %t/reader.so -o %t/bytecode && %t/bytecode | diff -u %t/out -
+// RUN: talos -O3 --vpi=read --native-scheduler=eval --nba-queue=generic --mlir-timing %S/../eval-ranked-active-waits.sv %t/reader.so -o %t/sim 2> %t/plan
+// RUN: FileCheck %S/../eval-ranked-active-waits.sv --check-prefix=PLAN < %t/plan
+// RUN: %t/sim > %t/out && FileCheck %S/../eval-ranked-active-waits.sv < %t/out && FileCheck %s < %t/out
+// RUN: talos -O3 --vpi=read --native-scheduler=generic %S/../eval-ranked-active-waits.sv %t/reader.so -o %t/framed && %t/framed | diff -u %t/out -
+// RUN: talos -O3 --vpi=read --execution-tier=bytecode %S/../eval-ranked-active-waits.sv %t/reader.so -o %t/bytecode && %t/bytecode | diff -u %t/out -
 // CHECK: VPI ticks=3
 
 //--- reader.c

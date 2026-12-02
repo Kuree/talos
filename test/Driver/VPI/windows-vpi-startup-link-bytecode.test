@@ -1,0 +1,7 @@
+// REQUIRES: windows
+// RUN: %split-file %S/../Inputs/windows-pi.defs %t.dir
+// RUN: %llvm_dist/bin/llvm-dlltool -m %dlltool_machine -D simulator.exe -d %native_support/talos-pi.def -l %t.dir/host.lib
+// RUN: %target_clang -fuse-ld=lld -shared %S/Inputs/vpi_startup_first.c -I%resource_dir/include %t.dir/host.lib -Xlinker /export:vlog_startup_routines,data -o %t.dir/first.dll
+// RUN: %target_clang -fuse-ld=lld -shared %S/Inputs/vpi_startup_second.c -I%resource_dir/include %t.dir/host.lib -Xlinker /export:vlog_startup_routines,data -o %t.dir/second.dll
+// RUN: cd %t.dir && talos --execution-tier=bytecode --vpi=full %S/vpi-startup-link.sv first.dll first.dll second.dll -o simulator.exe
+// RUN: %t.dir/simulator.exe | FileCheck %S/vpi-startup-link.sv --check-prefix=OUTPUT
