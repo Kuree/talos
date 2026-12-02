@@ -42,6 +42,10 @@ module attributes {
         ordinal 0 hierarchy "top.second.m" debug "m"
     simulation.vpi_object.anchor @second_dot id 7 type 606 in 3 parent @second
         ordinal 1 hierarchy "top.second.\\m.dot " debug "m.dot"
+    simulation.vpi_object.anchor @first_clock id 16 type 650 in 2 parent @first
+        ordinal 3 hierarchy "top.first.\\cb.dot " debug "cb.dot"
+    simulation.vpi_object.anchor @second_clock id 17 type 650 in 3 parent @second
+        ordinal 2 hierarchy "top.second.\\cb.dot " debug "cb.dot"
     simulation.vpi_typespec.decl @bus_type id 0 in 1 owner @top
         hierarchy "@bus" debug "bus" <{origin = 1 : i32, target_type = #plain}>
     simulation.vpi_typespec.decl @port_type id 1 in 1 owner @top
@@ -116,6 +120,23 @@ module attributes {
     simulation.storage.decl 4 in 1 : !port design
         hierarchy "top.Node.shared" <{vpi_type = #port}>
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.initial"
+    simulation.statement.decl 1 in 1 scope 1 type 13
+    simulation.statement_site.decl 1 on 1 phase 0
+    simulation.vpi_statement_relation.decl code_unit 1 type 24 selector 104 ordinal 0 modes 1 to 1
+    simulation.vpi_expression.decl @event_ref id 0 type 34 in 1
+        owned_by #simulation.vpi_ref<kind = statement, id = 1 : i64>
+        selector 71 handle ordinal 0 <{source_only}>
+        {clocking_reference_name = "cb.dot"} loc("virtual-clocking.sv":10:5)
+    simulation.vpi_expression.decl @clock_ref id 1 type 650 in 1
+        owned_by #simulation.vpi_ref<kind = symbol, symbol = @event_ref>
+        selector 714 handle ordinal 0 <{source_only}>
+        {clocking_reference_name = "cb.dot"} loc("virtual-clocking.sv":10:5)
+    simulation.vpi_relation.decl #simulation.vpi_ref<kind = statement, id = 1 : i64>
+        selector 71 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @event_ref>
+    simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @event_ref>
+        selector 714 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @clock_ref>
+    simulation.vpi_relation.decl #simulation.vpi_ref<kind = symbol, symbol = @clock_ref>
+        selector 714 handle ordinal 0 to #simulation.vpi_ref<kind = storage, id = 0 : i64>
     simulation.func @initial(%ctx: !simulation.context
         {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {

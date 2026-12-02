@@ -36,6 +36,12 @@ inline constexpr bool isVPIConstantDeclaration(uint32_t kind) {
          kind == uint32_t(Kind::SpecParam) || kind == uint32_t(Kind::EnumConst);
 }
 
+// Source occurrences of a virtual-interface clocking block and its event.
+inline constexpr bool isVPIClockingReference(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::ClockingBlock) ||
+         kind == uint32_t(VPIObjectKind::NamedEvent);
+}
+
 inline constexpr bool isVPIMatchAssignment(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::Assignment);
 }
@@ -88,7 +94,8 @@ inline constexpr uint32_t vpiMatchAssignmentArity(uint32_t code) {
 }
 
 inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
-  return kind == uint32_t(VPIObjectKind::CaseProperty) ||
+  return isVPIClockingReference(kind) ||
+         kind == uint32_t(VPIObjectKind::CaseProperty) ||
          kind == uint32_t(VPIObjectKind::CasePropertyItem) ||
          kind == uint32_t(VPIObjectKind::ClockedProp) ||
          kind == uint32_t(VPIObjectKind::ClockedSeq) ||
@@ -109,6 +116,8 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
     return count >= 1;
   case VPIObjectKind::EventControl:
   case VPIObjectKind::DelayControl:
+  case VPIObjectKind::ClockingBlock:
+  case VPIObjectKind::NamedEvent:
     return count == 1;
   case VPIObjectKind::ClockedProp:
   case VPIObjectKind::ClockedSeq:
@@ -139,6 +148,8 @@ inline constexpr bool isVPISourceControlOperand(uint32_t kind, uint32_t code,
                                                 bool hasFlags, bool eventSlot) {
   if (kind == uint32_t(VPIObjectKind::SequenceInst))
     return eventSlot && !hasFlags; // IEEE 1800-2023 9.4.2.4.
+  if (kind == uint32_t(VPIObjectKind::NamedEvent))
+    return eventSlot && !hasFlags && !code;
   return kind == uint32_t(VPIObjectKind::Operation) && !hasFlags &&
          (eventSlot || !isVPIClockSyntax(code));
 }
@@ -163,6 +174,9 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
     return {{{uint32_t(Rel::ConditionRel), 0, 1, false}, {0, count, 0, false}}};
   case Kind::DelayControl:
     return {{{uint32_t(Rel::DelayRel), 0, 1, false}, {0, count, 0, false}}};
+  case Kind::ClockingBlock:
+  case Kind::NamedEvent:
+    return {{{uint32_t(Rel::PrefixRel), 0, 1, false}, {0, count, 0, false}}};
   case Kind::CaseProperty:
     return {{{uint32_t(Rel::ConditionRel), 0, 1, false},
              {uint32_t(Kind::CasePropertyItem), 1, count - 1, true}}};
@@ -258,6 +272,8 @@ inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
     return selector == uint32_t(VPIRelationKind::ConditionRel);
   if (kind == uint32_t(VPIObjectKind::DelayControl))
     return selector == uint32_t(VPIRelationKind::DelayRel);
+  if (isVPIClockingReference(kind))
+    return selector == uint32_t(VPIRelationKind::PrefixRel);
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))

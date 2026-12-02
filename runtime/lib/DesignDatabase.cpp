@@ -3715,6 +3715,10 @@ bool isTimeLiteralNode(const uint8_t *node) {
          read16(node + 2) == vpiTimeConstant;
 }
 
+bool isClockingReferenceNode(const uint8_t *node) {
+  return talos::reflection::isVPIClockingReference(read16(node));
+}
+
 bool frozenExpressionLeaf(const Database &database, uint64_t cursor,
                           VPIFrozenValue &value) {
   uint32_t scope = 0, memberIndex = 0, specialization = 0, packed = 0;
@@ -4229,6 +4233,15 @@ bool validateExpressions(
       if ((kind == Kind::EventControl || kind == Kind::DelayControl) &&
           ordinal != 0)
         return false; // The declaration owns the complete timing control.
+      bool clockingReference = isClockingReferenceNode(node);
+      if (clockingReference) {
+        uint32_t name = read32(node + 28);
+        uint64_t offset = database.strings + name;
+        if ((!ordinal && kind == Kind::ClockingBlock) || !name ||
+            !getString(database, offset, text) || text.empty() ||
+            database.data[offset - 1] != 0)
+          return false;
+      }
       if (minTypMax && (sourceOnly || talos::reflection::vpiMinTypMaxOperand(
                                           read32(node + 28)) >= 3))
         return false;
@@ -4237,7 +4250,7 @@ bool validateExpressions(
       auto assertionSlots =
           talos::reflection::vpiAssertionOperandRanges(uint32_t(kind), size);
       uint32_t sourceFlags =
-          sourceOnly
+          sourceOnly && !clockingReference
               ? talos::reflection::expressionSourceFlags(read32(node + 28))
               : 0;
       bool matchProjection =
@@ -4258,7 +4271,7 @@ bool validateExpressions(
       if (!matchProjection && assertionStructure &&
           (!sourceOnly || definitionDefault || code ||
            !assertionSlots[0].count ||
-           (read32(node + 28) != UINT32_MAX &&
+           (!clockingReference && read32(node + 28) != UINT32_MAX &&
             !talos::reflection::validVPIAssertionStructureFlags(uint32_t(kind),
                                                                 sourceFlags))))
         return false;
@@ -4416,7 +4429,14 @@ bool validateExpressions(
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
           bool valid = false;
-          if (sequenceDecl || matchCall)
+          if (clockingReference) {
+            valid = kind == Kind::ClockingBlock &&
+                    childKind == uint32_t(Kind::VirtualInterfaceVar) &&
+                    semantic < database.semanticTypeCount &&
+                    (read32(database.data + database.semanticTypes +
+                            uint64_t{semantic} * kSemanticTypeSize) &
+                     0xff) == TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE;
+          } else if (sequenceDecl || matchCall)
             valid = semantic == UINT32_MAX;
           else if (childKind == uint32_t(Kind::NamedEvent))
             valid = eventSlot && semantic < database.semanticTypeCount &&
@@ -4466,6 +4486,11 @@ bool validateExpressions(
                                !(kind == Kind::SequenceInst && child != 0))))
             return false;
           childKind = read16(childNode);
+          if (clockingReference &&
+              (kind != Kind::NamedEvent ||
+               childKind != uint32_t(Kind::ClockingBlock) ||
+               read32(childNode + 28) != read32(node + 28)))
+            return false;
         }
         uint32_t selector =
             kind == Kind::Operation ? uint32_t(Rel::OperandRel)
@@ -4481,7 +4506,8 @@ bool validateExpressions(
         if (matchProjection) {
           if (child == 0) {
             if (childKind != uint32_t(kind) ||
-                (childNode && read32(childNode + 4) == UINT32_MAX &&
+                (childNode && !isClockingReferenceNode(childNode) &&
+                 read32(childNode + 4) == UINT32_MAX &&
                  read32(childNode + 28) ==
                      talos::reflection::expressionMatchProjection))
               return false;
@@ -4524,7 +4550,9 @@ bool validateExpressions(
                                                                  selector)) &&
               !talos::reflection::isVPISourceControlOperand(
                   childKind, read16(childNode + 2),
-                  read32(childNode + 28) != UINT32_MAX, eventSlot))
+                  !isClockingReferenceNode(childNode) &&
+                      read32(childNode + 28) != UINT32_MAX,
+                  eventSlot))
             return false;
         }
         const auto *edge =
@@ -4847,7 +4875,7 @@ bool validateExpressions(
     for (uint32_t ordinal = 0; ordinal != read32(recipe + 8); ++ordinal) {
       const uint8_t *node = expressionNode(database, recipe, ordinal);
       Kind kind = static_cast<Kind>(read16(node));
-      if (read32(node + 4) == UINT32_MAX &&
+      if (!isClockingReferenceNode(node) && read32(node + 4) == UINT32_MAX &&
           read32(node + 28) == talos::reflection::expressionMatchProjection)
         continue;
       if (talos::reflection::isVPIMatchAssignment(uint32_t(kind))) {
@@ -8914,6 +8942,8 @@ bool validateDatabaseImpl(const Database &database) {
   uint32_t ownedClockingIOCount = 0;
   std::optional<uint32_t> clockingIONameOwner;
   std::unordered_set<std::string_view> clockingIONames;
+  std::optional<uint32_t> interfaceClockingNameOwner;
+  std::unordered_set<std::string_view> interfaceClockingNames;
   std::unordered_map<uint32_t, uint32_t> actualScopes, lexicalClassScopes;
   std::vector<std::pair<uint32_t, uint32_t>> expressionReferences;
   std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>
@@ -9511,6 +9541,21 @@ bool validateDatabaseImpl(const Database &database) {
     bool targetExpression = sourceExpressionObjects.count(packedTarget) != 0;
     using Kind = talos::reflection::VPIObjectKind;
     using Relation = talos::reflection::VPIRelationKind;
+    if (sourceKind == uint32_t(Kind::Interface) &&
+        selector == uint32_t(Kind::ClockingBlock)) {
+      auto name = fixedNames.find(packedTarget);
+      if (name != fixedNames.end()) {
+        if (interfaceClockingNameOwner != sourceEndpoint) {
+          interfaceClockingNames.clear();
+          interfaceClockingNameOwner = sourceEndpoint;
+        }
+        if (name->second.empty() ||
+            !interfaceClockingNames.insert(name->second).second ||
+            recordedScopeOffset(database, targetTable, target) !=
+                uint64_t(sourceRecord - database.data))
+          return false;
+      }
+    }
     if (selector == uint32_t(Kind::ClockingIODecl)) {
       if (!clockingIOCount || sourceKind != uint32_t(Kind::ClockingBlock) ||
           targetTable != talos::reflection::TableKind::StaticObject ||
@@ -11871,6 +11916,17 @@ talos_rt_status designVPIFixedProperty(const Database &database,
                           expressionOrdinal, root, recipe, node)) {
     if (!talos::reflection::findVPIProperty(read16(node), selector))
       return TALOS_RT_EOF;
+    if (selector == 2 && isClockingReferenceNode(node)) {
+      uint64_t offset = database.strings + read32(node + 28);
+      std::string_view name;
+      if (!getString(database, offset, name))
+        return TALOS_RT_INVALID_DESIGN;
+      outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::String);
+      outValue->payload = offset;
+      outValue->stringData = reinterpret_cast<const uint8_t *>(name.data());
+      outValue->stringSize = name.size();
+      return TALOS_RT_OK;
+    }
     if ((selector == 39 &&
          (read16(node) ==
               uint32_t(talos::reflection::VPIObjectKind::Operation) ||
@@ -12465,7 +12521,7 @@ talos_rt_status designVPIRelationRange(const Database &database,
     using Rel = talos::reflection::VPIRelationKind;
     Kind kind = static_cast<Kind>(read16(node));
     bool matchProjection =
-        read32(node + 4) == UINT32_MAX &&
+        !isClockingReferenceNode(node) && read32(node + 4) == UINT32_MAX &&
         read32(node + 28) == talos::reflection::expressionMatchProjection;
     bool assertionStructure =
         talos::reflection::isVPIStructuredAssertionExpression(uint32_t(kind));
@@ -14657,7 +14713,8 @@ talos_rt_status talos_rt_cached_design_source(const talos_rt_context *context,
         (read16(node) !=
              uint16_t(talos::reflection::VPIObjectKind::EventControl) &&
          read16(node) !=
-             uint16_t(talos::reflection::VPIObjectKind::DelayControl)))
+             uint16_t(talos::reflection::VPIObjectKind::DelayControl) &&
+         !isClockingReferenceNode(node)))
       return TALOS_RT_INVALID_HANDLE;
     uint32_t relative = read32(node + 16);
     fileOffset = relative == UINT32_MAX ? 0 : database->strings + relative;
@@ -15852,8 +15909,9 @@ talos_rt_cached_vpi_expression(const talos_rt_context *context,
   outInfo->operandCount = read32(node + 12);
   outInfo->sourceOnly = read32(node + 4) == UINT32_MAX;
   if (outInfo->sourceOnly) {
-    outInfo->sourceFlags =
-        talos::reflection::expressionSourceFlags(read32(node + 28));
+    if (!isClockingReferenceNode(node))
+      outInfo->sourceFlags =
+          talos::reflection::expressionSourceFlags(read32(node + 28));
     return TALOS_RT_OK;
   }
   if (outInfo->kind == uint32_t(talos::reflection::VPIObjectKind::Operation) &&
@@ -15901,7 +15959,7 @@ talos_rt_cached_vpi_matched_subject(const talos_rt_context *context,
   if (!database ||
       !expressionForCursor(*database, cursor.offset, rootIndex, ordinal, root,
                            recipe, node) ||
-      read32(node + 4) != UINT32_MAX ||
+      isClockingReferenceNode(node) || read32(node + 4) != UINT32_MAX ||
       read32(node + 28) != talos::reflection::expressionMatchProjection)
     return TALOS_RT_EOF;
   uint64_t position = uint64_t{read32(recipe + 12)} + read32(node + 8);

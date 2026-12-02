@@ -407,6 +407,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint32_t semantic, firstOperand, operandCount;
     Source source;
     uint32_t frozen;
+    StringAttr clockingName{};
   };
   struct ExpressionLeafShapeRecord {
     uint32_t semantic;
@@ -5777,9 +5778,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
                     sim::get<sim::metadata::VpiExpressionIdentifier>(child))))
               return {};
           }
-          nodes.push_back({uint16_t(node.getVpiKind()), code, *semantic, first,
-                           uint32_t(operands.size() - first), sourceFor(node),
-                           *frozen});
+          nodes.push_back(
+              {uint16_t(node.getVpiKind()), code, *semantic, first,
+               uint32_t(operands.size() - first), sourceFor(node), *frozen,
+               node->getAttrOfType<StringAttr>("clocking_reference_name")});
         }
       } else {
         ExpressionLeafShapeRecord shape;
@@ -5812,6 +5814,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
           append32(key, node.source.lineColumn >> 32);
           append32(key, node.source.lineColumn);
           append32(key, node.frozen);
+          if (node.clockingName) {
+            StringRef name = node.clockingName.getValue();
+            append32(key, name.size());
+            key.append(name.data(), name.size());
+          }
         }
         for (auto operand : operands)
           append32(key, operand);
@@ -5911,6 +5918,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint32_t vpiKind = 0;
   };
   DenseMap<uint32_t, PropertySource> propertySources;
+  llvm::DenseSet<StringRef> virtualClockingNames;
+  for (const auto &node : expressionNodes)
+    if (node.kind == uint32_t(VPIObjectKind::ClockingBlock) &&
+        node.clockingName)
+      virtualClockingNames.insert(node.clockingName.getValue());
   auto rememberPropertySource = [&](TableKind table, uint32_t index,
                                     uint32_t vpiKind,
                                     Operation *operation) -> LogicalResult {
@@ -6166,6 +6178,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
         }
         return !leaf.empty();
       };
+      if (!virtualClockingNames.empty() &&
+          exactKind == uint32_t(VPIObjectKind::ClockingBlock)) {
+        auto block = cast<sim::SimVPIObjectAnchorOp>(operation);
+        auto parent =
+            block.getParentAttr()
+                ? anchorsBySymbol.lookup(block.getParentAttr().getValue())
+                : sim::SimVPIObjectAnchorOp{};
+        if (parent &&
+            parent.getVpiKind() == uint32_t(VPIObjectKind::Interface) &&
+            virtualClockingNames.contains(block.getDebugName()) &&
+            failed(addFixedProperty(operation, packedSource, exactKind, 2,
+                                    block.getDebugNameAttr())))
+          return failure();
+      }
       if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation);
           storage && (staticLocalBindings.contains(storage.getId()) ||
                       anchoredVariableStorageIDs.contains(storage.getId()) ||
@@ -6529,6 +6555,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
     if (property.kindAndFlags ==
         static_cast<uint16_t>(VPIPropertyValueKind::String))
       intern(property.stringPayload);
+  for (const auto &node : expressionNodes)
+    if (node.clockingName)
+      intern(node.clockingName.getValue());
   if ((!semanticTypes.empty() || !staticObjects.empty() ||
        !definitions.empty()) &&
       strings.size() > UINT32_MAX) {
@@ -7559,7 +7588,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
                        : uint32_t(intern(node.source.file)));
     writer.setLine(node.source.lineColumn >> 32);
     writer.setColumn(node.source.lineColumn);
-    writer.setFrozenValueIndex(node.frozen);
+    // A source-only clocking reference shares this word with value nodes.
+    writer.setFrozenValueIndex(
+        node.clockingName ? uint32_t(intern(node.clockingName.getValue()))
+                          : node.frozen);
   }
   for (auto [index, target] : llvm::enumerate(expressionOperands)) {
     ExpressionOperandWriter writer(output.data() + expressionOperandOffset +

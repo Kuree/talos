@@ -645,6 +645,8 @@ VPIExpressionMaterializer::resolveImpl(
   DenseMap<size_t, SmallVector<unsigned>> retainedMatchItems;
   plan.push_back({expression, {}});
   plan.front().clockEvent = selector == uint32_t(Rel::ClockingEventRel);
+  bool proceduralEvent = ownerKind == uint32_t(Kind::EventControl) &&
+                         selector == uint32_t(Rel::ConditionRel);
   plan.front().sequenceOnly = sequenceOnly;
   plan.front().sequenceClock = sequenceClock;
   auto appendChild = [&](size_t parent, Planned child) -> FailureOr<unsigned> {
@@ -928,6 +930,32 @@ VPIExpressionMaterializer::resolveImpl(
     if (partitioned)
       continue;
     plan[index].source = source;
+    if ((plan[index].clockEvent || proceduralEvent) &&
+        isa<semantic::SVMemberAccessExpressionOp>(source) &&
+        source->hasAttr("virtual_interface_clocking_block_event")) {
+      auto name = source->getAttrOfType<StringAttr>("member_name");
+      auto children = getChildren(source);
+      if (!name || name.empty() || children.empty())
+        return unsupported();
+      auto receiver = declarations.resolve(children.front());
+      if (!receiver || receiver->kind != uint32_t(Kind::VirtualInterfaceVar))
+        return unsupported();
+      // IEEE 1800-2023 14.10, 37.48 and 37.61. The clocking event and
+      // clocking block use have distinct identities and ordered prefixes.
+      plan[index].kind = uint32_t(Kind::NamedEvent);
+      plan[index].sourceOnly = true;
+      Planned clock{source, {}};
+      clock.kind = uint32_t(Kind::ClockingBlock);
+      clock.sourceOnly = true;
+      auto block = appendChild(index, std::move(clock));
+      if (failed(block))
+        return failure();
+      Planned prefix{children.front(), receiver};
+      prefix.kind = receiver->kind;
+      if (failed(appendChild(*block, std::move(prefix))))
+        return failure();
+      continue;
+    }
     if (auto endpoint = declarations.resolve(source)) {
       if (plan[index].sequenceStrength)
         return unsupported(); // A shared declaration has no sequence strength.
@@ -1691,6 +1719,9 @@ VPIExpressionMaterializer::resolveImpl(
         node.code == reflection::vpiTimeConstant)
       occurrence->setAttr("time_literal_spelling",
                           node.source->getAttr("time_literal_spelling"));
+    if (reflection::isVPIClockingReference(node.kind))
+      occurrence->setAttr("clocking_reference_name",
+                          node.source->getAttr("member_name"));
     if (node.matchedSubject != SIZE_MAX)
       if (auto identifier = plan[node.matchedSubject].identifier)
         sim::set<sim::metadata::VpiExpressionIdentifier>(occurrence,

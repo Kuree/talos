@@ -3769,6 +3769,39 @@ TEST(GeneratedDesignDatabase, VirtualInterfaceActual) {
                                              nullptr,
                                              0};
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+  {
+    const auto &image = encoded->designDatabase;
+    HeaderView header(image.data());
+    SemanticDirectoryView directory(image.data() + header.getReserved());
+    ASSERT_EQ(directory.getExpressionNodeCount(), 2u);
+    uint64_t eventOffset = directory.getExpressionNodeOffset();
+    uint64_t clockOffset = eventOffset + ExpressionNodeLayout.size;
+    ExpressionNodeView eventNode(image.data() + eventOffset);
+    ExpressionNodeView clockNode(image.data() + clockOffset);
+    ASSERT_EQ(eventNode.getKind(), vpiNamedEvent);
+    ASSERT_EQ(clockNode.getKind(), vpiClockingBlock);
+    ASSERT_NE(eventNode.getFrozenValueIndex(), 0u);
+    EXPECT_EQ(clockNode.getFrozenValueIndex(), eventNode.getFrozenValueIndex());
+    EXPECT_EQ(eventNode.getOperandCount(), 1u);
+    EXPECT_EQ(clockNode.getOperandCount(), 1u);
+    auto rejectsClockingName = [&](uint32_t eventName, uint32_t clockName) {
+      auto bytes = image;
+      ExpressionNodeWriter(bytes.data() + eventOffset)
+          .setFrozenValueIndex(eventName);
+      ExpressionNodeWriter(bytes.data() + clockOffset)
+          .setFrozenValueIndex(clockName);
+      HeaderWriter(bytes.data())
+          .setChecksum(talos_stable_image_checksum(bytes.data(), bytes.size(),
+                                                   field::HeaderChecksum));
+      auto invalid = execution;
+      invalid.design_database = bytes.data();
+      EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+    };
+    auto name = eventNode.getFrozenValueIndex();
+    rejectsClockingName(name + 1,
+                        name + 1); // Suffix inside an interned string.
+    rejectsClockingName(name, eventNode.getFile());
+  }
   talos_rt_context *runtime = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
             TALOS_RT_OK);
@@ -3996,6 +4029,42 @@ TEST(GeneratedDesignDatabase, VirtualInterfaceActual) {
       EXPECT_EQ(actual, nullptr);
     }
   };
+  // IEEE 1800-2023 37.48 and 37.61. A retained occurrence follows the
+  // changing virtual-interface value, even for an escaped clocking name.
+  vpiHandle initial = named("top.initial");
+  ASSERT_NE(initial, nullptr);
+  vpiHandle control = vpi_handle(vpiStmt, initial);
+  ASSERT_NE(control, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, control), vpiEventControl);
+  vpiHandle event = vpi_handle(vpiCondition, control);
+  ASSERT_NE(event, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, event), vpiNamedEvent);
+  vpiHandle clocking = vpi_handle(vpiPrefix, event);
+  ASSERT_NE(clocking, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, clocking), vpiClockingBlock);
+  vpiHandle clockReceiver = vpi_handle(vpiPrefix, clocking);
+  ASSERT_NE(clockReceiver, nullptr);
+  EXPECT_EQ(vpi_compare_objects(clockReceiver, globalPorts.at("plain")), 1);
+  EXPECT_STREQ(vpi_get_str(vpiName, event), "cb.dot");
+  EXPECT_STREQ(vpi_get_str(vpiName, clocking), "cb.dot");
+  EXPECT_STREQ(vpi_get_str(vpiFile, event), "virtual-clocking.sv");
+  EXPECT_EQ(vpi_get(vpiLineNo, clocking), 10);
+  auto firstBlocks = inventory(vpiClockingBlock, first);
+  auto secondBlocks = inventory(vpiClockingBlock, second);
+  ASSERT_EQ(firstBlocks.count("cb.dot"), 1u);
+  ASSERT_EQ(secondBlocks.count("cb.dot"), 1u);
+  expectActual(clocking, firstBlocks.at("cb.dot"));
+  EXPECT_EQ(vpi_get(vpiHasActual, event), 1);
+  writeGlobal("top.plain", 3);
+  expectActual(clocking, secondBlocks.at("cb.dot"));
+  EXPECT_EQ(vpi_get(vpiHasActual, event), 1);
+  writeGlobal("top.plain", 0);
+  expectActual(clocking, nullptr);
+  EXPECT_EQ(vpi_get(vpiHasActual, event), 0);
+  writeGlobal("top.plain", 2);
+  for (vpiHandle handle : {firstBlocks.at("cb.dot"), secondBlocks.at("cb.dot"),
+                           clockReceiver, clocking, event, control, initial})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
   expectActual(globalPorts.at("plain"), first);
   expectActual(globalPorts.at("port"), secondPorts.at("m.dot"));
   expectActual(globalPorts.at("ports[-1]"), firstPorts.at("m.dot"));

@@ -365,6 +365,19 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
+  if (reflection::isVPIClockingReference(getVpiKind()) ||
+      (*this)->hasAttr("clocking_reference_name")) {
+    auto name = (*this)->getAttrOfType<StringAttr>("clocking_reference_name");
+    if (!reflection::isVPIClockingReference(getVpiKind()) || !name ||
+        name.empty() || name.getValue().contains('\0') || !sourceOnly ||
+        getDefinitionAttr() || getTypeAttr() || getVpiTypeAttr() ||
+        getImmutableValueAttr() || getOpTypeAttr() ||
+        getIndexedDirectionAttr() || getSourceFlagsAttr() ||
+        getMatchedSubjectAttr())
+      return emitOpError(
+          "clocking reference requires exact source-only name metadata");
+    return success();
+  }
   if (auto spelling = (*this)->getAttr("time_literal_spelling")) {
     auto text = dyn_cast<StringAttr>(spelling);
     auto frozen = getImmutableValueAttr();
@@ -972,6 +985,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (owner == endpoints.end() || !scopes.count(*expression.getScopeId()))
       return expression.emitOpError("requires exact retained owner and scope");
     bool ownerExpression = isa<SimVPIExpressionDeclOp>(owner->second.operation);
+    if (expression.getVpiKind() == uint32_t(Kind::ClockingBlock) &&
+        (!ownerExpression || owner->second.kind != uint32_t(Kind::NamedEvent) ||
+         expression.getSelector() != uint32_t(Relation::PrefixRel)))
+      return expression.emitOpError(
+          "clocking block reference requires its exact event occurrence");
     bool ownerStatement = isa<SimStatementDeclOp>(owner->second.operation);
     bool ownerPort = owner->second.kind == uint32_t(Kind::Port);
     bool ownerTerminal = owner->second.kind == uint32_t(Kind::PrimTerm);
@@ -1157,8 +1175,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return expression.emitOpError(
             "match items require a source projection");
       if (!reflection::isVPIComputedChildRelation(expression.getVpiKind(),
-                                                  relation.getSelector()))
+                                                  relation.getSelector())) {
+        if (reflection::isVPIClockingReference(expression.getVpiKind()) &&
+            relation.getSelector() != uint32_t(Relation::UseRel))
+          return expression.emitOpError(
+              "clocking reference requires a computed relation");
         continue;
+      }
       auto target = endpoints.find(relation.getTarget());
       bool sourceOnlyChild =
           target != endpoints.end() &&
@@ -1225,6 +1248,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return expression.emitOpError(
             "named event requires an event operand slot");
       bool borrowed = sequenceLeaf || clockDeclaration || namedEvent;
+      bool virtualClockPrefix =
+          target != endpoints.end() &&
+          expression.getVpiKind() == uint32_t(Kind::ClockingBlock) &&
+          target->second.kind == uint32_t(Kind::VirtualInterfaceVar) &&
+          target->second.semantic &&
+          target->second.semantic.getKind() == VPITypeKind::VirtualInterface;
       bool timeDelay =
           target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
@@ -1234,7 +1263,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           expression.getOpType() == reflection::vpiMinTypMaxOperation &&
           isRealtime(target->second.semantic);
       if (target == endpoints.end() ||
-          (!borrowed && !timeDelay && !realtimeAlternative &&
+          (!borrowed && !virtualClockPrefix && !timeDelay &&
+           !realtimeAlternative &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -1274,6 +1304,19 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
+      if (reflection::isVPIClockingReference(expression.getVpiKind())) {
+        const Endpoint *prefix = one(Relation::PrefixRel);
+        bool block = expression.getVpiKind() == uint32_t(Kind::ClockingBlock);
+        if (!prefix ||
+            (block ? (prefix->kind != uint32_t(Kind::VirtualInterfaceVar) ||
+                      isa<SimVPIExpressionDeclOp>(prefix->operation))
+                   : (prefix->kind != uint32_t(Kind::ClockingBlock) ||
+                      !isa<SimVPIExpressionDeclOp>(prefix->operation) ||
+                      prefix->operation->getAttr("clocking_reference_name") !=
+                          expression->getAttr("clocking_reference_name"))))
+          return expression.emitOpError(
+              "clocking reference requires its exact prefix");
+      }
       if (expression.getVpiKind() == uint32_t(Kind::DelayControl)) {
         const Endpoint *value = one(Relation::DelayRel);
         if (!value || !validClockingDelay(*value))

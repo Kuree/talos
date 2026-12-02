@@ -8951,35 +8951,35 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
   return TALOS_RT_OK;
 }
 
-vpiHandle virtualInterfaceActual(__vpiHandle *source) {
+bool readVirtualInterfaceScope(__vpiHandle *source,
+                               talos_rt_design_cursor_v1 &actual,
+                               talos_rt_design_semantic_type_info_v1 &info) {
   if (source->classDefinitionOrigin) {
     setError(source->owner,
              "a lexical virtual interface variable has no readable actual",
              vpiNotice);
-    return nullptr;
+    return false;
   }
   ContextTransaction transaction(source->owner->context);
   ManagedExecutionScope managed(source->owner->context);
   if (managed.getStatus() != TALOS_RT_OK || !managed.getLane()) {
     setError(source->owner, "virtual interface VPI query cannot enter GC scope",
              vpiInternal);
-    return nullptr;
+    return false;
   }
   // Virtual interface values carry the elaborated interface scope identity.
   // A selected modport is part of the declared semantic type, not the value.
   uint64_t scopeID = 0;
   if (!readManagedStateWord(source, scopeID) || scopeID == 0)
-    return nullptr;
+    return false;
   talos_rt_design_cursor_v1 semantic{};
-  talos_rt_design_semantic_type_info_v1 info{};
   if (!semanticCursorFor(source, semantic) ||
       !semanticTypeInfo(source, semantic, info) ||
       info.kind != TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE) {
     setError(source->owner,
              "virtual interface VPI type metadata is unavailable", vpiInternal);
-    return nullptr;
+    return false;
   }
-  talos_rt_design_cursor_v1 actual{};
   uint32_t actualType = 0;
   if (talos_rt_cached_vpi_scope(source->owner->context, scopeID, &actual) !=
           TALOS_RT_OK ||
@@ -8988,8 +8988,17 @@ vpiHandle virtualInterfaceActual(__vpiHandle *source) {
       actualType != vpiInterface) {
     setError(source->owner, "invalid virtual interface reference in VPI state",
              vpiInternal);
-    return nullptr;
+    return false;
   }
+  return true;
+}
+
+vpiHandle virtualInterfaceActual(__vpiHandle *source) {
+  talos_rt_design_cursor_v1 actual{};
+  talos_rt_design_semantic_type_info_v1 info{};
+  if (!readVirtualInterfaceScope(source, actual, info))
+    return nullptr;
+  uint32_t actualType = vpiInterface;
   if (info.modport_size != 0) {
     talos_rt_design_cursor_v1 modport{};
     if (talos_rt_cached_vpi_modport(source->owner->context, actual,
@@ -9004,6 +9013,68 @@ vpiHandle virtualInterfaceActual(__vpiHandle *source) {
     actualType = vpiModport;
   }
   return makeHandle(source->owner, actual, actualType);
+}
+
+bool readClockingPrefix(__vpiHandle *source, uint32_t expectedKind,
+                        talos_rt_design_cursor_v1 &target) {
+  auto *context = source->owner->context;
+  VPIRelationRange prefix{};
+  uint32_t kind = 0;
+  bool statement = false;
+  return talos_rt_cached_vpi_relation_range(context, source->cursor, vpiPrefix,
+                                            false, &prefix) == TALOS_RT_OK &&
+         prefix.count == 1 &&
+         talos_rt_cached_vpi_relation_target(context, prefix.first, &target,
+                                             &kind,
+                                             &statement) == TALOS_RT_OK &&
+         !statement && kind == expectedKind;
+}
+
+bool readVirtualClockingActual(__vpiHandle *source,
+                               talos_rt_design_cursor_v1 &actual) {
+  auto *context = source->owner->context;
+  talos_rt_design_cursor_v1 receiverCursor{};
+  if (!readClockingPrefix(source, vpiVirtualInterfaceVar, receiverCursor))
+    return false;
+  __vpiHandle receiver;
+  receiver.owner = source->owner;
+  receiver.cursor = receiverCursor;
+  receiver.exactVpiType = vpiVirtualInterfaceVar;
+  inheritExpressionContext(receiver, *source);
+  talos_rt_design_cursor_v1 scope{};
+  talos_rt_design_semantic_type_info_v1 info{};
+  if (!readVirtualInterfaceScope(&receiver, scope, info))
+    return false;
+
+  // IEEE 1800-2023 37.48. The selected interface instance owns the actual
+  // clocking declaration, even if the variable has a modport qualification.
+  VPIFixedPropertyValue name{};
+  VPIRelationRange blocks{};
+  if (talos_rt_cached_vpi_fixed_property(context, source->cursor, vpiName,
+                                         &name) != TALOS_RT_OK ||
+      talos_rt_cached_vpi_relation_range(context, scope, vpiClockingBlock, true,
+                                         &blocks) != TALOS_RT_OK)
+    return false;
+  for (uint64_t i = 0; i != blocks.count; ++i) {
+    uint32_t kind = 0;
+    bool statement = false;
+    talos_rt_design_cursor_v1 candidate{};
+    VPIFixedPropertyValue candidateName{};
+    if (talos_rt_cached_vpi_relation_target(context, blocks.first + i,
+                                            &candidate, &kind,
+                                            &statement) == TALOS_RT_OK &&
+        !statement && kind == vpiClockingBlock &&
+        talos_rt_cached_vpi_fixed_property(context, candidate, vpiName,
+                                           &candidateName) == TALOS_RT_OK &&
+        (candidateName.stringData == name.stringData ||
+         (candidateName.stringSize == name.stringSize &&
+          std::memcmp(candidateName.stringData, name.stringData,
+                      name.stringSize) == 0))) {
+      actual = candidate;
+      return true;
+    }
+  }
+  return false;
 }
 
 struct VPIClassReference {
@@ -12114,6 +12185,18 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   if (sourceType == vpiVirtualInterfaceVar && type == vpiActual)
     return virtualInterfaceActual(handle);
+  if (sourceType == vpiClockingBlock && type == vpiActual &&
+      handle->form == VPIObjectForm::Design) {
+    VPIExpressionInfo reference{};
+    if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                       &reference) == TALOS_RT_OK &&
+        reference.sourceOnly) {
+      talos_rt_design_cursor_v1 actual{};
+      return readVirtualClockingActual(handle, actual)
+                 ? makeHandle(handle->owner, actual, vpiClockingBlock)
+                 : nullptr;
+    }
+  }
   if (handle->form == VPIObjectForm::ClassObject)
     return type == vpiClassTypespec ? classObjectTypespec(handle) : nullptr;
   if (handle->dynamicObject && type == vpiParent && sourceType == vpiConstraint)
@@ -13855,6 +13938,22 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
   // storage bound to the current activation; other live transient forms already
   // passed their lifetime checks above.
   if (property == vpiHasActual) {
+    VPIExpressionInfo event{};
+    if (vpiTypeForHandle(handle) == vpiNamedEvent &&
+        handle->form == VPIObjectForm::Design &&
+        talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                       &event) == TALOS_RT_OK &&
+        event.sourceOnly) {
+      talos_rt_design_cursor_v1 prefix{}, actual{};
+      if (!readClockingPrefix(handle, vpiClockingBlock, prefix))
+        return 0;
+      __vpiHandle clock;
+      clock.owner = handle->owner;
+      clock.cursor = prefix;
+      clock.exactVpiType = vpiClockingBlock;
+      inheritExpressionContext(clock, *handle);
+      return readVirtualClockingActual(&clock, actual);
+    }
     talos_rt_design_info_v1 info{};
     if (handle->classDefinitionOrigin ||
         (handle->form == VPIObjectForm::Design && infoFor(handle, info) &&
