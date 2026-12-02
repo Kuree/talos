@@ -18,7 +18,9 @@ TEST(VPIConstantEvaluation, CompilerRuntimeParity) {
               reflection::VPIIntegralOperatorRule::Unsupported)
             continue;
           const unsigned count = reflection::findVPISourceOperator(code)->arity;
-          bool context = reflection::hasIntegralOperatorContext(code);
+          bool minTypMax = code == reflection::vpiMinTypMaxOperation;
+          bool context =
+              minTypMax || reflection::hasIntegralOperatorContext(code);
           Shape result{context ? width : 1, context && sign,
                        state || code == 12 || code == 13 || code == 43, code};
           if (code == 16 || code == 17)
@@ -27,7 +29,7 @@ TEST(VPIConstantEvaluation, CompilerRuntimeParity) {
           for (auto &shape : shapes)
             shape = {width, sign, state, 0};
           ASSERT_TRUE(reflection::validVPIIntegralOperator(
-              code, result, shapes.data(), count));
+              code, result, shapes.data(), count, minTypMax ? 1 : 0));
           for (unsigned sample = 0; sample != 20; ++sample) {
             SCOPED_TRACE(::testing::Message()
                          << width << '/' << sign << '/' << state << '/' << code
@@ -56,12 +58,13 @@ TEST(VPIConstantEvaluation, CompilerRuntimeParity) {
                 operands[index].unknown[word] = unknown.getRawData()[word];
               }
             }
+            uint32_t phase = minTypMax ? sample % 3 + 1 : 0;
             auto constant = sim::evaluateVPIIntegralConstant(
                 code, result, constants,
-                llvm::ArrayRef<Shape>(shapes.data(), count));
+                llvm::ArrayRef<Shape>(shapes.data(), count), phase);
             ASSERT_TRUE(constant);
             auto runtime =
-                vpiexpression::evaluate(code, result, operands, shapes);
+                vpiexpression::evaluate(code, result, operands, shapes, phase);
             EXPECT_EQ(constant->value,
                       llvm::APInt(result.width, llvm::ArrayRef<uint64_t>(
                                                     runtime.value.data(),

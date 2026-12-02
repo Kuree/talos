@@ -383,6 +383,11 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   }
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
   bool oneStep = unbounded && flags == reflection::expressionOneStep;
+  bool minTypMax = getOpType() == reflection::vpiMinTypMaxOperation;
+  if (minTypMax && (sourceOnly || getDefinitionAttr() ||
+                    reflection::vpiMinTypMaxOperand(flags) >= 3))
+    return emitOpError(
+        "min/typ/max requires a selected phase and typed result");
   if (oneStep && (getMode() != VPIRelationMode::Handle ||
                   (getSelector() != uint32_t(Relation::DelayRel) &&
                    getSelector() != uint32_t(Relation::OutputSkewRel))))
@@ -430,13 +435,13 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
-  if (flags && !oneStep &&
+  if (flags && !oneStep && !minTypMax &&
       (!sourceOnly || getDefinitionAttr() ||
        !(kind == Kind::Operation ? reflection::validExpressionSourceFlags(flags)
                                  : reflection::validVPIAssertionStructureFlags(
                                        getVpiKind(), flags))))
     return emitOpError("invalid source flags on assertion expression");
-  if (flags & reflection::expressionTemporal) {
+  if (!minTypMax && (flags & reflection::expressionTemporal)) {
     uint32_t code = *getOpType();
     const bool strength = flags & reflection::expressionStrengthKnown;
     if ((reflection::vpiTemporalOperatorHasStrength(code) && !strength) ||
@@ -794,17 +799,28 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       auto operands = operandsFor(*node);
       if (!operands || !node->semantic || !isIntegral(node->semantic))
         return std::nullopt;
+      auto expression = cast<SimVPIExpressionDeclOp>(node->operation);
+      auto active = ArrayRef(*operands);
+      bool minTypMax =
+          expression.getOpType() == reflection::vpiMinTypMaxOperation;
+      if (minTypMax) {
+        uint32_t selected = reflection::vpiMinTypMaxOperand(
+            expression.getSourceFlags().value_or(0));
+        if (selected >= active.size())
+          return std::nullopt;
+        active = active.slice(selected, 1);
+      }
       if (!ready) {
         if (!visiting.insert(node->operation).second)
           return std::nullopt;
         pending.push_back({node, true});
-        for (auto *operand : *operands)
+        for (auto *operand : active)
           pending.push_back({operand, false});
         continue;
       }
       SmallVector<VPIConstantValue, 3> inputs;
       SmallVector<reflection::VPIIntegralExpressionShape, 3> shapes;
-      for (auto *operand : *operands) {
+      for (auto *operand : active) {
         auto value = valueFor(*operand);
         if (!value)
           return std::nullopt;
@@ -815,12 +831,15 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                           operand->semantic.getIsFourState(),
                           child ? uint32_t(child.getOpType().value_or(0)) : 0});
       }
-      auto expression = cast<SimVPIExpressionDeclOp>(node->operation);
-      values[node->operation] = evaluateVPIIntegralConstant(
-          *expression.getOpType(),
-          {node->width, node->semantic.getIsSigned(),
-           node->semantic.getIsFourState()},
-          inputs, shapes);
+      values[node->operation] =
+          minTypMax ? std::optional(resizeVPIConstant(
+                          inputs.front(), node->width, shapes.front().isSigned,
+                          node->semantic.getIsFourState()))
+                    : evaluateVPIIntegralConstant(
+                          *expression.getOpType(),
+                          {node->width, node->semantic.getIsSigned(),
+                           node->semantic.getIsFourState()},
+                          inputs, shapes);
       visiting.erase(node->operation);
     }
     return valueFor(requested);
@@ -859,6 +878,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       for (auto edge : children->second) {
         if (!reflection::isVPIComputedChildRelation(node->kind,
                                                     edge.getSelector()))
+          continue;
+        if (computed.getOpType() == reflection::vpiMinTypMaxOperation &&
+            edge.getOrdinal() != reflection::vpiMinTypMaxOperand(
+                                     computed.getSourceFlags().value_or(0)))
           continue;
         auto target = endpoints.find(edge.getTarget());
         if (target == endpoints.end())
@@ -1379,7 +1402,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             !reflection::validVPIIntegralOperator(
                 code,
                 {width, semantic.getIsSigned(), semantic.getIsFourState()},
-                shapes.data(), shapes.size()))
+                shapes.data(), shapes.size(),
+                expression.getSourceFlags().value_or(0)))
           return expression.emitOpError(
               "operator operands disagree with the elaborated result context");
         break;

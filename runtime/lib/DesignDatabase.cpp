@@ -3753,7 +3753,15 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
           read32(expression + 4) == UINT32_MAX)
         return false;
       uint64_t first = uint64_t{read32(recipe + 12)} + read32(expression + 8);
-      for (uint32_t child = 0; child != read32(expression + 12); ++child)
+      uint32_t start = 0, end = read32(expression + 12);
+      if (kind == talos::reflection::VPIObjectKind::Operation &&
+          read16(expression + 2) == talos::reflection::vpiMinTypMaxOperation) {
+        start = talos::reflection::vpiMinTypMaxOperand(read32(expression + 28));
+        if (start >= end)
+          return false;
+        end = start + 1;
+      }
+      for (uint32_t child = start; child != end; ++child)
         pending.push_back(read32(database.data + database.expressionOperands +
                                  (first + child) * kExpressionOperandSize));
     }
@@ -3860,15 +3868,34 @@ evaluateIntegerExpression(const Database &database, const uint8_t *root,
                     (uint64_t{read32(recipe + 12)} + read32(node + 8) + child) *
                         kExpressionOperandSize);
     };
+    uint32_t selected = UINT32_MAX;
+    if (code == talos::reflection::vpiMinTypMaxOperation) {
+      selected = talos::reflection::vpiMinTypMaxOperand(read32(node + 28));
+      if (selected >= read32(node + 12))
+        return std::nullopt;
+    }
     if (!ready) {
       pending.push_back({current, true});
-      for (uint32_t child = 0; child != read32(node + 12); ++child) {
+      uint32_t first = selected == UINT32_MAX ? 0 : selected;
+      uint32_t end = selected == UINT32_MAX ? read32(node + 12) : selected + 1;
+      for (uint32_t child = first; child != end; ++child) {
         uint32_t next = operandAt(child);
         // The on-image parent-before-child order also bounds this worklist.
         if (!(next & kExpressionOperandLeafFlag) && next <= current)
           return std::nullopt;
         pending.push_back({next, false});
       }
+      continue;
+    }
+    if (selected != UINT32_MAX) {
+      auto operandValue = values.find(operandAt(selected));
+      if (operandValue == values.end())
+        return std::nullopt;
+      values.emplace(current, Constant{talos::vpiexpression::resized(
+                                           operandValue->second.value, width,
+                                           operandValue->second.shape.isSigned,
+                                           shape.fourState),
+                                       shape});
       continue;
     }
     uint32_t count = read32(node + 12);
@@ -4138,6 +4165,11 @@ bool validateExpressions(
           ordinal != 0)
         return false; // The declaration owns the complete timing control.
       uint16_t code = read16(node + 2);
+      bool minTypMax = kind == Kind::Operation &&
+                       code == talos::reflection::vpiMinTypMaxOperation;
+      if (minTypMax && (sourceOnly || talos::reflection::vpiMinTypMaxOperand(
+                                          read32(node + 28)) >= 3))
+        return false;
       bool assertionStructure =
           talos::reflection::isVPIStructuredAssertionExpression(uint32_t(kind));
       auto assertionSlots =
@@ -4215,7 +4247,7 @@ bool validateExpressions(
           return false;
         frozenReferenced[value] = 1;
       } else {
-        if (read32(node + 28) != UINT32_MAX)
+        if (!minTypMax && read32(node + 28) != UINT32_MAX)
           return false;
         if (kind == Kind::Operation) {
           if (code == 33 || code == 34) {
@@ -4847,7 +4879,10 @@ bool validateExpressions(
                   code,
                   {width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
                    bool(flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE)},
-                  shapes.data(), count))
+                  shapes.data(), count,
+                  code == talos::reflection::vpiMinTypMaxOperation
+                      ? read32(node + 28)
+                      : 0))
             return false;
           continue;
         }
@@ -15699,6 +15734,9 @@ talos_rt_cached_vpi_expression(const talos_rt_context *context,
         talos::reflection::expressionSourceFlags(read32(node + 28));
     return TALOS_RT_OK;
   }
+  if (outInfo->kind == uint32_t(talos::reflection::VPIObjectKind::Operation) &&
+      outInfo->code == talos::reflection::vpiMinTypMaxOperation)
+    outInfo->sourceFlags = read32(node + 28);
   outInfo->semantic.offset = uint64_t{read32(node + 4)} + 1;
   if (semanticPackedBitWidth(*database, read32(node + 4), &outInfo->bitWidth) !=
       TALOS_RT_OK)

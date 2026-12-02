@@ -6718,11 +6718,17 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     };
     while (!pending.empty()) {
       Pending &current = pending.back();
-      if (current.next != current.info.operandCount) {
+      bool minTypMax = current.info.kind == vpiOperation &&
+                       current.info.code == vpiMinTypMaxOp;
+      if (current.next != (minTypMax ? 1 : current.info.operandCount)) {
         talos_rt_design_cursor_v1 child{};
         uint32_t kind = 0;
+        uint32_t operand = minTypMax ? talos::reflection::vpiMinTypMaxOperand(
+                                           current.info.sourceFlags)
+                                     : current.next;
+        ++current.next;
         if (talos_rt_cached_vpi_expression_operand(
-                handle->owner->context, current.cursor, current.next++, &child,
+                handle->owner->context, current.cursor, operand, &child,
                 &kind) != TALOS_RT_OK)
           return false;
         current.children.push_back(child);
@@ -6768,6 +6774,24 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
           result.unknown[byte / 8] |= uint64_t{frozen.payload[bytes + byte]}
                                       << ((byte % 8) * 8);
         }
+      } else if (minTypMax) {
+        const auto &selected = child(0);
+        talos::designbytecode::Logic input{
+            static_cast<uint32_t>(selected.width),
+            selected.shape.fourState,
+            {},
+            {}};
+        input.value.assign(selected.value.size(), 0);
+        input.unknown.assign(selected.unknown.size(), 0);
+        std::copy(selected.value.begin(), selected.value.end(),
+                  input.value.begin());
+        std::copy(selected.unknown.begin(), selected.unknown.end(),
+                  input.unknown.begin());
+        auto evaluated = talos::vpiexpression::resized(input, result.width,
+                                                       selected.shape.isSigned,
+                                                       result.shape.fourState);
+        result.value = std::move(evaluated.value).takeVector();
+        result.unknown = std::move(evaluated.unknown).takeVector();
       } else if (current.info.kind == vpiOperation) {
         if (current.info.code != vpiConcatOp &&
             current.info.code != vpiMultiConcatOp) {
@@ -14846,6 +14870,7 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
           operands.count != operation->arity)
         return invalid();
       const bool parentheses =
+          operation->value == vpiMinTypMaxOp ||
           operation->precedence < item.parentPrecedence ||
           (operation->precedence == item.parentPrecedence &&
            item.parenthesizeEqual);
@@ -14865,7 +14890,7 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         child.parentPrecedence = operation->precedence;
         child.parenthesizeEqual =
             operation->arity == 3
-                ? ordinal != 2
+                ? ordinal != 2 || operation->value == vpiMinTypMaxOp
                 : operation->arity == 2 &&
                       (ordinal == 0 ? operation->rightAssociative
                                     : !operation->rightAssociative);
@@ -15028,7 +15053,8 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       }
       std::vector<Pending> ordered;
       bool temporal =
-          expression.sourceFlags & talos::reflection::expressionTemporal;
+          expression.sourceOnly &&
+          (expression.sourceFlags & talos::reflection::expressionTemporal);
       auto *syntax = temporal ? temporalSpelling(expression.code) : nullptr;
       if (temporal && !syntax)
         return false;
@@ -15050,6 +15076,8 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           !sequenceStrength &&
           (precedence < item.parentPrecedence ||
            (precedence == item.parentPrecedence && item.parenthesizeEqual));
+      if (operation && operation->value == vpiMinTypMaxOp)
+        parenthesize = true;
       if (parenthesize)
         ordered.push_back(token("("));
       if (syntax) {
@@ -15333,7 +15361,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           children[index].parentPrecedence = operation->precedence;
           children[index].parenthesizeEqual =
               operation->arity == 3
-                  ? index != 2
+                  ? index != 2 || operation->value == vpiMinTypMaxOp
                   : operation->arity == 2 &&
                         (index == 0 ? operation->rightAssociative
                                     : !operation->rightAssociative);

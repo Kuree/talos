@@ -2472,6 +2472,66 @@ TEST(GeneratedVPIStaticArrays, RejectsNegativeBorrowedClockingDelay) {
   FAIL() << "missing borrowed skew parameter";
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsSelectedClockingDelayAndAllTimingOperands) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.clocking";
+  char inactiveName[] = "top.conditional.value";
+  auto block = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(block, nullptr);
+  auto control = vpi_handle(vpiOutputSkew, block);
+  ASSERT_NE(control, nullptr);
+  auto expression = vpi_handle(vpiDelay, control);
+  ASSERT_NE(expression, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, expression), vpiMinTypMaxOp);
+  auto operands = vpi_iterate(vpiOperand, expression);
+  ASSERT_NE(operands, nullptr);
+  auto minimum = vpi_scan(operands);
+  auto typical = vpi_scan(operands);
+  auto maximum = vpi_scan(operands);
+  ASSERT_NE(minimum, nullptr);
+  ASSERT_NE(typical, nullptr);
+  ASSERT_NE(maximum, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  auto inactive = vpi_handle_by_name(inactiveName, nullptr);
+  ASSERT_NE(inactive, nullptr);
+  EXPECT_EQ(vpi_compare_objects(inactive, minimum), 1);
+  s_vpi_value value{vpiIntVal, {}};
+  value.value.integer = -1;
+  vpi_get_value(expression, &value);
+  EXPECT_EQ(value.value.integer, 7);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  vpi_get_value(maximum, &value);
+  EXPECT_EQ(value.value.integer, 9);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  for (auto handle :
+       {block, control, expression, inactive, minimum, typical, maximum})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingDelayWithInvalidTimingPhase) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    auto *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                  i * ExpressionNodeLayout.size;
+    if (ExpressionNodeView(bytes).getCode() != vpiMinTypMaxOp)
+      continue;
+    for (uint32_t phase : {1u, 4u}) {
+      // Phase 1 selects a live variable. Phase 4 is outside the triplet.
+      ExpressionNodeWriter(bytes).setFrozenValueIndex(phase);
+      image.seal();
+      EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+                TALOS_RT_INVALID_DESIGN);
+    }
+    return;
+  }
+  FAIL() << "missing compact min/typ/max operation";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

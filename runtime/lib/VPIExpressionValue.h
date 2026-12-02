@@ -100,13 +100,19 @@ inline std::optional<Logic> evaluateConcatenation(
 // execute a source call or modify a declaration.
 inline Logic evaluate(uint32_t code, VPIIntegralExpressionShape result,
                       const std::array<Logic, 3> &values,
-                      const std::array<VPIIntegralExpressionShape, 3> &shapes) {
+                      const std::array<VPIIntegralExpressionShape, 3> &shapes,
+                      uint32_t phase = 0) {
   using namespace designbytecode;
   using Rule = reflection::VPIIntegralOperatorRule;
   Rule rule = reflection::integralOperatorRule(code);
   uint32_t width = static_cast<uint32_t>(result.width);
   if (rule == Rule::Cast)
     return resized(values[0], width, shapes[0].isSigned, result.fourState);
+  if (rule == Rule::MinTypMax) {
+    unsigned selected = reflection::vpiMinTypMaxOperand(phase);
+    return resized(values[selected], width, shapes[selected].isSigned,
+                   result.fourState);
+  }
   auto operand = [&](size_t index) {
     return resized(values[index], width, result.isSigned, result.fourState);
   };

@@ -2595,6 +2595,18 @@ private:
     return nullptr;
   }
 
+  unsigned minTypMaxPhase() const {
+    switch (compilation.getOptions().minTypMax) {
+    case slang::ast::MinTypMax::Min:
+      return 0;
+    case slang::ast::MinTypMax::Typ:
+      return 1;
+    case slang::ast::MinTypMax::Max:
+      return 2;
+    }
+    llvm_unreachable("invalid timing phase");
+  }
+
   bool requiresClockingEventMonitor(
       const slang::ast::ClockingBlockSymbol &clocking) const {
     const slang::ast::TimingControl &control = clocking.getEvent();
@@ -4644,10 +4656,7 @@ private:
         SET_OP_ATTR(IsDeclaredUnsized, builder.getBoolAttr(true));
 
     if constexpr (std::same_as<T, slang::ast::MinTypMaxExpression>) {
-      unsigned selectedIndex = &node.selected() == &node.min()   ? 0
-                               : &node.selected() == &node.typ() ? 1
-                                                                 : 2;
-      attrs.set("selected_index", builder.getI64IntegerAttr(selectedIndex));
+      attrs.set("selected_index", builder.getI64IntegerAttr(minTypMaxPhase()));
     }
 
     if constexpr (std::same_as<
@@ -8244,6 +8253,14 @@ private:
           event->iffCondition->visit(*this);
         }
       }
+    } else if constexpr (std::same_as<T, slang::ast::MinTypMaxExpression>) {
+      // Slang may wrap the active expression with a contextual conversion.
+      // Its identity can differ from the authored operand in that slot.
+      const slang::ast::Expression *alternatives[] = {&node.min(), &node.typ(),
+                                                      &node.max()};
+      alternatives[minTypMaxPhase()] = &node.selected();
+      for (const auto *alternative : alternatives)
+        alternative->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::MemberAccessExpression>) {
       this->visitDefault(node);
       if (node.member.kind == slang::ast::SymbolKind::ClockVar ||

@@ -1201,6 +1201,15 @@ VPIExpressionMaterializer::resolveImpl(
         return unsupported();
       kind = uint32_t(Kind::Constant);
       sourceOnly = value.getValue() == "$";
+    } else if (isa<semantic::SVMinTypMaxExpressionOp>(source)) {
+      children = getChildren(source);
+      auto selected = source->getAttrOfType<IntegerAttr>("selected_index");
+      if (children.size() != 3 || !selected ||
+          selected.getValue().getLimitedValue() >= children.size())
+        return unsupported();
+      kind = uint32_t(Kind::Operation);
+      code = reflection::vpiMinTypMaxOperation;
+      plan[index].sourceFlags = selected.getValue().getZExtValue() + 1;
     } else if (isa<semantic::SVUnaryExpressionOp,
                    semantic::SVBinaryExpressionOp,
                    semantic::SVConditionalExpressionOp>(source)) {
@@ -1484,6 +1493,15 @@ VPIExpressionMaterializer::resolveImpl(
     }
     if (node.kind != uint32_t(Kind::Operation) || node.sourceOnly)
       continue;
+    if (node.code == reflection::vpiMinTypMaxOperation) {
+      unsigned selected =
+          node.children[reflection::vpiMinTypMaxOperand(node.sourceFlags)];
+      if (constants[selected] && shapes[selected])
+        constants[index] = sim::resizeVPIConstant(
+            *constants[selected], shapes[index]->width,
+            shapes[selected]->isSigned, shapes[index]->fourState);
+      continue;
+    }
     SmallVector<sim::VPIConstantValue, 3> values;
     SmallVector<reflection::VPIIntegralExpressionShape, 3> operands;
     for (unsigned child : node.children) {
@@ -1525,9 +1543,9 @@ VPIExpressionMaterializer::resolveImpl(
           return unsupported();
         operands.push_back(*childShape);
       }
-      if (!resultShape ||
-          !reflection::validVPIIntegralOperator(
-              node.code, *resultShape, operands.data(), operands.size()))
+      if (!resultShape || !reflection::validVPIIntegralOperator(
+                              node.code, *resultShape, operands.data(),
+                              operands.size(), node.sourceFlags))
         return unsupported();
     }
     for (auto [index, child] : llvm::enumerate(node.children)) {

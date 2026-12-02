@@ -43,7 +43,8 @@ inline unsigned vpiConstantTruth(const VPIConstantValue &input) {
 inline std::optional<VPIConstantValue> evaluateVPIIntegralConstant(
     uint32_t code, reflection::VPIIntegralExpressionShape result,
     llvm::ArrayRef<VPIConstantValue> values,
-    llvm::ArrayRef<reflection::VPIIntegralExpressionShape> shapes) {
+    llvm::ArrayRef<reflection::VPIIntegralExpressionShape> shapes,
+    uint32_t phase = 0) {
   using llvm::APInt;
   using Rule = reflection::VPIIntegralOperatorRule;
   if (values.size() != shapes.size() || values.size() > UINT32_MAX)
@@ -79,13 +80,18 @@ inline std::optional<VPIConstantValue> evaluateVPIIntegralConstant(
     return joined;
   }
   if (!reflection::validVPIIntegralOperator(code, result, shapes.data(),
-                                            shapes.size()))
+                                            shapes.size(), phase))
     return std::nullopt;
   const unsigned width = result.width;
   const Rule rule = reflection::integralOperatorRule(code);
   if (rule == Rule::Cast)
     return resizeVPIConstant(values[0], width, shapes[0].isSigned,
                              result.fourState);
+  if (rule == Rule::MinTypMax) {
+    unsigned selected = reflection::vpiMinTypMaxOperand(phase);
+    return resizeVPIConstant(values[selected], width, shapes[selected].isSigned,
+                             result.fourState);
+  }
   auto boolean = [&](unsigned truth) -> VPIConstantValue {
     return {APInt(1, truth == 1), APInt(1, truth == 2 && result.fourState)};
   };

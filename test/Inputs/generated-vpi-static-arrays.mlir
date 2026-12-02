@@ -706,6 +706,28 @@ module attributes {
         selector 706 handle ordinal 0 to <kind = symbol, symbol = @default_step_control>
     simulation.vpi_relation.decl <kind = symbol, symbol = @default_step_control>
         selector 72 handle ordinal 0 to <kind = symbol, symbol = @default_step>
+    simulation.vpi_expression.decl @output_mtm_control id 39 type 11 in 1
+        owned_by <kind = symbol, symbol = @clocking> selector 707 handle ordinal 0 <{source_only}>
+    simulation.vpi_expression.decl @output_mtm id 40 type 39 in 1
+        owned_by <kind = symbol, symbol = @output_mtm_control> selector 72 handle ordinal 0 : i32
+        <{vpi_type = #index, op_type = 38 : i32, source_flags = 2 : i32}>
+    simulation.vpi_expression.decl @typical_skew id 41 type 7 in 1
+        owned_by <kind = symbol, symbol = @output_mtm> selector 97 iterate ordinal 1 : i32
+        <{vpi_type = #index, immutable_value = #simulation.frozen_constant<value = [7 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_expression.decl @maximum_skew id 42 type 7 in 1
+        owned_by <kind = symbol, symbol = @output_mtm> selector 97 iterate ordinal 2 : i32
+        <{vpi_type = #index, immutable_value = #simulation.frozen_constant<value = [9 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking>
+        selector 707 handle ordinal 0 to <kind = symbol, symbol = @output_mtm_control>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @output_mtm_control>
+        selector 72 handle ordinal 0 to <kind = symbol, symbol = @output_mtm>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @output_mtm>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 2 : i64>
+        {simulation.vpi_expression_identifier = "value"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @output_mtm>
+        selector 97 iterate ordinal 1 to <kind = symbol, symbol = @typical_skew>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @output_mtm>
+        selector 97 iterate ordinal 2 to <kind = symbol, symbol = @maximum_skew>
     simulation.vpi_object.anchor @global_clocking id 87 type 650 in 1
         parent @top ordinal 24 hierarchy "top.global_clocking" debug "global_clocking"
     simulation.vpi_relation.decl <kind = symbol, symbol = @top>

@@ -157,6 +157,13 @@ struct VPIIntegralExpressionShape {
   uint32_t operation = 0; // Zero for declarations and self-determined leaves.
 };
 
+// IEEE 1800-2023 11.11. Keep all three source alternatives in order. The
+// one-based phase occupies the otherwise-unused value word of this operation.
+inline constexpr uint32_t vpiMinTypMaxOperation = 38;
+inline constexpr uint32_t vpiMinTypMaxOperand(uint32_t phase) {
+  return phase - 1;
+}
+
 enum class VPIIntegralOperatorRule {
   Unsupported,
   Unary,
@@ -166,7 +173,8 @@ enum class VPIIntegralOperatorRule {
   Reduction,
   Logical,
   Conditional,
-  Cast
+  Cast,
+  MinTypMax
 };
 
 inline constexpr VPIIntegralOperatorRule integralOperatorRule(uint32_t code) {
@@ -217,6 +225,8 @@ inline constexpr VPIIntegralOperatorRule integralOperatorRule(uint32_t code) {
     return Rule::Logical;
   case 32:
     return Rule::Conditional;
+  case vpiMinTypMaxOperation:
+    return Rule::MinTypMax;
   case 67:
     return Rule::Cast;
   default:
@@ -265,7 +275,7 @@ validVPIIntegralConcatenation(uint32_t code, VPIIntegralExpressionShape result,
 inline constexpr bool
 validVPIIntegralOperator(uint32_t code, VPIIntegralExpressionShape result,
                          const VPIIntegralExpressionShape *operands,
-                         uint32_t count) {
+                         uint32_t count, uint32_t phase = 0) {
   using Rule = VPIIntegralOperatorRule;
   auto rule = integralOperatorRule(code);
   auto descriptor = findVPISourceOperator(code);
@@ -277,6 +287,14 @@ validVPIIntegralOperator(uint32_t code, VPIIntegralExpressionShape result,
     if (!operands[index].width || operands[index].width > UINT32_MAX)
       return false;
     state |= operands[index].fourState;
+  }
+  if (rule == Rule::MinTypMax) {
+    uint32_t selected = vpiMinTypMaxOperand(phase);
+    if (selected >= count)
+      return false;
+    auto operand = operands[selected];
+    return !hasIntegralOperatorContext(operand.operation) ||
+           operand.width >= result.width;
   }
   // 6.24.1: casting is assignment into the target type. Context-sensitive
   // arithmetic is evaluated at max(natural width, target width), retaining
