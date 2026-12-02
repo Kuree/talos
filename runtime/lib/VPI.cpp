@@ -599,6 +599,22 @@ private:
   std::vector<Map::node_type> callbackNodes;
 };
 
+// Cross-thread VPI (docs/vpi.md): each simulation with VPI in this process,
+// for a thread with none of its own (claimWaitingState). A VPIState joins when
+// it is made and, as its last field, leaves before any other field is
+// destroyed.
+class VPILiveState {
+public:
+  explicit VPILiveState(VPIState *state);
+  ~VPILiveState();
+  VPILiveState(const VPILiveState &) = delete;
+  VPILiveState &operator=(const VPILiveState &) = delete;
+
+  VPIState *const state;
+  VPILiveState *previous = nullptr;
+  VPILiveState *next = nullptr;
+};
+
 struct VPIState {
   talos_rt_context *context = nullptr;
   // Keep the simulation thread's binding slot alive even if that thread exits
@@ -739,6 +755,15 @@ struct VPIState {
   // objects then links no managed-object routines
   // (test/Build/dynamic-scan-link-*.test).
   talos_rt_status (*landScheduledPuts)(VPIState *, uint64_t) = nullptr;
+  // Cross-thread VPI (docs/vpi.md): the application callbacks (38.36) running
+  // (ApplicationCallback), read by other threads (claimWaitingState); whether
+  // another thread acts for the simulation (ActingThread); and the context
+  // lock tag of the simulation thread, the only holder an acting thread takes
+  // the context's locks over from.
+  std::atomic<uint32_t> applicationCallbacks{0};
+  std::atomic<bool> acting{false};
+  const void *simulationThread = nullptr;
+  VPILiveState live{this};
 };
 
 vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data);
@@ -758,18 +783,122 @@ void refreshCallbackIngress(VPIState *state) {
 #endif
 }
 
-// VPI is callable only from the simulation thread (startup, callbacks, and
-// reentrant DPI on that thread). A process-global binding would accidentally
-// authorize debugger transport/signal threads and race callback scratch state.
+// VPI is callable from the simulation thread (startup, callbacks, and
+// reentrant DPI on that thread), and from a thread acting for a simulation
+// that waits inside a callback (ActingThread). A process-global binding would
+// authorize debugger transport/signal threads at any time and race callback
+// scratch state.
 // The indirection lets context destruction on another thread atomically revoke
 // the simulation thread's binding before freeing the context-owned state.
 thread_local std::shared_ptr<VPIActiveSlot> activeSlot;
+// Compatibility extension (docs/vpi.md): cocotb's bridge runs Python on
+// another thread while the simulation thread waits inside a VPI callback, and
+// that thread calls VPI. A thread with no simulation of its own acts, for the
+// length of one VPI call (ActingThread), for the one simulation inside an
+// application callback (claimWaitingState).
+thread_local VPIState *actingState = nullptr;
 std::atomic<uintptr_t> nextHandleToken{1};
 
-VPIState *currentState() {
+VPIState *boundState() {
   return activeSlot ? activeSlot->state.load(std::memory_order_acquire)
                     : nullptr;
 }
+
+VPIState *currentState() {
+  VPIState *state = boundState();
+  return state ? state : actingState;
+}
+
+std::mutex liveStatesMutex;
+VPILiveState *firstLiveState = nullptr;
+
+VPILiveState::VPILiveState(VPIState *state) : state(state) {
+  std::lock_guard<std::mutex> lock(liveStatesMutex);
+  next = firstLiveState;
+  if (next)
+    next->previous = this;
+  firstLiveState = this;
+}
+
+VPILiveState::~VPILiveState() {
+  std::lock_guard<std::mutex> lock(liveStatesMutex);
+  (previous ? previous->next : firstLiveState) = next;
+  if (next)
+    next->previous = previous;
+}
+
+/// Claims, for a thread with no simulation of its own, the simulation it may
+/// act for: the only one in the process inside an application callback, if
+/// no other thread acts for it. The simulation thread waits in the callback
+/// until the call returns (the extension's contract), so the state outlives
+/// the claim, which ActingThread releases.
+VPIState *claimWaitingState() {
+  std::lock_guard<std::mutex> lock(liveStatesMutex);
+  VPIState *found = nullptr;
+  for (VPILiveState *live = firstLiveState; live; live = live->next) {
+    if (!live->state->applicationCallbacks.load(std::memory_order_acquire))
+      continue;
+    if (found)
+      return nullptr;
+    found = live->state;
+  }
+  if (!found || found->acting.exchange(true, std::memory_order_acquire))
+    return nullptr;
+  return found;
+}
+
+/// An application callback running; until it returns, another thread may act
+/// for the simulation (claimWaitingState).
+class ApplicationCallback {
+public:
+  explicit ApplicationCallback(VPIState *state) : state(state) {
+    state->applicationCallbacks.store(
+        state->applicationCallbacks.load(std::memory_order_relaxed) + 1,
+        std::memory_order_release);
+  }
+  ~ApplicationCallback() {
+    state->applicationCallbacks.store(
+        state->applicationCallbacks.load(std::memory_order_relaxed) - 1,
+        std::memory_order_release);
+  }
+  ApplicationCallback(const ApplicationCallback &) = delete;
+  ApplicationCallback &operator=(const ApplicationCallback &) = delete;
+
+private:
+  VPIState *state;
+};
+
+/// One VPI call made by a thread acting for a waiting simulation it has
+/// claimed (claimWaitingState). The simulation thread may hold the context's
+/// locks while it waits in the callback (a time callback holds both, a
+/// lifecycle callback the transaction lock only), so the acting thread takes
+/// over those it holds (lendToCurrentThread), hands them back when the call
+/// returns, and then releases the claim. Runtime paths the call reaches see
+/// the simulation as this thread's own (currentState).
+class ActingThread {
+public:
+  explicit ActingThread(VPIState *state)
+      : state(state),
+        transactionHolder(state->context->transactionMutex.lendToCurrentThread(
+            state->simulationThread)),
+        mutexHolder(state->context->mutex.lendToCurrentThread(
+            state->simulationThread)) {
+    actingState = state;
+  }
+  ~ActingThread() {
+    actingState = nullptr;
+    state->context->mutex.returnTo(mutexHolder);
+    state->context->transactionMutex.returnTo(transactionHolder);
+    state->acting.store(false, std::memory_order_release);
+  }
+  ActingThread(const ActingThread &) = delete;
+  ActingThread &operator=(const ActingThread &) = delete;
+
+private:
+  VPIState *state;
+  const void *transactionHolder;
+  const void *mutexHolder;
+};
 
 void clearActiveState(VPIState *state) {
   if (!state || !state->ownerSlot)
@@ -934,6 +1063,8 @@ void deliverErrorCallbacks(VPIState *state, PLI_INT32 reason) noexcept;
 class VPICallScope {
 public:
   VPICallScope() : state(currentState()) {
+    if (!state && (state = claimWaitingState()))
+      acting.emplace(state);
     if (state) {
       state->errorLevel = 0;
       pruneDynamicHandles(state);
@@ -956,6 +1087,8 @@ public:
 
 private:
   VPIState *state;
+  // Destroyed after the destructor's body, which may still deliver cbPLIError.
+  std::optional<ActingThread> acting;
 };
 
 VPIState *requireState() {
@@ -1745,6 +1878,7 @@ talos_rt_status deliverPendingSignals(VPIState *state) {
       talos_rt_status status = TALOS_RT_OK;
       {
         ManagedRunHoldPause pause;
+        ApplicationCallback running(state);
         TALOS_RT_TRY { (void)invocation.cb_rtn(&invocation); }
         TALOS_RT_CATCH_ALL {
           setError(state, "VPI callback raised an exception", vpiInternal);
@@ -1887,10 +2021,13 @@ talos_rt_status dispatchLifecycle(VPIState *state, PLI_INT32 reason,
     invocation.obj = object;
     invocation.user_data = userData;
     ManagedRunHoldPause pause;
-    TALOS_RT_TRY { (void)routine(&invocation); }
-    TALOS_RT_CATCH_ALL {
-      setError(state, "VPI callback raised an exception", vpiInternal);
-      status = TALOS_RT_FATAL;
+    {
+      ApplicationCallback running(state);
+      TALOS_RT_TRY { (void)routine(&invocation); }
+      TALOS_RT_CATCH_ALL {
+        setError(state, "VPI callback raised an exception", vpiInternal);
+        status = TALOS_RT_FATAL;
+      }
     }
     runPendingReset(state);
   }
@@ -1965,8 +2102,11 @@ void deliverErrorCallbacks(VPIState *state, PLI_INT32 reason) noexcept {
       invocation.cb_rtn = found->second.routine;
       invocation.user_data = found->second.userData;
       ManagedRunHoldPause pause;
-      TALOS_RT_TRY { (void)invocation.cb_rtn(&invocation); }
-      TALOS_RT_CATCH_ALL {}
+      {
+        ApplicationCallback running(state);
+        TALOS_RT_TRY { (void)invocation.cb_rtn(&invocation); }
+        TALOS_RT_CATCH_ALL {}
+      }
       runPendingReset(state);
     }
     state->errorMessage = message;
@@ -10182,10 +10322,13 @@ static talos_rt_status invokeTimeCallback(VPIState *state,
   state->activeTimeReason = callback.reason;
   talos_rt_status status = TALOS_RT_OK;
   ManagedRunHoldPause pause;
-  TALOS_RT_TRY { (void)callback.routine(&invocation); }
-  TALOS_RT_CATCH_ALL {
-    setError(state, "VPI callback raised an exception", vpiInternal);
-    status = TALOS_RT_FATAL;
+  {
+    ApplicationCallback running(state);
+    TALOS_RT_TRY { (void)callback.routine(&invocation); }
+    TALOS_RT_CATCH_ALL {
+      setError(state, "VPI callback raised an exception", vpiInternal);
+      status = TALOS_RT_FATAL;
+    }
   }
   state->activeTimeReason = 0;
   context->vpiTimeCallbackActive = false;
@@ -11116,7 +11259,7 @@ extern "C" TALOS_VPI_EXPORT talos_rt_status
 talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
                         uint64_t moduleCount) {
   if (!context || (moduleCount != 0 && !modules) || context->vpiState ||
-      currentState())
+      boundState())
     return TALOS_RT_INVALID_ARGUMENT;
   if (!activeSlot) {
     TALOS_RT_TRY { activeSlot = std::make_shared<VPIActiveSlot>(); }
@@ -11130,6 +11273,7 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
   state->context = context;
   state->ownerSlot = activeSlot;
+  state->simulationThread = TalosContextMutex::threadTag();
   state->announceInteractiveScope = announceInteractiveScope;
   activeSlot->state.store(state.get(), std::memory_order_release);
   ActiveStateGuard bindingGuard(state.get());
@@ -16222,6 +16366,9 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_free_object(vpiHandle object) {
 extern "C" TALOS_VPI_EXPORT PLI_INT32
 vpi_chk_error(p_vpi_error_info destination) {
   VPIState *state = currentState();
+  std::optional<ActingThread> acting;
+  if (!state && (state = claimWaitingState()))
+    acting.emplace(state);
   if (!state || state->errorLevel == 0)
     return 0;
   int level = state->errorLevel;
@@ -18569,6 +18716,7 @@ bool deliverValueChanges(VPIState *state, bool applicationReturned) {
           context->vpiTimeCallbackActive = true;
           {
             ManagedRunHoldPause pause;
+            ApplicationCallback running(state);
             TALOS_RT_TRY { (void)callback.routine(&invocation); }
             TALOS_RT_CATCH_ALL {
               setError(state, "VPI callback raised an exception", vpiInternal);
