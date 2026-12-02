@@ -2588,6 +2588,67 @@ TEST(GeneratedVPIStaticArrays, RejectsMalformedClockingTimeLiteral) {
   FAIL() << "missing frozen time literal";
 }
 
+TEST(GeneratedVPIStaticArrays,
+     ReadsRealtimeSelectionAndKeepsIntegralAlternatives) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.conditional.cb";
+  auto block = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(block, nullptr);
+  auto delay = vpi_handle(vpiOutputSkew, block);
+  ASSERT_NE(delay, nullptr);
+  auto operation = vpi_handle(vpiDelay, delay);
+  ASSERT_NE(operation, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, operation), vpiMinTypMaxOp);
+  auto operands = vpi_iterate(vpiOperand, operation);
+  ASSERT_NE(operands, nullptr);
+  auto minimum = vpi_scan(operands);
+  auto typical = vpi_scan(operands);
+  auto maximum = vpi_scan(operands);
+  ASSERT_NE(minimum, nullptr);
+  ASSERT_NE(typical, nullptr);
+  ASSERT_NE(maximum, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  EXPECT_EQ(vpi_get(vpiConstType, minimum), vpiIntConst);
+  EXPECT_EQ(vpi_get(vpiConstType, typical), vpiTimeConst);
+  EXPECT_EQ(vpi_get(vpiConstType, maximum), vpiIntConst);
+  s_vpi_value value{vpiObjTypeVal, {}};
+  vpi_get_value(operation, &value);
+  ASSERT_EQ(value.format, vpiRealVal);
+  EXPECT_DOUBLE_EQ(value.value.real, 0.1);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  for (auto handle : {block, delay, operation, minimum, typical, maximum})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays,
+     RejectsTimingPhaseWithDifferentValueRepresentation) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    auto *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                  i * ExpressionNodeLayout.size;
+    ExpressionNodeView node(bytes);
+    if (node.getCode() != vpiMinTypMaxOp || node.getKind() != vpiOperation)
+      continue;
+    SemanticTypeView type(
+        image.bytes.data() + directory.getSemanticTypeOffset() +
+        uint64_t(node.getSemanticTypeIndex()) * SemanticTypeLayout.size);
+    if ((type.getKindAndFlags() & 0xff) != TALOS_RT_DESIGN_SEMANTIC_REALTIME)
+      continue;
+    ExpressionNodeWriter(bytes).setFrozenValueIndex(
+        1); // The minimum is integral.
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing realtime timing selection";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

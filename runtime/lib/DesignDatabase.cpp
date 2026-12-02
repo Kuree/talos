@@ -3676,6 +3676,14 @@ bool expressionIntegral(const Database &database, uint32_t semantic,
   }
 }
 
+bool expressionRealtime(const Database &database, uint32_t semantic) {
+  return semantic < database.semanticTypeCount &&
+         (read32(database.data + database.semanticTypes +
+                 uint64_t{semantic} * kSemanticTypeSize) &
+          ~TALOS_RT_DESIGN_SEMANTIC_PUBLIC_VPI_KIND_MASK) ==
+             TALOS_RT_DESIGN_SEMANTIC_REALTIME;
+}
+
 // IEEE 1800-2023 6.4 and 9.4.2. A change condition can borrow a singular
 // declaration directly, without encoding a computed integral value.
 bool expressionSingular(const Database &database, uint32_t semantic) {
@@ -3791,6 +3799,38 @@ struct EvaluatedIntegerExpression {
     return isSigned && talos::designbytecode::bit(value.value, value.width - 1);
   }
 };
+
+bool clockingDelayIsConstant(const Database &database, const uint8_t *root,
+                             const uint8_t *recipe, uint32_t operand) {
+  const uint8_t *node = (operand & kExpressionOperandLeafFlag)
+                            ? nullptr
+                            : expressionNode(database, recipe, operand);
+  if (!node || !expressionRealtime(database, read32(node + 4)))
+    return expressionOperandIsConstant(database, root, recipe, operand);
+
+  // A realtime skew needs a frozen time literal, not merely a declaration of
+  // constant kind. Inactive alternatives need only pass structural validation.
+  while (!isTimeLiteralNode(node)) {
+    if (read16(node) != uint16_t(talos::reflection::VPIObjectKind::Operation) ||
+        read16(node + 2) != talos::reflection::vpiMinTypMaxOperation)
+      return false;
+    uint32_t selected =
+        talos::reflection::vpiMinTypMaxOperand(read32(node + 28));
+    if (selected >= read32(node + 12))
+      return false;
+    uint32_t next =
+        read32(database.data + database.expressionOperands +
+               (uint64_t{read32(recipe + 12)} + read32(node + 8) + selected) *
+                   kExpressionOperandSize);
+    if ((next & kExpressionOperandLeafFlag) || next <= operand)
+      return false;
+    operand = next;
+    node = expressionNode(database, recipe, operand);
+    if (!node || !expressionRealtime(database, read32(node + 4)))
+      return false;
+  }
+  return true;
+}
 
 std::optional<EvaluatedIntegerExpression>
 evaluateIntegerExpression(const Database &database, const uint8_t *root,
@@ -4162,20 +4202,22 @@ bool validateExpressions(
       uint32_t flags = 0;
       bool sourceOnly = read32(node + 4) == UINT32_MAX;
       bool timeLiteral = isTimeLiteralNode(node);
+      Kind kind = static_cast<Kind>(read16(node));
+      uint16_t code = read16(node + 2);
+      bool minTypMax = kind == Kind::Operation &&
+                       code == talos::reflection::vpiMinTypMaxOperation;
+      bool realtime = expressionRealtime(database, read32(node + 4));
       if (start != nextLocalOperand || uint64_t{start} + size > operands ||
-          (!sourceOnly && !timeLiteral &&
+          (!sourceOnly && !realtime &&
            !expressionIntegral(database, read32(node + 4), width, flags)))
         return false;
-      if (timeLiteral) {
-        uint32_t semantic = read32(node + 4);
-        if (definitionDefault || semantic >= database.semanticTypeCount ||
-            (read32(database.data + database.semanticTypes +
-                    uint64_t{semantic} * kSemanticTypeSize) &
-             ~TALOS_RT_DESIGN_SEMANTIC_PUBLIC_VPI_KIND_MASK) !=
-                TALOS_RT_DESIGN_SEMANTIC_REALTIME)
+      if (realtime) {
+        if (definitionDefault || (!timeLiteral && !minTypMax))
           return false;
         width = 64;
       }
+      if (timeLiteral && !realtime)
+        return false;
       nextLocalOperand += size;
       uint32_t file = read32(node + 16);
       std::string_view text;
@@ -4184,13 +4226,9 @@ bool validateExpressions(
            (!getString(database, database.strings + file, text) ||
             text.empty())))
         return false;
-      Kind kind = static_cast<Kind>(read16(node));
       if ((kind == Kind::EventControl || kind == Kind::DelayControl) &&
           ordinal != 0)
         return false; // The declaration owns the complete timing control.
-      uint16_t code = read16(node + 2);
-      bool minTypMax = kind == Kind::Operation &&
-                       code == talos::reflection::vpiMinTypMaxOperation;
       if (minTypMax && (sourceOnly || talos::reflection::vpiMinTypMaxOperand(
                                           read32(node + 28)) >= 3))
         return false;
@@ -4385,6 +4423,8 @@ bool validateExpressions(
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_EVENT;
+          else if (minTypMax && expressionRealtime(database, semantic))
+            valid = true;
           else if (clockDeclaration)
             valid = expressionSingular(database, semantic);
           else if (sequenceArgument || (matchProjection && child == 0))
@@ -4416,8 +4456,9 @@ bool validateExpressions(
           bool oneStep =
               read16(childNode) == uint16_t(Kind::Constant) &&
               read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
-          if ((oneStep || isTimeLiteralNode(childNode)) &&
-              kind != Kind::DelayControl)
+          if ((oneStep && kind != Kind::DelayControl) ||
+              (expressionRealtime(database, read32(childNode + 4)) &&
+               kind != Kind::DelayControl && !minTypMax))
             return false;
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
@@ -4744,7 +4785,7 @@ bool validateExpressions(
         return false;
       if (!recipe && clockingSkew) {
         VPIFrozenValue value{};
-        if (delayControl ||
+        if (delayControl || expressionRealtime(database, leaf.semantic) ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, value) ||
             !validClockingDelayLiteral(value))
@@ -4776,6 +4817,7 @@ bool validateExpressions(
         VPIFrozenValue frozen{};
         if (!expressionLeaf(database, root, value & ~kExpressionOperandLeafFlag,
                             leaf) ||
+            expressionRealtime(database, leaf.semantic) ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, frozen) ||
             !validClockingDelayLiteral(frozen))
@@ -4787,13 +4829,16 @@ bool validateExpressions(
              !validClockingDelayLiteral(frozen)))
           return false;
       } else {
-        if (!expressionOperandIsConstant(database, root, recipe, value))
+        if (!clockingDelayIsConstant(database, root, recipe, value))
           return false;
-        auto evaluated =
-            evaluateIntegerExpression(database, root, recipe, value);
-        if (evaluated && (talos::designbytecode::anyUnknown(evaluated->value) ||
-                          evaluated->negative()))
-          return false;
+        if (!expressionRealtime(database, read32(literal + 4))) {
+          auto evaluated =
+              evaluateIntegerExpression(database, root, recipe, value);
+          if (evaluated &&
+              (talos::designbytecode::anyUnknown(evaluated->value) ||
+               evaluated->negative()))
+            return false;
+        }
       }
     }
     if (!talos::reflection::vpiObjectSetContains(
@@ -4857,7 +4902,14 @@ bool validateExpressions(
         continue;
       uint64_t width = 0;
       uint32_t flags = 0;
-      if (!expressionIntegral(database, read32(node + 4), width, flags))
+      bool minTypMax =
+          kind == Kind::Operation &&
+          read16(node + 2) == talos::reflection::vpiMinTypMaxOperation;
+      bool realtimeResult =
+          minTypMax && expressionRealtime(database, read32(node + 4));
+      if (realtimeResult)
+        width = 64;
+      else if (!expressionIntegral(database, read32(node + 4), width, flags))
         return false;
       auto operandAt = [&](uint32_t child) {
         return read32(
@@ -4878,6 +4930,11 @@ bool validateExpressions(
           semantic = read32(expressionNode(database, recipe, operand) + 4);
         if (outSemantic)
           *outSemantic = semantic;
+        if (minTypMax && expressionRealtime(database, semantic)) {
+          bits = 64;
+          typeFlags = TALOS_RT_DESIGN_SEMANTIC_REALTIME;
+          return true;
+        }
         return expressionIntegral(database, semantic, bits, typeFlags);
       };
       bool fourState = false;
@@ -4886,6 +4943,7 @@ bool validateExpressions(
         if (code != 33 && code != 34) {
           std::array<talos::reflection::VPIIntegralExpressionShape, 3> shapes{};
           uint32_t count = read32(node + 12);
+          uint32_t realtimeOperands = 0;
           if (count > shapes.size())
             return false;
           for (uint32_t child = 0; child != count; ++child) {
@@ -4893,6 +4951,8 @@ bool validateExpressions(
             uint32_t typeFlags = 0;
             if (!typeAt(child, bits, typeFlags))
               return false;
+            if (minTypMax && typeFlags == TALOS_RT_DESIGN_SEMANTIC_REALTIME)
+              realtimeOperands |= 1u << child;
             uint32_t operand = operandAt(child), childCode = 0;
             if (!(operand & kExpressionOperandLeafFlag)) {
               const uint8_t *childNode =
@@ -4905,14 +4965,15 @@ bool validateExpressions(
                 bool(typeFlags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE),
                 childCode};
           }
-          if (!talos::reflection::validVPIIntegralOperator(
-                  code,
-                  {width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
-                   bool(flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE)},
-                  shapes.data(), count,
-                  code == talos::reflection::vpiMinTypMaxOperation
-                      ? read32(node + 28)
-                      : 0))
+          talos::reflection::VPIIntegralExpressionShape resultShape{
+              width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
+              bool(flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE)};
+          if (!(minTypMax
+                    ? talos::reflection::validVPIMinTypMaxOperator(
+                          resultShape, shapes.data(), count, read32(node + 28),
+                          realtimeResult, realtimeOperands)
+                    : talos::reflection::validVPIIntegralOperator(
+                          code, resultShape, shapes.data(), count)))
             return false;
           continue;
         }
@@ -9497,12 +9558,15 @@ bool validateDatabaseImpl(const Database &database) {
       return false; // Clocking blocks own declarative event controls.
     if (talos::reflection::isVPIClockingSkewSlot(sourceKind, selector)) {
       VPIFrozenValue value{};
+      uint32_t semantic = 0;
       if (talos::reflection::vpiSkewUsesDelayControl(sourceKind, selector) ||
           sourceTable != talos::reflection::TableKind::StaticObject ||
           !(talos::reflection::decodeAssertionFormalDirection(
                 read16(sourceRecord + 30)) &
             2) ||
           !talos::reflection::isVPIConstantDeclaration(targetKind) ||
+          !findSemanticRootBinding(database, packedTarget, semantic) ||
+          expressionRealtime(database, semantic) ||
           !findFrozenValue(database, packedTarget, value) ||
           !validClockingDelayLiteral(value))
         return false;

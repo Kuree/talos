@@ -47,6 +47,10 @@ uint32_t originalSourceSelector(SimVPIDefinitionMemberDeclOp member) {
                                            : Relation::ExprRel);
 }
 
+bool isRealtime(VPITypeSemanticsAttr semantic) {
+  return semantic && semantic.getKind() == VPITypeKind::Realtime;
+}
+
 bool isIntegral(VPITypeSemanticsAttr semantic) {
   if (!semantic)
     return false;
@@ -426,10 +430,16 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
           "source_only requires an Operation or unbounded Constant without "
           "result types or stored value");
   } else {
-    if (!getTypeAttr() || !getVpiTypeAttr() || !isIntegral(getVpiTypeAttr()) ||
-        !getPackedScalarType(getTypeAttr().getValue()) ||
-        !getPackedWidth(getTypeAttr().getValue()).value_or(0))
-      return emitOpError("requires an exact fixed integral result type");
+    auto type = getTypeAttr();
+    auto semantics = getVpiTypeAttr();
+    bool realtime = minTypMax && isRealtime(semantics);
+    if (!type || (realtime ? !type.getValue().isF64()
+                           : (!isIntegral(semantics) ||
+                              !getPackedScalarType(type.getValue()) ||
+                              !getPackedWidth(type.getValue()).value_or(0))))
+      return emitOpError(realtime
+                             ? "realtime min/typ/max requires an f64 result"
+                             : "requires an exact fixed integral result type");
     if (failed(verifyVPITypeSemantics([&] { return emitOpError(); },
                                       getTypeAttr().getValue(),
                                       getVpiTypeAttr())))
@@ -788,6 +798,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           count < (*expression.getOpType() == multiConcatOp ? 2u : 1u))
         return std::nullopt;
       SmallVector<const Endpoint *, 3> result(count, nullptr);
+      bool minTypMax =
+          expression.getOpType() == reflection::vpiMinTypMaxOperation;
       for (auto relation : relations) {
         if (!reflection::isVPIExpressionChildRelation(relation.getSelector()))
           continue;
@@ -797,8 +809,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             result[relation.getOrdinal()])
           return std::nullopt;
         auto found = endpoints.find(relation.getTarget());
-        if (found == endpoints.end() || !found->second.semantic ||
-            !isIntegral(found->second.semantic) || !found->second.width)
+        if (found == endpoints.end() ||
+            (!(minTypMax && isRealtime(found->second.semantic)) &&
+             (!isIntegral(found->second.semantic) || !found->second.width)))
           return std::nullopt;
         result[relation.getOrdinal()] = &found->second;
       }
@@ -891,6 +904,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       auto computed =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(node->operation);
+      if (computed && computed->hasAttr("time_literal_spelling"))
+        continue;
       if (!computed || computed.getSourceOnly() ||
           !seen.insert(computed).second)
         return false;
@@ -911,6 +926,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         pending.push_back(&target->second);
       }
     }
+    if (isRealtime(requested.semantic))
+      return true;
     auto value = evaluateInteger(requested);
     return !value ||
            (value->unknown.isZero() &&
@@ -1211,10 +1228,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       bool timeDelay =
           target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
-          isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
-          target->second.operation->hasAttr("time_literal_spelling");
+          isRealtime(target->second.semantic);
+      bool realtimeAlternative =
+          target != endpoints.end() &&
+          expression.getOpType() == reflection::vpiMinTypMaxOperation &&
+          isRealtime(target->second.semantic);
       if (target == endpoints.end() ||
-          (!borrowed && !timeDelay &&
+          (!borrowed && !timeDelay && !realtimeAlternative &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -1411,7 +1431,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             "time literal cannot have value operands");
       continue;
     }
-    uint64_t width = *getPackedWidth(expression.getTypeAttr().getValue());
+    bool realtimeResult = isRealtime(expression.getVpiTypeAttr());
+    uint64_t width = realtimeResult
+                         ? 64
+                         : *getPackedWidth(expression.getTypeAttr().getValue());
     switch (static_cast<Kind>(expression.getVpiKind())) {
     case Kind::Constant:
       if (!children.empty())
@@ -1422,21 +1445,29 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       uint32_t code = *expression.getOpType();
       if (code != concatOp && code != multiConcatOp) {
         SmallVector<reflection::VPIIntegralExpressionShape, 3> shapes;
+        uint32_t realtimeOperands = 0;
         for (const auto &operand : operands) {
           auto child =
               dyn_cast_if_present<SimVPIExpressionDeclOp>(operand.operation);
+          bool realtime = isRealtime(operand.semantic);
+          if (realtime && shapes.size() < 3)
+            realtimeOperands |= 1u << shapes.size();
           shapes.push_back(
-              {operand.width, operand.semantic.getIsSigned(),
+              {realtime ? 64 : operand.width, operand.semantic.getIsSigned(),
                operand.semantic.getIsFourState(),
                child ? uint32_t(child.getOpType().value_or(0)) : 0});
         }
         auto semantic = expression.getVpiTypeAttr();
+        reflection::VPIIntegralExpressionShape resultShape{
+            width, semantic.getIsSigned(), semantic.getIsFourState()};
         if (children.size() != 1 ||
-            !reflection::validVPIIntegralOperator(
-                code,
-                {width, semantic.getIsSigned(), semantic.getIsFourState()},
-                shapes.data(), shapes.size(),
-                expression.getSourceFlags().value_or(0)))
+            !(code == reflection::vpiMinTypMaxOperation
+                  ? reflection::validVPIMinTypMaxOperator(
+                        resultShape, shapes.data(), shapes.size(),
+                        expression.getSourceFlags().value_or(0), realtimeResult,
+                        realtimeOperands)
+                  : reflection::validVPIIntegralOperator(
+                        code, resultShape, shapes.data(), shapes.size())))
           return expression.emitOpError(
               "operator operands disagree with the elaborated result context");
         break;

@@ -736,6 +736,35 @@ module attributes {
         selector 709 handle ordinal 0 to <kind = symbol, symbol = @clocking>
     simulation.vpi_object.anchor @generated_clocking id 88 type 650 in 1
         parent @conditional ordinal 8 hierarchy "top.conditional.cb" debug "cb"
+    simulation.vpi_expression.decl @mixed_control id 45 type 11 in 1
+        owned_by <kind = symbol, symbol = @generated_clocking> selector 707 handle ordinal 0 <{source_only}>
+    simulation.vpi_expression.decl @mixed_mtm id 46 type 39 in 1
+        owned_by <kind = symbol, symbol = @mixed_control> selector 72 handle ordinal 0 : f64
+        <{vpi_type = #simulation.vpi_type<kind = realtime, isSigned = false,
+           isFourState = false, range = [], children = [], childNames = []>,
+          op_type = 38 : i32, source_flags = 2 : i32}>
+    simulation.vpi_expression.decl @mixed_min id 47 type 7 in 1
+        owned_by <kind = symbol, symbol = @mixed_mtm> selector 97 iterate ordinal 0 : i32
+        <{vpi_type = #index, immutable_value = #simulation.frozen_constant<value = [1 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_expression.decl @mixed_typ id 48 type 7 in 1
+        owned_by <kind = symbol, symbol = @mixed_mtm> selector 97 iterate ordinal 1 : f64
+        <{vpi_type = #simulation.vpi_type<kind = realtime, isSigned = false,
+          isFourState = false, range = [], children = [], childNames = []>,
+          immutable_value = #simulation.frozen_constant<value = 1.000000e-01 : f64, isSigned = false> : f64}>
+        {time_literal_spelling = "100ps"}
+    simulation.vpi_expression.decl @mixed_max id 49 type 7 in 1
+        owned_by <kind = symbol, symbol = @mixed_mtm> selector 97 iterate ordinal 2 : i32
+        <{vpi_type = #index, immutable_value = #simulation.frozen_constant<value = [8 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_clocking>
+        selector 707 handle ordinal 0 to <kind = symbol, symbol = @mixed_control>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @mixed_control>
+        selector 72 handle ordinal 0 to <kind = symbol, symbol = @mixed_mtm>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @mixed_mtm>
+        selector 97 iterate ordinal 0 to <kind = symbol, symbol = @mixed_min>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @mixed_mtm>
+        selector 97 iterate ordinal 1 to <kind = symbol, symbol = @mixed_typ>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @mixed_mtm>
+        selector 97 iterate ordinal 2 to <kind = symbol, symbol = @mixed_max>
     simulation.vpi_object.anchor @clocking_sample id 89 type 651 in 1
         parent @clocking ordinal 0 hierarchy "" debug "sample.dot"
         {vpi_properties = #simulation.vpi_properties<[

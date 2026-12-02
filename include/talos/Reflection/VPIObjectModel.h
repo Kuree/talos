@@ -272,6 +272,26 @@ validVPIIntegralConcatenation(uint32_t code, VPIIntegralExpressionShape result,
          width * repetitions == result.width && result.fourState == state;
 }
 
+// IEEE 1800-2023 11.11. A timing selection has the type and context of
+// its active branch. Inactive branches retain their own representations.
+inline constexpr bool validVPIMinTypMaxOperator(
+    VPIIntegralExpressionShape result, const VPIIntegralExpressionShape *operands,
+    uint32_t count, uint32_t phase, bool realtimeResult = false,
+    uint32_t realtimeOperands = 0) {
+  uint32_t selected = vpiMinTypMaxOperand(phase);
+  if (count != 3 || selected >= count || !result.width ||
+      result.width > UINT32_MAX || realtimeResult != bool(realtimeOperands & (1u << selected)))
+    return false;
+  for (uint32_t index = 0; index != count; ++index)
+    if (!operands[index].width || operands[index].width > UINT32_MAX)
+      return false;
+  auto operand = operands[selected];
+  if (realtimeResult)
+    return result.width == 64 && !result.isSigned && !result.fourState &&
+           operand.width == 64 && !operand.isSigned && !operand.fourState;
+  return !hasIntegralOperatorContext(operand.operation) || operand.width >= result.width;
+}
+
 inline constexpr bool
 validVPIIntegralOperator(uint32_t code, VPIIntegralExpressionShape result,
                          const VPIIntegralExpressionShape *operands,
@@ -288,14 +308,8 @@ validVPIIntegralOperator(uint32_t code, VPIIntegralExpressionShape result,
       return false;
     state |= operands[index].fourState;
   }
-  if (rule == Rule::MinTypMax) {
-    uint32_t selected = vpiMinTypMaxOperand(phase);
-    if (selected >= count)
-      return false;
-    auto operand = operands[selected];
-    return !hasIntegralOperatorContext(operand.operation) ||
-           operand.width >= result.width;
-  }
+  if (rule == Rule::MinTypMax)
+    return validVPIMinTypMaxOperator(result, operands, count, phase);
   // 6.24.1: casting is assignment into the target type. Context-sensitive
   // arithmetic is evaluated at max(natural width, target width), retaining
   // the operand's signing and state domain until the final conversion.

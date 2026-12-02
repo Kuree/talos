@@ -945,7 +945,11 @@ VPIExpressionMaterializer::resolveImpl(
               !parent.sourceFlags &&
               reflection::vpiClockOperandPermitsEvent(
                   parent.code, parent.children.front() == index ? 0 : 1)));
-        if (!typedDeclaration && !event)
+        bool realtimeAlternative =
+            parent.kind == uint32_t(Kind::Operation) &&
+            parent.code == reflection::vpiMinTypMaxOperation && type &&
+            isa<semantic::RealtimeType>(type.getValue());
+        if (!typedDeclaration && !event && !realtimeAlternative)
           return unsupported();
       }
       plan[index].endpoint = endpoint;
@@ -1320,7 +1324,12 @@ VPIExpressionMaterializer::resolveImpl(
       auto sourceType = source->getAttrOfType<TypeAttr>("semantic_type");
       bool timeLiteral = kind == uint32_t(Kind::Constant) &&
                          code == reflection::vpiTimeConstant;
-      if (!sourceType || (!timeLiteral && !integral(sourceType.getValue())))
+      bool realtime =
+          sourceType && isa<semantic::RealtimeType>(sourceType.getValue()) &&
+          (timeLiteral || (kind == uint32_t(Kind::Operation) &&
+                           code == reflection::vpiMinTypMaxOperation));
+      if (!sourceType || (timeLiteral && !realtime) ||
+          (!realtime && !integral(sourceType.getValue())))
         return unsupported();
       auto normalized = getNormalizedSemanticType(source);
       auto declared = sim::get<sim::metadata::VpiDeclaredType>(source);
@@ -1333,10 +1342,10 @@ VPIExpressionMaterializer::resolveImpl(
                                      getSemanticLocation(source), {}, source);
       if (failed(normalized) || failed(semantic))
         return failure();
-      if (timeLiteral ? (!normalized->isF64() ||
-                         semantic->getKind() != sim::VPITypeKind::Realtime)
-                      : (!sim::getPackedScalarType(*normalized) ||
-                         !sim::getPackedWidth(*normalized).value_or(0)))
+      if (realtime ? (!normalized->isF64() ||
+                      semantic->getKind() != sim::VPITypeKind::Realtime)
+                   : (!sim::getPackedScalarType(*normalized) ||
+                      !sim::getPackedWidth(*normalized).value_or(0)))
         return unsupported();
       plan[index].type = *normalized;
       plan[index].semantic = *semantic;
@@ -1474,6 +1483,13 @@ VPIExpressionMaterializer::resolveImpl(
     return reflection::VPIIntegralExpressionShape{
         *width, semantic->getIsSigned(), semantic->getIsFourState(), node.code};
   };
+  auto isRealtime = [](const Planned &node) {
+    if (node.semantic)
+      return node.semantic.getKind() == sim::VPITypeKind::Realtime;
+    auto type = node.source->getAttrOfType<TypeAttr>("semantic_type");
+    return node.endpoint && type &&
+           isa<semantic::RealtimeType>(type.getValue());
+  };
   // Prove immutable arithmetic from the exact source tree. These temporary
   // values are validation state only; the database retains the original
   // operations and contextual parameter references, never another value copy.
@@ -1559,17 +1575,32 @@ VPIExpressionMaterializer::resolveImpl(
     if (!node.sourceOnly && node.kind == uint32_t(Kind::Operation) &&
         reflection::integralOperatorRule(node.code) !=
             reflection::VPIIntegralOperatorRule::Unsupported) {
-      auto resultShape = shapes[nodeIndex];
+      bool timing = node.code == reflection::vpiMinTypMaxOperation;
+      bool realtimeResult = timing && isRealtime(node);
+      auto resultShape =
+          realtimeResult
+              ? std::optional(reflection::VPIIntegralExpressionShape{64})
+              : shapes[nodeIndex];
       SmallVector<reflection::VPIIntegralExpressionShape, 3> operands;
+      uint32_t realtimeOperands = 0;
       for (unsigned child : node.children) {
+        if (timing && isRealtime(plan[child])) {
+          realtimeOperands |= 1u << operands.size();
+          operands.push_back({64});
+          continue;
+        }
         auto childShape = shapes[child];
         if (!childShape)
           return unsupported();
         operands.push_back(*childShape);
       }
-      if (!resultShape || !reflection::validVPIIntegralOperator(
-                              node.code, *resultShape, operands.data(),
-                              operands.size(), node.sourceFlags))
+      if (!resultShape ||
+          !(timing ? reflection::validVPIMinTypMaxOperator(
+                         *resultShape, operands.data(), operands.size(),
+                         node.sourceFlags, realtimeResult, realtimeOperands)
+                   : reflection::validVPIIntegralOperator(
+                         node.code, *resultShape, operands.data(),
+                         operands.size())))
         return unsupported();
     }
     for (auto [index, child] : llvm::enumerate(node.children)) {

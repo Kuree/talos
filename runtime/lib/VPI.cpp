@@ -6666,6 +6666,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     uint64_t width = 0;
     talos::reflection::VPIIntegralExpressionShape shape;
     std::vector<uint64_t> value, unknown;
+    bool realtime = false;
   };
   struct Pending {
     talos_rt_design_cursor_v1 cursor;
@@ -6687,6 +6688,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
           result.width, bool(semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
           bool(semantic.flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE),
           result.info.kind == vpiOperation ? result.info.code : 0};
+      result.realtime = semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REALTIME;
       return true;
     };
     auto readLeaf = [&](talos_rt_design_cursor_v1 cursor, uint32_t kind) {
@@ -6778,6 +6780,10 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
             result.unknown[byte / 8] |= uint64_t{frozen.payload[bytes + byte]}
                                         << ((byte % 8) * 8);
         }
+      } else if (minTypMax && result.realtime) {
+        // Both nodes have the exact realtime type. Carry the selected bits
+        // through the operation without a numeric conversion.
+        result.value.front() = child(0).value.front();
       } else if (minTypMax) {
         const auto &selected = child(0);
         talos::designbytecode::Logic input{
