@@ -197,7 +197,7 @@ static std::optional<ReplayedPathTiming>
 replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
                    std::optional<AuthoredPulseSeed> sourcePulse,
                    uint64_t rejectPercent, uint64_t errorPercent) {
-  if (!plan || plan.size() < 2 || !precision || rejectPercent > 100 ||
+  if (!plan || plan.empty() || !precision || rejectPercent > 100 ||
       errorPercent > 100)
     return std::nullopt;
   auto source = readSDFPulseFields(dyn_cast<ArrayAttr>(plan[0]), false);
@@ -205,6 +205,7 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
     return std::nullopt;
   SparsePathBank delays = expandSparsePathBank(*source);
   SparsePathBank reject, error;
+  uint16_t annotatedReject = 0, annotatedError = 0;
   const std::string rejectDigits = std::to_string(rejectPercent);
   const std::string errorDigits = std::to_string(errorPercent);
   SDFPulsePercent rejectRatio{rejectDigits, 2};
@@ -228,11 +229,14 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
   }
   auto update = [](SparsePathBank &current,
                    ArrayRef<std::optional<int64_t>> raw, bool increment,
-                   bool clamp) {
+                   bool clamp, uint16_t *annotated = nullptr) {
     SparsePathBank fields = expandSparsePathBank(raw);
-    for (auto [prior, value] : llvm::zip_equal(current, fields)) {
+    for (unsigned index = 0; index != fields.size(); ++index) {
+      auto &prior = current[index], &value = fields[index];
       if (!value)
         continue; // An empty SDF field preserves the current value.
+      if (annotated)
+        *annotated |= 1u << index;
       if (!increment) {
         prior = value;
       } else if (prior) {
@@ -290,22 +294,28 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
           return std::nullopt;
       }
       if (!update(delays, *fields, increment, false) ||
-          !update(reject, r, increment, true) ||
-          !update(error, e, increment, true))
+          !update(reject, r, increment, true, &annotatedReject) ||
+          !update(error, e, increment, true, &annotatedError))
         return std::nullopt;
     } else if (auto limits = record.getAs<ArrayAttr>("limits")) {
       auto fields = readSDFPulseFields(limits, false);
       if (!fields || fields->size() != 2 || record.size() != 1)
         return std::nullopt;
-      if ((*fields)[0])
+      if ((*fields)[0]) {
         reject.fill((*fields)[0]);
-      if ((*fields)[1])
+        annotatedReject = 0xfff;
+      }
+      if ((*fields)[1]) {
         error.fill((*fields)[1]);
+        annotatedError = 0xfff;
+      }
     } else if (auto limits = record.getAs<ArrayAttr>("percent")) {
       if (limits.size() != 2 || record.size() != 1)
         return std::nullopt;
       const std::array banks{&reject, &error};
-      for (auto [field, bank] : llvm::zip_equal(limits, banks)) {
+      std::array flags{&annotatedReject, &annotatedError};
+      for (auto [field, bank, annotated] :
+           llvm::zip_equal(limits, banks, flags)) {
         if (isa<UnitAttr>(field))
           continue;
         auto string = dyn_cast<StringAttr>(field);
@@ -317,7 +327,45 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
         for (auto [delay, limit] : llvm::zip_equal(delays, *bank))
           if (!scale(delay, *ratio, limit))
             return std::nullopt;
+        *annotated = 0xfff;
       }
+    } else if (auto label = record.getAs<DenseI64ArrayAttr>("label")) {
+      ArrayRef<int64_t> fields = label.asArrayRef();
+      if (record.size() != 1 || fields.empty() || fields.front() <= 0 ||
+          fields.front() >= (1 << 14))
+        return std::nullopt;
+      auto mask = static_cast<unsigned>(fields.front());
+      size_t next = 1;
+      for (unsigned index = 0; index != 14; ++index) {
+        if (!(mask & (1u << index)))
+          continue;
+        if (next == fields.size() || fields[next] < -1)
+          return std::nullopt;
+        int64_t value = fields[next++];
+        std::optional<int64_t> frozen =
+            value < 0 ? std::nullopt : std::optional(value);
+        if (index < delays.size()) {
+          delays[index] = frozen;
+          // A source default follows the reevaluated delay. Earlier
+          // numeric SDF pulse annotations retain their values.
+          if (!sourcePulse && ((!(annotatedReject & (1u << index)) &&
+                                !scale(frozen, rejectRatio, reject[index])) ||
+                               (!(annotatedError & (1u << index)) &&
+                                !scale(frozen, errorRatio, error[index]))))
+            return std::nullopt;
+          continue;
+        }
+        if (!sourcePulse)
+          return std::nullopt;
+        auto &limits = index == delays.size() ? reject : error;
+        uint16_t annotated =
+            index == delays.size() ? annotatedReject : annotatedError;
+        for (unsigned transition = 0; transition != limits.size(); ++transition)
+          if (!(annotated & (1u << transition)))
+            limits[transition] = frozen;
+      }
+      if (next != fields.size())
+        return std::nullopt;
     } else {
       return std::nullopt;
     }

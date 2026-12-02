@@ -95,7 +95,6 @@ public:
   /// IEEE 1800-2023 32.4.3: one value, in femtoseconds, per LABEL entry.
   const DelayAnnotations *
   getSpecparamAnnotations(const slang::ast::SpecparamSymbol &specparam) const;
-  bool altersActiveSpecparam(const slang::ast::SpecparamSymbol &specparam) const;
   bool hasSpecparamAnnotations() const { return !specparamAnnotations.empty(); }
   /// IEEE 1800-2023 30.7.3: the banks hold the reject and error limits.
   const DelayAnnotations *

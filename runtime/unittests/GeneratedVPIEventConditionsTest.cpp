@@ -942,7 +942,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   request.pulsere_flag = 1;
   vpi_get_delays(path, &request);
   EXPECT_EQ(vpi_chk_error(nullptr), 0);
-  constexpr std::array<uint32_t, 6> ticks{5500, 1500, 3000, 7000, 2200, 4000};
+  constexpr std::array<uint32_t, 6> ticks{3000, 1500, 3000, 4000, 2200, 4000};
   for (size_t i = 0; i != values.size(); ++i) {
     EXPECT_EQ(values[i].type, vpiSimTime);
     EXPECT_EQ(values[i].high, 0u);
@@ -951,19 +951,19 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   request.time_type = vpiScaledRealTime;
   vpi_get_delays(path, &request);
   EXPECT_EQ(vpi_chk_error(nullptr), 0);
-  const std::array<double, 6> scaled{5.5, 1.5, 3, 7, 2.2, 4};
+  const std::array<double, 6> scaled{3, 1.5, 3, 4, 2.2, 4};
   for (size_t i = 0; i != values.size(); ++i) {
     EXPECT_EQ(values[i].type, vpiScaledRealTime);
     EXPECT_DOUBLE_EQ(values[i].real, scaled[i]);
   }
   request.mtm_flag = 1;
-  request.pulsere_flag = 0;
-  for (auto &time : values)
-    time.real = -1.0;
+  std::array<s_vpi_time, 18> corners{};
+  request.da = corners.data();
   vpi_get_delays(path, &request);
-  EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
-  for (const auto &time : values)
-    EXPECT_DOUBLE_EQ(time.real, -1.0);
+  ASSERT_EQ(vpi_chk_error(nullptr), 0);
+  for (unsigned index = 0; index != scaled.size(); ++index)
+    for (unsigned phase = 0; phase != 3; ++phase)
+      EXPECT_DOUBLE_EQ(corners[index * 3 + phase].real, scaled[index]);
 }
 
 TEST(GeneratedDesignDatabase, ModulePathSDFPulseOrder) {
@@ -1039,6 +1039,113 @@ TEST(GeneratedDesignDatabase, ModulePathSDFPulseOrder) {
   check({2}, {1}, {1});
   EXPECT_EQ(vpi_scan(paths), nullptr);
   vpi_release_handle(dut);
+}
+
+TEST(GeneratedDesignDatabase, ModulePathSDFLabelOrder) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *phase = std::getenv("TALOS_TEST_CORNER");
+  ASSERT_NE(phase, nullptr);
+  unsigned selected = std::string_view(phase) == "min"   ? 0
+                      : std::string_view(phase) == "typ" ? 1
+                                                         : 2;
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, selected == 0 ? "read" : "full"));
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char name[] = "top.dut";
+  auto instance = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(instance, nullptr);
+  auto paths = vpi_iterate(vpiModPath, instance);
+  ASSERT_NE(paths, nullptr);
+  using Bank = std::array<uint32_t, 3>;
+  auto check = [&](llvm::ArrayRef<Bank> delays, llvm::ArrayRef<Bank> reject,
+                   llvm::ArrayRef<Bank> error) {
+    auto path = vpi_scan(paths);
+    ASSERT_NE(path, nullptr);
+    std::array<s_vpi_time, 108> output{};
+    s_vpi_delay query{};
+    query.da = output.data();
+    query.no_of_delays = delays.size();
+    query.time_type = vpiSimTime;
+    query.mtm_flag = query.pulsere_flag = 1;
+    vpi_get_delays(path, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    const std::array banks{delays, reject, error};
+    for (size_t transition = 0; transition != delays.size(); ++transition)
+      for (unsigned bank = 0; bank != banks.size(); ++bank)
+        for (unsigned i = 0; i != 3; ++i) {
+          auto &time = output[transition * 9 + bank * 3 + i];
+          EXPECT_EQ(time.type, vpiSimTime);
+          EXPECT_EQ(time.high, 0u);
+          EXPECT_EQ(time.low, banks[bank][transition][i])
+              << "transition " << transition << ", bank " << bank << ", corner "
+              << i;
+        }
+    query.mtm_flag = 0;
+    vpi_get_delays(path, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t transition = 0; transition != delays.size(); ++transition)
+      for (unsigned bank = 0; bank != banks.size(); ++bank)
+        EXPECT_EQ(output[transition * 3 + bank].low,
+                  banks[bank][transition][selected]);
+    vpi_release_handle(path);
+  };
+  auto same = [](uint32_t ns) -> Bank {
+    return {ns * 1000, ns * 1000, ns * 1000};
+  };
+  const std::array<Bank, 12> prior{same(5), same(8), same(1), same(7),
+                                   same(8), same(8), same(1), same(7),
+                                   same(8), same(8), same(8), same(7)};
+  check({same(9), same(8), same(1), same(9), same(8), same(8), same(9), same(9),
+         same(8), same(8), same(8), same(9)},
+        prior, prior);
+  check({Bank{9000, 12000, 13000}}, {Bank{11000, 12000, 13000}},
+        {Bank{11000, 12000, 13000}});
+  check({same(12)}, {same(12)}, {same(12)});
+  check({same(10)}, {same(4)}, {same(7)});
+  check({same(10)}, {Bank{1500, 1500, 1500}}, {same(7)});
+  check({same(4)}, {same(21)}, {same(21)});
+  // A LABEL that changes only an inactive pulse field still contributes
+  // to the min/typ/max bank when the selected path has no SDF updates.
+  check({same(12)}, {Bank{6000, 3000, 4000}}, {same(8)});
+  auto independent = vpi_scan(paths);
+  ASSERT_NE(independent, nullptr);
+  std::array<s_vpi_time, 6> independentTimes{};
+  s_vpi_delay query{};
+  query.da = independentTimes.data();
+  query.no_of_delays = 2;
+  query.time_type = vpiSimTime;
+  query.pulsere_flag = 1;
+  vpi_get_delays(independent, &query);
+  ASSERT_EQ(vpi_chk_error(nullptr), 0);
+  // LABEL A affects the rise expression. The unrelated fall expression
+  // must still increment its original value of M from 5ns to 7ns.
+  const std::array<uint32_t, 6> expected{9000, 9000, 9000, 7000, 7000, 7000};
+  for (auto [time, ticks] : llvm::zip_equal(independentTimes, expected))
+    EXPECT_EQ(time.low, ticks);
+  vpi_release_handle(independent);
+  EXPECT_EQ(vpi_scan(paths), nullptr);
+  vpi_release_handle(instance);
+
+  for (auto [path, expected] :
+       {std::pair{"top.dut.B", 12}, std::pair{"top.dut.M", 7}}) {
+    auto specparam = vpi_handle_by_name(const_cast<char *>(path), nullptr);
+    ASSERT_NE(specparam, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, specparam), vpiSpecParam);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(specparam, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_EQ(value.value.integer, expected);
+    vpi_release_handle(specparam);
+  }
 }
 
 TEST(GeneratedDesignDatabase, AuthoredPathPulseCorners) {

@@ -1,0 +1,13 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "label_leaf")
+    (INSTANCE)
+    (LABEL (ABSOLUTE (B 20)))
+    (DELAY
+      (ABSOLUTE
+        (IOPATH a y (5) (8) (1) (7) (8) (8))
+        (IOPATH b z (11:12:13))
+        (IOPATH f q (21)))
+      (PATHPULSE e w (1.5) ()))))

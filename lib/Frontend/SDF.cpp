@@ -2576,14 +2576,6 @@ SDFAnnotationDatabase::getSpecparamAnnotations(
   return found == specparamAnnotations.end() ? nullptr : &found->second;
 }
 
-bool SDFAnnotationDatabase::altersActiveSpecparam(
-    const slang::ast::SpecparamSymbol &specparam) const {
-  const auto *updates = getSpecparamAnnotations(specparam);
-  return updates && llvm::any_of(*updates, [](const auto &update) {
-           return update.delays.front().has_value();
-         });
-}
-
 const SDFAnnotationDatabase::DelayAnnotations *
 SDFAnnotationDatabase::getPathPulseAnnotations(
     const slang::ast::TimingPathSymbol &path) const {
