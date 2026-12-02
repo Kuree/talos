@@ -190,7 +190,8 @@ uint16_t read16(const uint8_t *data) {
 
 uint32_t compactStaticCapabilities(const uint8_t *record) {
   return uint32_t{read16(record + 30)} &
-         ~uint32_t{talos::reflection::concurrentAssertionPropertyMask};
+         ~uint32_t{talos::reflection::concurrentAssertionPropertyMask |
+                   talos::reflection::propertyFormalLocal};
 }
 
 uint32_t read32(const uint8_t *data) {
@@ -2095,6 +2096,29 @@ bool relationMatches(const talos::reflection::RelationView &relation,
          relation.getSelector() == selector &&
          talos::reflection::relationSourceIsIterate(
              relation.getSourceKindAndTable()) == iterate;
+}
+
+// Only present property argument groups need this check. The exact
+// declaration link and ordered formal group are already in the relation index.
+std::optional<uint64_t> propertyFormalCount(const Database &database,
+                                            uint32_t packedCall) {
+  using namespace talos::reflection;
+  auto callTable = unpackTableIndexKind(packedCall);
+  uint32_t callIndex = unpackTableIndex(packedCall);
+  constexpr uint16_t declaration = uint16_t(VPIObjectKind::PropertyDecl);
+  uint64_t link =
+      lowerBoundRelation(database, callTable, callIndex, declaration, false);
+  if (link == database.relationCount ||
+      !relationMatches(relationAt(database, link), callTable, callIndex,
+                       declaration, false))
+    return std::nullopt;
+  uint32_t packedDecl = relationAt(database, link).getTargetIndexAndTable();
+  auto table = unpackTableIndexKind(packedDecl);
+  uint32_t index = unpackTableIndex(packedDecl);
+  constexpr uint16_t formal = uint16_t(VPIObjectKind::PropFormalDecl);
+  uint64_t first = lowerBoundRelation(database, table, index, formal, true);
+  return upperBoundRelation(database, first, table, index, formal, true) -
+         first;
 }
 
 // Resolve the immutable physical net behind a declared net spelling. The
@@ -4181,6 +4205,7 @@ bool validateExpressions(const Database &database,
       nextShape != database.expressionLeafShapeCount)
     return false;
   std::tuple<uint32_t, uint16_t, uint16_t, uint32_t> previous{};
+  uint64_t expectedPropertyArguments = 0;
   for (uint32_t index = 0; index != database.expressionRootBindingCount;
        ++index) {
     const uint8_t *root = expressionRoot(database, index),
@@ -4224,13 +4249,31 @@ bool validateExpressions(const Database &database,
         (!definitionDefault &&
          !expressionContext(database, root, scope, &ownerKind, &owner)))
       return false;
-    bool callArgument = (ownerKind == uint32_t(Kind::FuncCall) ||
-                         ownerKind == uint32_t(Kind::TaskCall)) &&
-                        read16(root + 12) == uint16_t(Rel::ArgumentRel);
-    if (iterate && !callArgument &&
+    bool orderedArgument = (ownerKind == uint32_t(Kind::FuncCall) ||
+                            ownerKind == uint32_t(Kind::TaskCall) ||
+                            ownerKind == uint32_t(Kind::PropertyInst)) &&
+                           read16(root + 12) == uint16_t(Rel::ArgumentRel);
+    if (iterate && !orderedArgument &&
         (ownerKind != uint32_t(Kind::CaseItem) ||
          read16(root + 12) != uint16_t(Rel::ExprRel)))
       return false;
+    if (iterate && orderedArgument &&
+        ownerKind == uint32_t(Kind::PropertyInst)) {
+      if (!sameGroup) {
+        auto expected = propertyFormalCount(database, read32(root));
+        if (!expected)
+          return false;
+        expectedPropertyArguments = *expected;
+      }
+      const uint8_t *next = index + 1 < database.expressionRootBindingCount
+                                ? expressionRoot(database, index + 1)
+                                : nullptr;
+      bool last = !next || read32(next) != read32(root) ||
+                  read16(next + 12) != read16(root + 12) ||
+                  read16(next + 14) != read16(root + 14);
+      if (last && expectedOrdinal + 1 != expectedPropertyArguments)
+        return false;
+    }
     previous = key;
     const auto *edge = talos::reflection::findVPITraversal(
         ownerKind, read16(root + 12), iterate ? Mode::Iterate : Mode::Handle);
@@ -4279,8 +4322,10 @@ bool validateExpressions(const Database &database,
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
-        ownerKind != uint32_t(Kind::PrimTerm) && !callArgument &&
-        !assertionClock && !propertyExpression)
+        ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
+        !assertionClock && !propertyExpression &&
+        !(ownerKind == uint32_t(Kind::PropFormalDecl) &&
+          selector == uint16_t(Rel::ExprRel)))
       return false;
     uint32_t ownerIndex = talos::reflection::unpackTableIndex(read32(root));
     uint64_t physical = lowerBoundRelation(database, table, ownerIndex,
@@ -4620,7 +4665,9 @@ bool validateDatabaseImpl(const Database &database) {
     bool isPropertyInstance = intrinsicKind == uint32_t(VPIKind::PropertyInst);
     propertyInstanceCount += isPropertyInstance;
     propertyOccurrenceCount +=
-        isPropertyInstance || intrinsicKind == uint32_t(VPIKind::PropertySpec);
+        isPropertyInstance ||
+        intrinsicKind == uint32_t(VPIKind::PropertySpec) ||
+        intrinsicKind == uint32_t(VPIKind::PropFormalDecl);
     bool lexicalAnchor = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0 &&
                          (kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
                           kind == TALOS_RT_DESIGN_RECORD_FUNCTION ||
@@ -4922,6 +4969,12 @@ bool validateDatabaseImpl(const Database &database) {
                          uint64_t{sourceIndex} * kStaticObjectSize + 28);
       break;
     }
+    if (selector == 20 &&
+        exactKind ==
+            uint32_t(talos::reflection::VPIObjectKind::PropFormalDecl) &&
+        (table == talos::reflection::TableKind::StaticObject ||
+         (payload != 1 && payload != 5)))
+      return false;
     const auto *descriptor =
         talos::reflection::findVPIProperty(exactKind, selector);
     if (!descriptor ||
@@ -7415,10 +7468,17 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t flags = read16(object + 30);
     uint16_t supportedFlags = parameterSourceFlags;
     using namespace talos::reflection;
+    if (vpiKind == uint32_t(VPIObjectKind::PropFormalDecl)) {
+      supportedFlags |= propertyFormalLocal;
+      if (name == 0)
+        return false;
+    }
     bool isPropertyInstance = vpiKind == uint32_t(VPIObjectKind::PropertyInst);
     propertyInstanceCount += isPropertyInstance;
     propertyOccurrenceCount +=
-        isPropertyInstance || vpiKind == uint32_t(VPIObjectKind::PropertySpec);
+        isPropertyInstance ||
+        vpiKind == uint32_t(VPIObjectKind::PropertySpec) ||
+        vpiKind == uint32_t(VPIObjectKind::PropFormalDecl);
     if (flags & concurrentAssertionPropertyMask) {
       if (!vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
                                 vpiKind) ||
@@ -8933,6 +8993,16 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t sourceOffset = static_cast<uint64_t>(sourceRecord - database.data);
     uint64_t targetOffset = static_cast<uint64_t>(target - database.data);
     using Table = talos::reflection::TableKind;
+    if (iterate && ordinal == 0 && sourceKind == uint32_t(Kind::PropertyInst) &&
+        selector == uint32_t(Relation::ArgumentRel)) {
+      auto expected = propertyFormalCount(database, sourceEndpoint);
+      uint64_t end = upperBoundRelation(database, index, sourceTable,
+                                        sourceIndex, selector, true);
+      if (!expected || end - index != *expected)
+        return false;
+    }
+    bool ownsFormal = iterate && sourceKind == uint32_t(Kind::PropertyDecl) &&
+                      selector == uint32_t(Kind::PropFormalDecl);
     bool ownsSpec = !iterate && targetKind == uint32_t(Kind::PropertySpec) &&
                     (selector == uint32_t(Relation::PropertyRel) ||
                      selector == uint32_t(Kind::PropertySpec));
@@ -8945,7 +9015,7 @@ bool validateDatabaseImpl(const Database &database) {
     if (!iterate && sourceKind == uint32_t(Kind::PropertyInst) &&
         selector == uint32_t(Kind::PropertyDecl))
       ++propertyDeclarationLinks;
-    if (ownsSpec || ownsInstance) {
+    if (ownsSpec || ownsInstance || ownsFormal) {
       if ((targetTable != Table::StaticObject &&
            targetTable != Table::Object) ||
           recordedScopeOffset(database, sourceTable, sourceRecord) !=
@@ -9978,7 +10048,10 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t offset = database.staticObjects + index * kStaticObjectSize;
     uint32_t name = read32(database.data + offset + 16);
     bool indexed = indexedStatics[index];
-    if ((name != 0) != indexed)
+    bool propertyFormal =
+        read16(database.data + offset + 28) ==
+        uint32_t(talos::reflection::VPIObjectKind::PropFormalDecl);
+    if ((name != 0 && !propertyFormal) != indexed)
       return false;
     if (indexed)
       reachableStatic[index] = true;
@@ -11047,6 +11120,19 @@ talos_rt_status designVPIFixedProperty(const Database &database,
     outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
     outValue->payload = (flags & flag) != 0;
     return TALOS_RT_OK;
+  }
+  if (selector == 20 && isStaticObjectOffset(database, cursor.offset)) {
+    const uint8_t *record = database.data + cursor.offset;
+    if (read16(record + 28) ==
+        uint32_t(talos::reflection::VPIObjectKind::PropFormalDecl)) {
+      outValue->kind =
+          uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
+      outValue->payload =
+          (read16(record + 30) & talos::reflection::propertyFormalLocal)
+              ? 1 /* vpiInput */
+              : 5 /* vpiNoDirection */;
+      return TALOS_RT_OK;
+    }
   }
   auto assertionBits =
       talos::reflection::concurrentAssertionPropertyBits(selector);

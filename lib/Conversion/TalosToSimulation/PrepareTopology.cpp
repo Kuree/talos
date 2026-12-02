@@ -3035,6 +3035,25 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     return *layers;
   };
 
+  // Property formals share the declaration's exact semantic type graph,
+  // including the same canonical typedef aliases as ordinary data objects.
+  for (const auto &declaration : assertions.propertyDeclarations)
+    for (Operation *child : getChildren(declaration.first)) {
+      if (!isa<semantic::SVAssertionPortSymbolOp>(child))
+        continue;
+      auto type = child->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type || isa<semantic::UntypedType>(type.getValue()))
+        continue;
+      auto converted =
+          makeVPITypeSemantics(type.getValue(), getSemanticLocation(child),
+                               typedefLayersFor(child), child);
+      if (failed(converted)) {
+        invalid = true;
+        continue;
+      }
+      assertions.propertyFormalTypes[child] = *converted;
+    }
+
   // Parameter payloads are prepared before typedef symbols are inventoried.
   // Complete their declared type now so vpiTypespec preserves alias identity.
   for (size_t index : parameterIndices) {

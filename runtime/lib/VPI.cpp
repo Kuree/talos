@@ -15569,7 +15569,7 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
         return nullptr;
       return scratch.data();
     }
-    if (property == vpiName) {
+    if (property == vpiName && objectType != vpiPropFormalDecl) {
       if (handle->exactVpiType == vpiPackage && scratch.size() >= 2 &&
           scratch.compare(scratch.size() - 2, 2, "::") == 0)
         scratch.resize(scratch.size() - 2);

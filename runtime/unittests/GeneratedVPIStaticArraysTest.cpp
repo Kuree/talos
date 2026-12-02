@@ -1330,6 +1330,137 @@ TEST(GeneratedVPIStaticArrays, TraversesAssertionPropertiesAndDisables) {
     EXPECT_EQ(vpi_release_handle(handle), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsPropertyFormalsInDeclarationOrder) {
+  VPIContext fixture;
+  fixture.start();
+
+  char name[] = "top.prop_decl";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  vpiHandle formals = vpi_iterate(vpiPropFormalDecl, declaration);
+  ASSERT_NE(formals, nullptr);
+  constexpr std::array<const char *, 3> expected{"first", "second", "local"};
+  for (size_t index = 0; index != expected.size(); ++index) {
+    vpiHandle formal = vpi_scan(formals);
+    ASSERT_NE(formal, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, formal), vpiPropFormalDecl);
+    EXPECT_STREQ(vpi_get_str(vpiName, formal), expected[index]);
+    EXPECT_EQ(vpi_get(vpiDirection, formal),
+              index == 2 ? vpiInput : vpiNoDirection);
+    vpiHandle type = vpi_handle(vpiTypespec, formal);
+    if (index == 0) {
+      EXPECT_EQ(type, nullptr);
+    } else {
+      ASSERT_NE(type, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, type), vpiIntTypespec);
+      EXPECT_EQ(vpi_release_handle(type), 1);
+    }
+    vpiHandle value = vpi_handle(vpiExpr, formal);
+    if (index == 1) {
+      ASSERT_NE(value, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, value), vpiConstant);
+      EXPECT_EQ(integerValue(value), 3);
+      EXPECT_EQ(vpi_release_handle(value), 1);
+    } else {
+      EXPECT_EQ(value, nullptr);
+    }
+    EXPECT_EQ(vpi_release_handle(formal), 1);
+  }
+  EXPECT_EQ(vpi_scan(formals), nullptr);
+  char formalPath[] = "top.prop_decl.second";
+  EXPECT_EQ(vpi_handle_by_name(formalPath, nullptr), nullptr);
+  EXPECT_EQ(vpi_release_handle(declaration), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, PreservesRepeatedPropertyActualSlots) {
+  VPIContext fixture;
+  fixture.start();
+  char scopeName[] = "top.conditional";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(scope, nullptr);
+  ASSERT_NE(signal, nullptr);
+  vpiHandle inventory = vpi_iterate(vpiAssertion, scope);
+  ASSERT_NE(inventory, nullptr);
+  vpiHandle call = nullptr;
+  while (vpiHandle item = vpi_scan(inventory)) {
+    if (vpi_get(vpiType, item) == vpiPropertyInst) {
+      ASSERT_EQ(call, nullptr);
+      call = item;
+    } else {
+      EXPECT_EQ(vpi_release_handle(item), 1);
+    }
+  }
+  ASSERT_NE(call, nullptr);
+  vpiHandle arguments = vpi_iterate(vpiArgument, call);
+  ASSERT_NE(arguments, nullptr);
+  for (unsigned ordinal = 0; ordinal != 2; ++ordinal) {
+    vpiHandle actual = vpi_scan(arguments);
+    ASSERT_NE(actual, nullptr);
+    EXPECT_EQ(vpi_compare_objects(actual, signal), 1);
+    EXPECT_EQ(vpi_release_handle(actual), 1);
+  }
+  vpiHandle last = vpi_scan(arguments);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, last), vpiConstant);
+  EXPECT_EQ(integerValue(last), 5);
+  EXPECT_EQ(vpi_scan(arguments), nullptr);
+  for (vpiHandle handle : {scope, signal, call, last})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsWrongPropertyActualCount) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  uint32_t call = UINT32_MAX;
+  for (uint64_t index = 0; index < directory.getExpressionRootBindingCount();
+       ++index) {
+    ExpressionRootBindingView root(image.bytes.data() +
+                                   directory.getExpressionRootBindingOffset() +
+                                   index * ExpressionRootBindingLayout.size);
+    if (root.getSelector() == vpiArgument) {
+      call = root.getOwnerIndexAndTable();
+      break;
+    }
+  }
+  ASSERT_NE(call, UINT32_MAX);
+  constexpr uint8_t shortDeclaration[] = "top.other_prop";
+  talos_rt_design_cursor_v1 cursor{};
+  ASSERT_EQ(talos_rt_v1_design_lookup(&image.execution, shortDeclaration,
+                                      sizeof(shortDeclaration) - 1, &cursor),
+            TALOS_RT_OK);
+  ASSERT_GE(cursor.offset, directory.getStaticObjectOffset());
+  uint64_t offset = cursor.offset - directory.getStaticObjectOffset();
+  ASSERT_EQ(offset % StaticObjectLayout.size, 0u);
+  uint32_t other = 0;
+  ASSERT_LT(offset / StaticObjectLayout.size, directory.getStaticObjectCount());
+  ASSERT_TRUE(tryPackTableIndex(TableKind::StaticObject,
+                                offset / StaticObjectLayout.size, other));
+
+  bool changed = false;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    auto *bytes = image.bytes.data() + header.getRelationOffset() +
+                  index * RelationLayout.size;
+    RelationView row(bytes);
+    if (row.getSelector() != vpiPropertyDecl ||
+        unpackRelationSourceTable(row.getSourceKindAndTable()) !=
+            unpackTableIndexKind(call) ||
+        row.getSourceIndex() != unpackTableIndex(call))
+      continue;
+    RelationWriter(bytes).setTargetIndexAndTable(other);
+    changed = true;
+    break;
+  }
+  ASSERT_TRUE(changed);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsPropertySpecWithTwoSourceOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

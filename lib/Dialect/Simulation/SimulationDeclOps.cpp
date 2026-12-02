@@ -134,6 +134,13 @@ static LogicalResult verifyVPIProperties(Operation *operation,
       endLine |= selector == 663;
       endColumn |= selector == 664;
     }
+    if (exactKind == uint32_t(reflection::VPIObjectKind::PropFormalDecl) &&
+        selector == 20) {
+      int64_t value = cast<IntegerAttr>(property.getValue()).getInt();
+      if (value != 1 && value != 5)
+        return operation->emitOpError(
+            "property formal direction must be vpiInput or vpiNoDirection");
+    }
     if (reflection::concurrentAssertionPropertyBits(selector).known &&
         !isa<SimVPIObjectAnchorOp>(operation))
       return operation->emitOpError(
@@ -1045,7 +1052,13 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       anchorKind == Kind::Constant || anchorKind == Kind::Operation;
   bool propertyOccurrence =
       anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
-  if (sourceExpression || anchorKind == Kind::PrimTerm || propertyOccurrence) {
+  if (anchorKind == Kind::PropFormalDecl) {
+    if (!getHierarchicalName().empty() || getDebugName().empty() ||
+        !getParentAttr() || getBackingAttr())
+      return emitOpError("property formal requires an exact declaration and "
+                         "local name");
+  } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
+             propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
       return emitOpError(
@@ -1106,6 +1119,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PropertyDecl:
   case Kind::PropertySpec:
   case Kind::PropertyInst:
+  case Kind::PropFormalDecl:
   case Kind::SequenceDecl:
   case Kind::ModuleArray:
   case Kind::InterfaceArray:
@@ -1253,7 +1267,11 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
        getUnavailableDefaultAttr().getValue().empty()))
     return emitOpError("unavailable default requires a parameter and nonempty "
                        "original syntax");
-  if (anchorKind != Kind::TypeParameter && hasVPIType != hasImmutableValue)
+  if (anchorKind == Kind::PropFormalDecl && hasVPIType &&
+      getVpiTypeAttr().getKind() == VPITypeKind::Untyped)
+    return emitOpError("untyped property formal must omit its typespec");
+  if (anchorKind != Kind::TypeParameter && anchorKind != Kind::PropFormalDecl &&
+      hasVPIType != hasImmutableValue)
     return emitOpError(
         "immutable source type and value must be present together");
   if (getHasExplicitParameterRangeAttr() && anchorKind != Kind::Parameter)
@@ -1418,7 +1436,8 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     Kind parentKind = static_cast<Kind>(getVPILexicalOwnerKind(owner));
     if ((childKind == Kind::Constant || childKind == Kind::Operation ||
          childKind == Kind::PrimTerm || childKind == Kind::PropertySpec ||
-         childKind == Kind::PropertyInst) &&
+         childKind == Kind::PropertyInst ||
+         childKind == Kind::PropFormalDecl) &&
         getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
       return emitOpError("source expression scope must match its exact owner");
     if (getUnresolvedValueParameterAttr() && parentKind != Kind::ClassDefn)
@@ -1510,6 +1529,9 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     case Kind::Constraint:
       legal =
           parentKind == Kind::ClassDefn || parentKind == Kind::ClassTypespec;
+      break;
+    case Kind::PropFormalDecl:
+      legal = parentKind == Kind::PropertyDecl;
       break;
     case Kind::PropertySpec:
     case Kind::PropertyInst:
@@ -6305,6 +6327,21 @@ LogicalResult SimDesignOp::verifyRegions() {
             uint32_t(reflection::VPIRelationKind::ArgumentRel) &&
         mode == reflection::VPITraversalMode::Iterate && use &&
         reflection::vpiObjectSetContains(use->targets, *sourceKind);
+    bool repeatedPropertyActual = false;
+    if (*sourceKind == uint32_t(ExpressionKind::PropertyInst) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::ArgumentRel) &&
+        mode == reflection::VPITraversalMode::Iterate) {
+      auto *targetDescriptor = reflection::findVPIObjectKind(*targetKind);
+      constexpr auto declarationFamilies =
+          reflection::vpiFamilyMask(reflection::VPIObjectFamily::Declaration) |
+          reflection::vpiFamilyMask(reflection::VPIObjectFamily::Variable) |
+          reflection::vpiFamilyMask(reflection::VPIObjectFamily::Net);
+      repeatedPropertyActual =
+          targetDescriptor &&
+          ((targetDescriptor->families & declarationFamilies) ||
+           *targetKind == uint32_t(ExpressionKind::NamedEvent));
+    }
     bool repeatedCompactDeclaration =
         isa_and_nonnull<SimVPIExpressionDeclOp>(
             symbolDeclaration(relation.getSource())) &&
@@ -6323,7 +6360,7 @@ LogicalResult SimDesignOp::verifyRegions() {
          static_cast<uint32_t>(relation.getMode()), relation.getOrdinal(),
          static_cast<uint32_t>(relation.getTarget().getKind()), targetId,
          repeatedCaseDeclaration || repeatedCallDeclaration ||
-             repeatedCompactDeclaration ||
+             repeatedPropertyActual || repeatedCompactDeclaration ||
              (*sourceKind ==
                   static_cast<uint32_t>(reflection::VPIObjectKind::Operation) &&
               *targetKind ==
@@ -6393,6 +6430,30 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (GeneralRelation &relation : generalRelations) {
     expressionOutgoing[relation.sourceIdentity].push_back(&relation);
     expressionIncoming[relation.targetIdentity].push_back(&relation);
+  }
+  using PropertyKind = reflection::VPIObjectKind;
+  DenseMap<Attribute, size_t> formalCounts;
+  for (auto anchor : vpiAnchors)
+    if (anchor.getVpiKind() == uint32_t(PropertyKind::PropFormalDecl))
+      ++formalCounts[anchor.getParentAttr()];
+  for (auto anchor : vpiAnchors) {
+    if (anchor.getVpiKind() != uint32_t(PropertyKind::PropertyInst))
+      continue;
+    auto outgoing = expressionOutgoing.find(declarationIds.lookup(anchor));
+    if (outgoing == expressionOutgoing.end())
+      continue;
+    FlatSymbolRefAttr declaration;
+    size_t argumentCount = 0;
+    for (auto *edge : outgoing->second) {
+      if (edge->selector == uint32_t(PropertyKind::PropertyDecl))
+        declaration = edge->relation.getTarget().getSymbol();
+      if (edge->selector == uint32_t(reflection::VPIRelationKind::ArgumentRel))
+        ++argumentCount;
+    }
+    if (argumentCount &&
+        (!declaration || argumentCount != formalCounts.lookup(declaration)))
+      return anchor.emitOpError(
+          "property argument count must match the exact declaration");
   }
   auto expressionRoot = [&](SimVPIObjectAnchorOp anchor) -> Operation * {
     SmallPtrSet<Operation *, 8> ancestry;

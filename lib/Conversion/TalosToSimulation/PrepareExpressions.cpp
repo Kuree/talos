@@ -796,7 +796,8 @@ static LogicalResult materializeAssertionProperties(
                                       FlatSymbolRefAttr::get(anchor));
   };
   auto create = [&](Operation *source, Kind kind,
-                    sim::SimVPIObjectAnchorOp owner) {
+                    sim::SimVPIObjectAnchorOp owner, uint64_t ordinal = 0,
+                    StringRef name = {}) {
     std::string symbol;
     do {
       symbol = (Twine("__talos_vpi_anchor_") + Twine(nextID++)).str();
@@ -804,7 +805,7 @@ static LogicalResult materializeAssertionProperties(
     return sim::SimVPIObjectAnchorOp::create(
         builder, getSemanticLocation(source), symbol, nextID - 1,
         uint32_t(kind), owner.getEnclosingScopeId(),
-        FlatSymbolRefAttr::get(owner), 0, "", "", UnitAttr{},
+        FlatSymbolRefAttr::get(owner), ordinal, "", name, UnitAttr{},
         sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
         DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{},
         sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{}, UnitAttr{},
@@ -851,8 +852,54 @@ static LogicalResult materializeAssertionProperties(
         builder, getSemanticLocation(expression), reference(instance),
         uint32_t(Kind::PropertyDecl), sim::VPIRelationMode::Handle, 0,
         reference(declaration));
-    return emitExpression(instance, uint32_t(Rel::DisableConditionRel),
-                          disable);
+    if (failed(emitExpression(instance, uint32_t(Rel::DisableConditionRel),
+                              disable)))
+      return failure();
+
+    auto call = cast<semantic::SVAssertionInstanceExpressionOp>(expression);
+    auto module = call->getParentOfType<ModuleOp>();
+    auto callee = dyn_cast_or_null<semantic::SVPropertySymbolOp>(
+        module ? symbols.lookupSymbolIn(module, call.getReferencedSymbolAttr())
+               : nullptr);
+    auto children = getChildren(call);
+    size_t first = call.getHasExpandedBody() ? 1 : 0;
+    if (!callee || children.size() < first ||
+        call.getArgumentCount() > children.size() - first ||
+        call.getArgumentCount() != callee.getPortCount())
+      return success();
+    auto actuals = ArrayRef(children).slice(first, call.getArgumentCount());
+    auto formalSlots = call.getArgumentFormalSymbolsAttr();
+    auto declarationSlots = callee.getPortSymbolsAttr();
+    SmallVector<Operation *> operands;
+    if (formalSlots == declarationSlots) {
+      for (Operation *operand : actuals)
+        operands.push_back(simplePropertyOperand(operand));
+    } else {
+      llvm::DenseMap<Attribute, Operation *> byFormal;
+      for (auto [formal, operand] : llvm::zip_equal(formalSlots, actuals))
+        if (!byFormal.try_emplace(formal, operand).second)
+          return success();
+      for (Attribute formal : declarationSlots) {
+        Operation *operand = byFormal.lookup(formal);
+        if (!operand)
+          return success();
+        operands.push_back(simplePropertyOperand(operand));
+      }
+    }
+
+    auto ownerRef = reference(instance);
+    uint32_t argument = uint32_t(Rel::ArgumentRel);
+    auto group =
+        materializer.resolveGroup(operands, ownerRef, instance.getVpiKind(),
+                                  instance.getEnclosingScopeId(), argument);
+    if (failed(group))
+      return failure();
+    if (*group)
+      for (auto [ordinal, target] : llvm::enumerate(**group))
+        sim::SimVPIRelationDeclOp::create(
+            builder, getSemanticLocation(operands[ordinal]), ownerRef, argument,
+            sim::VPIRelationMode::Iterate, ordinal, target.reference);
+    return success();
   };
   auto emitSpec = [&](Operation *source, sim::SimVPIObjectAnchorOp owner,
                       PropertySpecParts parts,
@@ -871,6 +918,35 @@ static LogicalResult materializeAssertionProperties(
   };
 
   for (auto [source, anchor] : assertions.propertyDeclarations) {
+    auto module = source->getParentOfType<ModuleOp>();
+    llvm::SmallPtrSet<Operation *, 8> retainedFormals;
+    for (auto [ordinal, symbol] :
+         llvm::enumerate(source.getPortSymbolsAttr())) {
+      auto formal = dyn_cast_or_null<semantic::SVAssertionPortSymbolOp>(
+          module ? symbols.lookupSymbolIn(module, cast<SymbolRefAttr>(symbol))
+                 : nullptr);
+      if (!formal || formal->getParentOp() != source.getOperation() ||
+          !retainedFormals.insert(formal).second)
+        return source.emitError(
+            "property formal requires a unique exact declaration");
+      // Anchor ordinal zero belongs to the specification. The serializer
+      // supplies a separate dense vpiPropFormalDecl order for these ports.
+      auto port = create(formal, Kind::PropFormalDecl, anchor, ordinal + 1,
+                         getDebugName(formal));
+      if (auto type = assertions.propertyFormalTypes.lookup(formal))
+        port.setVpiTypeAttr(type);
+      auto direction = sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(20),
+          builder.getI32IntegerAttr(formal.getIsLocalVariable() ? 1 : 5));
+      port->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
+                                          builder.getContext(),
+                                          builder.getArrayAttr({direction})));
+      auto children = getChildren(formal);
+      if (formal.getHasDefaultValue() && children.size() == 1 &&
+          failed(emitExpression(port, uint32_t(Rel::ExprRel),
+                                simplePropertyOperand(children.front()))))
+        return failure();
+    }
     Operation *body = nullptr;
     if (source.getHasDefaultInstance() && source.getPortCount() == 0) {
       auto children = getChildren(source);

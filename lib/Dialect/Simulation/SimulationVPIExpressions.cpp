@@ -448,9 +448,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         (call.getVpiKind() == uint32_t(Kind::FuncCall) ||
          call.getVpiKind() == uint32_t(Kind::TaskCall)) &&
         relation.getSelector() == uint32_t(Relation::ArgumentRel);
-    if (!computed && !caseLabel && !callArgument)
+    auto anchor =
+        source.getKind() == VPIObjectRefKind::Symbol
+            ? referenceSymbols.lookupNearestSymbolFrom<SimVPIObjectAnchorOp>(
+                  relation, source.getSymbol())
+            : SimVPIObjectAnchorOp{};
+    bool propertyArgument =
+        anchor && anchor.getVpiKind() == uint32_t(Kind::PropertyInst) &&
+        relation.getSelector() == uint32_t(Relation::ArgumentRel);
+    if (!computed && !caseLabel && !callArgument && !propertyArgument)
       return relation.emitOpError("contextual declaration root requires a "
-                                  "singular, case-label or call-argument slot");
+                                  "singular, case-label or argument slot");
   }
   SmallVector<SimVPIExpressionDeclOp> expressions;
   DenseSet<uint64_t> allExpressionIDs;
@@ -738,12 +746,20 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         (owner->second.kind == uint32_t(Kind::FuncCall) ||
          owner->second.kind == uint32_t(Kind::TaskCall)) &&
         expression.getSelector() == uint32_t(Relation::ArgumentRel);
+    bool propertyArgument =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        owner->second.kind == uint32_t(Kind::PropertyInst) &&
+        expression.getSelector() == uint32_t(Relation::ArgumentRel);
+    bool formalDefault =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        owner->second.kind == uint32_t(Kind::PropFormalDecl) &&
+        expression.getSelector() == uint32_t(Relation::ExprRel);
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
     if (!ownerExpression && expression.getMode() != VPIRelationMode::Handle &&
-        !caseLabel && !callArgument)
+        !caseLabel && !callArgument && !propertyArgument)
       return expression.emitOpError(
-          "compact root requires a singular, case-label or call-argument slot");
+          "compact root requires a singular, case-label or argument slot");
     bool assertionClock =
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         reflection::vpiObjectSetContains(
@@ -759,7 +775,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            owner->second.kind == uint32_t(Kind::PropertyInst)) &&
           expression.getSelector() == uint32_t(Relation::DisableConditionRel)));
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
-        !callArgument && !assertionClock && !propertyExpression)
+        !callArgument && !assertionClock && !propertyExpression &&
+        !propertyArgument && !formalDefault)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, or property");

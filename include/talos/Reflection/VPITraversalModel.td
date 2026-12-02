@@ -491,7 +491,8 @@ def PortDirectionProperty : VPIProperty<"vpiDirection", 20, IntegerProperty,
   DirectionPropertyObjects,
   "37.13; 37.14; 37.35; 37.39; 37.48; 37.51; 37.53",
   StaticProperty, DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
-  DerivedProperty, VPIObjectSet<"PrimitiveTerminalDirectionObjects", [PrimTerm]>>;
+  DerivedProperty, VPIObjectSet<"FixedDirectionObjects",
+                                [PrimTerm, PropFormalDecl]>>;
 def PortIndexProperty : VPIProperty<"vpiPortIndex", 29, IntegerProperty,
   PortIndexPropertyObjects, "37.14">;
 def PortTypeProperty : VPIProperty<"vpiPortType", 611, IntegerProperty,

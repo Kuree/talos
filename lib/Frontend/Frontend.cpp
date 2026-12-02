@@ -8329,8 +8329,38 @@ private:
       // analysis can distinguish `.alias(signal)` from an implicit `alias`.
       if (const slang::ast::Expression *connection = node.getConnectionExpr())
         connection->visit(*this);
-    } else if constexpr (std::same_as<T, slang::ast::SequenceSymbol> ||
-                         std::same_as<T, slang::ast::PropertySymbol>) {
+    } else if constexpr (std::same_as<T, slang::ast::AssertionPortSymbol>) {
+      if (propertyDefaults && node.defaultValueSyntax &&
+          propertyDefaults->symbol == &node.getParentScope()->asSymbol()) {
+        slang::ast::ASTContext binding(
+            *node.getParentScope(), slang::ast::LookupLocation::after(node),
+            slang::ast::ASTFlags::AssertionDefaultArg);
+        binding.assertionInstance = propertyDefaults;
+        slang::ast::AssertionInstanceExpression::ActualArg operand;
+        if (slang::ast::AssertionInstanceExpression::checkAssertionArg(
+                *node.defaultValueSyntax, node, binding, operand, false))
+          std::visit([&](const auto *value) { value->visit(*this); }, operand);
+      }
+    } else if constexpr (std::same_as<T, slang::ast::PropertySymbol>) {
+      // Bind declaration defaults without choosing any actual for their
+      // formals. A dependent default must not substitute a call-site value.
+      slang::ast::ASTContext lexical(node, slang::ast::LookupLocation::max);
+      slang::ast::AssertionInstanceDetails defaults;
+      defaults.symbol = &node;
+      defaults.prevContext = &lexical;
+      if (llvm::any_of(node.ports, [](const auto *formal) {
+            return formal->defaultValueSyntax != nullptr;
+          }))
+        for (const auto *formal : node.ports)
+          defaults.argumentMap.emplace(formal,
+                                       std::make_tuple(nullptr, lexical));
+      const auto *previous = propertyDefaults;
+      propertyDefaults = &defaults;
+      this->visitDefault(node);
+      propertyDefaults = previous;
+      if (canMakeDefaultAssertionInstance(node))
+        slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
+    } else if constexpr (std::same_as<T, slang::ast::SequenceSymbol>) {
       this->visitDefault(node);
       if (canMakeDefaultAssertionInstance(node))
         slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
@@ -8924,6 +8954,7 @@ private:
   };
   const slang::ast::ProceduralBlockSymbol *currentAssertionProcedure = nullptr;
   ImportedAssertionClock *activeAssertionClock = nullptr;
+  const slang::ast::AssertionInstanceDetails *propertyDefaults = nullptr;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  AssertionClock>
       assertionClocks;

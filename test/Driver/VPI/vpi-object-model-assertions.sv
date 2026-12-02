@@ -96,9 +96,9 @@ endmodule
 // CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
 // CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
-// CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=2/5 answers=9
+// CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
 // CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=32
-// CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=3/6 answers=12
+// CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=4/6 answers=13
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
 // CHECK-NEXT: vpiAssert objects=3 properties=12/12 relations=5/8 answers=49
@@ -106,4 +106,5 @@ endmodule
 // CHECK-NEXT: vpiCover objects=1 properties=13/13 relations=5/7 answers=18
 // CHECK-NEXT: vpiImmediateAssume objects=1 properties=12/12 relations=3/8 answers=15
 // CHECK-NEXT: vpiImmediateCover objects=1 properties=12/12 relations=3/7 answers=15
+// CHECK-NEXT: vpiPropFormalDecl objects=2 properties=7/7 relations=0/2 answers=14
 // CHECK-NEXT: audit end

@@ -349,6 +349,26 @@ module attributes {
         parent @top ordinal 15 hierarchy "top.prop_decl" debug "prop_decl"
     simulation.vpi_object.anchor @decl_spec id 54 type 656 in 1
         parent @property_decl ordinal 0 hierarchy "" debug ""
+    simulation.vpi_object.anchor @first_formal id 58 type 699 in 1
+        parent @property_decl ordinal 1 hierarchy "" debug "first"
+    simulation.vpi_object.anchor @second_formal id 59 type 699 in 1
+        parent @property_decl ordinal 2 hierarchy "" debug "second" <{vpi_type = #index}>
+    simulation.vpi_object.anchor @local_formal id 60 type 699 in 1
+        parent @property_decl ordinal 3 hierarchy "" debug "local" <{vpi_type = #index}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 20 : i32, value = 1 : i32>]>}
+    simulation.vpi_expression.decl @formal_default id 4 type 7 in 1
+        owned_by <kind = symbol, symbol = @second_formal> selector 102 handle ordinal 0
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [3 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @second_formal>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @formal_default>
+    simulation.vpi_object.anchor @other_decl id 61 type 655 in 1
+        parent @top ordinal 16 hierarchy "top.other_prop" debug "other_prop"
+    simulation.vpi_object.anchor @other_decl_spec id 62 type 656 in 1
+        parent @other_decl ordinal 0 hierarchy "" debug ""
+    simulation.vpi_object.anchor @other_formal id 63 type 699 in 1
+        parent @other_decl ordinal 1 hierarchy "" debug "second" <{vpi_type = #index}>
     simulation.vpi_object.anchor @inline_spec id 55 type 656 in 1
         parent @named_assertion ordinal 0 hierarchy "" debug ""
     simulation.vpi_object.anchor @cover_property id 56 type 660 in 1
@@ -357,6 +377,16 @@ module attributes {
         parent @inline_spec ordinal 0 hierarchy "" debug ""
     simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
         selector 655 handle ordinal 0 to <kind = symbol, symbol = @property_decl>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
+        selector 89 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
+        selector 89 iterate ordinal 1 to <kind = storage, id = 0 : i64>
+    simulation.vpi_expression.decl @third_actual id 5 type 7 in 1
+        owned_by <kind = symbol, symbol = @cover_property> selector 89 iterate ordinal 2
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [5 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
+        selector 89 iterate ordinal 2 to <kind = symbol, symbol = @third_actual>
     simulation.vpi_relation.decl <kind = symbol, symbol = @nested_property>
         selector 655 handle ordinal 0 to <kind = symbol, symbol = @property_decl>
     simulation.vpi_relation.decl <kind = symbol, symbol = @decl_spec>

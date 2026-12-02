@@ -879,6 +879,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto id = staticInventoryID(anchor, anchor.getInventoryId(), 0);
       if (!id)
         return {};
+      const bool propertyFormal =
+          anchor.getVpiKind() == uint32_t(VPIObjectKind::PropFormalDecl);
       std::string name = anchor.getHierarchicalName().str();
       if (anchor.getVpiKind() ==
               static_cast<uint32_t>(VPIObjectKind::Package) &&
@@ -937,6 +939,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 staticFlags |= bits.value;
             }
           }
+      if (compact && propertyFormal) {
+        // Formal identifiers are local to the assertion declaration.
+        name = anchor.getDebugName().str();
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            if (property.getSelector().getInt() == 20 &&
+                cast<IntegerAttr>(property.getValue()).getInt() == 1)
+              staticFlags |= propertyFormalLocal;
+          }
+      }
       if (compact)
         staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
                                  std::move(name), anchor.getVpiKind(),
@@ -1297,20 +1311,25 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-  // The compact format uses Name != 0 as its global-lookup root. Preserve
-  // ambiguous static names in the full object table, where the existing
-  // relation-only representation can retain a display name without indexing
-  // it.
+  // Preserve ambiguous hierarchy names in the full object table, where
+  // relation-only objects retain a display name independently of the index.
+  // Property formals instead store local identifiers in compact records.
+  auto hasStaticLookupName = [](const StaticObjectRecord &object) {
+    return !object.name.empty() &&
+           object.vpiKind != uint32_t(VPIObjectKind::PropFormalDecl);
+  };
   llvm::StringMap<uint32_t> staticNameCounts;
   for (const Record &object : objects)
     if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
       ++staticNameCounts[object.name];
   for (const StaticObjectRecord &object : staticObjects)
-    ++staticNameCounts[object.name];
+    if (hasStaticLookupName(object))
+      ++staticNameCounts[object.name];
   SmallVector<StaticObjectRecord> uniqueStaticObjects;
   uniqueStaticObjects.reserve(staticObjects.size());
   for (StaticObjectRecord &object : staticObjects) {
-    if (object.name.empty() || staticNameCounts.lookup(object.name) == 1) {
+    if (!hasStaticLookupName(object) ||
+        staticNameCounts.lookup(object.name) == 1) {
       uniqueStaticObjects.push_back(std::move(object));
       continue;
     }
@@ -4245,14 +4264,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
            statements[statement->second].declaration.getVpiKind() ==
                uint32_t(VPIObjectKind::CaseItem);
   };
-  auto isCallArgument = [&](sim::SimVPIRelationDeclOp relation) {
+  auto isOrderedArgument = [&](sim::SimVPIRelationDeclOp relation) {
     if (relation.getSelector() != uint32_t(VPIRelationKind::ArgumentRel) ||
         relation.getMode() != sim::VPIRelationMode::Iterate)
       return false;
     auto source = relation.getSource();
     if (source.getKind() != sim::VPIObjectRefKind::Symbol)
       return false;
-    auto found = callRefsBySymbol.find(source.getSymbol().getValue());
+    StringRef name = source.getSymbol().getValue();
+    if (auto anchor = anchorsBySymbol.lookup(name))
+      return anchor.getVpiKind() == uint32_t(VPIObjectKind::PropertyInst);
+    auto found = callRefsBySymbol.find(name);
     return found != callRefsBySymbol.end() &&
            (found->second.getVpiKind() == uint32_t(VPIObjectKind::FuncCall) ||
             found->second.getVpiKind() == uint32_t(VPIObjectKind::TaskCall));
@@ -4271,7 +4293,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseSet<Attribute> compactExpressionGroups;
   DenseSet<std::pair<Attribute, Attribute>> caseTargets;
   for (auto relation : generalRelationDeclarations)
-    if ((isCaseLabel(relation) || isCallArgument(relation)) &&
+    if ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
         (!caseTargets.insert({relation.getSource(), relation.getTarget()})
               .second ||
          expressionFor(relation.getTarget()) ||
@@ -4298,7 +4320,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
             return expressionUseSource(forward) == relation.getTarget() &&
                    forward.getTarget() == relation.getSource() &&
                    (forward.getMode() == sim::VPIRelationMode::Handle ||
-                    isCaseLabel(forward) || isCallArgument(forward));
+                    isCaseLabel(forward) || isOrderedArgument(forward));
           });
       if (!exactUse) {
         relation.emitOpError("contextual declaration relation requires an "
@@ -4316,7 +4338,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         expressionChildren[expression].push_back(relation);
       continue;
     }
-    if (((isCaseLabel(relation) || isCallArgument(relation)) &&
+    if (((isCaseLabel(relation) || isOrderedArgument(relation)) &&
          compactExpressionGroups.contains(relation.getSource())) ||
         expressionFor(relation.getTarget()) ||
         relation.getTarget().getKind() ==
@@ -6103,7 +6125,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
           if ((isa<sim::SimStatementDeclOp>(operation) &&
                statementAssertionFlag(selector)) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
-               concurrentAssertionPropertyBits(selector).known))
+               (concurrentAssertionPropertyBits(selector).known ||
+                (exactKind == uint32_t(VPIObjectKind::PropFormalDecl) &&
+                 selector == 20))))
             continue;
           if (failed(addFixedProperty(operation, packedSource, exactKind,
                                       selector, property.getValue())))
@@ -7554,7 +7578,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                        stringOffset + intern(object.name),
                        objectOffset + index * ObjectLayout.size, object.name});
   for (auto [index, object] : llvm::enumerate(staticObjects))
-    if (!object.name.empty())
+    if (hasStaticLookupName(object))
       names.push_back(
           {stableHash(object.name), stringOffset + intern(object.name),
            staticObjectOffset + index * StaticObjectLayout.size, object.name});

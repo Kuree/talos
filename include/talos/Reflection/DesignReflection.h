@@ -28,6 +28,9 @@ inline constexpr uint16_t statementAssertionFlag(uint32_t selector) {
   }
 }
 
+// A property formal is local exactly when its direction is vpiInput.
+inline constexpr uint16_t propertyFormalLocal = UINT16_C(1) << 11;
+
 // The upper four compact StaticObject.Flags bits are private to concurrent
 // assertions. A cleared pair preserves unavailable values in older images.
 struct ConcurrentAssertionPropertyBits {
