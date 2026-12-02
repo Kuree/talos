@@ -613,21 +613,21 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           expression.getImmutableValueAttr()};
     }
   }
-  auto hasBorrowedLeafType = [&](const Endpoint &target) {
-    if (target.semantic || target.kind == uint32_t(Kind::SequenceDecl) ||
-        target.kind == uint32_t(Kind::NamedEvent))
-      return true;
+  auto borrowedLeafType = [&](const Endpoint &target) -> VPITypeSemanticsAttr {
+    if (target.semantic)
+      return target.semantic;
     auto anchor = dyn_cast_if_present<SimVPIObjectAnchorOp>(target.operation);
     auto backing = anchor ? anchor.getBackingAttr() : VPIObjectBackingAttr{};
     if (!backing || (backing.getKind() != VPIObjectBackingKind::Storage &&
                      backing.getKind() != VPIObjectBackingKind::Net))
-      return false;
+      return {};
     auto physical = endpoints.find(
         numeric(backing.getKind() == VPIObjectBackingKind::Storage
                     ? VPIObjectRefKind::Storage
                     : VPIObjectRefKind::Net,
                 backing.getId()));
-    return physical != endpoints.end() && bool(physical->second.semantic);
+    return physical == endpoints.end() ? VPITypeSemanticsAttr{}
+                                       : physical->second.semantic;
   };
   // Definition members retain their shared declaration and exact instance
   // specialization. Never substitute the source default for the effective
@@ -873,6 +873,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             reflection::VPIObjectSetID::ConcurrentAssertionObjects,
             owner->second.kind) &&
         expression.getSelector() == uint32_t(Relation::ClockingEventRel);
+    bool clockingEvent =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        owner->second.kind == uint32_t(Kind::ClockingBlock) &&
+        expression.getSelector() == uint32_t(Relation::ClockingEventRel);
+    if (expression.getVpiKind() == uint32_t(Kind::EventControl) &&
+        !clockingEvent)
+      return expression.emitOpError(
+          "declarative event control requires a clocking block owner");
     bool propertyExpression =
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         ((owner->second.kind == uint32_t(Kind::PropertySpec) &&
@@ -882,8 +890,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            owner->second.kind == uint32_t(Kind::PropertyInst)) &&
           expression.getSelector() == uint32_t(Relation::DisableConditionRel)));
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
-        !callArgument && !assertionClock && !propertyExpression &&
-        !propertyArgument && !declarationExpression)
+        !callArgument && !assertionClock && !clockingEvent &&
+        !propertyExpression && !propertyArgument && !declarationExpression)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, or property");
@@ -1021,21 +1029,48 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                           reflection::isVPISequenceInstanceLeaf(
                               expression.getVpiKind(), relation.getSelector(),
                               target->second.kind);
-      if (sequenceLeaf && !hasBorrowedLeafType(target->second))
+      if (sequenceLeaf && target->second.kind != uint32_t(Kind::SequenceDecl) &&
+          target->second.kind != uint32_t(Kind::NamedEvent) &&
+          !borrowedLeafType(target->second))
         return expression.emitOpError(
             "sequence argument declaration requires exact type metadata");
       uint32_t selector = relation.getSelector();
-      bool propertyClock = assertionStructure &&
-                           selector == uint32_t(Relation::ClockingEventRel);
+      bool clockExpression = reflection::isVPIClockExpressionSlot(
+          expression.getVpiKind(), selector);
+      bool clockDeclaration =
+          target != endpoints.end() &&
+          target->second.kind != uint32_t(Kind::NamedEvent) &&
+          expression.getVpiKind() == uint32_t(Kind::EventControl) &&
+          reflection::isVPIVariableOrNetDeclaration(target->second.kind);
+      if (clockDeclaration) {
+        auto type = borrowedLeafType(target->second);
+        if (!type)
+          return expression.emitOpError(
+              "clocking event declaration requires exact type metadata");
+        // IEEE 1800-2023 6.4 and 9.4.2. Event conditions are singular.
+        switch (type.getKind()) {
+        case VPITypeKind::UnpackedArray:
+        case VPITypeKind::UnpackedOpenArray:
+        case VPITypeKind::UnpackedStruct:
+        case VPITypeKind::UnpackedUnion:
+        case VPITypeKind::DynamicArray:
+        case VPITypeKind::Queue:
+        case VPITypeKind::AssocArray:
+          return expression.emitOpError(
+              "clocking event requires a singular condition");
+        default:
+          break;
+        }
+      }
       bool eventOperand =
           plainOperator &&
           reflection::vpiClockOperandPermitsEvent(code, relation.getOrdinal());
       bool namedEvent = target != endpoints.end() &&
                         target->second.kind == uint32_t(Kind::NamedEvent);
-      if (namedEvent && !sequenceLeaf && !eventOperand)
+      if (namedEvent && !sequenceLeaf && !eventOperand && !clockExpression)
         return expression.emitOpError(
             "named event requires an event operand slot");
-      bool borrowed = sequenceLeaf || namedEvent;
+      bool borrowed = sequenceLeaf || clockDeclaration || namedEvent;
       if (target == endpoints.end() ||
           (!borrowed &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
@@ -1045,12 +1080,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       bool propertyValue = reflection::isVPIAssertionValueControlSlot(
           expression.getVpiKind(), selector);
       if (sourceOnlyChild &&
-          (plainOperator || propertyClock || propertyValue)) {
+          (plainOperator || clockExpression || propertyValue)) {
         auto child = cast<SimVPIExpressionDeclOp>(target->second.operation);
         if (!reflection::isVPISourceControlOperand(
                 child.getVpiKind(), child.getOpType().value_or(0),
                 child.getSourceFlags().value_or(0) != 0,
-                propertyClock || eventOperand))
+                clockExpression || eventOperand))
           return expression.emitOpError(
               "control slot requires an ordinary value or clock expression");
       }

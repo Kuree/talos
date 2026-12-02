@@ -662,6 +662,17 @@ VPIExpressionMaterializer::resolveImpl(
         .push_back(index);
     return index;
   };
+  if (ownerKind == uint32_t(Kind::ClockingBlock) &&
+      selector == uint32_t(Rel::ClockingEventRel)) {
+    // IEEE 1800-2023 37.48 and 37.65. A declaration-owned event control
+    // has a condition and no controlled statement or executable identity.
+    plan.front().kind = uint32_t(Kind::EventControl);
+    plan.front().sourceOnly = true;
+    Planned event{expression, {}};
+    event.clockEvent = true;
+    if (failed(appendChild(0, std::move(event))))
+      return failure();
+  }
   auto appendTemporalBound =
       [&](size_t index, Operation *source,
           std::optional<int64_t> bound) -> LogicalResult {
@@ -880,15 +891,18 @@ VPIExpressionMaterializer::resolveImpl(
       auto type = source->getAttrOfType<TypeAttr>("semantic_type");
       if (index != 0 && (!type || !integral(type.getValue()))) {
         const auto &parent = plan[plan[index].parent];
-        bool argument =
-            parent.kind == uint32_t(Kind::SequenceInst) &&
-            reflection::isVPISequenceArgumentDeclaration(endpoint->kind);
-        bool event = endpoint->kind == uint32_t(Kind::NamedEvent) &&
-                     parent.kind == uint32_t(Kind::Operation) &&
-                     parent.sourceOnly && !parent.sourceFlags &&
-                     reflection::vpiClockOperandPermitsEvent(
-                         parent.code, parent.children.front() == index ? 0 : 1);
-        if (!argument && !event)
+        bool typedDeclaration =
+            (parent.kind == uint32_t(Kind::SequenceInst) ||
+             parent.kind == uint32_t(Kind::EventControl)) &&
+            reflection::isVPIVariableOrNetDeclaration(endpoint->kind);
+        bool event =
+            endpoint->kind == uint32_t(Kind::NamedEvent) &&
+            (parent.kind == uint32_t(Kind::EventControl) ||
+             (parent.kind == uint32_t(Kind::Operation) && parent.sourceOnly &&
+              !parent.sourceFlags &&
+              reflection::vpiClockOperandPermitsEvent(
+                  parent.code, parent.children.front() == index ? 0 : 1)));
+        if (!typedDeclaration && !event)
           return unsupported();
       }
       plan[index].endpoint = endpoint;

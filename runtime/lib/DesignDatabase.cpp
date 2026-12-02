@@ -3659,6 +3659,27 @@ bool expressionIntegral(const Database &database, uint32_t semantic,
     return false;
   }
 }
+
+// IEEE 1800-2023 6.4 and 9.4.2. A change condition can borrow a singular
+// declaration directly, without encoding a computed integral value.
+bool expressionSingular(const Database &database, uint32_t semantic) {
+  if (semantic >= database.semanticTypeCount)
+    return false;
+  switch (read32(database.data + database.semanticTypes +
+                 uint64_t{semantic} * kSemanticTypeSize) &
+          0xff) {
+  case TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY:
+  case TALOS_RT_DESIGN_SEMANTIC_UNPACKED_OPEN_ARRAY:
+  case TALOS_RT_DESIGN_SEMANTIC_UNPACKED_STRUCT:
+  case TALOS_RT_DESIGN_SEMANTIC_UNPACKED_UNION:
+  case TALOS_RT_DESIGN_SEMANTIC_DYNAMIC_ARRAY:
+  case TALOS_RT_DESIGN_SEMANTIC_QUEUE:
+  case TALOS_RT_DESIGN_SEMANTIC_ASSOC_ARRAY:
+    return false;
+  default:
+    return true;
+  }
+}
 bool expressionFrozen(const Database &database, uint32_t index,
                       VPIFrozenValue &out) {
   if (index >= database.frozenValueCount)
@@ -4083,6 +4104,8 @@ bool validateExpressions(
             text.empty())))
         return false;
       Kind kind = static_cast<Kind>(read16(node));
+      if (kind == Kind::EventControl && ordinal != 0)
+        return false; // The declaration owns the complete event control.
       uint16_t code = read16(node + 2);
       bool assertionStructure =
           talos::reflection::isVPIStructuredAssertionExpression(uint32_t(kind));
@@ -4249,9 +4272,17 @@ bool validateExpressions(
                            talos::reflection::isVPIMatchCall(childKind);
           bool sequenceArgument =
               kind == Kind::SequenceInst && child != 0 &&
-              talos::reflection::isVPISequenceArgumentDeclaration(childKind);
+              talos::reflection::isVPIVariableOrNetDeclaration(childKind);
+          bool clockExpression =
+              assertionStructure &&
+              talos::reflection::isVPIClockExpressionSlot(
+                  uint32_t(kind),
+                  assertionSlots[child >= assertionSlots[1].first].selector);
+          bool clockDeclaration =
+              kind == Kind::EventControl &&
+              talos::reflection::isVPIVariableOrNetDeclaration(childKind);
           bool eventSlot =
-              sequenceArgument ||
+              sequenceArgument || clockExpression ||
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
           bool valid = false;
@@ -4262,6 +4293,8 @@ bool validateExpressions(
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_EVENT;
+          else if (clockDeclaration)
+            valid = expressionSingular(database, semantic);
           else if (sequenceArgument || (matchProjection && child == 0))
             valid = semantic < database.semanticTypeCount;
           else if (definitionDefault)
@@ -4341,13 +4374,13 @@ bool validateExpressions(
         }
         if ((assertionStructure || plainOperator) && childNode &&
             read32(childNode + 4) == UINT32_MAX) {
-          bool propertyClock =
-              assertionStructure && selector == uint32_t(Rel::ClockingEventRel);
+          bool clockExpression = talos::reflection::isVPIClockExpressionSlot(
+              uint32_t(kind), selector);
           bool eventSlot =
-              propertyClock ||
+              clockExpression ||
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
-          if ((plainOperator || propertyClock ||
+          if ((plainOperator || clockExpression ||
                talos::reflection::isVPIAssertionValueControlSlot(uint32_t(kind),
                                                                  selector)) &&
               !talos::reflection::isVPISourceControlOperand(
@@ -4501,6 +4534,8 @@ bool validateExpressions(
             talos::reflection::VPIObjectSetID::ConcurrentAssertionObjects,
             ownerKind);
     uint16_t selector = read16(root + 12);
+    bool clockingEvent = ownerKind == uint32_t(Kind::ClockingBlock) &&
+                         selector == uint16_t(Rel::ClockingEventRel);
     if (ownerKind == uint32_t(Kind::SeqFormalDecl) &&
         selector == uint16_t(Rel::ExprRel) &&
         !sequenceFormalAllowsDefault(database, owner))
@@ -4515,7 +4550,7 @@ bool validateExpressions(
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
-        !assertionClock && !propertyExpression &&
+        !assertionClock && !clockingEvent && !propertyExpression &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl)) &&
           selector == uint16_t(Rel::ExprRel)))
@@ -4600,6 +4635,10 @@ bool validateExpressions(
     }
     if (!recipe)
       continue;
+    if (read16(expressionNode(database, recipe, 0)) ==
+            uint32_t(Kind::EventControl) &&
+        !clockingEvent)
+      return false;
     if (!talos::reflection::vpiObjectSetContains(
             edge->targets, read16(expressionNode(database, recipe, 0))))
       return false;
@@ -9193,6 +9232,9 @@ bool validateDatabaseImpl(const Database &database) {
     using Relation = talos::reflection::VPIRelationKind;
     if (selector == uint32_t(Relation::MatchItemRel))
       return false; // Match items use checked compact expression slots.
+    if (sourceKind == uint32_t(Kind::ClockingBlock) &&
+        selector == uint32_t(Relation::ClockingEventRel))
+      return false; // Clocking blocks own declarative event controls.
     if (sourceKind == uint32_t(Kind::Operation) &&
         targetKind == uint32_t(Kind::NamedEvent) &&
         selector == uint32_t(Relation::OperandRel))
@@ -14225,16 +14267,26 @@ talos_rt_status talos_rt_cached_design_source(const talos_rt_context *context,
     fileOffset = relative == 0 ? 0 : database->strings + relative;
     line = read32(record + 20);
     column = read32(record + 24);
-  } else {
-    if (!getRecord(*database, cursor.offset, record, kind) ||
-        kind == TALOS_RT_DESIGN_RECORD_TYPE)
-      return TALOS_RT_INVALID_HANDLE;
+  } else if (getRecord(*database, cursor.offset, record, kind) &&
+             kind != TALOS_RT_DESIGN_RECORD_TYPE) {
     fileOffset =
         read64(record + (kind == TALOS_RT_DESIGN_RECORD_SCOPE ? 48 : 32));
     uint64_t lineColumn =
         read64(record + (kind == TALOS_RT_DESIGN_RECORD_SCOPE ? 56 : 88));
     line = static_cast<uint32_t>(lineColumn >> 32);
     column = static_cast<uint32_t>(lineColumn);
+  } else {
+    uint32_t rootIndex = 0, ordinal = 0;
+    const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
+    if (!expressionForCursor(*database, cursor.offset, rootIndex, ordinal, root,
+                             recipe, node) ||
+        read16(node) !=
+            uint16_t(talos::reflection::VPIObjectKind::EventControl))
+      return TALOS_RT_INVALID_HANDLE;
+    uint32_t relative = read32(node + 16);
+    fileOffset = relative == UINT32_MAX ? 0 : database->strings + relative;
+    line = read32(node + 20);
+    column = read32(node + 24);
   }
   if (fileOffset == 0) {
     *outFile = nullptr;

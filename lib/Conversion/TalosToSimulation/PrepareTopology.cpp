@@ -1623,6 +1623,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   };
 
   SmallVector<Operation *> anchorSources;
+  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
   llvm::DenseMap<Operation *, VPIKind> anchorKinds;
   module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
     if (isa<semantic::SVSignalEventControlOp,
@@ -2316,6 +2317,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       assertions.propertyDeclarations.emplace_back(property, anchor);
     if (auto sequence = dyn_cast<semantic::SVSequenceSymbolOp>(source))
       assertions.sequenceDeclarations.emplace_back(sequence, anchor);
+    if (preserveVPIMethodBindings &&
+        isa<semantic::SVClockingBlockSymbolOp>(source))
+      for (Operation *child : getChildren(source))
+        if (isa<semantic::SVSignalEventControlOp,
+                semantic::SVEventListControlOp>(child)) {
+          clockingEvents.push_back({child, anchor});
+          break;
+        }
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
       if (assertion.getHasPassAction() || assertion.getHasFailAction())
@@ -6332,6 +6341,21 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       sim::set<sim::metadata::VpiDeclaredType>(conversion, *converted);
   });
   VPIExpressionMaterializer expressions(design, descriptors, builder);
+  for (auto [event, anchor] : clockingEvents) {
+    auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                            FlatSymbolRefAttr::get(anchor));
+    uint32_t selector = uint32_t(reflection::VPIRelationKind::ClockingEventRel);
+    auto resolved = expressions.resolve(event, owner, anchor.getVpiKind(),
+                                        anchor.getEnclosingScopeId(), selector);
+    if (failed(resolved)) {
+      invalid = true;
+      continue;
+    }
+    if (*resolved)
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(event), owner, selector,
+          sim::VPIRelationMode::Handle, 0, (*resolved)->reference);
+  }
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),

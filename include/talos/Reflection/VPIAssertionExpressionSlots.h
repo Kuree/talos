@@ -72,6 +72,7 @@ inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::ClockedProp) ||
          kind == uint32_t(VPIObjectKind::ClockedSeq) ||
          kind == uint32_t(VPIObjectKind::MulticlockSequenceExpr) ||
+         kind == uint32_t(VPIObjectKind::EventControl) ||
          kind == uint32_t(VPIObjectKind::SequenceInst);
 }
 
@@ -84,6 +85,8 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
   case VPIObjectKind::CasePropertyItem:
   case VPIObjectKind::SequenceInst:
     return count >= 1;
+  case VPIObjectKind::EventControl:
+    return count == 1;
   case VPIObjectKind::ClockedProp:
   case VPIObjectKind::ClockedSeq:
     return count == 2;
@@ -133,6 +136,8 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   if (!validVPIAssertionExpressionArity(kind, count))
     return {};
   switch (static_cast<Kind>(kind)) {
+  case Kind::EventControl:
+    return {{{uint32_t(Rel::ConditionRel), 0, 1, false}, {0, count, 0, false}}};
   case Kind::CaseProperty:
     return {{{uint32_t(Rel::ConditionRel), 0, 1, false},
              {uint32_t(Kind::CasePropertyItem), 1, count - 1, true}}};
@@ -156,7 +161,18 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   }
 }
 
-inline constexpr bool isVPISequenceArgumentDeclaration(uint32_t kind) {
+inline constexpr bool isVPIClockExpressionSlot(uint32_t kind,
+                                               uint32_t selector) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  return ((kind == uint32_t(Kind::ClockedProp) ||
+           kind == uint32_t(Kind::ClockedSeq)) &&
+          selector == uint32_t(Rel::ClockingEventRel)) ||
+         (kind == uint32_t(Kind::EventControl) &&
+          selector == uint32_t(Rel::ConditionRel));
+}
+
+inline constexpr bool isVPIVariableOrNetDeclaration(uint32_t kind) {
   const auto *descriptor = findVPIObjectKind(kind);
   return descriptor &&
          (descriptor->families & (vpiFamilyMask(VPIObjectFamily::Variable) |
@@ -173,7 +189,7 @@ inline constexpr bool isVPISequenceInstanceLeaf(uint32_t kind,
          ((selector == uint32_t(Kind::SequenceDecl) &&
            targetKind == uint32_t(Kind::SequenceDecl)) ||
           (selector == uint32_t(Rel::ArgumentRel) &&
-           isVPISequenceArgumentDeclaration(targetKind)));
+           isVPIVariableOrNetDeclaration(targetKind)));
 }
 
 inline constexpr bool validVPISequenceInstanceFlags(uint32_t flags) {
@@ -213,6 +229,8 @@ inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
   if (isVPIMatchAssignment(kind))
     return selector == uint32_t(VPIRelationKind::LhsRel) ||
            selector == uint32_t(VPIRelationKind::RhsRel);
+  if (kind == uint32_t(VPIObjectKind::EventControl))
+    return selector == uint32_t(VPIRelationKind::ConditionRel);
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))

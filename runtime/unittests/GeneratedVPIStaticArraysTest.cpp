@@ -2157,6 +2157,49 @@ TEST(GeneratedVPIStaticArrays, RejectsUnmarkedAndReusedMatchCallSites) {
   FAIL() << "missing second system task match call target";
 }
 
+TEST(GeneratedVPIStaticArrays, TraversesDeclarativeClockingEventControl) {
+  VPIContext fixture;
+  fixture.start();
+  char blockName[] = "top.clocking";
+  char eventName[] = "top.event";
+  vpiHandle block = vpi_handle_by_name(blockName, nullptr);
+  vpiHandle event = vpi_handle_by_name(eventName, nullptr);
+  ASSERT_NE(block, nullptr);
+  ASSERT_NE(event, nullptr);
+  vpiHandle control = vpi_handle(vpiClockingEvent, block);
+  ASSERT_NE(control, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, control), vpiEventControl);
+  EXPECT_EQ(vpi_get(vpiLineNo, control), 5);
+  EXPECT_STREQ(vpi_get_str(vpiFile, control), "clocking.sv");
+  vpiHandle condition = vpi_handle(vpiCondition, control);
+  ASSERT_NE(condition, nullptr);
+  EXPECT_EQ(vpi_compare_objects(condition, event), 1);
+  EXPECT_EQ(vpi_handle(vpiStmt, control), nullptr);
+  for (vpiHandle handle : {block, event, control, condition})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingEventControlWithoutCondition) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+    if (ExpressionNodeView(bytes).getKind() != vpiEventControl)
+      continue;
+    ExpressionNodeWriter(bytes).setOperandCount(0);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing declarative event control fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsMatchWritesToAnotherSequenceLocal) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

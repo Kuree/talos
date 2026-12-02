@@ -6266,6 +6266,13 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (*sourceKind == uint32_t(Kind::ClockingBlock) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::ClockingEventRel) &&
+        !isa_and_nonnull<SimVPIExpressionDeclOp>(
+            symbolDeclaration(relation.getTarget())))
+      return relation.emitOpError(
+          "clocking block requires a declarative event control");
     if (*sourceKind == uint32_t(Kind::Operation) &&
         *targetKind == uint32_t(Kind::NamedEvent) &&
         relation.getSelector() ==

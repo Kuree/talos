@@ -684,6 +684,16 @@ module attributes {
     simulation.vpi_call.decl @first_match_call id 1 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:12)
     simulation.vpi_call.decl @second_match_call id 2 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:25)
 
+    simulation.vpi_object.anchor @clocking id 86 type 650 in 1
+        parent @top ordinal 23 hierarchy "top.clocking" debug "clocking"
+    simulation.vpi_expression.decl @clocking_control id 36 type 13 in 1
+        owned_by <kind = symbol, symbol = @clocking> selector 690 handle ordinal 0
+        <{source_only}> loc("clocking.sv":5:17)
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking>
+        selector 690 handle ordinal 0 to <kind = symbol, symbol = @clocking_control>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_control>
+        selector 71 handle ordinal 0 to <kind = symbol, symbol = @event>
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[
