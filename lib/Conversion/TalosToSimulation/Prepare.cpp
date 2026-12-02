@@ -4770,6 +4770,15 @@ void TalosSimPreparePass::runOnOperation() {
              "constraints; changing smallest negative limit "
           << smallest << " ticks to 0 and recalculating";
       (repairFirst ? repair->limit0 : repair->limit1) = 0;
+      if (repair->check->hasAttr("vpi_timing_check_conditions")) {
+        auto authored = repair->check->getAttrOfType<DenseI64ArrayAttr>(
+            "timing_check_arg_time_fs");
+        SmallVector<int64_t> effective(authored.asArrayRef());
+        effective[repairFirst ? 2 : 3] = 0;
+        repair->check->setAttr("timing_check_arg_time_fs",
+                               builder.getDenseI64ArrayAttr(effective));
+        repair->check->removeAttr("vpi_timing_check_limit_corners_fs");
+      }
     }
 
     if (!invalid) {
@@ -10634,8 +10643,9 @@ void TalosSimPreparePass::runOnOperation() {
           design, *preparedUnits, descriptors, assertions, builder)))
     return abort();
   if (preserveVPIMethodBindings &&
-      (failed(materializeVPIModulePaths(design, semanticRoot, descriptors,
-                                        builder)) ||
+      (failed(materializeVPISpecify(design, semanticRoot, descriptors, builder,
+                                    designPrecisionFs,
+                                    negativeChecksEnabled)) ||
        failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
                                        descriptors, builder))))
     return abort();

@@ -979,12 +979,25 @@ def DataPolarityProperty : VPIProperty<"vpiDataPolarity", 35,
 def EdgeProperty : VPIProperty<"vpiEdge", 36, IntegerProperty,
   EdgePropertyObjects, "37.39; 37.40", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, DerivedProperty,
-  VPIObjectSet<"PathTermEdgeImageObjects", [PathTerm]>>;
+  VPIObjectSet<"TimingEdgeImageObjects", [PathTerm, TchkTerm]>>;
 def PathTypeProperty : VPIProperty<"vpiPathType", 37, IntegerProperty,
   ReadModPathObjects, "37.39", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def TchkTypeProperty : VPIProperty<"vpiTchkType", 38, IntegerProperty,
-  TimingCheckObjects, "37.40", StaticProperty, DeniedWhenProtected, 1>;
+  TimingCheckObjects, "37.40", StaticProperty, DeniedWhenProtected, 1,
+  NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
+def TchkTypeSetup : VPISymbolicPropertyValue<TchkTypeProperty, 1, "vpiSetup">;
+def TchkTypeHold : VPISymbolicPropertyValue<TchkTypeProperty, 2, "vpiHold">;
+def TchkTypePeriod : VPISymbolicPropertyValue<TchkTypeProperty, 3, "vpiPeriod">;
+def TchkTypeWidth : VPISymbolicPropertyValue<TchkTypeProperty, 4, "vpiWidth">;
+def TchkTypeSkew : VPISymbolicPropertyValue<TchkTypeProperty, 5, "vpiSkew">;
+def TchkTypeRecovery : VPISymbolicPropertyValue<TchkTypeProperty, 6, "vpiRecovery">;
+def TchkTypeNoChange : VPISymbolicPropertyValue<TchkTypeProperty, 7, "vpiNoChange">;
+def TchkTypeSetupHold : VPISymbolicPropertyValue<TchkTypeProperty, 8, "vpiSetupHold">;
+def TchkTypeFullSkew : VPISymbolicPropertyValue<TchkTypeProperty, 9, "vpiFullskew">;
+def TchkTypeRecRem : VPISymbolicPropertyValue<TchkTypeProperty, 10, "vpiRecrem">;
+def TchkTypeRemoval : VPISymbolicPropertyValue<TchkTypeProperty, 11, "vpiRemoval">;
+def TchkTypeTimeSkew : VPISymbolicPropertyValue<TchkTypeProperty, 12, "vpiTimeskew">;
 def OpTypeProperty : VPIProperty<"vpiOpType", 39, IntegerProperty,
   OperationPropertyObjects, "37.52; 37.54; 37.59; 37.64", StaticProperty,
   DeniedWhenProtected, 1, NoPropertyObjects, NoPropertyObjects, DerivedProperty,

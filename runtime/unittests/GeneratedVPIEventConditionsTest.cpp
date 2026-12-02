@@ -7,6 +7,7 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/StableHash.h"
 
 // After the MLIR headers: vpi_user.h defines macros such as vpiType.
@@ -298,6 +299,271 @@ TEST(GeneratedDesignDatabase, CompilationUnitTimeScale) {
   // The child module determines both properties (37.10 detail 7).
   EXPECT_EQ(vpi_get(vpiTimeUnit, nullptr), -11);
   EXPECT_EQ(vpi_get(vpiTimePrecision, nullptr), -11);
+}
+
+TEST(GeneratedDesignDatabase, TimingCheckRelations) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  const bool maximum = std::string_view(profile) == "full";
+  const bool annotated = std::getenv("TALOS_TEST_ANNOTATED") != nullptr;
+  const bool repair = std::getenv("TALOS_TEST_REPAIRED") != nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, -12, -12, 0},
+      {1, 0, "top", 3, -9, -12, 0},
+  };
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = -12;
+
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  unsigned checks = 0, terms = 0, distinctBanks = 0;
+  uint64_t wrongRole = 0;
+  uint32_t dataRole = UINT32_MAX;
+  for (uint64_t index = 0; index != directory.getStaticObjectCount(); ++index) {
+    StaticObjectView object(image.data() + directory.getStaticObjectOffset() +
+                            index * StaticObjectLayout.size);
+    if (object.getVPIKind() == vpiTchk || object.getVPIKind() == vpiTchkTerm) {
+      EXPECT_EQ(object.getName(), 0u);
+      checks += object.getVPIKind() == vpiTchk;
+      terms += object.getVPIKind() == vpiTchkTerm;
+    }
+  }
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    FrozenValueView value(image.data() + directory.getFrozenValueOffset() +
+                          i * FrozenValueLayout.size);
+    if (isVPITimingCheckLimits(value.getKindAndFlags()) &&
+        (value.getKindAndFlags() & timingCheckActiveMask)) {
+      EXPECT_EQ(value.getPayloadSize(), 3u * value.getBitWidth() / 8);
+      ++distinctBanks;
+    }
+  }
+  EXPECT_EQ(checks, repair ? 9u : 8u);
+  EXPECT_EQ(terms, repair ? 15u : 13u);
+  EXPECT_EQ(distinctBanks, annotated ? 1u : 2u);
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    uint64_t offset = header.getRelationOffset() + i * RelationLayout.size;
+    RelationView relation(image.data() + offset);
+    if (!wrongRole && relation.getSelector() == vpiTchkRefTerm)
+      wrongRole = offset;
+    if (dataRole == UINT32_MAX && relation.getSelector() == vpiTchkDataTerm)
+      dataRole = relation.getTargetIndexAndTable();
+  }
+  ASSERT_NE(wrongRole, 0u);
+  ASSERT_NE(dataRole, UINT32_MAX);
+  auto malformed = image;
+  RelationWriter(malformed.data() + wrongRole).setTargetIndexAndTable(dataRole);
+  HeaderWriter(malformed.data())
+      .setChecksum(talos_stable_image_checksum(
+          malformed.data(), malformed.size(), field::HeaderChecksum));
+  auto invalid = execution;
+  invalid.design_database = malformed.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  auto members = [](int selector, vpiHandle scope) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, scope))
+      while (auto member = vpi_scan(iterator))
+        result.push_back(member);
+    return result;
+  };
+  auto equal = [](vpiHandle left, vpiHandle right) {
+    ASSERT_NE(left, nullptr);
+    ASSERT_NE(right, nullptr);
+    EXPECT_EQ(vpi_compare_objects(left, right), 1);
+  };
+  auto read = [](vpiHandle object, int format, int limitCount, bool mtm,
+                 mlir::ArrayRef<int64_t> expected) {
+    std::array<s_vpi_time, 7> times{};
+    for (auto &time : times)
+      time.type = -999;
+    s_vpi_delay query{};
+    query.da = times.data();
+    query.no_of_delays = limitCount;
+    query.mtm_flag = mtm;
+    query.time_type = format;
+    vpi_get_delays(object, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (size_t i = 0; i != expected.size(); ++i) {
+      EXPECT_EQ(times[i].type, format) << i;
+      if (format == vpiScaledRealTime)
+        EXPECT_DOUBLE_EQ(times[i].real,
+                         static_cast<double>(expected[i]) / 1000);
+      else {
+        uint64_t bits = (uint64_t{times[i].high} << 32) | times[i].low;
+        EXPECT_EQ(static_cast<int64_t>(bits), expected[i]) << i;
+      }
+    }
+    for (size_t i = expected.size(); i != times.size(); ++i)
+      EXPECT_EQ(times[i].type, -999);
+  };
+  auto unavailableCorners = [](vpiHandle object) {
+    std::array<s_vpi_time, 3> times{};
+    s_vpi_delay query{};
+    query.da = times.data();
+    query.no_of_delays = 1;
+    query.time_type = vpiSimTime;
+    query.mtm_flag = true;
+    vpi_get_delays(object, &query);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+    for (auto &time : times)
+      EXPECT_EQ(time.type, 0);
+  };
+
+  char topName[] = "top";
+  auto module = vpi_handle_by_name(topName, nullptr);
+  ASSERT_NE(module, nullptr);
+  auto objects = members(vpiTchk, module);
+  ASSERT_EQ(objects.size(), repair ? 9u : 8u);
+  for (auto check : objects) {
+    int type = vpi_get(vpiTchkType, check);
+    ASSERT_TRUE(vpiTimingCheckLayout(type));
+    auto ref = vpi_handle(vpiTchkRefTerm, check);
+    auto data = vpi_handle(vpiTchkDataTerm, check);
+    auto notifier = vpi_handle(vpiTchkNotifier, check);
+    auto owner = vpi_handle(vpiModule, check);
+    equal(owner, module);
+    vpi_release_handle(owner);
+    ASSERT_NE(ref, nullptr);
+    int refEdge = vpi_get(vpiEdge, ref);
+    EXPECT_EQ(refEdge,
+              type == vpiHold ? (vpiEdge01 | vpiEdgex1)
+              : type == vpiPeriod || (type == vpiWidth && refEdge == vpiNegedge)
+                  ? vpiNegedge
+                  : vpiPosedge);
+    bool repaired = false;
+    for (auto term : {ref, data}) {
+      if (!term)
+        continue;
+      auto parent = vpi_handle(vpiTchk, term);
+      equal(parent, check);
+      vpi_release_handle(parent);
+      auto signal = vpi_handle(vpiExpr, term);
+      ASSERT_NE(signal, nullptr);
+      if (repair && type == vpiSetupHold && term == ref) {
+        const char *name = vpi_get_str(vpiName, signal);
+        ASSERT_NE(name, nullptr);
+        repaired = std::string_view(name) == "nd";
+      }
+      auto uses = members(vpiTchkTerm, signal);
+      EXPECT_TRUE(std::any_of(uses.begin(), uses.end(), [&](vpiHandle use) {
+        return vpi_compare_objects(use, term) == 1;
+      }));
+      for (auto use : uses)
+        vpi_release_handle(use);
+      vpi_release_handle(signal);
+    }
+    auto args = members(vpiExpr, check);
+    auto limit = vpi_handle(vpiDelay, check);
+    if (type == vpiTimeskew) {
+      ASSERT_NE(notifier, nullptr);
+      EXPECT_STREQ(vpi_get_str(vpiName, notifier), "ntf");
+      EXPECT_EQ(limit, nullptr);
+      EXPECT_TRUE(args.empty());
+      read(check, vpiSimTime, 1, false, {1000});
+    } else {
+      ASSERT_NE(limit, nullptr);
+      bool checkWidthThreshold = type == vpiWidth && refEdge == vpiPosedge;
+      bool twoLimits = type == vpiSetupHold || type == vpiNoChange;
+      bool hasData = type == vpiSetup || type == vpiHold ||
+                     type == vpiSetupHold || type == vpiNoChange;
+      EXPECT_EQ(data != nullptr, hasData);
+      EXPECT_EQ(notifier != nullptr, type == vpiSetup || checkWidthThreshold);
+      unsigned limitStart = hasData ? 2 : 1;
+      ASSERT_EQ(args.size(), limitStart + (twoLimits ? 2 : 1) +
+                                 (notifier ? 1 : 0) +
+                                 unsigned(checkWidthThreshold) +
+                                 (type == vpiSetupHold && !repaired ? 2 : 0));
+      equal(args[type == vpiSetup ? 1 : 0], ref);
+      if (data)
+        equal(args[type == vpiSetup ? 0 : 1], data);
+      if (twoLimits) {
+        EXPECT_EQ(vpi_get(vpiOpType, limit), vpiListOp);
+        auto operands = members(vpiOperand, limit);
+        ASSERT_EQ(operands.size(), 2u);
+        equal(operands[0], args[limitStart]);
+        equal(operands[1], args[limitStart + 1]);
+        for (auto operand : operands)
+          vpi_release_handle(operand);
+      } else {
+        equal(limit, args[limitStart]);
+      }
+      if (notifier)
+        equal(notifier, args.back());
+      switch (type) {
+      case vpiSetup:
+        EXPECT_EQ(vpi_get(vpiOpType, limit), vpiMinTypMaxOp);
+        if (annotated) {
+          read(check, vpiSimTime, 1, false, {10000});
+          unavailableCorners(check);
+        } else {
+          read(check, vpiSimTime, 1, true, {2000, 3000, 4000});
+          read(check, vpiSimTime, 1, false, {maximum ? 4000 : 3000});
+        }
+        break;
+      case vpiHold: {
+        auto condition = vpi_handle(vpiCondition, data);
+        ASSERT_NE(condition, nullptr);
+        EXPECT_STREQ(vpi_get_str(vpiName, condition), "en");
+        vpi_release_handle(condition);
+        read(check, vpiSimTime, 1, true, {5000, 5000, 5000});
+        break;
+      }
+      case vpiWidth:
+        read(check, vpiSimTime, 1, false, {checkWidthThreshold ? 7000 : 8000});
+        if (checkWidthThreshold) {
+          s_vpi_value threshold{};
+          threshold.format = vpiIntVal;
+          vpi_get_value(args[2], &threshold);
+          EXPECT_EQ(threshold.value.integer, 1);
+        }
+        break;
+      case vpiSetupHold:
+        EXPECT_EQ(vpi_handle(vpiCondition, ref), nullptr);
+        if (repaired) {
+          s_vpi_value authored{};
+          authored.format = vpiRealVal;
+          vpi_get_value(args[2], &authored);
+          EXPECT_DOUBLE_EQ(authored.value.real, -0.5);
+          read(check, vpiSimTime, 2, false, {0, 2500});
+        } else {
+          EXPECT_EQ(vpi_get(vpiType, args[4]), vpiConstant);
+          EXPECT_EQ(vpi_get(vpiType, args[5]), vpiConstant);
+          read(check, vpiSimTime, 2, false, {maximum ? 0 : -250, 2000});
+          read(check, vpiScaledRealTime, 2, false, {maximum ? 0 : -250, 2000});
+        }
+        break;
+      case vpiPeriod:
+        read(check, vpiSimTime, 1, false, {6000});
+        unavailableCorners(check);
+        break;
+      case vpiNoChange:
+        read(check, vpiScaledRealTime, 2, true,
+             {-3000, -2000, -1000, 0, 1000, 2000});
+        break;
+      }
+    }
+    for (auto arg : args)
+      vpi_release_handle(arg);
+    for (auto object : {limit, notifier, data, ref, check})
+      if (object)
+        vpi_release_handle(object);
+  }
+  vpi_release_handle(module);
 }
 
 TEST(GeneratedDesignDatabase, ModulePathRelations) {

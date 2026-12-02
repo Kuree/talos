@@ -15,6 +15,7 @@
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -1008,6 +1009,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
           staticFlags |= modulePath ? encodeModulePathProperty(selector, value)
                                     : encodePathTermProperty(selector, value);
         }
+      bool timingCheck = anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk);
+      bool checkTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::TchkTerm);
+      if (timingCheck || checkTerm) {
+        auto property =
+            anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
+                .getProperties()
+                .getAsRange<sim::VPIPropertyAttr>();
+        staticFlags =
+            cast<IntegerAttr>((*property.begin()).getValue()).getInt();
+        if (anchor->hasAttr("vpi_timing_check_has_notifier"))
+          staticFlags |= timingCheckHasNotifier;
+        if (anchor->hasAttr("vpi_timing_check_arguments_unavailable"))
+          staticFlags |= timingCheckArgumentsUnavailable;
+      }
       if (compact)
         staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
                                  std::move(name), anchor.getVpiKind(),
@@ -3111,6 +3126,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 source.vpiKind)))
           return {};
       }
+      if (target.vpiKind == uint32_t(VPIObjectKind::TchkTerm) &&
+          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
+                             uint32_t(VPIObjectKind::Tchk),
+                             VPITraversalMode::Handle, source.table,
+                             source.index, source.vpiKind)))
+        return {};
       if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::Modport)) {
         uint32_t packed = 0;
         if (source.table != TableKind::Scope ||
@@ -4514,14 +4535,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
                uint32_t(VPIObjectKind::CaseItem);
   };
   auto isOrderedArgument = [&](sim::SimVPIRelationDeclOp relation) {
-    if (relation.getSelector() != uint32_t(VPIRelationKind::ArgumentRel) ||
-        relation.getMode() != sim::VPIRelationMode::Iterate)
+    if (relation.getMode() != sim::VPIRelationMode::Iterate)
       return false;
     auto source = relation.getSource();
     if (source.getKind() != sim::VPIObjectRefKind::Symbol)
       return false;
     StringRef name = source.getSymbol().getValue();
-    if (auto anchor = anchorsBySymbol.lookup(name))
+    auto anchor = anchorsBySymbol.lookup(name);
+    if (anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk))
+      return relation.getSelector() == uint32_t(VPIRelationKind::ExprRel);
+    if (relation.getSelector() != uint32_t(VPIRelationKind::ArgumentRel))
+      return false;
+    if (anchor)
       return anchor.getVpiKind() == uint32_t(VPIObjectKind::PropertyInst);
     auto found = callRefsBySymbol.find(name);
     return found != callRefsBySymbol.end() &&
@@ -5810,6 +5835,43 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       frozenValueBindings.push_back({packedSource, *value});
     }
+    for (auto anchor : anchors) {
+      auto limits =
+          anchor->getAttrOfType<DenseI64ArrayAttr>("vpi_timing_check_limits");
+      if (!limits)
+        continue;
+      auto reference = anchorRefs.lookup(anchor);
+      uint32_t packedSource = 0;
+      if (reference.table != TableKind::StaticObject ||
+          reference.vpiKind != uint32_t(VPIObjectKind::Tchk) ||
+          !tryPackTableIndex(reference.table, reference.index, packedSource)) {
+        anchor.emitOpError("VPI timing-check limits have no compact anchor");
+        return {};
+      }
+      uint32_t flags = timingCheckLimitsKind;
+      auto ticks = limits.asArrayRef();
+      if (auto retained = anchor->getAttrOfType<DenseI64ArrayAttr>(
+              "vpi_timing_check_limit_corners")) {
+        auto banks = retained.asArrayRef().drop_front();
+        if (banks.take_front(ticks.size()) == ticks &&
+            banks.slice(ticks.size(), ticks.size()) == ticks &&
+            banks.take_back(ticks.size()) == ticks) {
+          flags |= timingCheckLimitsInvariant;
+        } else {
+          flags |= (retained.asArrayRef().front() + 1)
+                   << timingCheckActiveShift;
+          ticks = banks;
+        }
+      }
+      SmallVector<uint8_t, 48> payload;
+      for (int64_t tick : ticks)
+        appendPlane(payload, APInt(64, uint64_t(tick)), 8);
+      auto value = internFrozenBytes(anchor, flags, limits.size() * 64, payload,
+                                     StringAttr{});
+      if (!value)
+        return {};
+      frozenValueBindings.push_back({packedSource, *value});
+    }
     for (auto [index, binding] :
          llvm::enumerate(definitionSpecializationBindings))
       if (auto frozen = binding.declaration.getImmutableValueAttr()) {
@@ -6644,6 +6706,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
                  isModulePathProperty(selector)) ||
                 (exactKind == uint32_t(VPIObjectKind::PathTerm) &&
                  isPathTermProperty(selector)) ||
+                (exactKind == uint32_t(VPIObjectKind::Tchk) &&
+                 selector == 38 /* vpiTchkType */) ||
+                (exactKind == uint32_t(VPIObjectKind::TchkTerm) &&
+                 selector == 36 /* vpiEdge */) ||
                 (selector == 55 &&
                  exactKind == uint32_t(VPIObjectKind::Attribute)) ||
                 (hasVPILocalDeclarationDirection(exactKind) &&

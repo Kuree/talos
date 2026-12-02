@@ -2929,7 +2929,13 @@ add("37.42", S({0}), vpiSysTfCall, Mode::Handle,
     S({vpiSysFuncCall, vpiSysTaskCall}), Order::None);
 add("37.40", S({vpiTchk}), vpiTchkDataTerm, Mode::Handle, S({vpiTchkTerm}),
     Order::None);
-add("37.40", S({vpiTchk}), vpiTchkNotifier, Mode::Handle, S({vpiReg}),
+add("37.40", S({vpiTchk}), vpiTchkNotifier, Mode::Handle,
+    S({vpiIntegerVar, vpiRealVar, vpiReg, vpiRegBit, vpiTimeVar, vpiRegArray,
+       vpiLongIntVar, vpiShortIntVar, vpiIntVar, vpiShortRealVar, vpiByteVar,
+       vpiClassVar, vpiStringVar, vpiEnumVar, vpiStructVar, vpiUnionVar,
+       vpiBitVar, vpiChandleVar, vpiPackedArrayVar, vpiVirtualInterfaceVar}),
+    Order::None);
+add("37.40", S({vpiTchkTerm}), vpiTchk, Mode::Handle, S({vpiTchk}),
     Order::None);
 add("37.40", S({vpiTchk}), vpiTchkRefTerm, Mode::Handle, S({vpiTchkTerm}),
     Order::None);

@@ -4852,12 +4852,8 @@ private:
           return false;
         }
       };
-      auto freezeTime = [&](const slang::ast::Expression *expression)
-          -> std::optional<int64_t> {
-        if (!expression || !staticTimes)
-          return std::nullopt;
-        slang::ConstantValue value =
-            evalFrozenDelay(*expression, evalContext, node);
+      auto roundLimit =
+          [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
         long double amount = 0;
         if (value.isInteger()) {
           const slang::SVInt &integer = value.integer();
@@ -4887,6 +4883,7 @@ private:
           return std::nullopt;
         return static_cast<int64_t>(femtoseconds);
       };
+      using CheckKind = slang::ast::SystemTimingCheckKind;
       auto unwrapImplicitConversions = [](const slang::ast::Expression *expr) {
         while (const auto *conversion =
                    expr ? expr->as_if<slang::ast::ConversionExpression>()
@@ -4990,14 +4987,22 @@ private:
         conditionPredicates.push_back(classifyCondition(argument.condition));
         bool time = isTimeSlot(index);
         isTime.push_back(time);
-        std::optional<int64_t> frozen =
-            time ? freezeTime(argument.expr) : std::optional<int64_t>{0};
+        bool omittedThreshold =
+            node.timingCheckKind == CheckKind::Width && index == 2 &&
+            !argument.expr &&
+            (node.getArguments().size() <= 3 || !node.getArguments()[3].expr);
+        std::optional<int64_t> frozen = 0;
+        if (time && !omittedThreshold)
+          frozen = argument.expr && staticTimes
+                       ? roundLimit(
+                             evalFrozenDelay(*argument.expr, evalContext, node))
+                       : std::nullopt;
         if (!frozen)
           staticTimes = false;
         timeFs.push_back(frozen.value_or(0));
       }
-      if (const auto *annotations =
-              sdfAnnotations.getTimingCheckAnnotations(node)) {
+      const auto *annotations = sdfAnnotations.getTimingCheckAnnotations(node);
+      if (annotations) {
         // IEEE 1800-2023 32.4.2 replaces the matching limit with the SDF
         // value; a limit the SDF check does not carry keeps its source value.
         if (!staticTimes) {
@@ -5009,6 +5014,46 @@ private:
             for (auto [slot, value] : llvm::enumerate(annotation.delays))
               if (value && slot < timeFs.size())
                 timeFs[slot] = *value;
+        }
+      }
+      if (collectVPIReflection) {
+        // Role-based conditions can change the executable event ABI below.
+        // VPI represents each authored &&& expression on its original term.
+        attrs.set("vpi_timing_check_conditions",
+                  builder.getDenseI64ArrayAttr(conditionChildren));
+        if (staticTimes && !annotations) {
+          unsigned active = minTypMaxPhase();
+          SmallVector<int64_t, 7> corners{static_cast<int64_t>(active)};
+          bool exact = true;
+          for (unsigned phase = 0; phase != 3 && exact; ++phase)
+            for (auto [slot, argument] : llvm::enumerate(arguments)) {
+              if (!isTime[slot] || !argument.expr ||
+                  (node.timingCheckKind == CheckKind::Width && slot == 2))
+                continue;
+              if (phase == active) {
+                corners.push_back(timeFs[slot]);
+                continue;
+              }
+              // TIMINGCHECK and LABEL overrides also need exact per-phase
+              // provenance before a reflected alternate can be published.
+              if (!collectLabelDependencies({argument.expr}, phase)
+                       .updates.empty()) {
+                exact = false;
+                break;
+              }
+              const LabeledSpecparams original;
+              auto value = roundLimit(
+                  evaluateOrderedTiming(*argument.expr, node, phase, original,
+                                        /*selfDetermined=*/true));
+              if (!value) {
+                exact = false;
+                break;
+              }
+              corners.push_back(*value);
+            }
+          if (exact)
+            attrs.set("vpi_timing_check_limit_corners_fs",
+                      builder.getDenseI64ArrayAttr(corners));
         }
       }
       // IEEE 1800-2023 31.9.2: slots 5 and 6 of $setuphold and $recrem are the

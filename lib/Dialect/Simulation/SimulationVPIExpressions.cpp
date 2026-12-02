@@ -472,7 +472,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
        getDefinitionAttr() || flags ||
        getSelector() != uint32_t(Relation::DelayRel) ||
        getMode() != VPIRelationMode::Handle))
-    return emitOpError("delay list requires a source-only module-path slot");
+    return emitOpError("delay list requires a source-only timing slot");
   if (minTypMax && (sourceOnly || getDefinitionAttr() ||
                     reflection::vpiMinTypMaxOperand(flags) >= 3))
     return emitOpError(
@@ -1073,14 +1073,25 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool pathDelay = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
                      owner->second.kind == uint32_t(Kind::ModPath) &&
                      expression.getSelector() == uint32_t(Relation::DelayRel);
+    bool timingCheckDelay =
+        owner->second.kind == uint32_t(Kind::Tchk) &&
+        expression.getSelector() == uint32_t(Relation::DelayRel);
+    bool timingCheckArgument =
+        owner->second.kind == uint32_t(Kind::Tchk) &&
+        expression.getSelector() == uint32_t(Relation::ExprRel);
+    bool timingCheckEvent =
+        owner->second.kind == uint32_t(Kind::TchkTerm) &&
+        (expression.getSelector() == uint32_t(Relation::ExprRel) ||
+         expression.getSelector() == uint32_t(Relation::ConditionRel));
     if (expression.getOpType() == reflection::vpiPathDelayListOperation &&
-        !pathDelay)
+        !pathDelay && !timingCheckDelay)
       return expression.emitOpError(
-          "delay list must be owned by its module path");
+          "delay list must be owned by its module path or timing check");
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
     if (!ownerExpression && expression.getMode() != VPIRelationMode::Handle &&
-        !caseLabel && !callArgument && !propertyArgument)
+        !caseLabel && !callArgument && !propertyArgument &&
+        !timingCheckArgument)
       return expression.emitOpError(
           "compact root requires a singular, case-label or argument slot");
     bool assertionClock =
@@ -1126,7 +1137,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
         !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !propertyArgument && !declarationExpression &&
-        !pathCondition && !pathDelay)
+        !pathCondition && !pathDelay && !timingCheckDelay &&
+        !timingCheckArgument && !timingCheckEvent)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, or property");

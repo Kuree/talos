@@ -14,6 +14,7 @@
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/StableHash.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1093,6 +1094,12 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       (anchorKind != Kind::ModPath || !isa<VPIPathTimingAttr>(pathTiming)))
     return emitOpError(
         "vpi_path_timing requires a module path and typed banks");
+  if (anchorKind != Kind::Tchk &&
+      ((*this)->hasAttr("vpi_timing_check_limits") ||
+       (*this)->hasAttr("vpi_timing_check_limit_corners") ||
+       (*this)->hasAttr("vpi_timing_check_has_notifier") ||
+       (*this)->hasAttr("vpi_timing_check_arguments_unavailable")))
+    return emitOpError("timing-check limits and flags require a timing check");
   const bool primitive = anchorKind == Kind::Gate ||
                          anchorKind == Kind::Switch || anchorKind == Kind::Udp;
   const bool sourceExpression =
@@ -1128,6 +1135,55 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
         !getParentAttr() || getBackingAttr())
       return emitOpError("assertion declaration member requires an exact owner "
                          "and local name");
+  } else if (anchorKind == Kind::Tchk || anchorKind == Kind::TchkTerm) {
+    if (!getHierarchicalName().empty() || !getDebugName().empty() ||
+        !getParentAttr() || getBackingAttr() || getVpiTypeAttr() ||
+        getImmutableValueAttr())
+      return emitOpError(
+          "timing-check inventory requires unnamed lexical ownership");
+    auto properties = reflectionProperties(*this);
+    if (!properties || properties.getProperties().size() != 1)
+      return emitOpError("timing-check inventory requires its fixed property");
+    auto property = cast<VPIPropertyAttr>(properties.getProperties()[0]);
+    auto value = dyn_cast<IntegerAttr>(property.getValue());
+    if (!value || !value.getType().isSignlessInteger(32))
+      return emitOpError("timing-check property must be an i32");
+    if (anchorKind == Kind::TchkTerm) {
+      if (property.getSelector().getInt() != 36 ||
+          value.getUInt() > reflection::timingCheckEdgeMask)
+        return emitOpError("invalid timing-check terminal edge");
+    } else {
+      auto layout = reflection::vpiTimingCheckLayout(value.getUInt());
+      if (property.getSelector().getInt() != 38 || !layout)
+        return emitOpError("invalid timing-check type");
+      if ((*this)->hasAttr("vpi_timing_check_has_notifier") &&
+          !(*this)->hasAttrOfType<UnitAttr>("vpi_timing_check_has_notifier"))
+        return emitOpError("notifier presence must be a unit attribute");
+      if ((*this)->hasAttr("vpi_timing_check_arguments_unavailable") &&
+          (!(*this)->hasAttrOfType<UnitAttr>(
+               "vpi_timing_check_arguments_unavailable") ||
+           (*this)->hasAttr("vpi_timing_check_has_notifier")))
+        return emitOpError("invalid unavailable timing-check arguments");
+      size_t count = layout->limits;
+      auto limits =
+          (*this)->getAttrOfType<DenseI64ArrayAttr>("vpi_timing_check_limits");
+      if ((*this)->hasAttr("vpi_timing_check_limits") &&
+          (!limits || limits.size() != count))
+        return emitOpError(
+            "effective timing-check limits have the wrong arity");
+      if (auto cornerAttr =
+              (*this)->getAttr("vpi_timing_check_limit_corners")) {
+        auto corners = dyn_cast<DenseI64ArrayAttr>(cornerAttr);
+        if (!limits || !corners || corners.size() != 1 + 3 * count)
+          return emitOpError(
+              "retained timing-check corners have the wrong arity");
+        auto values = corners.asArrayRef();
+        if (values[0] < 0 || values[0] > 2 ||
+            values.slice(1 + values[0] * count, count) != limits.asArrayRef())
+          return emitOpError(
+              "retained timing-check corners disagree with the active bank");
+      }
+    }
   } else if (anchorKind == Kind::ModPath || anchorKind == Kind::PathTerm) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
         !getParentAttr() || getBackingAttr() || getVpiTypeAttr() ||
@@ -1238,6 +1294,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PrimTerm:
   case Kind::ModPath:
   case Kind::PathTerm:
+  case Kind::Tchk:
+  case Kind::TchkTerm:
   case Kind::NamedEvent:
   case Kind::Parameter:
   case Kind::SpecParam:
@@ -1732,6 +1790,19 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       legal = parentKind == Kind::ModPath;
       if (legal && getEnclosingScopeId() != target.getEnclosingScopeId())
         return emitOpError("path term scope must match its module path");
+      break;
+    case Kind::Tchk:
+      legal = parentKind == Kind::Module;
+      if (legal &&
+          (!target.getBackingAttr() ||
+           target.getBackingAttr().getKind() != VPIObjectBackingKind::Scope ||
+           getEnclosingScopeId() != target.getEnclosingScopeId()))
+        return emitOpError("timing check scope must match the owning module");
+      break;
+    case Kind::TchkTerm:
+      legal = parentKind == Kind::Tchk;
+      if (legal && getEnclosingScopeId() != target.getEnclosingScopeId())
+        return emitOpError("timing-check terminal scope must match its check");
       break;
     case Kind::Gate:
       legal = parentKind == Kind::GateArray || isDeclarationScope(parentKind);

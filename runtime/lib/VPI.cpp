@@ -13,11 +13,13 @@
 #include "VPIInternal.h"
 #include "VPIPackedCallbackValue.h"
 #include "VPIStaticChangeTarget.h"
+#include "VPITimingCheckAccess.h"
 #include "VPIValueChange.h"
 #include "VPIValueChangeQueue.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/TimingPathDelays.h"
 #include "talos/Version.h"
@@ -346,8 +348,8 @@ struct __vpiHandle {
   std::vector<VPISelectionStep> useSelectionSteps;
   talos::reflection::VPIObjectSetID requestedTargets{};
   VPIRelationRange relationRange{};
-  std::vector<VPIRelationRange> classMemberRanges;
-  size_t classMemberRange = 0;
+  std::vector<VPIRelationRange> relationRanges;
+  size_t relationRangeIndex = 0;
   std::set<std::string> seenClassMethods;
   talos_rt_design_cursor_v1 flatMemberCursor{};
   uint32_t flatMemberType = 0;
@@ -12784,6 +12786,70 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   return nullptr;
 }
 
+static vpiHandle iterateTimingCheckArguments(__vpiHandle *check) {
+  VPIState *state = check->owner;
+  const auto *context = state->context;
+  using namespace talos::reflection;
+  auto flags = talos_rt_cached_vpi_timing_check_flags(context, check->cursor);
+  if (!flags || (*flags & timingCheckArgumentsUnavailable))
+    return nullptr;
+  const auto &layout = *vpiTimingCheckLayout(*flags & timingCheckTypeMask);
+  std::array<VPIRelationRange, 4> ranges{};
+  size_t count = 0;
+  auto append = [&](uint32_t selector, bool iterate) {
+    VPIRelationRange range{};
+    if (talos_rt_cached_vpi_relation_range(context, check->cursor, selector,
+                                           iterate, &range) == TALOS_RT_OK)
+      ranges[count++] = range;
+  };
+  // The setup prototype writes the data event first. The terminal handles
+  // and limit expression are shared with their individually named relations.
+  if (layout.data == 0)
+    append(vpiTchkDataTerm, false);
+  append(vpiTchkRefTerm, false);
+  if (layout.data == 1)
+    append(vpiTchkDataTerm, false);
+  VPIRelationRange delay{};
+  if (talos_rt_cached_vpi_relation_range(context, check->cursor, vpiDelay,
+                                         false, &delay) == TALOS_RT_OK) {
+    talos_rt_design_cursor_v1 target{};
+    uint32_t kind = 0;
+    bool statement = false;
+    if (talos_rt_cached_vpi_relation_target(context, delay.first, &target,
+                                            &kind, &statement) != TALOS_RT_OK)
+      return nullptr;
+    VPIExpressionInfo expression{};
+    if (kind == vpiOperation &&
+        talos_rt_cached_vpi_expression(context, target, &expression) ==
+            TALOS_RT_OK &&
+        expression.code == talos::reflection::vpiPathDelayListOperation) {
+      if (talos_rt_cached_vpi_relation_range(context, target, vpiOperand, true,
+                                             &delay) != TALOS_RT_OK)
+        return nullptr;
+    }
+    ranges[count++] = delay;
+  }
+  append(vpiExpr, true);
+  if (count == 0)
+    return nullptr;
+  TALOS_RT_TRY {
+    auto iterator = std::make_unique<__vpiHandle>();
+    iterator->owner = state;
+    iterator->kind = VPIHandleKind::Iterator;
+    iterator->iteratorType = vpiExpr;
+    iterator->relationIterator = true;
+    iterator->relationRange = ranges.front();
+    iterator->relationRanges.assign(ranges.begin(), ranges.begin() + count);
+    copyUseRecipe(*iterator, *check);
+    return keepHandle(state, std::move(iterator));
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI timing-check argument iterator",
+             vpiSystem);
+    return nullptr;
+  }
+}
+
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
                                                   vpiHandle reference) {
   VPICallScope vpiCallScope;
@@ -13106,6 +13172,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
              TALOS_RT_OK) {
     return nullptr;
   }
+  if (reference && sourceDesign && sourceType == vpiTchk && type == vpiExpr)
+    return iterateTimingCheckArguments(referenceHandle);
   const bool classSource =
       sourceType == vpiClassObj || sourceType == vpiClassTypespec;
   // A lexical typespec shares the declarations in its exact ClassDefn;
@@ -13185,7 +13253,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
         iterator->iteratorType = type;
         iterator->relationIterator = true;
         iterator->relationRange = ranges.front();
-        iterator->classMemberRanges = std::move(ranges);
+        iterator->relationRanges = std::move(ranges);
         copyUseRecipe(*iterator, *referenceHandle);
         iterator->classDefinitionOrigin = sourceClassDefinitionOrigin;
         return keepHandle(state, std::move(iterator));
@@ -13246,7 +13314,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
         iterator->iteratorType = type;
         iterator->relationIterator = true;
         iterator->relationRange = ranges.front();
-        iterator->classMemberRanges = std::move(ranges);
+        iterator->relationRanges = std::move(ranges);
         copyUseRecipe(*iterator, *referenceHandle);
         iterator->classDefinitionOrigin = sourceClassDefinitionOrigin;
         return keepHandle(state, std::move(iterator));
@@ -13812,9 +13880,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_scan(vpiHandle opaque) {
         return result;
       }
       if (iterator->next == iterator->relationRange.count) {
-        if (++iterator->classMemberRange < iterator->classMemberRanges.size()) {
+        if (++iterator->relationRangeIndex < iterator->relationRanges.size()) {
           iterator->relationRange =
-              iterator->classMemberRanges[iterator->classMemberRange];
+              iterator->relationRanges[iterator->relationRangeIndex];
           iterator->next = 0;
           continue;
         }
@@ -13835,7 +13903,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_scan(vpiHandle opaque) {
         return nullptr;
       }
       ++iterator->next;
-      if (!iterator->classMemberRanges.empty() &&
+      if (!iterator->relationRanges.empty() &&
           iterator->iteratorType == vpiMethods) {
         VPIClassMemberBinding member{};
         if (talos_rt_cached_vpi_class_member(iterator->owner->context, target,
@@ -13857,7 +13925,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_scan(vpiHandle opaque) {
       }
       vpiHandle result =
           makeRelatedHandle(&source, target, targetType, targetIsStatement);
-      if (result && !iterator->classMemberRanges.empty() &&
+      if (result && !iterator->relationRanges.empty() &&
           iterator->iteratorType == vpiVirtualInterfaceVar &&
           targetType == vpiArrayVar) {
         auto *array = findHandle(result);
@@ -18406,6 +18474,74 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
     }
 }
 
+static void getTimingCheckDelays(__vpiHandle *check, p_vpi_delay destination) {
+  using namespace talos::reflection;
+  VPIState *state = check->owner;
+  if (destination->pulsere_flag) {
+    setError(state, "VPI timing checks have no pulse limits");
+    return;
+  }
+  auto flags =
+      talos_rt_cached_vpi_timing_check_flags(state->context, check->cursor);
+  const size_t limitCount = flags ? vpiTimingCheckLimitCount(*flags) : 0;
+  if (!limitCount ||
+      destination->no_of_delays != static_cast<PLI_INT32>(limitCount)) {
+    setError(state, "VPI timing-check delay count must match its limits");
+    return;
+  }
+  const unsigned phases = destination->mtm_flag ? 3 : 1;
+  if (destination->time_type == vpiSuppressTime) {
+    s_vpi_time time{};
+    time.type = vpiSuppressTime;
+    std::fill_n(destination->da, limitCount * phases, time);
+    return;
+  }
+  VPIFrozenValue value{};
+  if (talos_rt_cached_vpi_frozen_value(state->context, check->cursor, &value) !=
+          TALOS_RT_OK ||
+      !isVPITimingCheckLimits(value.kindAndFlags)) {
+    setError(state, "VPI timing-check limits are unavailable", vpiNotice);
+    return;
+  }
+  const unsigned active =
+      (value.kindAndFlags & timingCheckActiveMask) >> timingCheckActiveShift;
+  if (destination->mtm_flag && active == 0 &&
+      !(value.kindAndFlags & timingCheckLimitsInvariant)) {
+    setError(state, "VPI timing-check alternatives are unavailable", vpiNotice);
+    return;
+  }
+  uint64_t scale = 1;
+  if (destination->time_type == vpiScaledRealTime) {
+    int32_t precision = 0;
+    if (!globalTimeExponent(state, precision))
+      return;
+    auto scope = timeScopeFor(check);
+    scale =
+        scope ? proceduralDelayTimeFactor(int64_t(scope->timeUnit) - precision)
+              : 0;
+    if (!scale) {
+      setError(state, "VPI timing-check time unit is unavailable", vpiNotice);
+      return;
+    }
+  }
+  for (size_t limit = 0; limit != limitCount; ++limit)
+    for (unsigned phase = 0; phase != phases; ++phase) {
+      const size_t bank = !active ? 0 : phases == 3 ? phase : active - 1;
+      uint64_t bits =
+          detail::readU64LE(value.payload + (bank * limitCount + limit) * 8);
+      s_vpi_time time{};
+      time.type = destination->time_type;
+      if (time.type == vpiScaledRealTime)
+        time.real = static_cast<double>(
+            static_cast<long double>(int64_t(bits)) / scale);
+      else {
+        time.high = static_cast<PLI_UINT32>(bits >> 32);
+        time.low = static_cast<PLI_UINT32>(bits);
+      }
+      destination->da[limit * phases + phase] = time;
+    }
+}
+
 extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
                                                 p_vpi_delay destination) {
   VPICallScope vpiCallScope;
@@ -18425,6 +18561,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   const bool modulePath = handle->kind == VPIHandleKind::Object &&
                           !handle->statement &&
                           vpiTypeForHandle(handle) == vpiModPath;
+  const bool timingCheck = handle->kind == VPIHandleKind::Object &&
+                           !handle->statement &&
+                           vpiTypeForHandle(handle) == vpiTchk;
   if (!interModPath && !allowProtectedSource(handle, "vpi_get_delays"))
     return;
   if (!interModPath && handle->kind != VPIHandleKind::Object) {
@@ -18432,7 +18571,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     return;
   }
   talos_rt_design_info_v1 info{};
-  if (!interModPath && !procedural && !modulePath) {
+  if (!interModPath && !procedural && !modulePath && !timingCheck) {
     if (!infoFor(handle, info))
       return;
     if (info.kind != TALOS_RT_DESIGN_RECORD_NET) {
@@ -18441,7 +18580,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
     }
   }
   const PLI_INT32 minimumDelayCount = interModPath ? 2 : 1;
-  if (!procedural && !modulePath &&
+  if (!procedural && !modulePath && !timingCheck &&
       (destination->no_of_delays < minimumDelayCount ||
        destination->no_of_delays > 3)) {
     setError(state,
@@ -18469,6 +18608,10 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,
   }
   if (modulePath) {
     getModulePathDelays(handle, destination);
+    return;
+  }
+  if (timingCheck) {
+    getTimingCheckDelays(handle, destination);
     return;
   }
 

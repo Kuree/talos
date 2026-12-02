@@ -4,10 +4,12 @@
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
 #include "VPIExpressionValue.h"
+#include "VPITimingCheckAccess.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Reflection/VPITemporalBounds.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/StableHash.h"
 #include "talos/Runtime/TimingPathDelays.h"
@@ -201,6 +203,9 @@ uint32_t compactStaticCapabilities(const uint8_t *record) {
   uint32_t privateFlags =
       concurrentAssertionPropertyMask | assertionFormalDirectionMask;
   uint16_t kind = read16(record + 28);
+  if (kind == uint16_t(VPIObjectKind::Tchk) ||
+      kind == uint16_t(VPIObjectKind::TchkTerm))
+    return 0;
   if (isVPIClockingObject(kind))
     privateFlags |= clockingEdgeMask;
   if (kind == uint16_t(VPIObjectKind::Attribute))
@@ -306,6 +311,11 @@ uint64_t checksum(const uint8_t *data, uint64_t size) {
 }
 
 using Database = DesignDatabaseCache;
+
+talos_rt_status designVPIRelationRange(const Database &database,
+                                       talos_rt_design_cursor_v1 source,
+                                       uint32_t selector, bool iterate,
+                                       VPIRelationRange *outRange);
 
 bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
                  Database &database) {
@@ -4329,7 +4339,7 @@ bool validateExpressions(
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
     std::vector<std::pair<uint64_t, uint64_t>> &matchOwners,
     const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets,
-    std::unordered_map<uint32_t, uint64_t> &pathTermNets) {
+    std::unordered_map<uint32_t, uint64_t> &specifyTermSignals) {
   using Kind = talos::reflection::VPIObjectKind;
   using Rel = talos::reflection::VPIRelationKind;
   using Mode = talos::reflection::VPITraversalMode;
@@ -4888,10 +4898,28 @@ bool validateExpressions(
         (!definitionDefault &&
          !expressionContext(database, root, scope, &ownerKind, &owner)))
       return false;
-    bool orderedArgument = (ownerKind == uint32_t(Kind::FuncCall) ||
-                            ownerKind == uint32_t(Kind::TaskCall) ||
-                            ownerKind == uint32_t(Kind::PropertyInst)) &&
-                           read16(root + 12) == uint16_t(Rel::ArgumentRel);
+    bool timingCheckArgument = ownerKind == uint32_t(Kind::Tchk) &&
+                               read16(root + 12) == uint16_t(Rel::ExprRel);
+    bool orderedArgument = timingCheckArgument ||
+                           ((ownerKind == uint32_t(Kind::FuncCall) ||
+                             ownerKind == uint32_t(Kind::TaskCall) ||
+                             ownerKind == uint32_t(Kind::PropertyInst)) &&
+                            read16(root + 12) == uint16_t(Rel::ArgumentRel));
+    if (timingCheckArgument &&
+        (!iterate || !isStaticObjectOffset(database, owner)))
+      return false;
+    uint16_t checkFlags =
+        timingCheckArgument ? read16(database.data + owner + 30) : 0;
+    if (timingCheckArgument) {
+      auto *layout = talos::reflection::vpiTimingCheckLayout(
+          checkFlags & talos::reflection::timingCheckTypeMask);
+      if (!layout ||
+          (checkFlags & talos::reflection::timingCheckArgumentsUnavailable) ||
+          expectedOrdinal >=
+              layout->arguments - layout->firstLimit -
+                  talos::reflection::vpiTimingCheckLimitCount(checkFlags))
+        return false;
+    }
     if (iterate && !orderedArgument &&
         (ownerKind != uint32_t(Kind::CaseItem) ||
          read16(root + 12) != uint16_t(Rel::ExprRel)))
@@ -4964,6 +4992,15 @@ bool validateExpressions(
     bool pathDelay = table == talos::reflection::TableKind::StaticObject &&
                      ownerKind == uint32_t(Kind::ModPath) &&
                      selector == uint16_t(Rel::DelayRel);
+    bool timingCheckDelay =
+        table == talos::reflection::TableKind::StaticObject &&
+        ownerKind == uint32_t(Kind::Tchk) &&
+        selector == uint16_t(Rel::DelayRel);
+    bool timingCheckEvent =
+        table == talos::reflection::TableKind::StaticObject &&
+        ownerKind == uint32_t(Kind::TchkTerm) &&
+        (selector == uint16_t(Rel::ExprRel) ||
+         selector == uint16_t(Rel::ConditionRel));
     if (clockingSkew && ownerKind == uint32_t(Kind::ClockingIODecl)) {
       uint32_t direction = talos::reflection::decodeAssertionFormalDirection(
           read16(database.data + owner + 30));
@@ -4993,6 +5030,7 @@ bool validateExpressions(
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
         !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !pathExpression && !pathDelay &&
+        !timingCheckDelay && !timingCheckEvent &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::ClockingIODecl)) &&
@@ -5052,7 +5090,8 @@ bool validateExpressions(
         }
       } else if (!expressionLeaf(database, root, leafIndex, leaf))
         return false;
-      if (pathDelay && leaf.kind == uint32_t(Kind::SpecParam) &&
+      if ((pathDelay || timingCheckDelay) &&
+          leaf.kind == uint32_t(Kind::SpecParam) &&
           (!isStaticObjectOffset(database, leaf.cursor) ||
            read32(database.data + leaf.cursor + 8) != scope ||
            leaf.semantic >= database.semanticTypeCount ||
@@ -5083,8 +5122,19 @@ bool validateExpressions(
       } else if (!talos::reflection::vpiObjectSetContains(edge->targets,
                                                           leaf.kind))
         return false;
-      if (!recipe && pathDelay &&
-          !talos::reflection::isVPIConstantDeclaration(leaf.kind))
+      if (!recipe && (pathDelay || timingCheckDelay) &&
+          (!talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
+           (timingCheckDelay && talos::reflection::vpiTimingCheckLimitCount(
+                                    read16(database.data + owner + 30)) != 1)))
+        return false;
+      if (!recipe && timingCheckArgument &&
+          (leaf.kind == uint32_t(Kind::TchkTerm) ||
+           ((checkFlags & talos::reflection::timingCheckHasNotifier) &&
+            expectedOrdinal ==
+                talos::reflection::vpiTimingCheckNotifierOrdinal(checkFlags) &&
+            !talos::reflection::vpiObjectSetContains(
+                talos::reflection::VPIObjectSetID::DataVariableObjects,
+                leaf.kind))))
         return false;
       if (!recipe && clockingSkew) {
         VPIFrozenValue value{};
@@ -5095,7 +5145,9 @@ bool validateExpressions(
           return false;
       }
     }
-    if (ownerKind == uint32_t(Kind::PathTerm)) {
+    if (ownerKind == uint32_t(Kind::PathTerm) ||
+        (ownerKind == uint32_t(Kind::TchkTerm) &&
+         selector == uint16_t(Rel::ExprRel))) {
       using namespace talos::reflection;
       uint32_t operand = recipe ? 0 : kExpressionOperandLeafFlag;
       while (!(operand & kExpressionOperandLeafFlag)) {
@@ -5123,8 +5175,12 @@ bool validateExpressions(
         if (!expressionLeaf(database, root,
                             operand & ~kExpressionOperandLeafFlag, leaf))
           return false;
-        if (vpiObjectSetContains(VPIObjectSetID::NetObjects, leaf.kind))
-          pathTermNets.try_emplace(unpackTableIndex(read32(root)), leaf.cursor);
+        if (vpiObjectSetContains(VPIObjectSetID::NetObjects, leaf.kind) ||
+            (ownerKind == uint32_t(Kind::TchkTerm) &&
+             vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                                  leaf.kind)))
+          specifyTermSignals.try_emplace(unpackTableIndex(read32(root)),
+                                         leaf.cursor);
       }
     }
     if (!recipe)
@@ -5134,10 +5190,22 @@ bool validateExpressions(
     bool delayList =
         rootKind == Kind::Operation &&
         read16(rootNode + 2) == talos::reflection::vpiPathDelayListOperation;
-    if (delayList && !pathDelay)
+    if (delayList && !pathDelay && !timingCheckDelay)
       return false;
-    if (pathDelay &&
+    if ((pathDelay || timingCheckDelay) &&
         !expressionOperandIsConstant(database, root, recipe, 0, true))
+      return false;
+    if (timingCheckDelay && talos::reflection::vpiTimingCheckLimitCount(
+                                read16(database.data + owner + 30)) !=
+                                (delayList ? read32(rootNode + 12) : 1))
+      return false;
+    if (timingCheckArgument &&
+        (checkFlags & talos::reflection::timingCheckHasNotifier) &&
+        expectedOrdinal ==
+            talos::reflection::vpiTimingCheckNotifierOrdinal(checkFlags) &&
+        !talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::DataVariableObjects,
+            uint32_t(rootKind)))
       return false;
     if ((rootKind == Kind::EventControl && !clockingEvent) ||
         ((rootKind == Kind::DelayControl) != delayControl) ||
@@ -5662,6 +5730,8 @@ bool validateDatabaseImpl(const Database &database) {
         return false;
       if (kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT) {
         if (intrinsicKind == uint32_t(VPIKind::ModPath) ||
+            intrinsicKind == uint32_t(VPIKind::Tchk) ||
+            intrinsicKind == uint32_t(VPIKind::TchkTerm) ||
             intrinsicKind == uint32_t(VPIKind::PathTerm) ||
             intrinsicKind == uint32_t(VPIKind::SpecParam))
           return false; // Specify inventories always use compact records.
@@ -5864,7 +5934,11 @@ bool validateDatabaseImpl(const Database &database) {
     if ((exactKind == uint32_t(talos::reflection::VPIObjectKind::ModPath) &&
          talos::reflection::isModulePathProperty(selector)) ||
         (exactKind == uint32_t(talos::reflection::VPIObjectKind::PathTerm) &&
-         talos::reflection::isPathTermProperty(selector)))
+         talos::reflection::isPathTermProperty(selector)) ||
+        (exactKind == uint32_t(talos::reflection::VPIObjectKind::Tchk) &&
+         selector == 38) ||
+        (exactKind == uint32_t(talos::reflection::VPIObjectKind::TchkTerm) &&
+         selector == 36))
       return false;
     if (talos::reflection::isVPIClockingEdgeProperty(selector) &&
         (table == talos::reflection::TableKind::StaticObject ||
@@ -7970,6 +8044,12 @@ bool validateDatabaseImpl(const Database &database) {
       if (reserved ||
           !validPathTimingPayload(payload, kindAndFlags, bitWidth, payloadSize))
         return false;
+    } else if (isVPITimingCheckLimits(kindAndFlags)) {
+      bool corners = kindAndFlags & timingCheckActiveMask;
+      if (reserved || (bitWidth != 64 && bitWidth != 128) ||
+          (corners && (kindAndFlags & timingCheckLimitsInvariant)) ||
+          payloadSize != bitWidth / 8 * (corners ? 3 : 1))
+        return false;
     } else {
       if (reserved ||
           (kindAndFlags & frozenValueKindMask) !=
@@ -8046,6 +8126,19 @@ bool validateDatabaseImpl(const Database &database) {
       if (objectKind != VPIObjectKind::ModPath ||
           !isStaticObjectOffset(database, objectOffset) ||
           !isVPIPathTiming(kindAndFlags))
+        return false;
+      continue;
+    }
+    if (objectKind == VPIObjectKind::Tchk ||
+        isVPITimingCheckLimits(kindAndFlags)) {
+      uint32_t semanticRoot = 0;
+      if (objectKind != VPIObjectKind::Tchk ||
+          !isStaticObjectOffset(database, objectOffset) ||
+          !isVPITimingCheckLimits(kindAndFlags) ||
+          findSemanticRootBinding(database, packedSource, semanticRoot) ||
+          read64(record + 8) != vpiTimingCheckLimitCount(
+                                    read16(database.data + objectOffset + 30)) *
+                                    64)
         return false;
       continue;
     }
@@ -8463,6 +8556,19 @@ bool validateDatabaseImpl(const Database &database) {
   };
   std::unordered_map<uint32_t, PathProof> modulePaths;
   std::unordered_map<uint32_t, PathTermProof> pathTerms;
+  struct TimingCheckProof {
+    uint32_t reference = UINT32_MAX;
+    uint32_t data = UINT32_MAX;
+    bool inventory = false;
+    bool module = false;
+  };
+  struct TimingTermProof {
+    uint64_t signal = 0;
+    uint32_t check = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+  };
+  std::unordered_map<uint32_t, TimingCheckProof> timingChecks;
+  std::unordered_map<uint32_t, TimingTermProof> timingTerms;
   std::unordered_map<uint32_t, uint8_t> specparams;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
@@ -8514,6 +8620,26 @@ bool validateDatabaseImpl(const Database &database) {
         modulePaths.try_emplace(index);
       else
         pathTerms.try_emplace(index);
+    }
+    if (vpiKind == uint32_t(VPIObjectKind::Tchk) ||
+        vpiKind == uint32_t(VPIObjectKind::TchkTerm)) {
+      bool check = vpiKind == uint32_t(VPIObjectKind::Tchk);
+      supportedFlags = check ? timingCheckFlags : timingCheckEdgeMask;
+      if (name || scopeIndex >= database.scopeCount ||
+          staticObjectSemanticRoots[index] ||
+          recordVPIKind(database.data + database.scopes +
+                        uint64_t{scopeIndex} * kScopeSize) !=
+              uint32_t(VPIObjectKind::Module))
+        return false;
+      if (check) {
+        if (!vpiTimingCheckLayout(flags & timingCheckTypeMask) ||
+            ((flags & timingCheckArgumentsUnavailable) &&
+             (flags & timingCheckHasNotifier)))
+          return false;
+        timingChecks.try_emplace(index);
+      } else {
+        timingTerms.try_emplace(index);
+      }
     }
     bool assertionLocal = flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
     if (assertionLocal !=
@@ -8913,9 +9039,9 @@ bool validateDatabaseImpl(const Database &database) {
   }
   std::sort(attributeTargets.begin(), attributeTargets.end());
   std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
-  std::unordered_map<uint32_t, uint64_t> pathTermNets;
+  std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           matchOwners, attributeTargets, pathTermNets))
+                           matchOwners, attributeTargets, specifyTermSignals))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -9688,6 +9814,85 @@ bool validateDatabaseImpl(const Database &database) {
           return false;
         found->second |= 2;
       }
+      if (targetKind == uint32_t(Kind::Tchk) &&
+          selector == uint32_t(Kind::Tchk)) {
+        auto check = timingChecks.find(targetIndex);
+        if (targetTable != TableKind::StaticObject ||
+            check == timingChecks.end())
+          return false;
+        if (iterate) {
+          if (sourceTable != TableKind::Scope ||
+              sourceIndex != read32(target + 8) || check->second.inventory)
+            return false;
+          check->second.inventory = true;
+        } else {
+          auto term = timingTerms.find(sourceIndex);
+          if (sourceTable != TableKind::StaticObject ||
+              term == timingTerms.end() || term->second.reverse != UINT32_MAX ||
+              read32(sourceRecord + 8) != read32(target + 8))
+            return false;
+          term->second.reverse = targetIndex;
+        }
+      }
+      if (sourceKind == uint32_t(Kind::Tchk)) {
+        auto check = timingChecks.find(sourceIndex);
+        if (sourceTable != TableKind::StaticObject ||
+            check == timingChecks.end())
+          return false;
+        uint16_t flags = read16(sourceRecord + 30);
+        auto *layout = vpiTimingCheckLayout(flags & timingCheckTypeMask);
+        if (selector == uint32_t(Kind::Module)) {
+          if (targetTable != TableKind::Scope ||
+              targetIndex != read32(sourceRecord + 8) || check->second.module)
+            return false;
+          check->second.module = true;
+        } else if (selector == uint32_t(Rel::TchkRefTermRel) ||
+                   selector == uint32_t(Rel::TchkDataTermRel)) {
+          auto term = timingTerms.find(targetIndex);
+          auto &role = selector == uint32_t(Rel::TchkRefTermRel)
+                           ? check->second.reference
+                           : check->second.data;
+          if (targetTable != TableKind::StaticObject ||
+              term == timingTerms.end() || term->second.check != UINT32_MAX ||
+              role != UINT32_MAX ||
+              read32(sourceRecord + 8) != read32(target + 8))
+            return false;
+          role = targetIndex;
+          term->second.check = sourceIndex;
+        } else if (selector == uint32_t(Rel::TchkNotifierRel)) {
+          // With a complete argument list the notifier aliases its argument.
+          if (!(flags & timingCheckArgumentsUnavailable))
+            return false;
+        } else if (selector == uint32_t(Rel::ExprRel)) {
+          if ((flags & timingCheckArgumentsUnavailable) ||
+              targetKind == uint32_t(Kind::TchkTerm) ||
+              ordinal >= layout->arguments - layout->firstLimit -
+                             vpiTimingCheckLimitCount(flags) ||
+              ((flags & timingCheckHasNotifier) &&
+               ordinal == vpiTimingCheckNotifierOrdinal(flags) &&
+               !vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                                     targetKind)))
+            return false;
+        } else if (selector == uint32_t(Rel::DelayRel) &&
+                   (vpiTimingCheckLimitCount(flags) != 1 ||
+                    !isVPIConstantDeclaration(targetKind))) {
+          return false;
+        }
+      }
+      if (targetKind == uint32_t(Kind::TchkTerm) &&
+          selector == uint32_t(Kind::TchkTerm)) {
+        auto term = timingTerms.find(targetIndex);
+        if (targetTable != TableKind::StaticObject ||
+            term == timingTerms.end() || term->second.signal)
+          return false;
+        term->second.signal = sourceRecord - database.data;
+      }
+      if (sourceKind == uint32_t(Kind::TchkTerm) &&
+          selector == uint32_t(Rel::ExprRel) &&
+          (vpiObjectSetContains(VPIObjectSetID::NetObjects, targetKind) ||
+           vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                                targetKind)))
+        specifyTermSignals.try_emplace(sourceIndex, target - database.data);
       if (targetKind == uint32_t(Kind::ModPath) &&
           selector == uint32_t(Kind::ModPath)) {
         auto path = modulePaths.find(targetIndex);
@@ -9774,7 +9979,7 @@ bool validateDatabaseImpl(const Database &database) {
       if (sourceKind == uint32_t(Kind::PathTerm) &&
           selector == uint32_t(Rel::ExprRel) &&
           vpiObjectSetContains(VPIObjectSetID::NetObjects, targetKind))
-        pathTermNets.try_emplace(sourceIndex, target - database.data);
+        specifyTermSignals.try_emplace(sourceIndex, target - database.data);
     }
     const bool assertionInventory =
         iterate &&
@@ -10904,6 +11109,37 @@ bool validateDatabaseImpl(const Database &database) {
   if (std::any_of(specparams.begin(), specparams.end(),
                   [](const auto &parameter) { return parameter.second != 3; }))
     return false;
+  for (const auto &[index, check] : timingChecks) {
+    using namespace talos::reflection;
+    const uint8_t *object = database.data + database.staticObjects +
+                            uint64_t{index} * kStaticObjectSize;
+    uint16_t flags = read16(object + 30);
+    const auto &layout = *vpiTimingCheckLayout(flags & timingCheckTypeMask);
+    if (!check.inventory || !check.module || check.reference == UINT32_MAX ||
+        (check.data != UINT32_MAX) != (layout.data != noTimingArgument))
+      return false;
+    const talos_rt_design_cursor_v1 cursor{database.staticObjects +
+                                           uint64_t{index} * kStaticObjectSize};
+    VPIRelationRange range{};
+    if (!(flags & timingCheckArgumentsUnavailable) &&
+        designVPIRelationRange(database, cursor,
+                               uint32_t(VPIRelationKind::DelayRel), false,
+                               &range) != TALOS_RT_OK)
+      return false;
+    if ((flags & timingCheckHasNotifier) &&
+        (designVPIRelationRange(database, cursor,
+                                uint32_t(VPIRelationKind::ExprRel), true,
+                                &range) != TALOS_RT_OK ||
+         range.count <= vpiTimingCheckNotifierOrdinal(flags)))
+      return false;
+  }
+  for (const auto &[index, term] : timingTerms) {
+    auto expected = specifyTermSignals.find(index);
+    if (term.check == UINT32_MAX || term.check != term.reverse ||
+        (expected != specifyTermSignals.end() &&
+         term.signal != expected->second))
+      return false;
+  }
   for (const auto &[index, path] : modulePaths) {
     using namespace talos::reflection;
     const uint8_t *object = database.data + database.staticObjects +
@@ -10923,10 +11159,10 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
   }
   for (const auto &[index, term] : pathTerms) {
-    auto expected = pathTermNets.find(index);
+    auto expected = specifyTermSignals.find(index);
     if (term.owner == UINT32_MAX || term.owner != term.reverse ||
-        (term.net &&
-         (expected == pathTermNets.end() || expected->second != term.net)))
+        (term.net && (expected == specifyTermSignals.end() ||
+                      expected->second != term.net)))
       return false;
   }
   for (auto [owner, local] : matchOwners) {
@@ -12437,6 +12673,7 @@ talos_rt_status designInfo(const Database &database,
       outInfo->capabilities |= TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC;
     outInfo->handle = {TALOS_RT_DESCRIPTOR_INVALID, 0, read64(record)};
     if (exactKind == uint16_t(talos::reflection::VPIObjectKind::ModPath) ||
+        exactKind == uint16_t(talos::reflection::VPIObjectKind::Tchk) ||
         (outInfo->capabilities & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
       return TALOS_RT_OK;
     uint32_t packedSource = 0;
@@ -12859,6 +13096,20 @@ talos_rt_status designVPIFixedProperty(const Database &database,
         isPathTermProperty(selector)) {
       outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
       outValue->payload = pathTermProperty(selector, read16(record + 30));
+      return TALOS_RT_OK;
+    }
+  }
+  if ((selector == 36 || selector == 38) &&
+      isStaticObjectOffset(database, cursor.offset)) {
+    using namespace talos::reflection;
+    const uint8_t *record = database.data + cursor.offset;
+    uint16_t kind = read16(record + 28);
+    if ((selector == 36 && kind == uint16_t(VPIObjectKind::TchkTerm)) ||
+        (selector == 38 && kind == uint16_t(VPIObjectKind::Tchk))) {
+      outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
+      outValue->payload =
+          read16(record + 30) &
+          (selector == 36 ? timingCheckEdgeMask : timingCheckTypeMask);
       return TALOS_RT_OK;
     }
   }
@@ -13475,6 +13726,24 @@ talos_rt_status designVPIRelationRange(const Database &database,
   *outRange = {};
   if (selector > UINT16_MAX)
     return TALOS_RT_EOF;
+  if (!iterate &&
+      selector ==
+          uint32_t(talos::reflection::VPIRelationKind::TchkNotifierRel) &&
+      isStaticObjectOffset(database, source.offset) &&
+      read16(database.data + source.offset + 28) ==
+          uint32_t(talos::reflection::VPIObjectKind::Tchk) &&
+      (read16(database.data + source.offset + 30) &
+       talos::reflection::timingCheckHasNotifier)) {
+    auto status = designVPIRelationRange(
+        database, source, uint32_t(talos::reflection::VPIRelationKind::ExprRel),
+        true, outRange);
+    if (status == TALOS_RT_OK) {
+      outRange->first += talos::reflection::vpiTimingCheckNotifierOrdinal(
+          read16(database.data + source.offset + 30));
+      outRange->count = 1;
+    }
+    return status;
+  }
   if (!iterate &&
       selector == uint32_t(talos::reflection::VPIRelationKind::ParentRel) &&
       database.expressionAttributeCount &&
@@ -15845,6 +16114,16 @@ talos_rt_status talos_rt_cached_vpi_definition_member_scope(
     return TALOS_RT_EOF;
   outScope->offset = database->scopes + uint64_t{scope} * kScopeSize;
   return TALOS_RT_OK;
+}
+
+std::optional<uint16_t> talos_rt_cached_vpi_timing_check_flags(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 check) noexcept {
+  const Database *database = cachedDatabase(context);
+  if (!database || !isStaticObjectOffset(*database, check.offset) ||
+      read16(database->data + check.offset + 28) !=
+          uint32_t(talos::reflection::VPIObjectKind::Tchk))
+    return std::nullopt;
+  return read16(database->data + check.offset + 30);
 }
 
 talos_rt_status

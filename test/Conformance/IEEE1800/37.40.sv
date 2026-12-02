@@ -1,6 +1,5 @@
 // CLAUSE: Timing check: a tchk gives its type, reference and data terms with edges and conditions, its limit, notifier, and vpiExpr argument list
-// XFAIL: *
-// timing check objects are not iterated (no timing checks reported)
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.40/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
@@ -9,7 +8,8 @@
 // CHECK: arg vpiTchkTerm
 // CHECK-NEXT: arg vpiTchkTerm
 // CHECK-NEXT: arg vpiConstant
-// CHECK-NEXT: arg vpiLogicVar
+// vpiLogicVar and vpiReg have the same Annex M value.
+// CHECK-NEXT: arg {{vpiLogicVar|vpiReg}}
 
 // Detail 1: for $setup and $hold alike the reference term is posedge clk and the data term is d. Detail 2: the argument types.
 `timescale 1ns/1ns

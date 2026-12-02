@@ -57,7 +57,7 @@ endmodule
 // CHECK-NEXT: vpiAlways objects=6 properties=6/6 relations=4/5 answers=56
 // CHECK-NEXT: vpiAssignment objects=2 properties=7/8 relations=3/8 answers=20
 // CHECK-NEXT: vpiBegin objects=1 properties=5/7 relations=3/21 answers=8
-// CHECK-NEXT: vpiConstant objects=49 properties=8/10 relations=3/5 answers=358
+// CHECK-NEXT: vpiConstant objects=53 properties=8/10 relations=3/5 answers=398
 // CHECK-NEXT: vpiContAssign objects=3 properties=8/8 relations=4/6 answers=36
 // CHECK-NEXT: vpiDelayControl objects=2 properties=5/6 relations=3/5 answers=16
 // CHECK-NEXT: vpiEventControl objects=1 properties=5/6 relations=3/5 answers=8
@@ -66,16 +66,18 @@ endmodule
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=8 properties=11/11 relations=4/10 answers=120
 // CHECK-NEXT: vpiModPath objects=3 properties=9/9 relations=7/8 answers=44
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=14/52 answers=60
-// CHECK-NEXT: vpiNet objects=11 properties=25/28 relations=14/24 answers=380
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=15/52 answers=61
+// CHECK-NEXT: vpiNet objects=11 properties=25/28 relations=15/24 answers=382
 // CHECK-NEXT: vpiOperation objects=3 properties=7/11 relations=4/7 answers=27
 // CHECK-NEXT: vpiPathTerm objects=7 properties=7/7 relations=2/3 answers=63
 // CHECK-NEXT: vpiPort objects=8 properties=12/14 relations=5/7 answers=136
 // CHECK-NEXT: vpiReg objects=11 properties=21/24 relations=9/24 answers=305
 // CHECK-NEXT: vpiSpecParam objects=1 properties=13/13 relations=1/6 answers=14
 // CHECK-NEXT: vpiSysTaskCall objects=1 properties=7/9 relations=1/6 answers=8
+// CHECK-NEXT: vpiTchk objects=4 properties=6/6 relations=6/7 answers=43
+// CHECK-NEXT: vpiTchkTerm objects=6 properties=6/6 relations=3/3 answers=49
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
 // CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
-// CHECK-NEXT: vpiIntTypespec objects=5 properties=3/6 relations=1/2 answers=20
+// CHECK-NEXT: vpiIntTypespec objects=9 properties=3/6 relations=1/2 answers=36
 // CHECK-NEXT: vpiLogicTypespec objects=35 properties=6/7 relations=1/6 answers=243
 // CHECK-NEXT: audit end

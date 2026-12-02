@@ -82,11 +82,11 @@ public:
                sim::VPIObjectRefAttr owner, uint32_t ownerKind, uint64_t scope,
                uint32_t selector, mlir::ArrayRef<bool> sequenceOnly = {});
 
-  /// Keep an authored module-path delay as one expression or a vpiListOp.
+  /// Keep authored delays or limits as one expression or a vpiListOp.
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
-  resolvePathDelay(mlir::Operation *path,
+  resolveDelayList(mlir::Operation *source,
                    mlir::ArrayRef<mlir::Operation *> delays,
-                   sim::VPIObjectRefAttr owner, uint64_t scope);
+                   sim::VPIObjectRefAttr owner, uint32_t ownerKind, uint64_t scope);
 
 private:
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -119,9 +119,10 @@ mlir::LogicalResult materializeVPIAttributes(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
-mlir::LogicalResult materializeVPIModulePaths(
+mlir::LogicalResult materializeVPISpecify(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
-    const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
+    const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder,
+    uint64_t designPrecisionFs, bool negativeChecksEnabled);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.
 std::string getExplicitDelayedSignalPath(llvm::StringRef sourcePath);

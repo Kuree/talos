@@ -946,7 +946,9 @@ def VPIEarlyTchkRefTerm : VPITraversalEdge<TchkObjects, TchkRefTermRel,
 def VPIEarlyTchkDataTerm : VPITraversalEdge<TchkObjects, TchkDataTermRel,
   HandleMode, TchkTermObjects, NoOrder, "37.40">;
 def VPIEarlyTchkNotifier : VPITraversalEdge<TchkObjects, TchkNotifierRel,
-  HandleMode, RegObjects, NoOrder, "37.40">;
+  HandleMode, DataVariableObjects, NoOrder, "37.40">;
+def VPIEarlyTchkTermParent : VPITraversalEdge<TchkTermObjects, Tchk,
+  HandleMode, TchkObjects, NoOrder, "37.40">;
 def VPIEarlyTchkTermExpr : VPITraversalEdge<TchkTermObjects, ExprRel,
   HandleMode, VPIEarlyOrdinaryExpressions, NoOrder, "37.40">;
 def VPIEarlyTchkTermCondition : VPITraversalEdge<TchkTermObjects,

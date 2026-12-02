@@ -1,0 +1,75 @@
+//===- VPITimingCheck.h - Timing-check roles and limits --------*- C++ -*-===//
+
+#ifndef TALOS_REFLECTION_VPITIMINGCHECK_H
+#define TALOS_REFLECTION_VPITIMINGCHECK_H
+
+#include <cstdint>
+
+namespace talos::reflection {
+
+// IEEE 1800-2023 31.2 and Annex M. Indexed by the vpiTchkType value.
+struct VPITimingCheckLayout {
+  static constexpr uint8_t absent = 0xff;
+  uint8_t reference;
+  uint8_t data;
+  uint8_t firstLimit;
+  uint8_t limits;
+  uint8_t notifier;
+  uint8_t arguments;
+};
+
+inline constexpr auto noTimingArgument = VPITimingCheckLayout::absent;
+inline constexpr VPITimingCheckLayout timingCheckLayouts[] = {
+    {0, 0, 0, 0, 0, 0},                // Invalid.
+    {1, 0, 2, 1, 3, 4},                // $setup
+    {0, 1, 2, 1, 3, 4},                // $hold
+    {0, noTimingArgument, 1, 1, 2, 3}, // $period
+    {0, noTimingArgument, 1, 1, 3, 4}, // $width, optional threshold at slot 2
+    {0, 1, 2, 1, 3, 4},                // $skew
+    {0, 1, 2, 1, 3, 4},                // $recovery
+    {0, 1, 2, 2, 4, 5},                // $nochange
+    {0, 1, 2, 2, 4, 9},                // $setuphold
+    {0, 1, 2, 2, 4, 7},                // $fullskew
+    {0, 1, 2, 2, 4, 9},                // $recrem
+    {0, 1, 2, 1, 3, 4},                // $removal
+    {0, 1, 2, 1, 3, 6},                // $timeskew
+};
+
+constexpr const VPITimingCheckLayout *vpiTimingCheckLayout(uint32_t type) {
+  return type >= 1 && type <= 12 ? &timingCheckLayouts[type] : nullptr;
+}
+
+// Timing checks and their terminals fit in the existing StaticObject record.
+inline constexpr uint16_t timingCheckTypeMask = 0x0f;
+inline constexpr uint16_t timingCheckHasNotifier = 0x20;
+inline constexpr uint16_t timingCheckArgumentsUnavailable = 0x10;
+inline constexpr uint16_t timingCheckEdgeMask = 0x3f;
+inline constexpr uint16_t timingCheckFlags = timingCheckTypeMask |
+                                             timingCheckHasNotifier |
+                                             timingCheckArgumentsUnavailable;
+
+constexpr unsigned vpiTimingCheckLimitCount(uint16_t flags) {
+  const auto *layout = vpiTimingCheckLayout(flags & timingCheckTypeMask);
+  return layout ? layout->limits : 0;
+}
+
+// Clause 31.4.4 requires an authored threshold before a width notifier.
+// The threshold is an argument, separate from the pulse-width limit.
+constexpr unsigned vpiTimingCheckNotifierOrdinal(uint16_t flags) {
+  return (flags & timingCheckTypeMask) == 4 ? 1 : 0;
+}
+
+// One signed tick per effective limit. When all three distinct banks are
+// retained, two flag bits identify the active corner (one-based).
+inline constexpr uint32_t timingCheckLimitsKind = 7;
+inline constexpr unsigned timingCheckActiveShift = 8;
+inline constexpr uint32_t timingCheckActiveMask = 3u << timingCheckActiveShift;
+inline constexpr uint32_t timingCheckLimitsInvariant = 1u << 10;
+constexpr bool isVPITimingCheckLimits(uint32_t flags) {
+  return (flags & ~(timingCheckActiveMask | timingCheckLimitsInvariant)) ==
+         timingCheckLimitsKind;
+}
+
+} // namespace talos::reflection
+
+#endif

@@ -76,7 +76,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
   EXPECT_FALSE(hasRefObjectTypespecActual(vpiParameter));
 }
 
-constexpr size_t kExpectedTraversalCount = 1960;
+constexpr size_t kExpectedTraversalCount = 1961;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
 constexpr size_t kExpectedPropertyCount = 2343;
@@ -2366,6 +2366,7 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiPolarity ||
         descriptor.property == vpiDataPolarity ||
         descriptor.property == vpiPathType ||
+        descriptor.property == vpiTchkType ||
         descriptor.property == vpiModPathHasIfNone ||
         descriptor.property == vpiQualifier)
       expected = PropertyRealization::FixedImage;
@@ -2378,7 +2379,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
          descriptor.sourceType == vpiSeqFormalDecl) &&
         descriptor.property == vpiDirection)
       expected = PropertyRealization::FixedImage;
-    if (descriptor.sourceType == vpiPathTerm && descriptor.property == vpiEdge)
+    if ((descriptor.sourceType == vpiPathTerm ||
+         descriptor.sourceType == vpiTchkTerm) &&
+        descriptor.property == vpiEdge)
       expected = PropertyRealization::FixedImage;
     if (descriptor.property == vpiConnByName &&
         descriptor.sourceType == vpiParamAssign)

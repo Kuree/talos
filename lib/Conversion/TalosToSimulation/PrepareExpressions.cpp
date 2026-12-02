@@ -8,6 +8,7 @@
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -731,16 +732,16 @@ orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
 } // namespace
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
-VPIExpressionMaterializer::resolvePathDelay(Operation *path,
+VPIExpressionMaterializer::resolveDelayList(Operation *source,
                                             ArrayRef<Operation *> delays,
                                             sim::VPIObjectRefAttr owner,
+                                            uint32_t ownerKind,
                                             uint64_t scope) {
   if (delays.empty())
     return std::optional<VPIExpressionEndpoint>{};
-  using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
-  return resolveImpl(delays.size() == 1 ? delays.front() : path, owner,
-                     uint32_t(Kind::ModPath), scope, uint32_t(Rel::DelayRel),
+  return resolveImpl(delays.size() == 1 ? delays.front() : source, owner,
+                     ownerKind, scope, uint32_t(Rel::DelayRel),
                      sim::VPIRelationMode::Handle, 0, true, false, nullptr,
                      delays.size() == 1 ? ArrayRef<Operation *>{} : delays);
 }
@@ -2330,9 +2331,11 @@ static LogicalResult materializeAssertionExpressions(
 }
 } // namespace
 
-LogicalResult materializeVPIModulePaths(
-    sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
-    const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder) {
+LogicalResult
+materializeVPISpecify(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
+                      const llvm::StringMap<DescriptorInfo> &descriptors,
+                      OpBuilder &builder, uint64_t designPrecisionFs,
+                      bool negativeChecksEnabled) {
   using Kind = reflection::VPIObjectKind;
   using Relation = reflection::VPIRelationKind;
   using Mode = sim::VPIRelationMode;
@@ -2342,7 +2345,12 @@ LogicalResult materializeVPIModulePaths(
         path->hasAttr("timing_source_terminals"))
       paths.push_back(path);
   });
-  if (paths.empty())
+  SmallVector<ir::SVSystemTimingCheckSymbolOp> checks;
+  sourceRoot.walk([&](ir::SVSystemTimingCheckSymbolOp check) {
+    if (check->hasAttr("vpi_timing_check_conditions"))
+      checks.push_back(check);
+  });
+  if (paths.empty() && checks.empty())
     return success();
 
   VPIExpressionMaterializer expressions(design, descriptors, builder);
@@ -2416,8 +2424,8 @@ LogicalResult materializeVPIModulePaths(
     sim::set<sim::metadata::VpiAnchor>(path, pathName);
     auto pathRef = reference(pathName);
     if (!operands->delays.empty()) {
-      auto delay =
-          expressions.resolvePathDelay(path, operands->delays, pathRef, scope);
+      auto delay = expressions.resolveDelayList(path, operands->delays, pathRef,
+                                                uint32_t(Kind::ModPath), scope);
       if (failed(delay))
         return failure();
       if (*delay)
@@ -2498,6 +2506,231 @@ LogicalResult materializeVPIModulePaths(
     if (operands->data &&
         failed(addTerminal(operands->data, Relation::ModDataPathInRel, 0)))
       return failure();
+  }
+
+  DenseMap<sim::VPIObjectRefAttr, uint32_t> checkTermOrdinals;
+  // The semantic timing_check_kind follows Slang's SystemTimingCheckKind,
+  // including its leading Unknown. Annex M uses a different numbering.
+  constexpr uint8_t kinds[] = {0, 1, 2, 8, 6, 11, 10, 5, 12, 9, 3, 4, 7};
+  for (auto check : checks) {
+    auto body = check->getParentOfType<ir::SVInstanceBodySymbolOp>();
+    auto owner =
+        body ? sim::get<sim::metadata::VpiAnchor>(body) : FlatSymbolRefAttr{};
+    if (!owner)
+      continue;
+    auto instance =
+        symbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(design, owner);
+    if (!instance || instance.getVpiKind() != uint32_t(Kind::Module))
+      continue;
+    auto kind = check->getAttrOfType<IntegerAttr>("timing_check_kind");
+    if (!kind || !kind.getType().isSignlessInteger(32) || kind.getUInt() == 0 ||
+        kind.getUInt() >= std::size(kinds))
+      return check.emitError("invalid timing-check kind");
+    uint32_t type = kinds[kind.getUInt()];
+    const auto &layout = *reflection::vpiTimingCheckLayout(type);
+    auto roots = getChildren(check);
+    auto slots = check->getAttrOfType<DenseI64ArrayAttr>(
+        "timing_check_arg_expression_children");
+    auto conditions =
+        check->getAttrOfType<DenseI64ArrayAttr>("vpi_timing_check_conditions");
+    auto edges = check->getAttrOfType<DenseI32ArrayAttr>(
+        "timing_check_arg_effective_edges");
+    auto validSlots = [&](DenseI64ArrayAttr indices) {
+      return indices && llvm::all_of(indices.asArrayRef(), [&](int64_t index) {
+               return index == -1 ||
+                      (index >= 0 && uint64_t(index) < roots.size());
+             });
+    };
+    if (!validSlots(slots) || !validSlots(conditions) || !edges ||
+        slots.size() != conditions.size() || slots.size() != edges.size() ||
+        slots.size() > layout.arguments)
+      return check.emitError("invalid timing-check argument inventory");
+    auto child = [&](DenseI64ArrayAttr children, unsigned slot) -> Operation * {
+      auto indices = children.asArrayRef();
+      return slot < indices.size() && indices[slot] >= 0 ? roots[indices[slot]]
+                                                         : nullptr;
+    };
+    auto argument = [&](unsigned slot) -> Operation * {
+      return child(slots, slot);
+    };
+    const uint64_t scope = instance.getEnclosingScopeId();
+    auto anchor =
+        add(check, Kind::Tchk, scope, owner, {integerProperty(38, type)});
+    auto checkName = FlatSymbolRefAttr::get(anchor);
+    auto checkRef = reference(checkName);
+    auto connect = [&](Operation *source, sim::VPIObjectRefAttr from,
+                       Relation selector, Mode mode, unsigned ordinal,
+                       sim::VPIObjectRefAttr to) {
+      sim::SimVPIRelationDeclOp::create(builder, getSemanticLocation(source),
+                                        from, uint32_t(selector), mode, ordinal,
+                                        to);
+    };
+    auto makeTerm = [&](unsigned slot, Relation role) -> LogicalResult {
+      Operation *source = argument(slot);
+      if (!source)
+        return check.emitError("timing check is missing an authored event");
+      uint32_t edge = edges.asArrayRef()[slot];
+      uint32_t vpiEdge = 0;
+      if ((edge & ~0x3fu) == 0x100 && (edge & 0x3f)) {
+        // Clause 31.5 treats Z as X. Annex M orders the six edge bits
+        // differently from the executable event mask.
+        constexpr unsigned publicBits[] = {1, 4, 2, 16, 32, 8};
+        for (unsigned bit = 0; bit != std::size(publicBits); ++bit)
+          if (edge & (1u << bit))
+            vpiEdge |= publicBits[bit];
+      } else if (edge <= 3) {
+        vpiEdge = reflection::vpiClockingEdgeValue(edge);
+      } else {
+        return check.emitError("invalid timing-check edge");
+      }
+      auto term = add(source, Kind::TchkTerm, scope, checkName,
+                      {integerProperty(36, vpiEdge)});
+      auto termRef = reference(FlatSymbolRefAttr::get(term));
+      connect(source, checkRef, role, Mode::Handle, 0, termRef);
+      auto emitExpr = [&](Operation *expression, Relation selector) {
+        auto target =
+            expressions.resolve(expression, termRef, uint32_t(Kind::TchkTerm),
+                                scope, uint32_t(selector));
+        if (failed(target))
+          return failure();
+        if (*target)
+          connect(expression, termRef, selector, Mode::Handle, 0,
+                  (**target).reference);
+        return success();
+      };
+      if (failed(emitExpr(source, Relation::ExprRel)))
+        return failure();
+      if (auto *condition = child(conditions, slot))
+        if (failed(emitExpr(condition, Relation::ConditionRel)))
+          return failure();
+
+      Operation *signal = source;
+      while (isa<ir::SVElementSelectExpressionOp, ir::SVRangeSelectExpressionOp,
+                 ir::SVConversionExpressionOp>(signal)) {
+        auto operands = getChildren(signal);
+        if (operands.empty())
+          return check.emitError("malformed timing-check event operand");
+        signal = operands.front();
+      }
+      if (auto declaration = declarations.resolve(signal);
+          declaration && reflection::findVPITraversal(
+                             declaration->kind, uint32_t(Kind::TchkTerm),
+                             reflection::VPITraversalMode::Iterate))
+        sim::SimVPIRelationDeclOp::create(
+            builder, getSemanticLocation(source), declaration->reference,
+            uint32_t(Kind::TchkTerm), Mode::Iterate,
+            checkTermOrdinals[declaration->reference]++, termRef);
+      return success();
+    };
+    if (failed(makeTerm(layout.reference, Relation::TchkRefTermRel)) ||
+        (layout.data != reflection::noTimingArgument &&
+         failed(makeTerm(layout.data, Relation::TchkDataTermRel))))
+      return failure();
+
+    const size_t limitCount = layout.limits;
+    SmallVector<Operation *, 2> limitExprs;
+    for (size_t index = 0; index != limitCount; ++index) {
+      auto *value = argument(layout.firstLimit + index);
+      if (!value)
+        return check.emitError("timing check is missing an authored limit");
+      limitExprs.push_back(value);
+    }
+    auto limit = expressions.resolveDelayList(check, limitExprs, checkRef,
+                                              uint32_t(Kind::Tchk), scope);
+    if (failed(limit))
+      return failure();
+    if (*limit)
+      connect(limitExprs.front(), checkRef, Relation::DelayRel, Mode::Handle, 0,
+              (**limit).reference);
+
+    auto times =
+        check->getAttrOfType<DenseI64ArrayAttr>("timing_check_arg_time_fs");
+    if (times) {
+      if (times.size() != slots.size())
+        return check.emitError(
+            "timing-check limits do not match its arguments");
+      SmallVector<int64_t, 2> active;
+      for (int64_t value :
+           times.asArrayRef().slice(layout.firstLimit, limitCount)) {
+        if (value % static_cast<int64_t>(designPrecisionFs))
+          return check.emitError(
+              "timing-check limit is not in design precision ticks");
+        active.push_back(value / static_cast<int64_t>(designPrecisionFs));
+      }
+      anchor->setAttr("vpi_timing_check_limits",
+                      builder.getDenseI64ArrayAttr(active));
+      if (auto attr = check->getAttrOfType<DenseI64ArrayAttr>(
+              "vpi_timing_check_limit_corners_fs")) {
+        auto fields = attr.asArrayRef();
+        if (fields.size() != 1 + 3 * limitCount || fields[0] < 0 ||
+            fields[0] > 2)
+          return check.emitError("invalid timing-check corner limits");
+        SmallVector<int64_t, 7> corners{fields[0]};
+        bool clamp = !negativeChecksEnabled && (type == 8 || type == 10);
+        for (int64_t value : fields.drop_front()) {
+          if (clamp && value < 0)
+            value = 0;
+          if (value % static_cast<int64_t>(designPrecisionFs))
+            return check.emitError(
+                "timing-check corner is not in design precision ticks");
+          corners.push_back(value / static_cast<int64_t>(designPrecisionFs));
+        }
+        // Signed $nochange offsets are valid at every corner. Elsewhere,
+        // negative limits require separate validity or window analysis.
+        bool validCorners =
+            type == 7 || llvm::all_of(ArrayRef(corners).drop_front(),
+                                      [](int64_t tick) { return tick >= 0; });
+        if (validCorners &&
+            ArrayRef(corners).slice(1 + fields[0] * limitCount, limitCount) ==
+                ArrayRef(active))
+          anchor->setAttr("vpi_timing_check_limit_corners",
+                          builder.getDenseI64ArrayAttr(corners));
+      }
+    }
+
+    SmallVector<Operation *, 5> otherArgs;
+    Operation *notifier = nullptr;
+    for (unsigned slot = layout.firstLimit + limitCount; slot < slots.size();
+         ++slot) {
+      Operation *value = argument(slot);
+      if (!value)
+        continue;
+      // Output binding can synthesize an assignment. Expose the authored
+      // notifier or delayed signal, rather than the adapter.
+      if ((slot == layout.notifier ||
+           ((type == 8 || type == 10) && slot >= 7)) &&
+          isa<ir::SVAssignmentExpressionOp>(value)) {
+        auto operands = getChildren(value);
+        if (operands.size() != 2)
+          return check.emitError("invalid timing-check output argument");
+        value = operands.front();
+      }
+      if (slot == layout.notifier)
+        notifier = value;
+      otherArgs.push_back(value);
+    }
+    auto others = expressions.resolveGroup(
+        *limit ? ArrayRef<Operation *>(otherArgs) : ArrayRef<Operation *>(),
+        checkRef, uint32_t(Kind::Tchk), scope, uint32_t(Relation::ExprRel));
+    if (failed(others))
+      return failure();
+    if (!*limit || !*others) {
+      anchor->setAttr("vpi_timing_check_arguments_unavailable",
+                      builder.getUnitAttr());
+      if (notifier)
+        if (auto declaration = declarations.resolve(notifier);
+            declaration && reflection::vpiObjectSetContains(
+                               reflection::VPIObjectSetID::DataVariableObjects,
+                               declaration->kind))
+          connect(notifier, checkRef, Relation::TchkNotifierRel, Mode::Handle,
+                  0, declaration->reference);
+    } else if (!(**others).empty()) {
+      if (notifier)
+        anchor->setAttr("vpi_timing_check_has_notifier", builder.getUnitAttr());
+      for (auto [index, endpoint] : llvm::enumerate(**others))
+        connect(otherArgs[index], checkRef, Relation::ExprRel, Mode::Iterate,
+                index, endpoint.reference);
+    }
   }
   return success();
 }
