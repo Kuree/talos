@@ -9,6 +9,7 @@
 
 #include "Detail.h"
 #include "PrepareRandomFunctions.h"
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/DPI/DPIAttrs.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Reflection/VPIObjectModel.h"
@@ -30,7 +31,8 @@ namespace talos::simlowering {
 namespace {
 
 bool isWeakReferenceClass(semantic::SVClassTypeOp classType) {
-  return getHierarchyName(classType).starts_with("std::weak_reference#(");
+  return authoredClassPath(getHierarchyName(classType))
+      .starts_with("std::weak_reference#(");
 }
 
 /// Whether a normalized source can reach an object handle while recursively
@@ -127,6 +129,7 @@ bool isBuiltinBaseClass(semantic::ClassHandleType handle) {
 }
 
 bool isBuiltinBaseMethodPath(StringRef path) {
+  path = authoredClassPath(path);
   return path.starts_with("std::semaphore::") ||
          path.starts_with("std::mailbox#(");
 }

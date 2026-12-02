@@ -4,6 +4,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Coverage/CoverageDatabase.h"
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Talos/TalosOps.h"
@@ -3247,6 +3248,8 @@ void TalosSimPrepareCoveragePass::runOnOperation() {
               }
             }
           }
+        typeHierarchy.erase(0, typeHierarchy.size() -
+                                   authoredClassPath(typeHierarchy).size());
         uint64_t scope = resolveScope(typeHierarchy);
         if (!scope) {
           declaration.emitError(

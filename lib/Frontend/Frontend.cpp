@@ -4,6 +4,7 @@
 
 #include "SDF.h"
 
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Slang/SlangOps.h"
@@ -1320,6 +1321,20 @@ public:
             },
             twoState) {
     builder.setInsertionPointToStart(module.getBody());
+    llvm::StringSet<> classNames;
+    for (auto [index, unit] :
+         llvm::enumerate(compilation.getRootNoFinalize().compilationUnits)) {
+      compilationUnitOrdinals[unit] = index + 1;
+      for (const auto &member : unit->members()) {
+        const auto *transparent =
+            member.as_if<slang::ast::TransparentMemberSymbol>();
+        const auto &declaration = transparent ? transparent->wrapped : member;
+        if ((declaration.kind == slang::ast::SymbolKind::ClassType ||
+             declaration.kind == slang::ast::SymbolKind::GenericClassDef) &&
+            !classNames.insert(declaration.name).second)
+          ambiguousUnitClassNames.insert(declaration.name);
+      }
+    }
   }
 
   [[nodiscard]] bool succeeded() const { return !sawInvalidNode; }
@@ -2293,8 +2308,19 @@ private:
     std::string spelling = canonical.toString();
     stream << static_cast<uint32_t>(canonical.kind) << ':' << path.size() << ':'
            << path << ':' << spelling.size() << ':' << spelling;
+    if (const auto *scope = canonical.getParentScope())
+      if (uint32_t unit =
+              compilationUnitOrdinals.lookup(scope->getCompilationUnit()))
+        stream << "[unit:" << unit << ']';
     if (!active.insert(&canonical).second)
       return;
+    if (const auto *scope = canonical.getParentScope())
+      if (const auto *owner =
+              scope->asSymbol().as_if<slang::ast::ClassType>()) {
+        stream << "[enclosing-class:";
+        appendStableTypeIdentity(stream, *owner, active);
+        stream << ']';
+      }
     if (const slang::ast::Type *element = canonical.getArrayElementType()) {
       stream << "[element:";
       appendStableTypeIdentity(stream, *element, active);
@@ -2352,17 +2378,103 @@ private:
     return key;
   }
 
+  ArrayRef<const slang::ast::ClassType *>
+  orderedSpecializations(const slang::ast::GenericClassDefSymbol &generic) {
+    auto [entry, inserted] = classSpecializations.try_emplace(&generic);
+    if (inserted) {
+      // Slang's specialization map has no iteration order. Sorting by
+      // exact argument identity also disambiguates nominal arguments that
+      // have identical display names in separate compilation units.
+      SmallVector<std::pair<std::string, const slang::ast::ClassType *>> keyed;
+      llvm::StringMap<unsigned> displayCounts;
+      for (const auto &type : generic.specializations()) {
+        const auto &specialization = type.as<slang::ast::ClassType>();
+        keyed.emplace_back(getStableSpecializationKey(specialization),
+                           &specialization);
+        ++displayCounts[specialization.getHierarchicalPath()];
+      }
+      llvm::sort(keyed, [](const auto &lhs, const auto &rhs) {
+        return lhs.first < rhs.first;
+      });
+      entry->second.reserve(keyed.size());
+      for (auto [index, alternative] : llvm::enumerate(keyed)) {
+        const auto *specialization = alternative.second;
+        entry->second.push_back(specialization);
+        if (displayCounts.lookup(specialization->getHierarchicalPath()) > 1)
+          specializationOrdinals[specialization] = index + 1;
+      }
+    }
+    return entry->second;
+  }
+
+  static const slang::ast::Scope *
+  declarationScope(const slang::ast::Symbol &symbol) {
+    const auto *parent = symbol.getParentScope();
+    if (parent &&
+        parent->asSymbol().kind == slang::ast::SymbolKind::AnonymousProgram)
+      return parent->asSymbol().getParentScope();
+    return parent;
+  }
+
+  void qualifyClassAndProgramPath(const slang::ast::Symbol &symbol,
+                                  std::string &path) {
+    using slang::ast::SymbolKind;
+    std::string discriminator;
+    llvm::raw_string_ostream stream(discriminator);
+    for (const auto *current = &symbol; current;) {
+      const auto *parent = current->getParentScope();
+      if (current->kind == SymbolKind::ClassType) {
+        const auto &type = current->as<slang::ast::ClassType>();
+        if (type.genericClass) {
+          orderedSpecializations(*type.genericClass);
+          if (uint32_t ordinal = specializationOrdinals.lookup(&type))
+            stream << 's' << ordinal;
+        }
+      }
+      if ((current->kind == SymbolKind::ClassType ||
+           current->kind == SymbolKind::GenericClassDef) &&
+          ambiguousUnitClassNames.contains(current->name)) {
+        const auto *declaring = declarationScope(*current);
+        if (declaring)
+          if (const auto *unit =
+                  declaring->asSymbol()
+                      .as_if<slang::ast::CompilationUnitSymbol>())
+            stream << 'u' << compilationUnitOrdinals.lookup(unit);
+      }
+      if (!parent)
+        break;
+      // IEEE 1800-2023 24.6. An unnamed program shares the enclosing
+      // namespace, including its separator in the authored path.
+      if (current != &symbol && current->kind == SymbolKind::AnonymousProgram) {
+        if (parent->asSymbol().kind == SymbolKind::CompilationUnit &&
+            StringRef(path).starts_with(".")) {
+          path.erase(0, 1);
+        } else if (parent->asSymbol().kind == SymbolKind::Package) {
+          std::string enclosing = parent->asSymbol().getHierarchicalPath();
+          StringRef suffix(path);
+          if (suffix.consume_front(enclosing) && suffix.starts_with("."))
+            path.replace(enclosing.size(), 1, "::");
+        }
+      }
+      current = &parent->asSymbol();
+    }
+    if (!discriminator.empty())
+      path.insert(0,
+                  (privateClassPathPrefix + Twine(discriminator) + ".").str());
+  }
+
   std::string getSymbolPath(const slang::ast::Symbol &symbol) {
     if (auto found = resolvedSymbolPaths.find(&symbol);
         found != resolvedSymbolPaths.end())
       return found->second;
 
     if (std::string path = symbol.getHierarchicalPath(); !path.empty()) {
+      qualifyClassAndProgramPath(symbol, path);
       // Slang's display paths can omit lexical block and compilation-unit
       // identity. Bind references to an exact symbol and disambiguate the
       // corresponding compiler paths when two declarations share a spelling.
       auto isInCompilationUnit = [](const slang::ast::Symbol &declaration) {
-        const auto *scope = declaration.getParentScope();
+        const auto *scope = declarationScope(declaration);
         return scope && scope->asSymbol().kind ==
                             slang::ast::SymbolKind::CompilationUnit;
       };
@@ -8544,24 +8656,14 @@ private:
       if (const auto *scope = node.getParentScope())
         importOriginalParameterDefault(node, originalParameterMap(*scope));
     } else if constexpr (std::same_as<T, slang::ast::GenericClassDefSymbol>) {
-      // Slang stores specializations in a hash map. Importing that iteration
-      // order directly makes semantic symbol and node IDs depend on allocator
-      // layout, invalidating deterministic native partitions and ThinLTO cache
-      // keys between identical builds.
-      SmallVector<std::pair<std::string, const slang::ast::ClassType *>>
-          specializations;
-      for (const slang::ast::Type &specialization : node.specializations()) {
-        const auto &classType = specialization.as<slang::ast::ClassType>();
-        specializations.emplace_back(getStableSpecializationKey(classType),
-                                     &classType);
-      }
-      llvm::sort(specializations, [](const auto &lhs, const auto &rhs) {
-        return lhs.first < rhs.first;
-      });
       if (&sourceClassDefinition(node) == &node)
         importSourceClassMembers(node);
-      for (const auto &entry : specializations)
-        entry.second->visit(*this);
+      // Visiting a specialization may cache a nested generic and move the
+      // map entries. Keep this iteration independent of that storage.
+      SmallVector<const slang::ast::ClassType *> specializations(
+          orderedSpecializations(node));
+      for (const auto *specialization : specializations)
+        specialization->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::ClassType>) {
       if (!node.genericClass && &sourceClassDefinition(node) == &node)
         importSourceClassExtends(node, node);
@@ -9421,6 +9523,14 @@ private:
   llvm::DenseMap<const slang::ast::Type *, ArrayAttr> vpiTypedefLayerCache;
   llvm::DenseMap<const slang::ast::Symbol *, std::string> anonymousSymbolPaths;
   llvm::DenseMap<const slang::ast::Symbol *, std::string> resolvedSymbolPaths;
+  llvm::DenseMap<const slang::ast::CompilationUnitSymbol *, uint32_t>
+      compilationUnitOrdinals;
+  llvm::StringSet<> ambiguousUnitClassNames;
+  llvm::DenseMap<const slang::ast::GenericClassDefSymbol *,
+                 SmallVector<const slang::ast::ClassType *, 4>>
+      classSpecializations;
+  llvm::DenseMap<const slang::ast::ClassType *, uint32_t>
+      specializationOrdinals;
   llvm::StringMap<const slang::ast::Symbol *> claimedDeclarationPaths;
   llvm::DenseMap<const slang::ast::Symbol *, StringAttr> internalSymbolNames;
   llvm::DenseMap<const slang::ast::Symbol *, SmallVector<std::string, 8>>

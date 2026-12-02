@@ -2,6 +2,7 @@
 
 #include "LowerUnit.h"
 #include "PrepareRandomFunctions.h"
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
@@ -29,17 +30,20 @@ namespace {
 
 bool isWeakReferenceCall(semantic::SVCallExpressionOp op) {
   auto path = op->getAttrOfType<StringAttr>("referenced_path");
-  return path && path.getValue().starts_with("std::weak_reference#(");
+  return path && authoredClassPath(path.getValue())
+                     .starts_with("std::weak_reference#(");
 }
 
 bool isMailboxCall(semantic::SVCallExpressionOp op) {
   auto path = op->getAttrOfType<StringAttr>("referenced_path");
-  return path && path.getValue().starts_with("std::mailbox#(");
+  return path &&
+         authoredClassPath(path.getValue()).starts_with("std::mailbox#(");
 }
 
 bool isSemaphoreCall(semantic::SVCallExpressionOp op) {
   auto path = op->getAttrOfType<StringAttr>("referenced_path");
-  return path && path.getValue().starts_with("std::semaphore::");
+  return path &&
+         authoredClassPath(path.getValue()).starts_with("std::semaphore::");
 }
 
 bool isReadOnlySelectorCall(semantic::SVCallExpressionOp call) {
@@ -228,8 +232,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
-  std::optional<StringRef> referencedPath = op.getReferencedPath();
-  if (referencedPath && referencedPath->starts_with("std::semaphore::")) {
+  StringRef referencedPath =
+      authoredClassPath(op.getReferencedPath().value_or(""));
+  if (referencedPath.starts_with("std::semaphore::")) {
     StringRef method = op.getCalleeName();
     if (children.empty())
       return emitError(location) << "semaphore method has no receiver",
@@ -289,7 +294,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     return emitError(location) << "unsupported semaphore method " << method,
            failure();
   }
-  if (referencedPath && referencedPath->starts_with("std::mailbox#(")) {
+  if (referencedPath.starts_with("std::mailbox#(")) {
     StringRef method = op.getCalleeName();
     if (children.empty()) {
       emitError(location) << "mailbox method has no receiver";
@@ -646,9 +651,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     unsupported(op);
     return failure();
   }
-  if (referencedPath && referencedPath->starts_with("std::process::")) {
+  if (referencedPath.starts_with("std::process::")) {
     StringRef method =
-        referencedPath->drop_front(StringRef("std::process::").size());
+        referencedPath.drop_front(StringRef("std::process::").size());
     auto dummyResult = [&]() -> Value {
       return arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                        builder.getBoolAttr(false));

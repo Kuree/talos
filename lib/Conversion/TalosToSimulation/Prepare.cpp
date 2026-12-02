@@ -12952,7 +12952,7 @@ void TalosSimPreparePass::runOnOperation() {
     sim::SimCodeUnitDeclOp::create(
         builder, getSemanticLocation(classType), codeUnitID, uint64_t{0},
         sim::EntryKind::Function, builder.getStringAttr(hierarchy),
-        builder.getStringAttr("implicit constructor"), UnitAttr{});
+        builder.getStringAttr("implicit constructor"), builder.getUnitAttr());
     SmallVector<NamedAttribute> attrs{
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(codeUnitID)),

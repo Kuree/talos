@@ -9,6 +9,7 @@
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
@@ -1364,6 +1365,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+  auto restoreClassPath = [](std::string &name) {
+    name.erase(0, name.size() - authoredClassPath(name).size());
+  };
+  for (Record &object : objects)
+    restoreClassPath(object.name);
+  for (StaticObjectRecord &object : staticObjects)
+    restoreClassPath(object.name);
   auto netInventoryOwner = [&](sim::SimVPIRelationDeclOp relation) {
     auto source = relation.getSource();
     auto target = relation.getTarget();

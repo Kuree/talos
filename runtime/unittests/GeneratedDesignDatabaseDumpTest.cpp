@@ -2630,7 +2630,10 @@ TEST(GeneratedDesignDatabase, ClassConstraints) {
   talos_rt_v1_context_destroy(runtime);
 }
 
-static void checkCompilationUnits(bool joined, bool writable) {
+static void
+encodeCompilationUnitFixture(bool writable,
+                             talos::EncodedSimulationDesign &result,
+                             talos_rt_execution_descriptor_v1 &execution) {
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
   mlir::DialectRegistry registry;
@@ -2646,30 +2649,37 @@ static void checkCompilationUnits(bool joined, bool writable) {
   auto encoded = talos::encodeSimulationDesign(
       *module->getOps<talos::sim::SimDesignOp>().begin(), options);
   ASSERT_TRUE(mlir::succeeded(encoded));
-  talos_rt_execution_descriptor_v1 execution{};
+  result = std::move(*encoded);
   execution.version = TALOS_RT_VERSION;
-  execution.flags = encoded->executionFlags;
-  execution.bytecode = encoded->bytecode.data();
-  execution.bytecode_size = encoded->bytecode.size();
-  execution.design_database = encoded->designDatabase.data();
-  execution.design_database_size = encoded->designDatabase.size();
-  execution.state_bit_count = encoded->stateBitCount;
+  execution.flags = result.executionFlags;
+  execution.bytecode = result.bytecode.data();
+  execution.bytecode_size = result.bytecode.size();
+  execution.design_database = result.designDatabase.data();
+  execution.design_database_size = result.designDatabase.size();
+  execution.state_bit_count = result.stateBitCount;
   for (unsigned byte = 0; byte != 8; ++byte)
-    execution.checksum |= uint64_t{encoded->bytecode[32 + byte]} << (byte * 8);
+    execution.checksum |= uint64_t{result.bytecode[32 + byte]} << (byte * 8);
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+}
 
-  HeaderView header(encoded->designDatabase.data());
-  SemanticDirectoryView directory(encoded->designDatabase.data() +
+static void checkCompilationUnits(bool joined, bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+
+  HeaderView header(encoded.designDatabase.data());
+  SemanticDirectoryView directory(encoded.designDatabase.data() +
                                   header.getReserved());
   std::vector<uint32_t> compactUnits;
   for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
-    StaticObjectView object(encoded->designDatabase.data() +
+    StaticObjectView object(encoded.designDatabase.data() +
                             directory.getStaticObjectOffset() +
                             i * StaticObjectLayout.size);
     if (object.getVPIKind() != vpiPackage)
       continue;
     std::string name;
-    ASSERT_TRUE(stringAt(encoded->designDatabase.data(),
+    ASSERT_TRUE(stringAt(encoded.designDatabase.data(),
                          header.getStringOffset(), header.getStringSize(),
                          header.getStringOffset() + object.getName(), name));
     if (name == "$unit::") {
@@ -2680,17 +2690,17 @@ static void checkCompilationUnits(bool joined, bool writable) {
   }
   ASSERT_EQ(compactUnits.size(), joined ? 1u : 2u);
   for (uint64_t i = 0; i != header.getIndexCount(); ++i) {
-    IndexView entry(encoded->designDatabase.data() + header.getIndexOffset() +
+    IndexView entry(encoded.designDatabase.data() + header.getIndexOffset() +
                     i * IndexLayout.size);
     std::string name;
-    ASSERT_TRUE(stringAt(encoded->designDatabase.data(),
+    ASSERT_TRUE(stringAt(encoded.designDatabase.data(),
                          header.getStringOffset(), header.getStringSize(),
                          entry.getName(), name));
     EXPECT_FALSE(isVPICompilationUnitName(name));
   }
   if (!joined) {
-    std::vector<uint8_t> duplicate(encoded->designDatabase.begin(),
-                                   encoded->designDatabase.end());
+    std::vector<uint8_t> duplicate(encoded.designDatabase.begin(),
+                                   encoded.designDatabase.end());
     bool replaced = false;
     for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
       uint8_t *row = duplicate.data() + header.getRelationOffset() +
@@ -2710,7 +2720,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
     corrupt.design_database = duplicate.data();
     EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
 
-    llvm::copy(encoded->designDatabase, duplicate.begin());
+    llvm::copy(encoded.designDatabase, duplicate.begin());
     bool retargetedNet = false;
     for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
       uint8_t *row = duplicate.data() + header.getRelationOffset() +
@@ -3038,6 +3048,149 @@ TEST(GeneratedDesignDatabase, SeparateCompilationUnits) {
 
 TEST(GeneratedDesignDatabase, JoinedCompilationUnit) {
   checkCompilationUnits(true, true);
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(true, encoded, execution));
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+
+  auto lookup = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
+  };
+  EXPECT_EQ(lookup("$unit::Item"), nullptr);
+  EXPECT_EQ(lookup("$unit::Item::run"), nullptr);
+  EXPECT_EQ(lookup("Item"), nullptr);
+  EXPECT_EQ(lookup("$unit::ProgramItem"), nullptr);
+  EXPECT_EQ(lookup("program_value"), nullptr);
+
+  std::vector<vpiHandle> items, methods, nestedClasses, generics, programItems,
+      programFunctions;
+  unsigned explicitConstructors = 0;
+  vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(instances, nullptr);
+  while (vpiHandle unit = vpi_scan(instances)) {
+    if (vpi_get(vpiType, unit) != vpiPackage || !vpi_get(vpiUnit, unit)) {
+      vpi_release_handle(unit);
+      continue;
+    }
+    auto item = talos::test::findVPINamedMember(unit, vpiClassDefn, "Item");
+    ASSERT_NE(item, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, item), "$unit::Item");
+    vpiHandle owner = vpi_handle(vpiInstance, item);
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, unit), 1);
+    vpi_release_handle(owner);
+    items.push_back(item);
+    auto method = talos::test::findVPINamedMember(item, vpiMethods, "run");
+    ASSERT_NE(method, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, method), "$unit::Item::run");
+    methods.push_back(method);
+    if (auto constructor =
+            talos::test::findVPINamedMember(item, vpiMethods, "new")) {
+      ++explicitConstructors;
+      EXPECT_STREQ(vpi_get_str(vpiFullName, constructor), "$unit::Item::new");
+      vpi_release_handle(constructor);
+    }
+    auto nested =
+        talos::test::findVPINamedMember(item, vpiInternalScope, "Nested");
+    ASSERT_NE(nested, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, nested), "$unit::Item::Nested");
+    nestedClasses.push_back(nested);
+    auto generic =
+        talos::test::findVPINamedMember(unit, vpiClassDefn, "Generic");
+    ASSERT_NE(generic, nullptr);
+    vpiHandle specializations = vpi_iterate(vpiClassTypespec, generic);
+    ASSERT_NE(specializations, nullptr);
+    vpiHandle specialization = vpi_scan(specializations);
+    ASSERT_NE(specialization, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiName, specialization), "Generic#(4)");
+    EXPECT_EQ(vpi_scan(specializations), nullptr);
+    vpiHandle definition = vpi_handle(vpiClassDefn, specialization);
+    ASSERT_NE(definition, nullptr);
+    EXPECT_EQ(vpi_compare_objects(definition, generic), 1);
+    generics.push_back(specialization);
+    vpi_release_handle(definition);
+    vpi_release_handle(generic);
+    auto programItem =
+        talos::test::findVPINamedMember(unit, vpiClassDefn, "ProgramItem");
+    ASSERT_NE(programItem, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, programItem), "$unit::ProgramItem");
+    programItems.push_back(programItem);
+    auto programFunction =
+        talos::test::findVPINamedMember(unit, vpiTaskFunc, "program_value");
+    ASSERT_NE(programFunction, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, programFunction),
+                 "$unit::program_value");
+    programFunctions.push_back(programFunction);
+    vpi_release_handle(unit);
+  }
+  EXPECT_EQ(explicitConstructors, 1u);
+  for (const auto *objects : {&items, &methods, &nestedClasses, &generics,
+                              &programItems, &programFunctions}) {
+    ASSERT_EQ(objects->size(), 2u);
+    EXPECT_EQ(vpi_compare_objects((*objects)[0], (*objects)[1]), 0);
+    for (vpiHandle object : *objects)
+      vpi_release_handle(object);
+  }
+
+  vpiHandle package = lookup("shared::");
+  ASSERT_NE(package, nullptr);
+  for (std::string_view name : {"Wrapper", "Outer"}) {
+    auto declaration =
+        talos::test::findVPINamedMember(package, vpiClassDefn, name);
+    ASSERT_NE(declaration, nullptr);
+    vpiHandle types = vpi_iterate(vpiClassTypespec, declaration);
+    ASSERT_NE(types, nullptr);
+    std::array<vpiHandle, 2> specializations{vpi_scan(types), vpi_scan(types)};
+    ASSERT_NE(specializations[0], nullptr);
+    ASSERT_NE(specializations[1], nullptr);
+    EXPECT_EQ(vpi_scan(types), nullptr);
+    EXPECT_EQ(vpi_compare_objects(specializations[0], specializations[1]), 0);
+    std::array<vpiHandle, 2> counters;
+    for (auto [index, specialization] : llvm::enumerate(specializations)) {
+      if (name == "Wrapper") {
+        EXPECT_STREQ(vpi_get_str(vpiName, specialization), "Wrapper#(Item)");
+        auto method =
+            talos::test::findVPINamedMember(specialization, vpiMethods, "run");
+        ASSERT_NE(method, nullptr);
+        EXPECT_STREQ(vpi_get_str(vpiFullName, method),
+                     "shared::Wrapper#(Item)::run");
+        vpi_release_handle(method);
+      }
+      auto definition = vpi_handle(vpiClassDefn, specialization);
+      ASSERT_NE(definition, nullptr);
+      EXPECT_EQ(vpi_compare_objects(definition, declaration), 1);
+      vpi_release_handle(definition);
+      counters[index] = talos::test::findVPINamedMember(specialization,
+                                                        vpiVariables, "calls");
+      ASSERT_NE(counters[index], nullptr);
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      value.value.integer = 17 + index;
+      vpi_put_value(counters[index], &value, nullptr, vpiNoDelay);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      vpi_release_handle(specialization);
+    }
+    for (auto [index, counter] : llvm::enumerate(counters)) {
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(counter, &value);
+      EXPECT_EQ(value.value.integer, 17 + static_cast<int>(index));
+      vpi_release_handle(counter);
+    }
+    vpi_release_handle(declaration);
+  }
+  vpi_release_handle(package);
 }
 
 TEST(GeneratedDesignDatabase, ClassParameters) {
@@ -4692,8 +4845,7 @@ TEST(GeneratedDesignDatabase, BuiltinClassInheritance) {
 
   vpiHandle sharedBuiltinType = nullptr;
   for (const char *name : {"S", "E"}) {
-    std::string lookupName(name);
-    vpiHandle definition = vpi_handle_by_name(lookupName.data(), nullptr);
+    vpiHandle definition = talos::test::findVPIUnitMember(vpiClassDefn, name);
     ASSERT_NE(definition, nullptr);
     EXPECT_EQ(vpi_get(vpiType, definition), vpiClassDefn);
     vpiHandle iterator = vpi_iterate(vpiClassTypespec, definition);
