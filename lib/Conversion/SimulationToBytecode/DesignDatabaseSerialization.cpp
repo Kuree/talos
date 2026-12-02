@@ -5706,6 +5706,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                     node.getIndexedDirection().value_or(0)));
           if (auto flags = node.getSourceFlags(); flags && *flags)
             frozen = *flags;
+          if (node.getVpiKind() == uint32_t(VPIObjectKind::Constant) &&
+              node.getSourceOnly() && frozen == expressionOneStep) {
+            code = vpiOneStepConstant;
+            frozen = UINT32_MAX;
+          }
           auto subject = node.getMatchedSubjectAttr();
           if (subject) {
             code = 0;

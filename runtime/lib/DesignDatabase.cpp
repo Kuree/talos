@@ -3696,6 +3696,32 @@ bool expressionFrozen(const Database &database, uint32_t index,
   out.payloadSize = read64(record + 24);
   return true;
 }
+
+bool frozenExpressionLeaf(const Database &database, uint64_t cursor,
+                          VPIFrozenValue &value) {
+  uint32_t scope = 0, memberIndex = 0, specialization = 0, packed = 0;
+  const uint8_t *member = nullptr;
+  if (virtualMemberForCursor(database, cursor, scope, memberIndex, member,
+                             nullptr, &specialization))
+    return findDefinitionParameterValue(database, specialization, memberIndex,
+                                        value);
+  return packedObjectReferenceForCursor(database, cursor, packed) &&
+         findFrozenValue(database, packed, value);
+}
+
+bool validClockingDelayLiteral(const VPIFrozenValue &value) {
+  using namespace talos::reflection;
+  if (!value.bitWidth || (value.kindAndFlags & frozenValueKindMask) !=
+                             uint32_t(FrozenValueKind::Packed))
+    return false;
+  uint64_t bytes = (value.bitWidth - 1) / 8 + 1;
+  if (value.payloadSize != bytes * 2)
+    return false;
+  return (!(value.kindAndFlags & frozenValueSigned) ||
+          !(value.payload[bytes - 1] & (1u << ((value.bitWidth - 1) % 8)))) &&
+         std::all_of(value.payload + bytes, value.payload + bytes * 2,
+                     [](uint8_t byte) { return byte == 0; });
+}
 // Elaboration constancy is a syntactic property. Unknown/out-of-range constant
 // indices remain constant even when they do not currently denote an object.
 bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
@@ -3709,14 +3735,7 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
         ExpressionLeafInfo leaf;
         if (!expressionLeaf(database, root,
                             current & ~kExpressionOperandLeafFlag, leaf) ||
-            (leaf.kind !=
-                 uint32_t(talos::reflection::VPIObjectKind::Parameter) &&
-             leaf.kind !=
-                 uint32_t(talos::reflection::VPIObjectKind::SpecParam) &&
-             leaf.kind !=
-                 uint32_t(talos::reflection::VPIObjectKind::Constant) &&
-             leaf.kind !=
-                 uint32_t(talos::reflection::VPIObjectKind::EnumConst)))
+            !talos::reflection::isVPIConstantDeclaration(leaf.kind))
           return false;
         continue;
       }
@@ -3743,9 +3762,18 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
   TALOS_RT_CATCH_ALL { return false; }
 }
 
-bool expressionKnownInteger(const Database &database, const uint8_t *root,
-                            const uint8_t *recipe, uint32_t operand,
-                            int64_t &result) {
+struct EvaluatedIntegerExpression {
+  talos::designbytecode::Logic value;
+  bool isSigned;
+
+  bool negative() const {
+    return isSigned && talos::designbytecode::bit(value.value, value.width - 1);
+  }
+};
+
+std::optional<EvaluatedIntegerExpression>
+evaluateIntegerExpression(const Database &database, const uint8_t *root,
+                          const uint8_t *recipe, uint32_t operand) {
   using Kind = talos::reflection::VPIObjectKind;
   using Shape = talos::reflection::VPIIntegralExpressionShape;
   using talos::designbytecode::Logic;
@@ -3775,27 +3803,18 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
           (leaf.kind != uint32_t(Kind::Parameter) &&
            leaf.kind != uint32_t(Kind::SpecParam) &&
            leaf.kind != uint32_t(Kind::EnumConst)))
-        return false;
+        return std::nullopt;
       semantic = leaf.semantic;
-      uint32_t scope = 0, memberIndex = 0, specialization = 0, packed = 0;
-      const uint8_t *member = nullptr;
-      if (virtualMemberForCursor(database, leaf.cursor, scope, memberIndex,
-                                 member, nullptr, &specialization)) {
-        if (!findDefinitionParameterValue(database, specialization, memberIndex,
-                                          frozen))
-          return false;
-      } else if (!packedObjectReferenceForCursor(database, leaf.cursor,
-                                                 packed) ||
-                 !findFrozenValue(database, packed, frozen))
-        return false;
+      if (!frozenExpressionLeaf(database, leaf.cursor, frozen))
+        return std::nullopt;
     } else {
       node = recipe ? expressionNode(database, recipe, current) : nullptr;
       if (!node)
-        return false;
+        return std::nullopt;
       semantic = read32(node + 4);
       if (read16(node) == uint16_t(Kind::Constant)) {
         if (!expressionFrozen(database, read32(node + 28), frozen))
-          return false;
+          return std::nullopt;
       } else if (read16(node) == uint16_t(Kind::Operation)) {
         code = read16(node + 2);
         auto descriptor = talos::reflection::findVPISourceOperator(code);
@@ -3805,15 +3824,15 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
                 : (!descriptor || read32(node + 12) != descriptor->arity ||
                    talos::reflection::integralOperatorRule(code) ==
                        talos::reflection::VPIIntegralOperatorRule::Unsupported))
-          return false;
+          return std::nullopt;
       } else
-        return false;
+        return std::nullopt;
     }
     uint64_t width = 0;
     uint32_t flags = 0;
     if (!expressionIntegral(database, semantic, width, flags) ||
         width > UINT32_MAX)
-      return false;
+      return std::nullopt;
     Shape shape{width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
                 bool(flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE), code};
     if (!code) {
@@ -3823,7 +3842,7 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
               shape.isSigned ||
           bool(frozen.kindAndFlags & talos::reflection::frozenValueFourState) !=
               shape.fourState)
-        return false;
+        return std::nullopt;
       Logic value{static_cast<uint32_t>(width), shape.fourState, {}, {}};
       value.value.assign(talos::designbytecode::limbCount(width), 0);
       value.unknown.assign(talos::designbytecode::limbCount(width), 0);
@@ -3847,7 +3866,7 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
         uint32_t next = operandAt(child);
         // The on-image parent-before-child order also bounds this worklist.
         if (!(next & kExpressionOperandLeafFlag) && next <= current)
-          return false;
+          return std::nullopt;
         pending.push_back({next, false});
       }
       continue;
@@ -3861,42 +3880,50 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
       for (uint32_t child = 0; child != count; ++child) {
         auto found = values.find(operandAt(child));
         if (found == values.end())
-          return false;
+          return std::nullopt;
         inputs.push_back(found->second.value);
         shapes.push_back(found->second.shape);
       }
       auto joined = talos::vpiexpression::evaluateConcatenation(
           code, shape, inputs.data(), shapes.data(), count);
       if (!joined)
-        return false;
+        return std::nullopt;
       values.emplace(current, Constant{std::move(*joined), shape});
       continue;
     }
     std::array<Logic, 3> inputs;
     std::array<Shape, 3> shapes;
     if (count > inputs.size())
-      return false;
+      return std::nullopt;
     for (uint32_t child = 0; child != count; ++child) {
       auto found = values.find(operandAt(child));
       if (found == values.end())
-        return false;
+        return std::nullopt;
       inputs[child] = found->second.value;
       shapes[child] = found->second.shape;
     }
     if (!talos::reflection::validVPIIntegralOperator(code, shape, shapes.data(),
                                                      count))
-      return false;
+      return std::nullopt;
     values.emplace(current, Constant{talos::vpiexpression::evaluate(
                                          code, shape, inputs, shapes),
                                      shape});
   }
   auto found = values.find(operand);
-  if (found == values.end() ||
-      talos::designbytecode::anyUnknown(found->second.value))
+  if (found == values.end())
+    return std::nullopt;
+  return EvaluatedIntegerExpression{std::move(found->second.value),
+                                    found->second.shape.isSigned};
+}
+
+bool expressionKnownInteger(const Database &database, const uint8_t *root,
+                            const uint8_t *recipe, uint32_t operand,
+                            int64_t &result) {
+  auto evaluated = evaluateIntegerExpression(database, root, recipe, operand);
+  if (!evaluated || talos::designbytecode::anyUnknown(evaluated->value))
     return false;
-  const auto &value = found->second.value;
-  bool negative = found->second.shape.isSigned &&
-                  talos::designbytecode::bit(value.value, value.width - 1);
+  const auto &value = evaluated->value;
+  bool negative = evaluated->negative();
   for (uint64_t bit = 64; bit < value.width; ++bit)
     if (talos::designbytecode::bit(value.value, bit) != negative)
       return false;
@@ -4107,8 +4134,9 @@ bool validateExpressions(
             text.empty())))
         return false;
       Kind kind = static_cast<Kind>(read16(node));
-      if (kind == Kind::EventControl && ordinal != 0)
-        return false; // The declaration owns the complete event control.
+      if ((kind == Kind::EventControl || kind == Kind::DelayControl) &&
+          ordinal != 0)
+        return false; // The declaration owns the complete timing control.
       uint16_t code = read16(node + 2);
       bool assertionStructure =
           talos::reflection::isVPIStructuredAssertionExpression(uint32_t(kind));
@@ -4156,8 +4184,8 @@ bool validateExpressions(
         if (assertionStructure || matchProjection || matchAssignment) {
           // Arity and optional sequence strength were checked above.
         } else if (kind == Kind::Constant) {
-          if (definitionDefault || code != 10 || size ||
-              read32(node + 28) != UINT32_MAX)
+          if (definitionDefault || (code != 10 && code != vpiOneStepConstant) ||
+              size || read32(node + 28) != UINT32_MAX)
             return false;
         } else if (kind != Kind::Operation ||
                    !validExpressionSourceFlags(sourceFlags)) {
@@ -4324,9 +4352,14 @@ bool validateExpressions(
           if (operand <= ordinal || operand >= count || owned[operand]++)
             return false;
           childNode = expressionNode(database, recipe, operand);
+          bool oneStep =
+              read16(childNode) == uint16_t(Kind::Constant) &&
+              read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
+          if (oneStep && kind != Kind::DelayControl)
+            return false;
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
-                               child < firstBound &&
+                               child < firstBound && !oneStep &&
                                !(kind == Kind::SequenceInst && child != 0))))
             return false;
           childKind = read16(childNode);
@@ -4539,6 +4572,16 @@ bool validateExpressions(
     uint16_t selector = read16(root + 12);
     bool clockingEvent = ownerKind == uint32_t(Kind::ClockingBlock) &&
                          selector == uint16_t(Rel::ClockingEventRel);
+    bool clockingSkew =
+        talos::reflection::isVPIClockingSkewSlot(ownerKind, selector);
+    bool delayControl =
+        talos::reflection::vpiSkewUsesDelayControl(ownerKind, selector);
+    if (clockingSkew && ownerKind == uint32_t(Kind::ClockingIODecl)) {
+      uint32_t direction = talos::reflection::decodeAssertionFormalDirection(
+          read16(database.data + owner + 30));
+      if (!(direction & (selector == uint16_t(Rel::InputSkewRel) ? 1 : 2)))
+        return false;
+    }
     if (ownerKind == uint32_t(Kind::SeqFormalDecl) &&
         selector == uint16_t(Rel::ExprRel) &&
         !sequenceFormalAllowsDefault(database, owner))
@@ -4553,7 +4596,8 @@ bool validateExpressions(
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
-        !assertionClock && !clockingEvent && !propertyExpression &&
+        !assertionClock && !clockingEvent && !clockingSkew &&
+        !propertyExpression &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::ClockingIODecl)) &&
@@ -4636,13 +4680,60 @@ bool validateExpressions(
       } else if (!talos::reflection::vpiObjectSetContains(edge->targets,
                                                           leaf.kind))
         return false;
+      if (!recipe && clockingSkew) {
+        VPIFrozenValue value{};
+        if (delayControl ||
+            !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
+            !frozenExpressionLeaf(database, leaf.cursor, value) ||
+            !validClockingDelayLiteral(value))
+          return false;
+      }
     }
     if (!recipe)
       continue;
-    if (read16(expressionNode(database, recipe, 0)) ==
-            uint32_t(Kind::EventControl) &&
-        !clockingEvent)
+    const uint8_t *rootNode = expressionNode(database, recipe, 0);
+    Kind rootKind = static_cast<Kind>(read16(rootNode));
+    if ((rootKind == Kind::EventControl && !clockingEvent) ||
+        ((rootKind == Kind::DelayControl) != delayControl) ||
+        (rootKind == Kind::Constant &&
+         read16(rootNode + 2) == talos::reflection::vpiOneStepConstant &&
+         !clockingSkew))
       return false;
+    if (clockingSkew) {
+      uint32_t value =
+          delayControl
+              ? read32(database.data + database.expressionOperands +
+                       (uint64_t{read32(recipe + 12)} + read32(rootNode + 8)) *
+                           kExpressionOperandSize)
+              : 0;
+      const uint8_t *literal = (value & kExpressionOperandLeafFlag)
+                                   ? nullptr
+                                   : expressionNode(database, recipe, value);
+      if (!literal) {
+        ExpressionLeafInfo leaf;
+        VPIFrozenValue frozen{};
+        if (!expressionLeaf(database, root, value & ~kExpressionOperandLeafFlag,
+                            leaf) ||
+            !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
+            !frozenExpressionLeaf(database, leaf.cursor, frozen) ||
+            !validClockingDelayLiteral(frozen))
+          return false;
+      } else if (read16(literal) == uint16_t(Kind::Constant)) {
+        VPIFrozenValue frozen{};
+        if (read16(literal + 2) != talos::reflection::vpiOneStepConstant &&
+            (!expressionFrozen(database, read32(literal + 28), frozen) ||
+             !validClockingDelayLiteral(frozen)))
+          return false;
+      } else {
+        if (!expressionOperandIsConstant(database, root, recipe, value))
+          return false;
+        auto evaluated =
+            evaluateIntegerExpression(database, root, recipe, value);
+        if (evaluated && (talos::designbytecode::anyUnknown(evaluated->value) ||
+                          evaluated->negative()))
+          return false;
+      }
+    }
     if (!talos::reflection::vpiObjectSetContains(
             edge->targets, read16(expressionNode(database, recipe, 0))))
       return false;
@@ -9313,6 +9404,18 @@ bool validateDatabaseImpl(const Database &database) {
     if (sourceKind == uint32_t(Kind::ClockingBlock) &&
         selector == uint32_t(Relation::ClockingEventRel))
       return false; // Clocking blocks own declarative event controls.
+    if (talos::reflection::isVPIClockingSkewSlot(sourceKind, selector)) {
+      VPIFrozenValue value{};
+      if (talos::reflection::vpiSkewUsesDelayControl(sourceKind, selector) ||
+          sourceTable != talos::reflection::TableKind::StaticObject ||
+          !(talos::reflection::decodeAssertionFormalDirection(
+                read16(sourceRecord + 30)) &
+            2) ||
+          !talos::reflection::isVPIConstantDeclaration(targetKind) ||
+          !findFrozenValue(database, packedTarget, value) ||
+          !validClockingDelayLiteral(value))
+        return false;
+    }
     if (sourceKind == uint32_t(Kind::Operation) &&
         targetKind == uint32_t(Kind::NamedEvent) &&
         selector == uint32_t(Relation::OperandRel))
@@ -14396,8 +14499,10 @@ talos_rt_status talos_rt_cached_design_source(const talos_rt_context *context,
     const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
     if (!expressionForCursor(*database, cursor.offset, rootIndex, ordinal, root,
                              recipe, node) ||
-        read16(node) !=
-            uint16_t(talos::reflection::VPIObjectKind::EventControl))
+        (read16(node) !=
+             uint16_t(talos::reflection::VPIObjectKind::EventControl) &&
+         read16(node) !=
+             uint16_t(talos::reflection::VPIObjectKind::DelayControl)))
       return TALOS_RT_INVALID_HANDLE;
     uint32_t relative = read32(node + 16);
     fileOffset = relative == UINT32_MAX ? 0 : database->strings + relative;

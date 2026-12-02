@@ -382,6 +382,11 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     return success();
   }
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
+  bool oneStep = unbounded && flags == reflection::expressionOneStep;
+  if (oneStep && (getMode() != VPIRelationMode::Handle ||
+                  (getSelector() != uint32_t(Relation::DelayRel) &&
+                   getSelector() != uint32_t(Relation::OutputSkewRel))))
+    return emitOpError("one-step constant requires a clocking skew slot");
   bool assertionStructure =
       reflection::isVPIStructuredAssertionExpression(getVpiKind());
   if (assertionStructure && (!sourceOnly || getDefinitionAttr()))
@@ -425,7 +430,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
-  if (flags &&
+  if (flags && !oneStep &&
       (!sourceOnly || getDefinitionAttr() ||
        !(kind == Kind::Operation ? reflection::validExpressionSourceFlags(flags)
                                  : reflection::validVPIAssertionStructureFlags(
@@ -468,7 +473,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     return failure();
   SymbolTableCollection referenceSymbols;
   std::optional<DenseSet<Attribute>> caseItems;
+  bool hasClockingSkew = false;
   for (auto relation : design.getOps<SimVPIRelationDeclOp>()) {
+    hasClockingSkew |=
+        relation.getSelector() == uint32_t(Relation::InputSkewRel) ||
+        relation.getSelector() == uint32_t(Relation::OutputSkewRel);
     if (relation.getSelector() == uint32_t(Relation::MatchItemRel)) {
       auto source = relation.getSource();
       auto projection =
@@ -530,7 +539,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (!expression.getDefinitionAttr())
       expressions.push_back(expression);
   }
-  if (expressions.empty()) {
+  if (expressions.empty() && !hasClockingSkew) {
     for (auto relation : design.getOps<SimVPIRelationDeclOp>())
       if (get<metadata::VpiExpressionIdentifier>(relation)) {
         auto reference = relation.getSource();
@@ -721,7 +730,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
   // Resolve only immutable arithmetic. This walk precedes the complete
   // ownership proof, so it checks cycles, exact operand ordering, arity and
   // effective type context before invoking the pure evaluator.
-  auto knownInteger = [&](const Endpoint &requested) -> std::optional<int64_t> {
+  auto evaluateInteger =
+      [&](const Endpoint &requested) -> std::optional<VPIConstantValue> {
     DenseMap<Operation *, std::optional<VPIConstantValue>> values;
     DenseSet<Operation *> visiting;
     SmallVector<std::pair<const Endpoint *, bool>> pending{{&requested, false}};
@@ -813,12 +823,68 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           inputs, shapes);
       visiting.erase(node->operation);
     }
-    auto value = valueFor(requested);
+    return valueFor(requested);
+  };
+  auto knownInteger = [&](const Endpoint &requested) -> std::optional<int64_t> {
+    auto value = evaluateInteger(requested);
     return value && requested.semantic
                ? knownVPIConstantInteger(*value,
                                          requested.semantic.getIsSigned())
                : std::nullopt;
   };
+  auto validClockingDelay = [&](const Endpoint &requested) {
+    if (auto literal = constantLeaf(requested))
+      return literal->unknown.isZero() &&
+             !(requested.semantic && requested.semantic.getIsSigned() &&
+               literal->value.isNegative());
+    auto root =
+        dyn_cast_if_present<SimVPIExpressionDeclOp>(requested.operation);
+    if (root && root.getVpiKind() == uint32_t(Kind::Constant) &&
+        root.getSourceFlags() == reflection::expressionOneStep)
+      return true;
+    SmallVector<const Endpoint *> pending{&requested};
+    DenseSet<Operation *> seen;
+    while (!pending.empty()) {
+      const Endpoint *node = pending.pop_back_val();
+      if (constantLeaf(*node))
+        continue;
+      auto computed =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(node->operation);
+      if (!computed || computed.getSourceOnly() ||
+          !seen.insert(computed).second)
+        return false;
+      auto children = outgoing.find(symbolic(computed.getSymNameAttr()));
+      if (children == outgoing.end())
+        return false;
+      for (auto edge : children->second) {
+        if (!reflection::isVPIComputedChildRelation(node->kind,
+                                                    edge.getSelector()))
+          continue;
+        auto target = endpoints.find(edge.getTarget());
+        if (target == endpoints.end())
+          return false;
+        pending.push_back(&target->second);
+      }
+    }
+    auto value = evaluateInteger(requested);
+    return !value ||
+           (value->unknown.isZero() &&
+            !(requested.semantic && requested.semantic.getIsSigned() &&
+              value->value.isNegative()));
+  };
+  if (hasClockingSkew)
+    for (auto relation : design.getOps<SimVPIRelationDeclOp>()) {
+      if (relation.getSelector() != uint32_t(Relation::OutputSkewRel))
+        continue;
+      auto owner = endpoints.find(relation.getSource());
+      if (owner == endpoints.end() ||
+          owner->second.kind != uint32_t(Kind::ClockingIODecl))
+        continue;
+      auto value = endpoints.find(relation.getTarget());
+      if (value == endpoints.end() || !validClockingDelay(value->second))
+        return relation.emitOpError(
+            "clocking skew requires a nonnegative constant expression");
+    }
   auto lexicalAssertion = [&](Operation *current) -> SimVPIObjectAnchorOp {
     for (size_t depth = 0; current && depth != endpoints.size(); ++depth) {
       VPIObjectRefAttr owner;
@@ -878,6 +944,21 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         owner->second.kind == uint32_t(Kind::ClockingBlock) &&
         expression.getSelector() == uint32_t(Relation::ClockingEventRel);
+    bool clockingSkew = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+                        reflection::isVPIClockingSkewSlot(
+                            owner->second.kind, expression.getSelector());
+    if (expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
+        (!clockingSkew || !reflection::vpiSkewUsesDelayControl(
+                              owner->second.kind, expression.getSelector())))
+      return expression.emitOpError(
+          "declarative delay requires a clocking skew owner");
+    if (expression.getVpiKind() == uint32_t(Kind::Constant) &&
+        expression.getSourceFlags() == reflection::expressionOneStep &&
+        !clockingSkew &&
+        (!ownerExpression ||
+         owner->second.kind != uint32_t(Kind::DelayControl)))
+      return expression.emitOpError(
+          "one-step constant requires a clocking skew owner");
     if (expression.getVpiKind() == uint32_t(Kind::EventControl) &&
         !clockingEvent)
       return expression.emitOpError(
@@ -891,7 +972,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            owner->second.kind == uint32_t(Kind::PropertyInst)) &&
           expression.getSelector() == uint32_t(Relation::DisableConditionRel)));
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
-        !callArgument && !assertionClock && !clockingEvent &&
+        !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !propertyArgument && !declarationExpression)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
@@ -1022,6 +1103,16 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
           cast<SimVPIExpressionDeclOp>(target->second.operation)
               .getSourceOnly();
+      if (target != endpoints.end() &&
+          expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
+          ((!isa_and_nonnull<SimVPIExpressionDeclOp>(
+                target->second.operation) &&
+            !reflection::isVPIConstantDeclaration(target->second.kind)) ||
+           (sourceOnlyChild &&
+            cast<SimVPIExpressionDeclOp>(target->second.operation)
+                    .getSourceFlags() != reflection::expressionOneStep)))
+        return expression.emitOpError(
+            "clocking delay requires a constant expression");
       if (reflection::isVPIMatchAssignment(expression.getVpiKind()) &&
           sourceOnlyChild)
         return expression.emitOpError(
@@ -1113,6 +1204,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
+      if (expression.getVpiKind() == uint32_t(Kind::DelayControl)) {
+        const Endpoint *value = one(Relation::DelayRel);
+        if (!value || !validClockingDelay(*value))
+          return expression.emitOpError(
+              "clocking delay requires a nonnegative constant expression");
+      }
       if (reflection::isVPIMatchAssignment(expression.getVpiKind())) {
         const Endpoint *lhs = one(Relation::LhsRel);
         bool hasRhs = one(Relation::RhsRel) != nullptr;

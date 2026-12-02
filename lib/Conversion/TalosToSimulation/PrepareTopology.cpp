@@ -29,8 +29,9 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 
-#include <cmath>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <tuple>
@@ -1631,6 +1632,22 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
       clockingExpressions;
+  SmallVector<std::tuple<Operation *, sim::SimVPIObjectAnchorOp,
+                         reflection::VPIRelationKind>>
+      clockingSkews;
+  DenseMap<Operation *, std::array<Operation *, 2>> defaultClockingSkews;
+  auto isClockingDelay = [](Operation *source) {
+    return isa<semantic::SVDelayControlOp, semantic::SVOneStepDelayControlOp>(
+        source);
+  };
+  auto retainClockingSkew = [&](Operation *delay,
+                                sim::SimVPIObjectAnchorOp owner, bool input) {
+    if (delay)
+      clockingSkews.emplace_back(
+          delay, owner,
+          input ? reflection::VPIRelationKind::InputSkewRel
+                : reflection::VPIRelationKind::OutputSkewRel);
+  };
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SymbolRefAttr>>
       defaultClocks;
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, sim::SimVPIObjectAnchorOp>>
@@ -2385,20 +2402,68 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           isa<semantic::SVInstanceBodySymbolOp>(block->getParentOp()))
         if (auto owner = anchorDeclarations.lookup(block->getParentOp()))
           globalClocks.push_back({owner, anchor});
-      for (Operation *child : getChildren(source))
+      SmallVector<Operation *, 2> delays;
+      for (Operation *child : getChildren(source)) {
         if (isa<semantic::SVSignalEventControlOp,
-                semantic::SVEventListControlOp>(child)) {
+                semantic::SVEventListControlOp>(child))
           clockingEvents.push_back({child, anchor});
-          break;
+        else if (isClockingDelay(child))
+          delays.push_back(child);
+      }
+      if (!block.getIsGlobal()) {
+        auto sides =
+            block->getAttrOfType<IntegerAttr>("clocking_default_delay_sides");
+        uint64_t mask = sides ? sides.getValue().getLimitedValue() : 0;
+        if (mask > 3 ||
+            delays.size() != ((mask & 1) != 0) + ((mask & 2) != 0)) {
+          block.emitOpError(
+              "default skew delay inventory does not match its directions");
+          invalid = true;
+        } else {
+          // IEEE 1800-2023 14.3. An omitted skew uses #1step for input or
+          // #0 for output. A written edge alone replaces the numeric skew.
+          std::array<Operation *, 2> defaults{
+              mask & 1                                        ? delays.front()
+              : block->hasAttr("clocking_default_input_edge") ? nullptr
+                                                              : source,
+              mask & 2                                         ? delays.back()
+              : block->hasAttr("clocking_default_output_edge") ? nullptr
+                                                               : source};
+          defaultClockingSkews.try_emplace(source, defaults);
+          retainClockingSkew(defaults[0], anchor, true);
+          retainClockingSkew(defaults[1], anchor, false);
         }
+      }
     }
-    if (preserveVPIMethodBindings && clockingIO) {
+    if (auto io = dyn_cast<semantic::SVClockVarSymbolOp>(source);
+        preserveVPIMethodBindings && io) {
       auto children = getChildren(source);
       // The bound signal expression precedes the authored skew controls.
-      if (!children.empty() &&
-          !isa<semantic::SVDelayControlOp, semantic::SVOneStepDelayControlOp>(
-              children.front()))
+      if (!children.empty() && !isClockingDelay(children.front())) {
         clockingExpressions.push_back({children.front(), anchor});
+        children.erase(children.begin());
+      }
+      if (children.size() != unsigned(io.getHasInputDelay()) +
+                                 unsigned(io.getHasOutputDelay()) ||
+          !llvm::all_of(children, isClockingDelay)) {
+        io.emitOpError(
+            "clocking IO delay inventory does not match its directions");
+        invalid = true;
+        continue;
+      }
+      auto defaults = defaultClockingSkews.lookup(source->getParentOp());
+      auto delay = [&](bool input) -> Operation * {
+        bool hasDelay = input ? io.getHasInputDelay() : io.getHasOutputDelay();
+        auto edge = input ? io.getInputEdge() : io.getOutputEdge();
+        if (!hasDelay)
+          return edge == semantic::EdgeKind::Change ? defaults[input ? 0 : 1]
+                                                    : nullptr;
+        return input ? children.front() : children.back();
+      };
+      if (io.getDirection() != semantic::SVArgumentDirection::Out)
+        retainClockingSkew(delay(true), anchor, true);
+      if (io.getDirection() != semantic::SVArgumentDirection::In)
+        retainClockingSkew(delay(false), anchor, false);
     }
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
@@ -6465,6 +6530,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   for (auto [expression, anchor] : clockingExpressions)
     emitClockingExpression(expression, anchor,
                            reflection::VPIRelationKind::ExprRel);
+  for (auto [delay, anchor, selector] : clockingSkews)
+    emitClockingExpression(delay, anchor, selector);
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),

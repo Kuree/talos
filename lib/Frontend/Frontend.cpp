@@ -5716,6 +5716,11 @@ private:
                         node.getDefaultInputSkew());
       retainDefaultEdge("clocking_default_output_edge",
                         node.getDefaultOutputSkew());
+      uint32_t delaySides = (node.getDefaultInputSkew().delay ? 1 : 0) |
+                            (node.getDefaultOutputSkew().delay ? 2 : 0);
+      if (delaySides)
+        attrs.set("clocking_default_delay_sides",
+                  builder.getI32IntegerAttr(delaySides));
       if (requiresClockingEventMonitor(node)) {
         attrs.set("clocking_event_monitor", builder.getUnitAttr());
         if (node.getEvent().template as_if<slang::ast::EventListControl>())
@@ -8352,6 +8357,12 @@ private:
         if (argument.condition)
           argument.condition->visit(*this);
       }
+    } else if constexpr (std::same_as<T, slang::ast::ClockingBlockSymbol>) {
+      this->visitDefault(node);
+      if (const auto *delay = node.getDefaultInputSkew().delay)
+        delay->visit(*this);
+      if (const auto *delay = node.getDefaultOutputSkew().delay)
+        delay->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::ClockVarSymbol>) {
       this->visitDefault(node);
       if (node.inputSkew.delay)

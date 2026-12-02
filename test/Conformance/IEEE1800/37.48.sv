@@ -1,12 +1,11 @@
 // CLAUSE: Clocking block: vpiClockingBlock gives its name, event, default skews and edges, and its io decls with direction, skew, edge and referenced signal
-// XFAIL: *
-// Default and per-IO skew delay relations are unavailable.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.48/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
 // CHECK: block type=vpiClockingBlock name=cb
 // CHECK: full=top.cb
-// CHECK: event=posedge clk
+// CHECK: event=posedge {{(\\)?clk *$}}
 // CHECK: default input_skew=2 output_skew=3 input_edge_none=1 output_edge_none=1
 // CHECK: default_clocking=cb
 // CHECK-DAG: io a input=1 output=0 expr=a input_skew=2 input_neg=0

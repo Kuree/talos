@@ -6328,6 +6328,36 @@ LogicalResult SimDesignOp::verifyRegions() {
             symbolDeclaration(relation.getTarget())))
       return relation.emitOpError(
           "clocking block requires a declarative event control");
+    if (reflection::isVPIClockingSkewSlot(*sourceKind,
+                                          relation.getSelector())) {
+      auto target = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+          symbolDeclaration(relation.getTarget()));
+      if (reflection::vpiSkewUsesDelayControl(*sourceKind,
+                                              relation.getSelector())
+              ? !target
+              : (!target && !reflection::isVPIConstantDeclaration(*targetKind)))
+        return relation.emitOpError(
+            "clocking skew requires a declarative constant delay");
+      if (*sourceKind == uint32_t(Kind::ClockingIODecl)) {
+        auto properties =
+            reflectionProperties(symbolDeclaration(relation.getSource()));
+        uint32_t direction = 0;
+        if (properties)
+          for (auto attribute : properties.getProperties()) {
+            auto property = cast<VPIPropertyAttr>(attribute);
+            if (property.getSelector().getInt() == 20)
+              direction = cast<IntegerAttr>(property.getValue()).getInt();
+          }
+        uint32_t required =
+            relation.getSelector() ==
+                    uint32_t(reflection::VPIRelationKind::InputSkewRel)
+                ? 1
+                : 2;
+        if (!(direction & required))
+          return relation.emitOpError(
+              "clocking skew disagrees with IO direction");
+      }
+    }
     if (*sourceKind == uint32_t(Kind::Operation) &&
         *targetKind == uint32_t(Kind::NamedEvent) &&
         relation.getSelector() ==

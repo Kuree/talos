@@ -14795,10 +14795,15 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         VPIFixedPropertyValue classification{};
         if (talos_rt_cached_vpi_fixed_property(context, item.cursor,
                                                vpiConstType, &classification) ==
-                TALOS_RT_OK &&
-            classification.payload == vpiUnboundedConst) {
-          append("$");
-          continue;
+            TALOS_RT_OK) {
+          if (classification.payload == vpiUnboundedConst) {
+            append("$");
+            continue;
+          }
+          if (classification.payload == vpiOneStepConst) {
+            append("1step");
+            continue;
+          }
         }
         VPIFrozenValue value{};
         talos_rt_design_cursor_v1 semantic{};
@@ -16056,6 +16061,29 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
       return;
     if (!valueSourceFor(handle, *policy, source))
       return;
+    if (source.exactType == vpiConstant && !source.hasSemanticCursor &&
+        source.form == VPIObjectForm::Design) {
+      VPIFixedPropertyValue classification{};
+      if (talos_rt_cached_vpi_fixed_property(handle->owner->context,
+                                             source.cursor, vpiConstType,
+                                             &classification) == TALOS_RT_OK &&
+          classification.payload == vpiOneStepConst) {
+        // IEEE 1800-2023 3.14.3. A step is exactly one global precision tick.
+        if (destination->format == vpiObjTypeVal)
+          destination->format = vpiTimeVal;
+        if (destination->format == vpiTimeVal) {
+          handle->owner->timeScratch = {vpiSimTime, 0, 1, 0.0};
+          destination->value.time = &handle->owner->timeScratch;
+        } else if (destination->format == vpiIntVal) {
+          destination->value.integer = 1;
+        } else {
+          setError(handle->owner,
+                   "value format is unavailable for a one-step constant",
+                   vpiNotice);
+        }
+        return;
+      }
+    }
   }
   if (destination->format == vpiObjTypeVal &&
       handle->form == VPIObjectForm::IntegralConstant)

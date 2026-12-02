@@ -636,6 +636,7 @@ VPIExpressionMaterializer::resolveImpl(
     std::optional<bool> sequenceStrength{};
     size_t matchedSubject = SIZE_MAX;
     bool matchItem = false;
+    bool implicitSkew = false;
   };
   SmallVector<Planned> plan;
   DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
@@ -695,6 +696,46 @@ VPIExpressionMaterializer::resolveImpl(
     }
     return success(succeeded(appendChild(index, std::move(operand))));
   };
+  if (reflection::isVPIClockingSkewSlot(ownerKind, selector)) {
+    bool implicit = isa<semantic::SVClockingBlockSymbolOp>(expression);
+    bool oneStep = isa<semantic::SVOneStepDelayControlOp>(expression) ||
+                   (implicit && selector == uint32_t(Rel::InputSkewRel));
+    Planned value{expression, {}};
+    value.implicitSkew = implicit;
+    if (oneStep) {
+      value.kind = uint32_t(Kind::Constant);
+      value.sourceOnly = true;
+      value.sourceFlags = reflection::expressionOneStep;
+    } else if (implicit) {
+      value.kind = uint32_t(Kind::Constant);
+      auto type = builder.getI32Type();
+      auto semantic = makeVPITypeSemantics(
+          type, getSemanticLocation(expression), {}, nullptr);
+      if (failed(semantic))
+        return failure();
+      value.type = type;
+      value.semantic = *semantic;
+      auto zero = builder.getI32IntegerAttr(0);
+      value.frozen = sim::FrozenConstantAttr::get(
+          builder.getContext(), type, builder.getArrayAttr({zero, zero}),
+          false);
+    } else {
+      auto delay = dyn_cast<semantic::SVDelayControlOp>(expression);
+      auto children = getChildren(expression);
+      if (!delay || children.size() != 1)
+        return unsupported();
+      value.source = children.front();
+    }
+    if (reflection::vpiSkewUsesDelayControl(ownerKind, selector)) {
+      plan.front().kind = uint32_t(Kind::DelayControl);
+      plan.front().sourceOnly = true;
+      plan.front().implicitSkew = implicit;
+      if (failed(appendChild(0, std::move(value))))
+        return failure();
+    } else {
+      plan.front() = std::move(value);
+    }
+  }
   auto sequenceStrengthFlags = [](std::optional<bool> strength) -> uint32_t {
     return strength ? reflection::expressionStrengthKnown |
                           (*strength ? reflection::expressionStrong : 0)
@@ -1552,7 +1593,9 @@ VPIExpressionMaterializer::resolveImpl(
       continue;
     auto slot = incoming[index];
     auto occurrence = sim::SimVPIExpressionDeclOp::create(
-        builder, getSemanticLocation(node.source),
+        builder,
+        node.implicitSkew ? Location(builder.getUnknownLoc())
+                          : getSemanticLocation(node.source),
         node.endpoint->reference.getSymbol().getValue(), ids[index], node.kind,
         builder.getI64IntegerAttr(scope), slot.owner, slot.selector, slot.mode,
         slot.ordinal, node.type ? TypeAttr::get(node.type) : TypeAttr{},

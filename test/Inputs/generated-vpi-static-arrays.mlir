@@ -696,6 +696,16 @@ module attributes {
         selector 690 handle ordinal 0 to <kind = symbol, symbol = @clocking_control>
     simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_control>
         selector 71 handle ordinal 0 to <kind = symbol, symbol = @event>
+    simulation.vpi_expression.decl @default_step_control id 37 type 11 in 1
+        owned_by <kind = symbol, symbol = @clocking> selector 706 handle ordinal 0
+        <{source_only}> loc("clocking.sv":6:11)
+    simulation.vpi_expression.decl @default_step id 38 type 7 in 1
+        owned_by <kind = symbol, symbol = @default_step_control> selector 72 handle ordinal 0
+        <{source_only, source_flags = 32 : i32}> loc("clocking.sv":6:11)
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking>
+        selector 706 handle ordinal 0 to <kind = symbol, symbol = @default_step_control>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @default_step_control>
+        selector 72 handle ordinal 0 to <kind = symbol, symbol = @default_step>
     simulation.vpi_object.anchor @global_clocking id 87 type 650 in 1
         parent @top ordinal 24 hierarchy "top.global_clocking" debug "global_clocking"
     simulation.vpi_relation.decl <kind = symbol, symbol = @top>
@@ -717,6 +727,12 @@ module attributes {
         selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
     simulation.vpi_relation.decl <kind = symbol, symbol = @generated_clocking_sample>
         selector 102 handle ordinal 0 to <kind = storage, id = 2 : i64>
+    simulation.vpi_object.anchor @output_delay_parameter id 91 type 41 in 1
+        parent @top ordinal 25 hierarchy "top.CLK_SKEW" debug "CLK_SKEW"
+        <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [3 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_clocking_sample>
+        selector 707 handle ordinal 0 to <kind = symbol, symbol = @output_delay_parameter>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665

@@ -2390,6 +2390,88 @@ TEST(GeneratedVPIStaticArrays, RejectsClockingEdgeForAbsentDirection) {
   FAIL() << "missing packed input clocking fixture";
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsOneStepFromDeclarativeClockingDelay) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.clocking";
+  vpiHandle block = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(block, nullptr);
+  vpiHandle control = vpi_handle(vpiInputSkew, block);
+  ASSERT_NE(control, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, control), vpiDelayControl);
+  EXPECT_EQ(vpi_get(vpiLineNo, control), 6);
+  EXPECT_EQ(vpi_handle(vpiStmt, control), nullptr);
+  vpiHandle delay = vpi_handle(vpiDelay, control);
+  ASSERT_NE(delay, nullptr);
+  EXPECT_EQ(vpi_get(vpiConstType, delay), vpiOneStepConst);
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "1step");
+  s_vpi_value value{};
+  value.format = vpiObjTypeVal;
+  vpi_get_value(delay, &value);
+  ASSERT_EQ(value.format, vpiTimeVal);
+  ASSERT_NE(value.value.time, nullptr);
+  EXPECT_EQ(value.value.time->type, vpiSimTime);
+  EXPECT_EQ(value.value.time->high, 0u);
+  EXPECT_EQ(value.value.time->low, 1u);
+  for (vpiHandle handle : {block, control, delay})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingDelayWithoutValue) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    auto *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                  i * ExpressionNodeLayout.size;
+    if (ExpressionNodeView(bytes).getKind() != vpiDelayControl)
+      continue;
+    ExpressionNodeWriter(bytes).setOperandCount(0);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing declarative clocking delay fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsNegativeBorrowedClockingDelay) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  std::optional<uint32_t> parameter;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    RelationView relation(image.bytes.data() + header.getRelationOffset() +
+                          i * RelationLayout.size);
+    if (relation.getSelector() == vpiOutputSkew)
+      parameter = relation.getTargetIndexAndTable();
+  }
+  ASSERT_TRUE(parameter);
+  for (uint64_t i = 0; i != directory.getFrozenValueBindingCount(); ++i) {
+    FrozenValueBindingView binding(image.bytes.data() +
+                                   directory.getFrozenValueBindingOffset() +
+                                   i * FrozenValueBindingLayout.size);
+    if (binding.getSourceIndexAndTable() != *parameter)
+      continue;
+    FrozenValueView value(
+        image.bytes.data() + directory.getFrozenValueOffset() +
+        uint64_t(binding.getValue()) * FrozenValueLayout.size);
+    ASSERT_EQ(value.getBitWidth(), 32u);
+    put32(image.bytes,
+          directory.getFrozenValuePayloadOffset() + value.getPayloadOffset(),
+          UINT32_MAX);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing borrowed skew parameter";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

@@ -14,6 +14,27 @@ namespace talos::reflection {
 // Private recipe metadata for an occurrence whose first operand is the
 // matched expression and whose other operands are its ordered match items.
 inline constexpr uint32_t expressionMatchProjection = UINT32_C(1) << 4;
+// An untyped source constant whose spelling is #1step (Annex M).
+inline constexpr uint32_t expressionOneStep = UINT32_C(1) << 5;
+inline constexpr uint16_t vpiOneStepConstant = 9;
+
+inline constexpr bool isVPIClockingSkewSlot(uint32_t kind, uint32_t selector) {
+  return isVPIClockingObject(kind) &&
+         (selector == uint32_t(VPIRelationKind::InputSkewRel) ||
+          selector == uint32_t(VPIRelationKind::OutputSkewRel));
+}
+
+inline constexpr bool vpiSkewUsesDelayControl(uint32_t kind, uint32_t selector) {
+  return isVPIClockingSkewSlot(kind, selector) &&
+         (kind == uint32_t(VPIObjectKind::ClockingBlock) ||
+          selector == uint32_t(VPIRelationKind::InputSkewRel));
+}
+
+inline constexpr bool isVPIConstantDeclaration(uint32_t kind) {
+  using Kind = VPIObjectKind;
+  return kind == uint32_t(Kind::Constant) || kind == uint32_t(Kind::Parameter) ||
+         kind == uint32_t(Kind::SpecParam) || kind == uint32_t(Kind::EnumConst);
+}
 
 inline constexpr bool isVPIMatchAssignment(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::Assignment);
@@ -73,6 +94,7 @@ inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::ClockedSeq) ||
          kind == uint32_t(VPIObjectKind::MulticlockSequenceExpr) ||
          kind == uint32_t(VPIObjectKind::EventControl) ||
+         kind == uint32_t(VPIObjectKind::DelayControl) ||
          kind == uint32_t(VPIObjectKind::SequenceInst);
 }
 
@@ -86,6 +108,7 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
   case VPIObjectKind::SequenceInst:
     return count >= 1;
   case VPIObjectKind::EventControl:
+  case VPIObjectKind::DelayControl:
     return count == 1;
   case VPIObjectKind::ClockedProp:
   case VPIObjectKind::ClockedSeq:
@@ -138,6 +161,8 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   switch (static_cast<Kind>(kind)) {
   case Kind::EventControl:
     return {{{uint32_t(Rel::ConditionRel), 0, 1, false}, {0, count, 0, false}}};
+  case Kind::DelayControl:
+    return {{{uint32_t(Rel::DelayRel), 0, 1, false}, {0, count, 0, false}}};
   case Kind::CaseProperty:
     return {{{uint32_t(Rel::ConditionRel), 0, 1, false},
              {uint32_t(Kind::CasePropertyItem), 1, count - 1, true}}};
@@ -231,6 +256,8 @@ inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
            selector == uint32_t(VPIRelationKind::RhsRel);
   if (kind == uint32_t(VPIObjectKind::EventControl))
     return selector == uint32_t(VPIRelationKind::ConditionRel);
+  if (kind == uint32_t(VPIObjectKind::DelayControl))
+    return selector == uint32_t(VPIRelationKind::DelayRel);
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))

@@ -9,6 +9,7 @@
 // CHECK: io_count=6 input=1 output=1 split=1 inout=1 escaped=1 hierarchical=1
 // CHECK-NEXT: computed=1 parent=1 anonymous=1
 // CHECK-NEXT: block_edges=1 inherited=1 explicit_edge=1 delay_overrides_edge=1 output=1
+// CHECK-NEXT: default_delays=1 inherited_delays=1 explicit_delays=1 edge_only=1 implicit=1 step=1
 
 //--- top.sv
 module signals;
@@ -18,11 +19,12 @@ endmodule
 module top;
   logic clk, target, bidirectional;
   logic [3:0] data;
+  localparam int SKEW = 1;
   signals child();
   clocking view @(posedge clk);
-    default input negedge #2 output posedge #3;
+    default input negedge #(SKEW + 1) output posedge #3;
     input remote = child.link;
-    input selected = data[3:1];
+    input #1step selected = data[3:1];
     input edge \with.dot = data;
     output drive = target;
     input #1 output #2 shared = data;
@@ -53,6 +55,29 @@ static int direction(vpiHandle io, int expected) {
 }
 
 static vpiHandle expr(vpiHandle io) { return io ? vpi_handle(vpiExpr, io) : 0; }
+
+static vpiHandle skew(vpiHandle owner, int selector) {
+  vpiHandle result = owner ? vpi_handle(selector, owner) : 0;
+  if (!result)
+    return 0;
+  if (selector == vpiOutputSkew && vpi_get(vpiType, owner) == vpiClockingIODecl)
+    return result;
+  return vpi_get(vpiType, result) == vpiDelayControl && !vpi_handle(vpiStmt, result)
+             ? vpi_handle(vpiDelay, result) : 0;
+}
+
+static int is_delay(vpiHandle value, int expected) {
+  if (!value)
+    return 0;
+  s_vpi_value result = {.format = vpiIntVal};
+  result.value.integer = -1;
+  vpi_get_value(value, &result);
+  return !vpi_chk_error(0) && result.value.integer == expected;
+}
+
+static int is_step(vpiHandle value) {
+  return value && vpi_get(vpiConstType, value) == vpiOneStepConst;
+}
 
 void probe(void) {
   vpiHandle block = named("top.view");
@@ -99,4 +124,11 @@ void probe(void) {
              vpi_get(vpiOutputEdge, split) == vpiNoEdge,
          output && vpi_get(vpiOutputEdge, output) == vpiPosedge &&
              vpi_get(vpiInputEdge, output) == vpiNoEdge);
+  printf("default_delays=%d inherited_delays=%d explicit_delays=%d edge_only=%d implicit=%d step=%d\n",
+         is_delay(skew(block, vpiInputSkew), 2) && is_delay(skew(block, vpiOutputSkew), 3),
+         is_delay(skew(remote, vpiInputSkew), 2) && is_delay(skew(output, vpiOutputSkew), 3),
+         is_delay(skew(split, vpiInputSkew), 1) && is_delay(skew(split, vpiOutputSkew), 2),
+         dotted && !vpi_handle(vpiInputSkew, dotted),
+         is_step(skew(unnamedData, vpiInputSkew)) && is_delay(skew(unnamed, vpiOutputSkew), 0),
+         is_step(skew(selected, vpiInputSkew)));
 }
