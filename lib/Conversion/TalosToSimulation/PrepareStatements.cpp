@@ -230,45 +230,37 @@ statementShape(Operation *source,
     shape.kind = Kind::Case;
     addCaseProperties(shape, source, statement.getConditionKind(),
                       statement.getCheckKind());
-    size_t next = 1; // The selector is an expression, not a statement.
-    for (int64_t count : statement.getItemLabelCounts()) {
-      next += count;
-      if (next >= children.size())
-        return std::nullopt;
-      Operation *body = children[next++];
+    // The importer emits the selector, then every item's labels in item
+    // order, then every item body followed by the default body.
+    size_t labels = 0;
+    for (int64_t count : statement.getItemLabelCounts())
+      labels += count;
+    size_t bodies = statement.getItemLabelCounts().size() +
+                    (statement.getHasDefault() ? 1 : 0);
+    if (children.size() != 1 + labels + bodies)
+      return std::nullopt;
+    for (Operation *body : ArrayRef(children).drop_front(1 + labels))
       shape.children.push_back(
           {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
-    }
-    if (statement.getHasDefault()) {
-      if (next >= children.size())
-        return std::nullopt;
-      Operation *body = children[next++];
-      shape.children.push_back(
-          {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
-    }
-    return next == children.size() ? std::optional(shape) : std::nullopt;
+    return shape;
   }
   if (auto statement = dyn_cast<semantic::SVPatternCaseStatementOp>(source)) {
     shape.kind = Kind::Case;
     addCaseProperties(shape, source, statement.getConditionKind(),
                       statement.getCheckKind(), true);
-    size_t next = 1;
-    for (int64_t hasFilter : statement.getItemFilterFlags()) {
-      next += 1 + hasFilter; // Pattern and optional filter remain expressions.
-      if (next >= children.size())
-        return std::nullopt;
-      Operation *body = children[next++];
+    // The importer emits the selector, then every item's pattern and optional
+    // filter in item order, then every item body followed by the default body.
+    size_t expressions = 1;
+    for (int64_t hasFilter : statement.getItemFilterFlags())
+      expressions += 1 + hasFilter;
+    size_t bodies = statement.getItemFilterFlags().size() +
+                    (statement.getHasDefault() ? 1 : 0);
+    if (children.size() != expressions + bodies)
+      return std::nullopt;
+    for (Operation *body : ArrayRef(children).drop_front(expressions))
       shape.children.push_back(
           {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
-    }
-    if (statement.getHasDefault()) {
-      if (next >= children.size())
-        return std::nullopt;
-      Operation *body = children[next++];
-      shape.children.push_back(
-          {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
-    }
-    return next == children.size() ? std::optional(shape) : std::nullopt;
+    return shape;
   }
   if (auto statement = dyn_cast<semantic::SVForLoopStatementOp>(source)) {
     shape.kind = Kind::For;

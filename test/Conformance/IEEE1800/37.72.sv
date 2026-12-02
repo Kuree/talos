@@ -1,6 +1,6 @@
 // CLAUSE: Case, pattern: vpiCaseType and vpiQualifier; vpiCaseItem groups labels through vpiExpr with vpiStmt; default has no vpiExpr; patterns
 // XFAIL: *
-// With two or more labelled items the first has no vpiStmt and the others no vpiExpr, and a matches item has no pattern object.
+// A matches item has no pattern object, and its vpiStmt is the implicit block Slang creates for every pattern item instead of the item statement.
 // RUN: %clang -c -fPIC %S/Inputs/37.72/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

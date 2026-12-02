@@ -813,6 +813,8 @@ LogicalResult materializeProceduralExpressionRelations(
       };
       auto children = getChildren(source);
       if (auto caseStatement = dyn_cast<semantic::SVCaseStatementOp>(source)) {
+        // Labels follow the selector in item order; the bodies come after
+        // every label.
         size_t next = 1;
         for (auto [itemOrdinal, count] :
              llvm::enumerate(caseStatement.getItemLabelCounts())) {
@@ -857,7 +859,7 @@ LogicalResult materializeProceduralExpressionRelations(
                   sim::VPIRelationMode::Iterate, targets.size(), sourceRef);
               targets.push_back(sourceRef);
             }
-          next += count + 1;
+          next += count;
         }
       }
       if (statement.getVpiKind() ==
