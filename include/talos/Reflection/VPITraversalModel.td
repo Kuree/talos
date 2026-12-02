@@ -791,7 +791,7 @@ def ClockingPropertyObjects : VPIObjectSet<"ClockingPropertyObjects",
   [ClockingBlock, ClockingIODecl]>;
 def ReferenceObjects : VPIObjectSet<"ReferenceObjects", [RefObj]>;
 def PropertySpecificationObjects : VPIObjectSet<
-  "PropertySpecificationObjects", [Operation, SequenceInst]>;
+  "PropertySpecificationObjects", [Operation, SequenceInst, MulticlockSequenceExpr]>;
 def CoverObjects : VPIObjectSet<"CoverObjects", [Cover]>;
 def ReadClassTypespecObjects : VPIObjectSet<"ReadClassTypespecObjects",
   [ClassTypespec]>;

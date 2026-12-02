@@ -16,6 +16,7 @@
 #include "VPIValueChange.h"
 #include "VPIValueChangeQueue.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Version.h"
@@ -14927,6 +14928,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
     uint32_t parentPrecedence = 0;
     bool parenthesizeEqual = false;
     bool temporalParent = false;
+    bool clockHandoff = false;
   };
   auto *context = handle->owner->context;
   TALOS_RT_TRY {
@@ -15127,7 +15129,25 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         ordered.push_back(token(": "));
         ordered.push_back(std::move(children[0]));
         ordered.push_back(token("; "));
-      } else if (item.kind == vpiClockedProp) {
+      } else if (item.kind == vpiMulticlockSequenceExpr) {
+        bool qualified =
+            expression.sourceFlags & talos::reflection::expressionStrengthKnown;
+        if (qualified || item.temporalParent)
+          ordered.push_back(
+              token(qualified ? (strong ? "strong(" : "weak(") : "("));
+        for (size_t index = 0; index != children.size(); ++index) {
+          children[index].clockHandoff = index != 0;
+          ordered.push_back(std::move(children[index]));
+        }
+        if (qualified || item.temporalParent)
+          ordered.push_back(token(")"));
+      } else if (item.kind == vpiClockedSeq || item.kind == vpiClockedProp) {
+        if (item.clockHandoff)
+          ordered.push_back(
+              token(expression.sourceFlags &
+                            talos::reflection::clockedSequenceStrictHandoff
+                        ? " ##1 "
+                        : " ##0 "));
         if (item.temporalParent)
           ordered.push_back(token("("));
         ordered.push_back(token("@("));

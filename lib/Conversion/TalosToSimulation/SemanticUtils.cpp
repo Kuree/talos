@@ -24,6 +24,163 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
+static bool areEquivalentDirectClockAddresses(Operation *left,
+                                              Operation *right) {
+  if (!left || !right || left->getName() != right->getName())
+    return false;
+
+  if (isa<semantic::SVNamedValueExpressionOp,
+          semantic::SVHierarchicalValueExpressionOp>(left)) {
+    auto lhs = left->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto rhs = right->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    return lhs && rhs && lhs == rhs;
+  }
+
+  if (isa<semantic::SVMemberAccessExpressionOp>(left)) {
+    auto member = [](Operation *operation) -> StringAttr {
+      if (auto clockMember = operation->getAttrOfType<StringAttr>(
+              "virtual_interface_clock_member"))
+        return clockMember;
+      return operation->getAttrOfType<StringAttr>("member_name");
+    };
+    if (!member(left) || member(left) != member(right))
+      return false;
+    SmallVector<Operation *> lhsChildren = getChildren(left);
+    SmallVector<Operation *> rhsChildren = getChildren(right);
+    return !lhsChildren.empty() && !rhsChildren.empty() &&
+           areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                             rhsChildren.front());
+  }
+
+  if (isa<semantic::SVElementSelectExpressionOp,
+          semantic::SVRangeSelectExpressionOp>(left)) {
+    SmallVector<Operation *> lhsChildren = getChildren(left);
+    SmallVector<Operation *> rhsChildren = getChildren(right);
+    if (lhsChildren.size() != rhsChildren.size() || lhsChildren.empty() ||
+        !areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                           rhsChildren.front()))
+      return false;
+    for (auto [lhs, rhs] :
+         llvm::zip_equal(ArrayRef<Operation *>(lhsChildren).drop_front(),
+                         ArrayRef<Operation *>(rhsChildren).drop_front())) {
+      std::optional<StringRef> lhsConstant = getElaboratedConstantSpelling(lhs);
+      std::optional<StringRef> rhsConstant = getElaboratedConstantSpelling(rhs);
+      if (!lhsConstant || !rhsConstant || *lhsConstant != *rhsConstant)
+        return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+static bool areEquivalentClockConditions(Operation *left, Operation *right) {
+  if (areEquivalentDirectClockAddresses(left, right))
+    return true;
+  if (!left || !right || left->getName() != right->getName())
+    return false;
+  if (std::optional<StringRef> lhs = getConstantSpelling(left)) {
+    std::optional<StringRef> rhs = getConstantSpelling(right);
+    return rhs && *lhs == *rhs;
+  }
+  if (!isa<semantic::SVBinaryExpressionOp, semantic::SVUnaryExpressionOp,
+           semantic::SVConversionExpressionOp>(left))
+    return false;
+  if (left->getAttr("operator_kind") != right->getAttr("operator_kind"))
+    return false;
+  if (left->getAttr("semantic_type") != right->getAttr("semantic_type"))
+    return false;
+  SmallVector<Operation *> lhsChildren = getChildren(left);
+  SmallVector<Operation *> rhsChildren = getChildren(right);
+  if (lhsChildren.size() != rhsChildren.size() || lhsChildren.empty())
+    return false;
+  for (auto [lhs, rhs] : llvm::zip_equal(lhsChildren, rhsChildren))
+    if (!areEquivalentClockConditions(lhs, rhs))
+      return false;
+  return true;
+}
+
+bool areEquivalentDirectClocks(Operation *left, Operation *right) {
+  auto lhs = dyn_cast_or_null<semantic::SVSignalEventControlOp>(left);
+  auto rhs = dyn_cast_or_null<semantic::SVSignalEventControlOp>(right);
+  if (!lhs || !rhs || lhs.getHasIff() != rhs.getHasIff())
+    return false;
+  SmallVector<Operation *> lhsChildren = getChildren(lhs);
+  SmallVector<Operation *> rhsChildren = getChildren(rhs);
+  size_t expectedChildren = lhs.getHasIff() ? 2 : 1;
+  if (lhsChildren.size() != expectedChildren ||
+      rhsChildren.size() != expectedChildren)
+    return false;
+  auto effectiveEdge = [](semantic::SVSignalEventControlOp event,
+                          Operation *expression) {
+    if (auto edge = expression->getAttrOfType<semantic::EdgeKindAttr>(
+            "virtual_interface_clock_event_edge"))
+      return edge.getValue();
+    if (auto edge = expression->getAttrOfType<semantic::EdgeKindAttr>(
+            clockingEventEdgeAttrName))
+      return edge.getValue();
+    return event.getEdgeKind();
+  };
+  if (effectiveEdge(lhs, lhsChildren.front()) !=
+          effectiveEdge(rhs, rhsChildren.front()) ||
+      (lhs.getHasIff() &&
+       !areEquivalentClockConditions(lhsChildren.back(), rhsChildren.back())))
+    return false;
+  auto qualifiedClockingDescriptor = [](Operation *expression) {
+    return expression->hasAttr(clockingEventHasIffAttrName) ||
+           expression->hasAttr(clockingEventMonitorRequiredAttrName) ||
+           expression->hasAttr(clockingEventListAttrName) ||
+           expression->hasAttr("virtual_interface_clock_event_has_iff") ||
+           expression->hasAttr("virtual_interface_clock_event_monitor") ||
+           expression->hasAttr("virtual_interface_clock_event_list");
+  };
+  bool lhsQualified = qualifiedClockingDescriptor(lhsChildren.front());
+  bool rhsQualified = qualifiedClockingDescriptor(rhsChildren.front());
+  if (lhsQualified || rhsQualified) {
+    if (lhsQualified != rhsQualified)
+      return false;
+    auto lhsBlock =
+        lhsChildren.front()->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto rhsBlock =
+        rhsChildren.front()->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    if (!lhsBlock || !rhsBlock || lhsBlock != rhsBlock)
+      return false;
+    if (isa<semantic::SVMemberAccessExpressionOp>(lhsChildren.front()) ||
+        isa<semantic::SVMemberAccessExpressionOp>(rhsChildren.front()))
+      return areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                               rhsChildren.front());
+    return true;
+  }
+  auto lhsClockingSymbol = lhsChildren.front()->getAttrOfType<SymbolRefAttr>(
+      clockingEventSymbolAttrName);
+  auto rhsClockingSymbol = rhsChildren.front()->getAttrOfType<SymbolRefAttr>(
+      clockingEventSymbolAttrName);
+  if (lhsClockingSymbol || rhsClockingSymbol) {
+    // A virtual clocking-block member may carry both its statically selected
+    // event symbol and a dynamic receiver. The symbol identifies the member,
+    // not the interface instance selected at runtime, so it must not bypass
+    // structural receiver comparison.
+    if (isa<semantic::SVMemberAccessExpressionOp>(lhsChildren.front()) ||
+        isa<semantic::SVMemberAccessExpressionOp>(rhsChildren.front()))
+      return areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                               rhsChildren.front());
+    auto identity = [](Operation *expression,
+                       SymbolRefAttr clockingSymbol) -> SymbolRefAttr {
+      if (clockingSymbol)
+        return clockingSymbol;
+      if (isa<semantic::SVNamedValueExpressionOp,
+              semantic::SVHierarchicalValueExpressionOp>(expression))
+        return expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      return {};
+    };
+    auto lhsIdentity = identity(lhsChildren.front(), lhsClockingSymbol);
+    auto rhsIdentity = identity(rhsChildren.front(), rhsClockingSymbol);
+    return lhsIdentity && rhsIdentity && lhsIdentity == rhsIdentity;
+  }
+  return areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                           rhsChildren.front());
+}
+
 StringAttr getSimulationClassSymbol(SymbolRefAttr semanticClass) {
   std::string name = "__talos_class_";
   StringRef leaf = semanticClass.getLeafReference();

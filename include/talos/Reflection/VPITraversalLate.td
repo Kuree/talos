@@ -51,6 +51,9 @@ def LateSequenceExprTargets : VPIObjectSet<"LateSequenceExprTargets",
    Constant, FuncCall, MethodFuncCall, SysFuncCall, LetExpr, SequenceInst,
    Distribution], [NetFamily, VariableFamily],
   [NamedEvent, NamedEventArray, VirtualInterfaceVar]>;
+def LateSequenceDeclExprTargets : VPIObjectSet<"LateSequenceDeclExprTargets",
+  !listconcat(LateSequenceExprTargets.objects, [MulticlockSequenceExpr]),
+  LateSequenceExprTargets.families, LateSequenceExprTargets.exclude>;
 def LatePropertyExprTargets : VPIObjectSet<"LatePropertyExprTargets",
   [RefObj, VarSelect, BitSelect, IndexedPartSelect, PartSelect, Operation,
    Constant, FuncCall, MethodFuncCall, SysFuncCall, LetExpr, SequenceInst,
@@ -299,7 +302,7 @@ def LateSequenceDeclFormals : VPITraversalEdge<LateSequenceDeclSource,
 def LateSequenceDeclVariables : VPITraversalEdge<LateSequenceDeclSource,
   VariablesRel, IterateMode, DataVariableObjects, NoOrder, "37.53">;
 def LateSequenceDeclExpr : VPITraversalEdge<LateSequenceDeclSource, ExprRel,
-  HandleMode, LateSequenceExprTargets, NoOrder, "37.53">;
+  HandleMode, LateSequenceDeclExprTargets, NoOrder, "37.53">;
 def LateSequenceFormalExpr : VPITraversalEdge<LateSeqFormalSource, ExprRel,
   HandleMode, LateSequenceArgumentTargets, NoOrder, "37.53">;
 def LateSequenceFormalTypespec : VPITraversalEdge<LateSeqFormalSource,

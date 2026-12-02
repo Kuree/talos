@@ -1,6 +1,7 @@
 //===- GeneratedVPIStaticArraysTest.cpp - Static array VPI tests --------===//
 
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
@@ -1852,6 +1853,102 @@ TEST(GeneratedVPIStaticArrays, RejectsSequenceCallWithWrongFormalCount) {
     return;
   }
   FAIL() << "missing nested sequence call fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, ReadsMulticlockSequencesAndLocalDelayRanges) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.multi_decl";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(signal, nullptr);
+  vpiHandle spec = vpi_handle(vpiPropertySpec, declaration);
+  ASSERT_NE(spec, nullptr);
+  vpiHandle negation = vpi_handle(vpiPropertyExpr, spec);
+  ASSERT_NE(negation, nullptr);
+  vpiHandle operands = vpi_iterate(vpiOperand, negation);
+  ASSERT_NE(operands, nullptr);
+  vpiHandle multiclock = vpi_scan(operands);
+  ASSERT_NE(multiclock, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  EXPECT_EQ(vpi_get(vpiType, multiclock), vpiMulticlockSequenceExpr);
+  EXPECT_EQ(vpi_get(vpiOpStrong, multiclock), 1);
+  EXPECT_EQ(vpi_iterate(vpiOperand, multiclock), nullptr);
+  EXPECT_EQ(vpi_handle(vpiClockedSeq, multiclock), nullptr);
+
+  vpiHandle segments = vpi_iterate(vpiClockedSeq, multiclock);
+  ASSERT_NE(segments, nullptr);
+  vpiHandle first = vpi_scan(segments);
+  vpiHandle second = vpi_scan(segments);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(vpi_scan(segments), nullptr);
+  EXPECT_EQ(vpi_get(vpiType, first), vpiClockedSeq);
+  EXPECT_EQ(vpi_get(vpiType, second), vpiClockedSeq);
+  EXPECT_EQ(vpi_compare_objects(first, second), 0);
+  vpiHandle firstClock = vpi_handle(vpiClockingEvent, first);
+  vpiHandle secondClock = vpi_handle(vpiClockingEvent, second);
+  ASSERT_NE(firstClock, nullptr);
+  ASSERT_NE(secondClock, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, firstClock), vpiPosedgeOp);
+  EXPECT_EQ(vpi_get(vpiOpType, secondClock), vpiNegedgeOp);
+
+  vpiHandle body = vpi_handle(vpiExpr, first);
+  vpiHandle last = vpi_handle(vpiExpr, second);
+  ASSERT_NE(body, nullptr);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(vpi_compare_objects(last, signal), 1);
+  EXPECT_EQ(vpi_get(vpiOpType, body), vpiCycleDelayOp);
+  vpiHandle local = vpi_iterate(vpiOperand, body);
+  ASSERT_NE(local, nullptr);
+  vpiHandle lhs = vpi_scan(local);
+  vpiHandle rhs = vpi_scan(local);
+  vpiHandle minimum = vpi_scan(local);
+  vpiHandle maximum = vpi_scan(local);
+  ASSERT_NE(lhs, nullptr);
+  ASSERT_NE(rhs, nullptr);
+  ASSERT_NE(minimum, nullptr);
+  ASSERT_NE(maximum, nullptr);
+  EXPECT_EQ(vpi_compare_objects(lhs, signal), 1);
+  EXPECT_EQ(vpi_compare_objects(rhs, signal), 1);
+  EXPECT_EQ(integerValue(minimum), 2);
+  EXPECT_EQ(integerValue(maximum), 3);
+  EXPECT_EQ(vpi_scan(local), nullptr);
+  const char *spelling = vpi_get_str(vpiDecompile, negation);
+  ASSERT_NE(spelling, nullptr);
+  EXPECT_NE(std::string_view(spelling).find("strong("), std::string_view::npos);
+  EXPECT_NE(std::string_view(spelling).find("##["), std::string_view::npos);
+  EXPECT_NE(std::string_view(spelling).find(" ##1 @("), std::string_view::npos);
+  for (vpiHandle handle :
+       {declaration, signal, spec, negation, multiclock, first, second,
+        firstClock, secondClock, body, last, lhs, rhs, minimum, maximum})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsHandoffOnFirstClockedSequence) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+    ExpressionNodeView segment(bytes);
+    if (segment.getKind() != vpiClockedSeq ||
+        segment.getFrozenValueIndex() != UINT32_MAX)
+      continue;
+    ExpressionNodeWriter(bytes).setFrozenValueIndex(
+        clockedSequenceStrictHandoff);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing clocked sequence fixture";
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsSequenceDirectionOnPropertyFormal) {

@@ -36,6 +36,9 @@
 
 namespace talos::simlowering {
 
+/// Compare the frozen event, edge, qualifier and receiver of direct clocks.
+bool areEquivalentDirectClocks(mlir::Operation *left, mlir::Operation *right);
+
 namespace sim = ::talos::sim;
 namespace semantic = ::talos::ir;
 

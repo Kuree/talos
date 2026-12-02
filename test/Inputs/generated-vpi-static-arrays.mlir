@@ -570,6 +570,73 @@ module attributes {
     simulation.vpi_relation.decl <kind = symbol, symbol = @seq_call>
         selector 89 iterate ordinal 3 to <kind = storage, id = 0 : i64>
 
+    simulation.vpi_object.anchor @multi_decl id 81 type 655 in 1
+        parent @top ordinal 20 hierarchy "top.multi_decl" debug "multi_decl"
+    simulation.vpi_object.anchor @multi_spec id 82 type 656 in 1
+        parent @multi_decl ordinal 0 hierarchy "" debug ""
+    simulation.vpi_expression.decl @multi_not id 22 type 39 in 1
+        owned_by <kind = symbol, symbol = @multi_spec> selector 657 handle ordinal 0
+        <{op_type = 3 : i32, source_only, source_flags = 1 : i32}>
+    simulation.vpi_expression.decl @multi_seq id 23 type 658 in 1
+        owned_by <kind = symbol, symbol = @multi_not> selector 97 iterate ordinal 0
+        <{source_only, source_flags = 6 : i32}>
+    simulation.vpi_expression.decl @first_segment id 24 type 659 in 1
+        owned_by <kind = symbol, symbol = @multi_seq> selector 659 iterate ordinal 0
+        <{source_only}>
+    simulation.vpi_expression.decl @last_segment id 25 type 659 in 1
+        owned_by <kind = symbol, symbol = @multi_seq> selector 659 iterate ordinal 1
+        <{source_only, source_flags = 8 : i32}>
+    simulation.vpi_expression.decl @first_event id 26 type 39 in 1
+        owned_by <kind = symbol, symbol = @first_segment> selector 690 handle ordinal 0
+        <{op_type = 39 : i32, source_only}>
+    simulation.vpi_expression.decl @last_event id 27 type 39 in 1
+        owned_by <kind = symbol, symbol = @last_segment> selector 690 handle ordinal 0
+        <{op_type = 40 : i32, source_only}>
+    simulation.vpi_expression.decl @local_concat id 28 type 39 in 1
+        owned_by <kind = symbol, symbol = @first_segment> selector 102 handle ordinal 0
+        <{op_type = 54 : i32, source_only, source_flags = 1 : i32}>
+    simulation.vpi_expression.decl @local_min id 29 type 7 in 1
+        owned_by <kind = symbol, symbol = @local_concat> selector 97 iterate ordinal 2
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [2 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_expression.decl @local_max id 30 type 7 in 1
+        owned_by <kind = symbol, symbol = @local_concat> selector 97 iterate ordinal 3
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [3 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @multi_spec>
+        selector 657 handle ordinal 0 to <kind = symbol, symbol = @multi_not>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @multi_not>
+        selector 97 iterate ordinal 0 to <kind = symbol, symbol = @multi_seq>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @multi_seq>
+        selector 659 iterate ordinal 0 to <kind = symbol, symbol = @first_segment>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @multi_seq>
+        selector 659 iterate ordinal 1 to <kind = symbol, symbol = @last_segment>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @first_segment>
+        selector 690 handle ordinal 0 to <kind = symbol, symbol = @first_event>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @first_segment>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @local_concat>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @last_segment>
+        selector 690 handle ordinal 0 to <kind = symbol, symbol = @last_event>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @last_segment>
+        selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @first_event>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @last_event>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @local_concat>
+        selector 97 iterate ordinal 0 to <kind = storage, id = 0 : i64>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @local_concat>
+        selector 97 iterate ordinal 1 to <kind = storage, id = 0 : i64>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @local_concat>
+        selector 97 iterate ordinal 2 to <kind = symbol, symbol = @local_min>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @local_concat>
+        selector 97 iterate ordinal 3 to <kind = symbol, symbol = @local_max>
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

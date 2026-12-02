@@ -48,7 +48,8 @@ public:
   resolve(mlir::Operation *expression, sim::VPIObjectRefAttr owner,
           uint32_t ownerKind, uint64_t scope, uint32_t selector,
           sim::VPIRelationMode mode = sim::VPIRelationMode::Handle,
-          uint64_t ordinal = 0, bool sequenceOnly = false);
+          uint64_t ordinal = 0, bool sequenceOnly = false,
+          mlir::Operation *sequenceClock = nullptr);
 
   /// Validate every expression before emitting an iterated relation group.
   /// Unsupported labels leave the entire group unavailable, without gaps.
@@ -62,7 +63,8 @@ private:
   resolveImpl(mlir::Operation *expression, sim::VPIObjectRefAttr owner,
               uint32_t ownerKind, uint64_t scope, uint32_t selector,
               sim::VPIRelationMode mode, uint64_t ordinal, bool materialize,
-              bool sequenceOnly = false);
+              bool sequenceOnly = false,
+              mlir::Operation *sequenceClock = nullptr);
   sim::SimDesignOp design;
   VPIExpressionResolver declarations;
   mlir::OpBuilder &builder;

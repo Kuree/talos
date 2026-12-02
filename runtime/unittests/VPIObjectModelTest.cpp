@@ -79,7 +79,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
 constexpr size_t kExpectedTraversalCount = 1956;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
-constexpr size_t kExpectedPropertyCount = 2342;
+constexpr size_t kExpectedPropertyCount = 2343;
 static_assert(sizeof(vpiProperties) / sizeof(vpiProperties[0]) ==
               kExpectedPropertyCount);
 constexpr size_t kExpectedValuePolicyCount = 57;
@@ -640,7 +640,8 @@ std::map<uint32_t, KindSet> buildReadPropertyApplicabilityOracle() {
   add({vpiIf, vpiIfElse, vpiCase}, {vpiQualifier});
   add({vpiClockingBlock, vpiClockingIODecl}, {vpiInputEdge, vpiOutputEdge});
   add({vpiRefObj}, {vpiGeneric});
-  add({vpiOperation, vpiSequenceInst}, {vpiOpStrong});
+  add({vpiOperation, vpiSequenceInst, vpiMulticlockSequenceExpr},
+      {vpiOpStrong});
   add({vpiImmediateAssert, vpiImmediateAssume, vpiImmediateCover},
       {vpiIsDeferred, vpiIsFinal});
   add({vpiCover}, {vpiIsCoverSequence});

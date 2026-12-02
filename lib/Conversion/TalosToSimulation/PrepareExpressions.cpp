@@ -150,9 +150,10 @@ VPIExpressionMaterializer::resolve(Operation *expression,
                                    sim::VPIObjectRefAttr owner,
                                    uint32_t ownerKind, uint64_t scope,
                                    uint32_t selector, sim::VPIRelationMode mode,
-                                   uint64_t ordinal, bool sequenceOnly) {
+                                   uint64_t ordinal, bool sequenceOnly,
+                                   Operation *sequenceClock) {
   return resolveImpl(expression, owner, ownerKind, scope, selector, mode,
-                     ordinal, true, sequenceOnly);
+                     ordinal, true, sequenceOnly, sequenceClock);
 }
 
 FailureOr<std::optional<SmallVector<VPIExpressionEndpoint>>>
@@ -339,6 +340,172 @@ static Operation *undelayedFirstSequence(Operation *source, unsigned count) {
              : nullptr;
 }
 
+constexpr size_t noSequencePart = SIZE_MAX;
+
+struct SequenceClockPartition {
+  struct Body {
+    Operation *source;
+    DictionaryAttr delay{};
+    size_t left = noSequencePart, right = noSequencePart;
+  };
+  struct Segment {
+    Operation *clock;
+    size_t body;
+    size_t next = noSequencePart;
+    bool strictHandoff = false;
+  };
+  SmallVector<Body> bodies;
+  SmallVector<Segment> segments;
+  size_t first = noSequencePart;
+  bool hasExplicitClock = false;
+};
+
+static bool sameSequenceClock(Operation *left, Operation *right) {
+  if (left == right || areEquivalentDirectClocks(left, right))
+    return true;
+  if (!isa_and_nonnull<semantic::SVEventListControlOp>(left) ||
+      !isa_and_nonnull<semantic::SVEventListControlOp>(right))
+    return false;
+  auto lhs = getChildren(left), rhs = getChildren(right);
+  if (lhs.size() != rhs.size())
+    return false;
+  return llvm::all_of(llvm::zip_equal(lhs, rhs), [](auto pair) {
+    return sameSequenceClock(std::get<0>(pair), std::get<1>(pair));
+  });
+}
+
+// A sequence operator that cannot cross a clock boundary inherits the
+// common clock of its operands. Its VPI body remains an intact expression.
+static Operation *singleSequenceClock(Operation *source, Operation *clock,
+                                      bool &hasExplicitClock) {
+  auto children = getChildren(source);
+  if (isa<semantic::SVClockingAssertionExprOp>(source)) {
+    hasExplicitClock = true;
+    return children.size() == 2
+               ? singleSequenceClock(children.back(), children.front(),
+                                     hasExplicitClock)
+               : nullptr;
+  }
+  if (auto call = dyn_cast<semantic::SVAssertionInstanceExpressionOp>(source)) {
+    auto type = call->getAttrOfType<TypeAttr>("semantic_type");
+    return type && isa<semantic::SequenceType>(type.getValue()) &&
+                   call.getHasExpandedBody() && !children.empty()
+               ? singleSequenceClock(children.front(), clock, hasExplicitClock)
+               : nullptr;
+  }
+  if (isa<semantic::SVSimpleAssertionExprOp,
+          semantic::SVSequenceWithMatchExprOp,
+          semantic::SVFirstMatchAssertionExprOp>(source))
+    return children.empty()
+               ? nullptr
+               : singleSequenceClock(children.front(), clock, hasExplicitClock);
+  if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(source)) {
+    uint32_t code = temporalBinaryCode(binary.getOperatorKind());
+    if (code != 55 && code != 57 && code != 58 && code != 79 && code != 80)
+      return nullptr;
+  } else if (!isa<semantic::SVSequenceConcatExprOp>(source)) {
+    return clock;
+  }
+  Operation *common = nullptr;
+  for (Operation *child : children) {
+    Operation *next = singleSequenceClock(child, clock, hasExplicitClock);
+    if (!next || (common && !sameSequenceClock(common, next)))
+      return nullptr;
+    common = next;
+  }
+  return common;
+}
+
+// IEEE 1800-2023 16.13.1 and 16.13.3. Slang's clocking nodes own the
+// expression through which their clock flows. Joining sibling subtrees
+// must use the parent's ambient clock. Keep each local concatenation in
+// the segment's body and encode an unlike-clock delay at the boundary.
+static SequenceClockPartition partitionSequenceClocks(Operation *expression,
+                                                      Operation *ambientClock) {
+  SequenceClockPartition result;
+  using Ends = std::pair<size_t, size_t>;
+  auto addBody = [&](SequenceClockPartition::Body body) {
+    result.bodies.push_back(body);
+    return result.bodies.size() - 1;
+  };
+  auto partition = [&](auto &self, Operation *source,
+                       Operation *clock) -> std::optional<Ends> {
+    if (auto clocked = dyn_cast<semantic::SVClockingAssertionExprOp>(source)) {
+      auto children = getChildren(clocked);
+      if (children.size() != 2)
+        return std::nullopt;
+      result.hasExplicitClock = true;
+      return self(self, children.back(), children.front());
+    }
+    if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(source)) {
+      auto children = getChildren(concat);
+      ArrayAttr delays = concat.getDelays();
+      if (children.empty() || children.size() != delays.size())
+        return std::nullopt;
+      Ends joined{noSequencePart, noSequencePart};
+      for (auto [ordinal, child] : llvm::enumerate(children)) {
+        auto delay = dyn_cast<DictionaryAttr>(delays[ordinal]);
+        auto minimum = delay ? delay.getAs<IntegerAttr>("min") : IntegerAttr{};
+        auto maximum = delay ? delay.getAs<IntegerAttr>("max") : IntegerAttr{};
+        if (!minimum || minimum.getInt() < 0 ||
+            (maximum && maximum.getInt() < minimum.getInt()))
+          return std::nullopt;
+        auto part = self(self, child, clock);
+        if (!part)
+          return std::nullopt;
+        auto [first, last] = *part;
+        if (ordinal == 0) {
+          joined = *part;
+          if (delay.contains("source_range") || minimum.getInt() != 0 ||
+              !maximum || maximum.getInt() != 0) {
+            auto &segment = result.segments[first];
+            segment.body =
+                addBody({source, delay, noSequencePart, segment.body});
+          }
+          continue;
+        }
+        auto &previous = result.segments[joined.second];
+        auto &following = result.segments[first];
+        if (sameSequenceClock(previous.clock, following.clock)) {
+          previous.body =
+              addBody({source, delay, previous.body, following.body});
+          previous.next = following.next;
+          if (first != last)
+            joined.second = last;
+        } else {
+          if (!maximum || minimum.getInt() != maximum.getInt() ||
+              minimum.getInt() > 1)
+            return std::nullopt;
+          following.strictHandoff = minimum.getInt() == 1;
+          previous.next = first;
+          joined.second = last;
+        }
+      }
+      return joined;
+    }
+    clock = singleSequenceClock(source, clock, result.hasExplicitClock);
+    if (!clock)
+      return std::nullopt;
+    size_t index = result.segments.size();
+    result.segments.push_back({clock, addBody({source})});
+    return Ends{index, index};
+  };
+  auto ends = partition(partition, expression, ambientClock);
+  if (ends && result.hasExplicitClock) {
+    result.first = ends->first;
+  } else if (!ends && !result.hasExplicitClock) {
+    // A missing leading clock must not hide clocking syntax later in the
+    // sequence when the caller falls back to ordinary expression planning.
+    result.hasExplicitClock =
+        expression
+            ->walk([](semantic::SVClockingAssertionExprOp) {
+              return WalkResult::interrupt();
+            })
+            .wasInterrupted();
+  }
+  return result;
+}
+
 struct AssertionActual {
   Operation *expression;
   bool event;
@@ -386,7 +553,8 @@ FailureOr<std::optional<VPIExpressionEndpoint>>
 VPIExpressionMaterializer::resolveImpl(
     Operation *expression, sim::VPIObjectRefAttr owner, uint32_t ownerKind,
     uint64_t scope, uint32_t selector, sim::VPIRelationMode mode,
-    uint64_t ordinal, bool materialize, bool sequenceOnly) {
+    uint64_t ordinal, bool materialize, bool sequenceOnly,
+    Operation *sequenceClock) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
@@ -416,6 +584,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool unqualifiedEvent = false;
     bool clockEvent = false;
     bool sequenceOnly = false;
+    Operation *sequenceClock = nullptr;
     size_t parent = SIZE_MAX;
     std::optional<bool> sequenceStrength{};
   };
@@ -423,6 +592,7 @@ VPIExpressionMaterializer::resolveImpl(
   plan.push_back({expression, {}});
   plan.front().clockEvent = selector == uint32_t(Rel::ClockingEventRel);
   plan.front().sequenceOnly = sequenceOnly;
+  plan.front().sequenceClock = sequenceClock;
   auto appendChild = [&](size_t parent, Planned child) -> FailureOr<unsigned> {
     if (plan.size() >= std::numeric_limits<unsigned>::max())
       return plan[parent].source->emitError(
@@ -433,9 +603,68 @@ VPIExpressionMaterializer::resolveImpl(
     child.clockEvent |= plan[parent].clockEvent;
     child.sequenceOnly |=
         plan[parent].sequenceOnly || plan[parent].sequenceStrength.has_value();
+    if (!child.sequenceClock && !child.clockEvent)
+      child.sequenceClock = plan[parent].sequenceClock;
     plan.push_back(std::move(child));
     plan[parent].children.push_back(index);
     return index;
+  };
+  auto appendTemporalBound =
+      [&](size_t index, Operation *source,
+          std::optional<int64_t> bound) -> LogicalResult {
+    Planned operand{source, {}};
+    operand.kind = uint32_t(Kind::Constant);
+    operand.sourceOnly = !bound;
+    if (bound) {
+      auto type = builder.getIntegerType(*bound <= INT32_MAX ? 32 : 64);
+      auto semantic =
+          makeVPITypeSemantics(type, getSemanticLocation(source), {}, nullptr);
+      if (failed(semantic))
+        return failure();
+      operand.type = type;
+      operand.semantic = *semantic;
+      operand.frozen = sim::FrozenConstantAttr::get(
+          builder.getContext(), type,
+          builder.getArrayAttr({builder.getIntegerAttr(type, *bound),
+                                builder.getIntegerAttr(type, 0)}),
+          false);
+    }
+    return success(succeeded(appendChild(index, std::move(operand))));
+  };
+  auto sequenceStrengthFlags = [](std::optional<bool> strength) -> uint32_t {
+    return strength ? reflection::expressionStrengthKnown |
+                          (*strength ? reflection::expressionStrong : 0)
+                    : 0;
+  };
+  auto materializePartitionBody = [&](auto &self, size_t index,
+                                      const SequenceClockPartition &partition,
+                                      size_t part) -> LogicalResult {
+    const auto &body = partition.bodies[part];
+    plan[index].source = body.source;
+    if (!body.delay)
+      return success();
+    plan[index].kind = uint32_t(Kind::Operation);
+    plan[index].code = body.left == noSequencePart ? 53 : 54;
+    plan[index].sourceOnly = true;
+    plan[index].sourceFlags =
+        reflection::expressionTemporal |
+        sequenceStrengthFlags(plan[index].sequenceStrength);
+    for (size_t operand : {body.left, body.right}) {
+      if (operand == noSequencePart)
+        continue;
+      auto child = appendChild(index, {partition.bodies[operand].source, {}});
+      if (failed(child) || failed(self(self, *child, partition, operand)))
+        return failure();
+    }
+    auto minimum = body.delay.getAs<IntegerAttr>("min");
+    auto maximum = body.delay.getAs<IntegerAttr>("max");
+    if (failed(appendTemporalBound(index, body.source, minimum.getInt())))
+      return failure();
+    if (!maximum || maximum.getInt() != minimum.getInt())
+      return appendTemporalBound(index, body.source,
+                                 maximum ? std::optional(maximum.getInt())
+                                         : std::nullopt);
+    return success();
   };
   // The source AST is an owned tree. Each visit is a separate occurrence;
   // even repeated declaration leaves occupy distinct ordered operand slots.
@@ -449,7 +678,62 @@ VPIExpressionMaterializer::resolveImpl(
     // declared type and are resized by the operator. Unsized X/Z filling
     // remains unavailable until its context can be represented exactly.
     llvm::SmallPtrSet<Operation *, 4> clockingEvents;
+    bool partitioned = false;
     for (;;) {
+      if ((isa<semantic::SVSequenceConcatExprOp>(source) &&
+           !plan[index].sequenceCount) ||
+          (isa<semantic::SVClockingAssertionExprOp>(source) &&
+           (plan[index].sequenceOnly || plan[index].sequenceStrength))) {
+        auto partition =
+            partitionSequenceClocks(source, plan[index].sequenceClock);
+        if (partition.hasExplicitClock && partition.first == noSequencePart)
+          return unsupported();
+        if (partition.first != noSequencePart) {
+          auto &first = partition.segments[partition.first];
+          if (first.next == noSequencePart) {
+            plan[index].sequenceClock = first.clock;
+            if (!partition.bodies[first.body].delay) {
+              source = partition.bodies[first.body].source;
+              continue;
+            }
+            if (failed(materializePartitionBody(materializePartitionBody, index,
+                                                partition, first.body)))
+              return failure();
+          } else {
+            plan[index].kind = uint32_t(Kind::MulticlockSequenceExpr);
+            plan[index].sourceOnly = true;
+            plan[index].sourceFlags =
+                sequenceStrengthFlags(plan[index].sequenceStrength);
+            for (size_t item = partition.first; item != noSequencePart;
+                 item = partition.segments[item].next) {
+              const auto &segment = partition.segments[item];
+              auto *bodySource = partition.bodies[segment.body].source;
+              Planned clocked{bodySource, {}};
+              clocked.kind = uint32_t(Kind::ClockedSeq);
+              clocked.sourceOnly = true;
+              if (segment.strictHandoff)
+                clocked.sourceFlags = reflection::clockedSequenceStrictHandoff;
+              auto child = appendChild(index, std::move(clocked));
+              if (failed(child))
+                return failure();
+              Planned event{segment.clock, {}};
+              event.clockEvent = true;
+              if (failed(appendChild(*child, std::move(event))))
+                return failure();
+              Planned body{bodySource, {}};
+              body.sequenceOnly = true;
+              body.sequenceClock = segment.clock;
+              auto bodyIndex = appendChild(*child, std::move(body));
+              if (failed(bodyIndex) || failed(materializePartitionBody(
+                                           materializePartitionBody, *bodyIndex,
+                                           partition, segment.body)))
+                return failure();
+            }
+          }
+          partitioned = true;
+          break;
+        }
+      }
       if (plan[index].clockEvent &&
           isa<semantic::SVArbitrarySymbolExpressionOp>(source)) {
         auto reference = source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
@@ -517,6 +801,8 @@ VPIExpressionMaterializer::resolveImpl(
       } else
         break;
     }
+    if (partitioned)
+      continue;
     plan[index].source = source;
     if (auto endpoint = declarations.resolve(source)) {
       if (plan[index].sequenceStrength)
@@ -664,8 +950,6 @@ VPIExpressionMaterializer::resolveImpl(
                                                        temporal->bounds.size()))
         return unsupported();
     } else if (isa<semantic::SVClockingAssertionExprOp>(source)) {
-      // A clock in a sequence-only operand needs the separate §37.56
-      // clocked-sequence graph.
       if (plan[index].sequenceOnly)
         return unsupported();
       kind = uint32_t(Kind::ClockedProp);
@@ -843,6 +1127,8 @@ VPIExpressionMaterializer::resolveImpl(
         operand.sequenceCount = temporal->leftSequenceCount;
       operand.unqualifiedEvent = child == source && !operand.sequenceCount;
       operand.clockEvent = kind == uint32_t(Kind::ClockedProp) && ordinal == 0;
+      if (kind == uint32_t(Kind::ClockedProp) && ordinal == 1)
+        operand.sequenceClock = children.front();
       operand.sequenceOnly =
           temporal && ((code >= 53 && code <= 61) ||
                        (ordinal == 0 && (code == 51 || code == 52 ||
@@ -852,26 +1138,9 @@ VPIExpressionMaterializer::resolveImpl(
     }
     if (temporal)
       for (auto bound : temporal->bounds) {
-        Planned operand{source, {}};
-        operand.kind = uint32_t(Kind::Constant);
-        operand.sourceOnly = !bound;
-        if (bound) {
-          if (*bound < 0)
-            return unsupported();
-          auto type = builder.getIntegerType(*bound <= INT32_MAX ? 32 : 64);
-          auto semantic = makeVPITypeSemantics(
-              type, getSemanticLocation(source), {}, nullptr);
-          if (failed(semantic))
-            return failure();
-          operand.type = type;
-          operand.semantic = *semantic;
-          operand.frozen = sim::FrozenConstantAttr::get(
-              builder.getContext(), type,
-              builder.getArrayAttr({builder.getIntegerAttr(type, *bound),
-                                    builder.getIntegerAttr(type, 0)}),
-              false);
-        }
-        if (failed(appendChild(index, std::move(operand))))
+        if (bound && *bound < 0)
+          return unsupported();
+        if (failed(appendTemporalBound(index, source, bound)))
           return failure();
       }
   }
@@ -1227,14 +1496,15 @@ static LogicalResult materializeAssertionExpressions(
         FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
   };
   auto emitExpression = [&](sim::SimVPIObjectAnchorOp owner, uint32_t selector,
-                            Operation *expression,
-                            bool sequenceOnly = false) -> LogicalResult {
+                            Operation *expression, bool sequenceOnly = false,
+                            Operation *sequenceClock =
+                                nullptr) -> LogicalResult {
     if (!expression)
       return success();
     auto source = reference(owner);
     auto target = materializer.resolve(
         expression, source, owner.getVpiKind(), owner.getEnclosingScopeId(),
-        selector, sim::VPIRelationMode::Handle, 0, sequenceOnly);
+        selector, sim::VPIRelationMode::Handle, 0, sequenceOnly, sequenceClock);
     if (failed(target))
       return failure();
     if (*target)
@@ -1313,7 +1583,8 @@ static LogicalResult materializeAssertionExpressions(
   };
   auto emitSpec = [&](Operation *source, sim::SimVPIObjectAnchorOp owner,
                       PropertySpecParts parts, Operation *disable,
-                      bool sequenceOnly = false) -> LogicalResult {
+                      bool sequenceOnly = false,
+                      Operation *inferredClock = nullptr) -> LogicalResult {
     auto spec = create(source, Kind::PropertySpec, owner);
     if (failed(emitExpression(spec, uint32_t(Rel::ClockingEventRel),
                               parts.clock)) ||
@@ -1325,7 +1596,8 @@ static LogicalResult materializeAssertionExpressions(
       return emitInstance(expression, spec, declaration,
                           propertyDisable(expression));
     return emitExpression(spec, uint32_t(Kind::PropertyExpr), expression,
-                          sequenceOnly);
+                          sequenceOnly,
+                          parts.clock ? parts.clock : inferredClock);
   };
 
   auto setDeclarationType = [&](Operation *source,
@@ -1468,7 +1740,8 @@ static LogicalResult materializeAssertionExpressions(
         return failure();
     } else if (failed(emitSpec(property, occurrence.owner, parts, disable,
                                assertion.getAssertionKind() ==
-                                   semantic::SVAssertionKind::CoverSequence))) {
+                                   semantic::SVAssertionKind::CoverSequence,
+                               occurrence.clock))) {
       return failure();
     }
   }

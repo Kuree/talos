@@ -405,11 +405,11 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
-  if (flags && (!sourceOnly || getDefinitionAttr() ||
-                !(kind == Kind::Operation
-                      ? reflection::validExpressionSourceFlags(flags)
-                      : kind == Kind::SequenceInst &&
-                            reflection::validVPISequenceInstanceFlags(flags))))
+  if (flags &&
+      (!sourceOnly || getDefinitionAttr() ||
+       !(kind == Kind::Operation ? reflection::validExpressionSourceFlags(flags)
+                                 : reflection::validVPIAssertionStructureFlags(
+                                       getVpiKind(), flags))))
     return emitOpError("invalid source flags on assertion expression");
   if (flags & reflection::expressionTemporal) {
     uint32_t code = *getOpType();
@@ -914,9 +914,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
                                       "integral value or source-only syntax");
-      bool propertyValue =
-          assertionStructure && (selector == uint32_t(Relation::ConditionRel) ||
-                                 selector == uint32_t(Relation::ExprRel));
+      bool propertyValue = reflection::isVPIAssertionValueControlSlot(
+          expression.getVpiKind(), selector);
       if (sourceOnlyChild &&
           (plainOperator || propertyClock || propertyValue)) {
         auto child = cast<SimVPIExpressionDeclOp>(target->second.operation);
@@ -927,12 +926,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           return expression.emitOpError(
               "control slot requires an ordinary value or clock expression");
       }
-      bool operand =
-          relation.getSelector() == uint32_t(Relation::OperandRel) ||
-          (assertionStructure &&
-           (relation.getSelector() == uint32_t(Relation::ExprRel) ||
-            relation.getSelector() == uint32_t(Relation::ArgumentRel) ||
-            relation.getSelector() == uint32_t(Kind::CasePropertyItem)));
+      bool operand = selector == uint32_t(Relation::OperandRel);
+      if (assertionStructure)
+        for (auto slot :
+             reflection::vpiAssertionOperandRanges(expression.getVpiKind(), 2))
+          if (slot.count && slot.selector == selector)
+            operand = slot.iterate;
       if (relation.getMode() !=
           (operand ? VPIRelationMode::Iterate : VPIRelationMode::Handle))
         return expression.emitOpError(
@@ -974,6 +973,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                   FlatSymbolRefAttr::get(declaration)) != count - 1)
             return expression.emitOpError(
                 "sequence arguments must match the exact declaration formals");
+        }
+        if (expression.getVpiKind() == uint32_t(Kind::MulticlockSequenceExpr)) {
+          auto first = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+              children[uint32_t(Kind::ClockedSeq)].front().operation);
+          if (!first || first.getSourceFlags().value_or(0))
+            return expression.emitOpError(
+                "first clocked sequence cannot have a handoff");
         }
         if (expression.getVpiKind() == uint32_t(Kind::CaseProperty)) {
           bool seenDefault = false;

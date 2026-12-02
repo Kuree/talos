@@ -15,6 +15,8 @@ inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::CaseProperty) ||
          kind == uint32_t(VPIObjectKind::CasePropertyItem) ||
          kind == uint32_t(VPIObjectKind::ClockedProp) ||
+         kind == uint32_t(VPIObjectKind::ClockedSeq) ||
+         kind == uint32_t(VPIObjectKind::MulticlockSequenceExpr) ||
          kind == uint32_t(VPIObjectKind::SequenceInst);
 }
 
@@ -22,11 +24,13 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
                                                        uint32_t count) {
   switch (static_cast<VPIObjectKind>(kind)) {
   case VPIObjectKind::CaseProperty:
+  case VPIObjectKind::MulticlockSequenceExpr:
     return count >= 2;
   case VPIObjectKind::CasePropertyItem:
   case VPIObjectKind::SequenceInst:
     return count >= 1;
   case VPIObjectKind::ClockedProp:
+  case VPIObjectKind::ClockedSeq:
     return count == 2;
   default:
     return false;
@@ -65,8 +69,8 @@ struct VPIAssertionOperandRange {
   bool iterate = false;
 };
 
-// IEEE 1800-2023 37.52–37.54. Each structure stores a single edge followed
-// by another edge or a dense group. Default case arms have no labels.
+// IEEE 1800-2023 37.52–37.56. Each structure stores fixed slots or dense
+// groups. Default case arms have no labels.
 inline constexpr std::array<VPIAssertionOperandRange, 2>
 vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   using Kind = VPIObjectKind;
@@ -83,6 +87,12 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   case Kind::ClockedProp:
     return {{{uint32_t(Rel::ClockingEventRel), 0, 1, false},
              {uint32_t(Kind::PropertyExpr), 1, 1, false}}};
+  case Kind::ClockedSeq:
+    return {{{uint32_t(Rel::ClockingEventRel), 0, 1, false},
+             {uint32_t(Rel::ExprRel), 1, 1, false}}};
+  case Kind::MulticlockSequenceExpr:
+    return {
+        {{uint32_t(Kind::ClockedSeq), 0, count, true}, {0, count, 0, false}}};
   case Kind::SequenceInst:
     return {{{uint32_t(Kind::SequenceDecl), 0, 1, false},
              {uint32_t(Rel::ArgumentRel), 1, count - 1, true}}};
@@ -116,12 +126,37 @@ inline constexpr bool validVPISequenceInstanceFlags(uint32_t flags) {
          flags == (expressionStrengthKnown | expressionStrong);
 }
 
+// IEEE 1800-2023 16.13.1 and 37.56. A later segment starts at the nearest
+// possibly overlapping tick by default. This bit selects the strictly
+// subsequent tick (##1). The first segment carries no handoff.
+inline constexpr uint32_t clockedSequenceStrictHandoff = UINT32_C(1) << 3;
+
+inline constexpr bool validVPIAssertionStructureFlags(uint32_t kind,
+                                                      uint32_t flags) {
+  using Kind = VPIObjectKind;
+  return kind == uint32_t(Kind::ClockedSeq)
+             ? flags == clockedSequenceStrictHandoff
+             : (kind == uint32_t(Kind::SequenceInst) ||
+                kind == uint32_t(Kind::MulticlockSequenceExpr)) &&
+                   validVPISequenceInstanceFlags(flags);
+}
+
+inline constexpr bool isVPIAssertionValueControlSlot(uint32_t kind,
+                                                     uint32_t selector) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  return (kind == uint32_t(Kind::CaseProperty) &&
+          selector == uint32_t(Rel::ConditionRel)) ||
+         (kind == uint32_t(Kind::CasePropertyItem) &&
+          selector == uint32_t(Rel::ExprRel));
+}
+
 inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
                                                  uint32_t selector) {
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))
-    if (range.selector == selector)
+    if (range.count && range.selector == selector)
       return true;
   return false;
 }

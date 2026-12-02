@@ -4093,8 +4093,8 @@ bool validateExpressions(const Database &database,
           (!sourceOnly || definitionDefault || code ||
            !assertionSlots[0].count ||
            (read32(node + 28) != UINT32_MAX &&
-            (kind != Kind::SequenceInst ||
-             !talos::reflection::validVPISequenceInstanceFlags(sourceFlags)))))
+            !talos::reflection::validVPIAssertionStructureFlags(uint32_t(kind),
+                                                                sourceFlags))))
         return false;
       bool temporal = sourceFlags & talos::reflection::expressionTemporal;
       bool plainOperator =
@@ -4293,6 +4293,10 @@ bool validateExpressions(const Database &database,
               (!childNode || (read32(childNode + 12) == 1 &&
                               std::exchange(seenDefault, true))))
             return false;
+          if (kind == Kind::MulticlockSequenceExpr &&
+              (!childNode ||
+               (child == 0 && read32(childNode + 28) != UINT32_MAX)))
+            return false;
         }
         if ((assertionStructure || plainOperator) && childNode &&
             read32(childNode + 4) == UINT32_MAX) {
@@ -4303,8 +4307,8 @@ bool validateExpressions(const Database &database,
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
           if ((plainOperator || propertyClock ||
-               selector == uint32_t(Rel::ConditionRel) ||
-               selector == uint32_t(Rel::ExprRel)) &&
+               talos::reflection::isVPIAssertionValueControlSlot(uint32_t(kind),
+                                                                 selector)) &&
               !talos::reflection::isVPISourceControlOperand(
                   childKind, read16(childNode + 2),
                   read32(childNode + 28) != UINT32_MAX, eventSlot))
