@@ -2754,7 +2754,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     SmallVector<StringAttr> names;
     for (auto [index, current] : llvm::enumerate(path)) {
       // Frontend semantic references omit wrappers around elaborated instance
-      // bodies and generic-class specializations. Preserve the target symbol
+      // bodies, generic-class specializations and out-of-block method bodies
+      // (whose semantic parent is the class, 8.24). Preserve the target symbol
       // itself and every component that participates in frontend identity.
       if (collapseTransparentWrappers && current != symbol &&
           index + 1 < path.size() &&
@@ -2764,7 +2765,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
            (isa<semantic::SVCheckerInstanceSymbolOp>(current) &&
             isa<semantic::SVCheckerInstanceBodySymbolOp>(path[index + 1])) ||
            (isa<semantic::SVGenericClassDefSymbolOp>(current) &&
-            isa<semantic::SVClassTypeOp>(path[index + 1]))))
+            isa<semantic::SVClassTypeOp>(path[index + 1])) ||
+           (isa<semantic::SVMethodPrototypeSymbolOp>(current) &&
+            isa<semantic::SVSubroutineSymbolOp>(path[index + 1]))))
         continue;
       names.push_back(SymbolTable::getSymbolName(current));
     }
