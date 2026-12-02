@@ -12,6 +12,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace mlir;
@@ -33,6 +34,95 @@ VPIExpressionResolver::VPIExpressionResolver(
     storages[declaration.getId()] = declaration;
   for (auto declaration : design.getOps<sim::SimNetDeclOp>())
     nets[declaration.getId()] = declaration;
+}
+
+std::optional<VPIExpressionEndpoint>
+VPIExpressionResolver::resolveNamedEventElement(Operation *expression) {
+  using Kind = reflection::VPIObjectKind;
+  SmallVector<int64_t> indices;
+  while (isa<semantic::SVElementSelectExpressionOp>(expression)) {
+    auto children = getChildren(expression);
+    if (children.size() != 2)
+      return std::nullopt;
+    Operation *subscript = children[1];
+    auto spelling = getElaboratedConstantSpelling(subscript);
+    // Preserve an authored X/Z index even in the two-state execution profile.
+    if (auto pattern =
+            subscript->getAttrOfType<StringAttr>("two_state_pattern"))
+      spelling = pattern.getValue();
+    auto sourceType = subscript->getAttrOfType<TypeAttr>("semantic_type");
+    if (!spelling || !sourceType)
+      return std::nullopt;
+    auto normalized = getNormalizedSemanticType(subscript);
+    auto width =
+        succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
+    if (!width)
+      return std::nullopt;
+    auto value =
+        parseSVInteger(*spelling, *width, getSemanticLocation(subscript));
+    if (failed(value))
+      return std::nullopt;
+    auto signedness = subscript->getAttrOfType<BoolAttr>("is_signed");
+    auto index = sim::knownVPIConstantInteger(
+        {std::move(value->value), std::move(value->unknown)},
+        signedness ? signedness.getValue()
+                   : isSignedSemanticType(sourceType.getValue()));
+    if (!index)
+      return std::nullopt;
+    indices.push_back(*index);
+    expression = children.front();
+  }
+  auto base = resolve(expression);
+  if (!base || base->kind != uint32_t(Kind::NamedEventArray) ||
+      !base->reference.getSymbol())
+    return std::nullopt;
+  auto parent = symbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(
+      design, base->reference.getSymbol());
+  if (!parent)
+    return std::nullopt;
+  auto ranges = parent.getIndexRanges();
+  if (!ranges || indices.size() * 2 != ranges->size())
+    return std::nullopt;
+
+  // IEEE 1800-2023 37.27 and 37.62. Share the existing exact element
+  // declaration with array-by-index traversal, including multidimensional
+  // signed coordinates in outer-to-inner declaration order.
+  std::reverse(indices.begin(), indices.end());
+  uint64_t ordinal = 0;
+  for (auto [dimension, index] : llvm::enumerate(indices)) {
+    int64_t left = (*ranges)[2 * dimension],
+            right = (*ranges)[2 * dimension + 1];
+    auto [low, high] = std::minmax(left, right);
+    uint64_t distance = uint64_t(high) - uint64_t(low);
+    if (index < low || index > high || distance >= UINT32_MAX)
+      return std::nullopt;
+    uint64_t position = left <= right ? uint64_t(index) - uint64_t(left)
+                                      : uint64_t(left) - uint64_t(index);
+    ordinal = ordinal * (distance + 1) + position;
+    if (ordinal >= UINT32_MAX)
+      return std::nullopt;
+  }
+  if (!namedEventElements) {
+    auto &members = namedEventElements.emplace();
+    for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>()) {
+      if (anchor.getVpiKind() != uint32_t(Kind::NamedEvent) ||
+          !anchor.getMemberIndices() || !anchor.getParentAttr())
+        continue;
+      auto [entry, inserted] = members.try_emplace(
+          std::pair{anchor.getParentAttr(), anchor.getOwnerOrdinal()}, anchor);
+      if (!inserted)
+        entry->second = {};
+    }
+  }
+  auto member =
+      namedEventElements->lookup({base->reference.getSymbol(), ordinal});
+  if (!member || member.getMemberIndices() != ArrayRef<int64_t>(indices))
+    return std::nullopt;
+  return VPIExpressionEndpoint{
+      sim::VPIObjectRefAttr::get(
+          expression->getContext(), sim::VPIObjectRefKind::Symbol, {},
+          FlatSymbolRefAttr::get(member.getSymNameAttr())),
+      uint32_t(Kind::NamedEvent)};
 }
 
 std::optional<VPIExpressionEndpoint>
@@ -609,6 +699,10 @@ VPIExpressionMaterializer::resolveImpl(
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
     return std::nullopt;
   };
+  if (ownerKind == uint32_t(Kind::EventStmt) &&
+      selector == uint32_t(Kind::NamedEvent) &&
+      isa<semantic::SVElementSelectExpressionOp>(expression))
+    return declarations.resolveNamedEventElement(expression);
   auto integral = [](Type type) {
     for (;;) {
       if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))

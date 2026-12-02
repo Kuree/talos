@@ -245,6 +245,7 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
   const auto &image = encoded->designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
+  EXPECT_EQ(directory.getExpressionNodeCount(), 0u);
   uint64_t blocking = 0, begin = 0;
   unsigned triggers = 0, blockingTriggers = 0;
   for (uint64_t index = 0; index != header.getStatementCount(); ++index) {
@@ -262,8 +263,8 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
       begin = offset;
     }
   }
-  EXPECT_EQ(triggers, 3u);
-  EXPECT_EQ(blockingTriggers, 1u);
+  EXPECT_EQ(triggers, 7u);
+  EXPECT_EQ(blockingTriggers, 4u);
   ASSERT_NE(blocking, 0u);
   ASSERT_NE(begin, 0u);
   for (uint64_t i = 0; i != directory.getFixedPropertyCount(); ++i) {
@@ -310,10 +311,30 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
     ASSERT_NE(event, nullptr) << name;
     expected.emplace_back(event, isBlocking);
   }
+  auto localArray = named("top.many");
+  auto remoteArray = named("top.target.many");
+  ASSERT_NE(localArray, nullptr);
+  ASSERT_NE(remoteArray, nullptr);
+  auto localElement = vpi_handle_by_index(localArray, 2);
+  PLI_INT32 indices[] = {-1, 4};
+  auto remoteElement = vpi_handle_by_multi_index(remoteArray, 2, indices);
+  ASSERT_NE(localElement, nullptr);
+  ASSERT_NE(remoteElement, nullptr);
+  expected.emplace_back(localElement, 1);
+  expected.emplace_back(remoteElement, 0);
+  EXPECT_EQ(vpi_release_handle(localArray), 1);
+  EXPECT_EQ(vpi_release_handle(remoteArray), 1);
+  unsigned invalidIndices = 0;
   while (auto statement = vpi_scan(statements)) {
     EXPECT_EQ(vpi_get(vpiType, statement), vpiEventStmt);
     auto event = vpi_handle(vpiNamedEvent, statement);
-    ASSERT_NE(event, nullptr);
+    if (!event) {
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(vpi_get(vpiBlocking, statement), 1);
+      EXPECT_EQ(vpi_release_handle(statement), 1);
+      ++invalidIndices;
+      continue;
+    }
     EXPECT_EQ(vpi_get(vpiType, event), vpiNamedEvent);
     auto found =
         std::find_if(expected.begin(), expected.end(), [&](auto entry) {
@@ -325,6 +346,7 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
       EXPECT_EQ(vpi_release_handle(handle), 1);
     expected.erase(found);
   }
+  EXPECT_EQ(invalidIndices, 2u);
   EXPECT_TRUE(expected.empty());
   EXPECT_EQ(vpi_release_handle(body), 1);
   EXPECT_EQ(vpi_release_handle(task), 1);
