@@ -141,27 +141,56 @@ inline constexpr bool validExpressionSourceFlags(uint32_t flags) {
 enum class FrozenValueKind : uint8_t {
   Packed = 1,
   TimeLiteral = 2,
+  RealLiteral = 3,
 };
 
+inline constexpr uint16_t vpiRealConstant = 2;
 inline constexpr uint16_t vpiTimeConstant = 8;
+
+inline constexpr bool isVPIFloatingLiteral(uint32_t kindAndFlags) {
+  return kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral) ||
+         kindAndFlags == uint32_t(FrozenValueKind::RealLiteral);
+}
+
+inline constexpr bool consumeVPIDecimalDigits(std::string_view &text) {
+  auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+  if (text.empty() || !digit(text.front()))
+    return false;
+  do {
+    text.remove_prefix(1);
+  } while (!text.empty() && (digit(text.front()) || text.front() == '_'));
+  return true;
+}
+
+// IEEE 1800-2023 5.7.2 and Syntax 5-2. A sign belongs to the exponent or
+// to a separate unary expression. A bare digit run is an integer.
+inline constexpr bool isVPIRealLiteralSpelling(std::string_view text) {
+  if (!consumeVPIDecimalDigits(text))
+    return false;
+  bool hasPoint = !text.empty() && text.front() == '.';
+  if (hasPoint) {
+    text.remove_prefix(1);
+    if (!consumeVPIDecimalDigits(text))
+      return false;
+  }
+  if (text.empty())
+    return hasPoint;
+  if (text.front() != 'e' && text.front() != 'E')
+    return false;
+  text.remove_prefix(1);
+  if (!text.empty() && (text.front() == '+' || text.front() == '-'))
+    text.remove_prefix(1);
+  return consumeVPIDecimalDigits(text) && text.empty();
+}
 
 // IEEE 1800-2023 5.8. A time literal has unsigned decimal syntax and a
 // unit suffix. Exponents are only available for ordinary real literals.
 inline constexpr bool isVPITimeLiteralSpelling(std::string_view text) {
-  auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
-  auto consumeNumber = [&] {
-    if (text.empty() || !digit(text.front()))
-      return false;
-    do {
-      text.remove_prefix(1);
-    } while (!text.empty() && (digit(text.front()) || text.front() == '_'));
-    return true;
-  };
-  if (!consumeNumber())
+  if (!consumeVPIDecimalDigits(text))
     return false;
   if (!text.empty() && text.front() == '.') {
     text.remove_prefix(1);
-    if (!consumeNumber())
+    if (!consumeVPIDecimalDigits(text))
       return false;
   }
   return text == "s" || text == "ms" || text == "us" || text == "ns" ||

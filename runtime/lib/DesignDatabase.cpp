@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <cfenv>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -20,6 +22,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -1982,17 +1985,46 @@ bool frozenValueAt(const Database &database, uint32_t valueIndex,
   value.payload =
       database.data + database.frozenValuePayload + read64(record + 16);
   value.payloadSize = read64(record + 24);
-  value.timeSpelling = nullptr;
-  value.timeSpellingSize = 0;
-  if (value.kindAndFlags ==
-      uint32_t(talos::reflection::FrozenValueKind::TimeLiteral)) {
+  value.literalSpelling = nullptr;
+  value.literalSpellingSize = 0;
+  if (talos::reflection::isVPIFloatingLiteral(value.kindAndFlags)) {
     std::string_view spelling;
     if (!getString(database, database.strings + read32(record + 4), spelling))
       return false;
-    value.timeSpelling = spelling.data();
-    value.timeSpellingSize = spelling.size();
+    value.literalSpelling = spelling.data();
+    value.literalSpellingSize = spelling.size();
   }
   return true;
+}
+
+bool realSpellingMatchesBits(std::string_view spelling, uint64_t expected) {
+  // The string table supplies the NUL terminator. Only spellings containing
+  // digit separators need a temporary buffer.
+  const char *text = spelling.data();
+  std::string digits;
+  if (spelling.find('_') != std::string_view::npos) {
+    digits.reserve(spelling.size());
+    for (char byte : spelling)
+      if (byte != '_')
+        digits.push_back(byte);
+    text = digits.c_str();
+  }
+  // IEEE 1800-2023 5.7.2. Decode the retained binary64 literal independently
+  // of the caller's rounding mode and floating-point exceptions.
+  std::fenv_t environment;
+  bool saved = std::feholdexcept(&environment) == 0;
+  if (saved && std::fesetround(FE_TONEAREST) != 0) {
+    std::fesetenv(&environment);
+    return false;
+  }
+  int savedErrno = errno;
+  double value = talos_rt_parse_real_in_c_locale(text);
+  errno = savedErrno;
+  if (saved)
+    std::fesetenv(&environment);
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits == expected;
 }
 
 bool findDefinitionParameterValue(const Database &database,
@@ -3676,12 +3708,16 @@ bool expressionIntegral(const Database &database, uint32_t semantic,
   }
 }
 
-bool expressionRealtime(const Database &database, uint32_t semantic) {
-  return semantic < database.semanticTypeCount &&
-         (read32(database.data + database.semanticTypes +
-                 uint64_t{semantic} * kSemanticTypeSize) &
-          ~TALOS_RT_DESIGN_SEMANTIC_PUBLIC_VPI_KIND_MASK) ==
-             TALOS_RT_DESIGN_SEMANTIC_REALTIME;
+uint32_t expressionFloatingKind(const Database &database, uint32_t semantic) {
+  if (semantic >= database.semanticTypeCount)
+    return 0;
+  uint32_t kind = read32(database.data + database.semanticTypes +
+                         uint64_t{semantic} * kSemanticTypeSize) &
+                  ~TALOS_RT_DESIGN_SEMANTIC_PUBLIC_VPI_KIND_MASK;
+  return kind == TALOS_RT_DESIGN_SEMANTIC_REAL ||
+                 kind == TALOS_RT_DESIGN_SEMANTIC_REALTIME
+             ? kind
+             : 0;
 }
 
 // IEEE 1800-2023 6.4 and 9.4.2. A change condition can borrow a singular
@@ -3709,10 +3745,11 @@ bool expressionFrozen(const Database &database, uint32_t index,
   return frozenValueAt(database, index, out);
 }
 
-bool isTimeLiteralNode(const uint8_t *node) {
+bool isFloatingLiteralNode(const uint8_t *node) {
   using namespace talos::reflection;
+  uint16_t code = read16(node + 2);
   return read16(node) == uint16_t(VPIObjectKind::Constant) &&
-         read16(node + 2) == vpiTimeConstant;
+         (code == vpiTimeConstant || code == vpiRealConstant);
 }
 
 bool isClockingReferenceNode(const uint8_t *node) {
@@ -3733,9 +3770,11 @@ bool frozenExpressionLeaf(const Database &database, uint64_t cursor,
 
 bool validClockingDelayLiteral(const VPIFrozenValue &value) {
   using namespace talos::reflection;
-  if (value.kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral))
-    return true; // Frozen time literals are already checked for finiteness and
-                 // sign.
+  if (isVPIFloatingLiteral(value.kindAndFlags)) {
+    constexpr uint64_t exponent = UINT64_C(0x7ff0000000000000);
+    return value.payloadSize == 8 &&
+           (read64(value.payload) & exponent) != exponent;
+  }
   if (!value.bitWidth || (value.kindAndFlags & frozenValueKindMask) !=
                              uint32_t(FrozenValueKind::Packed))
     return false;
@@ -3809,12 +3848,12 @@ bool clockingDelayIsConstant(const Database &database, const uint8_t *root,
   const uint8_t *node = (operand & kExpressionOperandLeafFlag)
                             ? nullptr
                             : expressionNode(database, recipe, operand);
-  if (!node || !expressionRealtime(database, read32(node + 4)))
+  if (!node || !expressionFloatingKind(database, read32(node + 4)))
     return expressionOperandIsConstant(database, root, recipe, operand);
 
-  // A realtime skew needs a frozen time literal, not merely a declaration of
-  // constant kind. Inactive alternatives need only pass structural validation.
-  while (!isTimeLiteralNode(node)) {
+  // A floating-point skew needs a finite frozen literal. Inactive
+  // alternatives need only pass structural validation.
+  while (!isFloatingLiteralNode(node)) {
     if (read16(node) != uint16_t(talos::reflection::VPIObjectKind::Operation) ||
         read16(node + 2) != talos::reflection::vpiMinTypMaxOperation)
       return false;
@@ -3830,10 +3869,12 @@ bool clockingDelayIsConstant(const Database &database, const uint8_t *root,
       return false;
     operand = next;
     node = expressionNode(database, recipe, operand);
-    if (!node || !expressionRealtime(database, read32(node + 4)))
+    if (!node || !expressionFloatingKind(database, read32(node + 4)))
       return false;
   }
-  return true;
+  VPIFrozenValue frozen{};
+  return expressionFrozen(database, read32(node + 28), frozen) &&
+         validClockingDelayLiteral(frozen);
 }
 
 std::optional<EvaluatedIntegerExpression>
@@ -4205,22 +4246,26 @@ bool validateExpressions(
       uint64_t width = 0;
       uint32_t flags = 0;
       bool sourceOnly = read32(node + 4) == UINT32_MAX;
-      bool timeLiteral = isTimeLiteralNode(node);
+      bool floatingLiteral = isFloatingLiteralNode(node);
       Kind kind = static_cast<Kind>(read16(node));
       uint16_t code = read16(node + 2);
       bool minTypMax = kind == Kind::Operation &&
                        code == talos::reflection::vpiMinTypMaxOperation;
-      bool realtime = expressionRealtime(database, read32(node + 4));
+      uint32_t floatingKind =
+          expressionFloatingKind(database, read32(node + 4));
       if (start != nextLocalOperand || uint64_t{start} + size > operands ||
-          (!sourceOnly && !realtime &&
+          (!sourceOnly && !floatingKind &&
            !expressionIntegral(database, read32(node + 4), width, flags)))
         return false;
-      if (realtime) {
-        if (definitionDefault || (!timeLiteral && !minTypMax))
+      if (floatingKind) {
+        if (definitionDefault || (!floatingLiteral && !minTypMax))
           return false;
         width = 64;
       }
-      if (timeLiteral && !realtime)
+      if (floatingLiteral &&
+          floatingKind != (code == talos::reflection::vpiTimeConstant
+                               ? TALOS_RT_DESIGN_SEMANTIC_REALTIME
+                               : TALOS_RT_DESIGN_SEMANTIC_REAL))
         return false;
       nextLocalOperand += size;
       uint32_t file = read32(node + 16);
@@ -4311,12 +4356,16 @@ bool validateExpressions(
       } else if (kind == Kind::Constant) {
         VPIFrozenValue frozen{};
         uint32_t value = read32(node + 28);
-        if (size || (!timeLiteral && code != 7) ||
+        using talos::reflection::FrozenValueKind;
+        FrozenValueKind expectedKind =
+            !floatingLiteral ? FrozenValueKind::Packed
+            : code == talos::reflection::vpiTimeConstant
+                ? FrozenValueKind::TimeLiteral
+                : FrozenValueKind::RealLiteral;
+        if (size || (!floatingLiteral && code != 7) ||
             !expressionFrozen(database, value, frozen) ||
             (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
-                uint32_t(timeLiteral
-                             ? talos::reflection::FrozenValueKind::TimeLiteral
-                             : talos::reflection::FrozenValueKind::Packed) ||
+                uint32_t(expectedKind) ||
             frozen.bitWidth != width ||
             bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) !=
                 bool(frozen.kindAndFlags &
@@ -4443,7 +4492,7 @@ bool validateExpressions(
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_EVENT;
-          else if (minTypMax && expressionRealtime(database, semantic))
+          else if (minTypMax && expressionFloatingKind(database, semantic))
             valid = true;
           else if (clockDeclaration)
             valid = expressionSingular(database, semantic);
@@ -4477,7 +4526,7 @@ bool validateExpressions(
               read16(childNode) == uint16_t(Kind::Constant) &&
               read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
           if ((oneStep && kind != Kind::DelayControl) ||
-              (expressionRealtime(database, read32(childNode + 4)) &&
+              (expressionFloatingKind(database, read32(childNode + 4)) &&
                kind != Kind::DelayControl && !minTypMax))
             return false;
           if (read32(childNode + 4) == UINT32_MAX &&
@@ -4816,7 +4865,7 @@ bool validateExpressions(
         return false;
       if (!recipe && clockingSkew) {
         VPIFrozenValue value{};
-        if (delayControl || expressionRealtime(database, leaf.semantic) ||
+        if (delayControl || expressionFloatingKind(database, leaf.semantic) ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, value) ||
             !validClockingDelayLiteral(value))
@@ -4848,7 +4897,7 @@ bool validateExpressions(
         VPIFrozenValue frozen{};
         if (!expressionLeaf(database, root, value & ~kExpressionOperandLeafFlag,
                             leaf) ||
-            expressionRealtime(database, leaf.semantic) ||
+            expressionFloatingKind(database, leaf.semantic) ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, frozen) ||
             !validClockingDelayLiteral(frozen))
@@ -4862,7 +4911,7 @@ bool validateExpressions(
       } else {
         if (!clockingDelayIsConstant(database, root, recipe, value))
           return false;
-        if (!expressionRealtime(database, read32(literal + 4))) {
+        if (!expressionFloatingKind(database, read32(literal + 4))) {
           auto evaluated =
               evaluateIntegerExpression(database, root, recipe, value);
           if (evaluated &&
@@ -4936,9 +4985,9 @@ bool validateExpressions(
       bool minTypMax =
           kind == Kind::Operation &&
           read16(node + 2) == talos::reflection::vpiMinTypMaxOperation;
-      bool realtimeResult =
-          minTypMax && expressionRealtime(database, read32(node + 4));
-      if (realtimeResult)
+      uint32_t floatingResult =
+          minTypMax ? expressionFloatingKind(database, read32(node + 4)) : 0;
+      if (floatingResult)
         width = 64;
       else if (!expressionIntegral(database, read32(node + 4), width, flags))
         return false;
@@ -4949,7 +4998,8 @@ bool validateExpressions(
                 kExpressionOperandSize);
       };
       auto typeAt = [&](uint32_t child, uint64_t &bits, uint32_t &typeFlags,
-                        uint32_t *outSemantic = nullptr) {
+                        uint32_t *outSemantic = nullptr,
+                        uint32_t *outFloatingKind = nullptr) {
         uint32_t operand = operandAt(child), semantic = 0;
         if (operand & kExpressionOperandLeafFlag) {
           const uint8_t *shape = database.data + database.expressionLeafShapes +
@@ -4961,9 +5011,13 @@ bool validateExpressions(
           semantic = read32(expressionNode(database, recipe, operand) + 4);
         if (outSemantic)
           *outSemantic = semantic;
-        if (minTypMax && expressionRealtime(database, semantic)) {
+        uint32_t floating =
+            minTypMax ? expressionFloatingKind(database, semantic) : 0;
+        if (outFloatingKind)
+          *outFloatingKind = floating;
+        if (floating) {
           bits = 64;
-          typeFlags = TALOS_RT_DESIGN_SEMANTIC_REALTIME;
+          typeFlags = 0;
           return true;
         }
         return expressionIntegral(database, semantic, bits, typeFlags);
@@ -4975,14 +5029,20 @@ bool validateExpressions(
           std::array<talos::reflection::VPIIntegralExpressionShape, 3> shapes{};
           uint32_t count = read32(node + 12);
           uint32_t realtimeOperands = 0;
+          uint32_t selected =
+              minTypMax
+                  ? talos::reflection::vpiMinTypMaxOperand(read32(node + 28))
+                  : UINT32_MAX;
           if (count > shapes.size())
             return false;
           for (uint32_t child = 0; child != count; ++child) {
             uint64_t bits = 0;
             uint32_t typeFlags = 0;
-            if (!typeAt(child, bits, typeFlags))
+            uint32_t floatingKind = 0;
+            if (!typeAt(child, bits, typeFlags, nullptr, &floatingKind) ||
+                (child == selected && floatingKind != floatingResult))
               return false;
-            if (minTypMax && typeFlags == TALOS_RT_DESIGN_SEMANTIC_REALTIME)
+            if (floatingKind)
               realtimeOperands |= 1u << child;
             uint32_t operand = operandAt(child), childCode = 0;
             if (!(operand & kExpressionOperandLeafFlag)) {
@@ -5002,7 +5062,7 @@ bool validateExpressions(
           if (!(minTypMax
                     ? talos::reflection::validVPIMinTypMaxOperator(
                           resultShape, shapes.data(), count, read32(node + 28),
-                          realtimeResult, realtimeOperands)
+                          floatingResult != 0, realtimeOperands)
                     : talos::reflection::validVPIIntegralOperator(
                           code, resultShape, shapes.data(), count)))
             return false;
@@ -7585,16 +7645,24 @@ bool validateDatabaseImpl(const Database &database) {
     nextFrozenPayload += payloadSize;
     const uint8_t *payload =
         database.data + database.frozenValuePayload + payloadOffset;
-    bool timeLiteral = kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral);
+    bool floatingLiteral = isVPIFloatingLiteral(kindAndFlags);
     std::string_view spelling;
-    if (timeLiteral) {
+    if (floatingLiteral) {
+      bool timeLiteral = kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral);
       if (bitWidth != 64 || payloadSize != 8 || !reserved ||
           !getRelativeString(reserved, spelling) ||
-          !isVPITimeLiteralSpelling(spelling))
+          database.data[database.strings + reserved - 1] != 0 ||
+          !(timeLiteral ? isVPITimeLiteralSpelling(spelling)
+                        : isVPIRealLiteralSpelling(spelling)))
         return false;
       uint64_t value = read64(payload);
       constexpr uint64_t exponent = UINT64_C(0x7ff0000000000000);
-      if ((value >> 63) || (value & exponent) == exponent)
+      // A positive overflowing real can encode infinity. No unsigned
+      // literal denotes NaN, and a time literal must be finite.
+      if ((value >> 63) || ((value & exponent) == exponent &&
+                            (timeLiteral || value != exponent)))
+        return false;
+      if (!timeLiteral && !realSpellingMatchesBits(spelling, value))
         return false;
     } else {
       if (reserved ||
@@ -7623,7 +7691,7 @@ bool validateDatabaseImpl(const Database &database) {
     }
     uint64_t key = nameHash(payload, payloadSize) ^
                    (uint64_t{kindAndFlags} << 32) ^ bitWidth;
-    if (timeLiteral)
+    if (floatingLiteral)
       key ^= nameHash(reinterpret_cast<const uint8_t *>(spelling.data()),
                       spelling.size());
     std::vector<uint32_t> &bucket = frozenValueKeys[key];
@@ -7637,7 +7705,7 @@ bool validateDatabaseImpl(const Database &database) {
                       payload, payloadSize) != 0)
         continue;
       std::string_view otherSpelling;
-      if (!timeLiteral ||
+      if (!floatingLiteral ||
           (getRelativeString(read32(other + 4), otherSpelling) &&
            spelling == otherSpelling))
         return false;
@@ -9622,7 +9690,7 @@ bool validateDatabaseImpl(const Database &database) {
             2) ||
           !talos::reflection::isVPIConstantDeclaration(targetKind) ||
           !findSemanticRootBinding(database, packedTarget, semantic) ||
-          expressionRealtime(database, semantic) ||
+          expressionFloatingKind(database, semantic) ||
           !findFrozenValue(database, packedTarget, value) ||
           !validClockingDelayLiteral(value))
         return false;

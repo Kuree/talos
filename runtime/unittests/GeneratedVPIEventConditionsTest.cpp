@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static void checkEventConditions(unsigned expectedDirect) {
@@ -375,9 +376,80 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
 }
 
 TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
+  using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};
   ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  uint64_t realNodeOffset = 0, timeNodeOffset = 0;
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    uint64_t offset =
+        directory.getExpressionNodeOffset() + i * ExpressionNodeLayout.size;
+    ExpressionNodeView node(image.data() + offset);
+    if (node.getKind() == vpiConstant && node.getCode() == vpiRealConst) {
+      FrozenValueView value(image.data() + directory.getFrozenValueOffset() +
+                            node.getFrozenValueIndex() *
+                                FrozenValueLayout.size);
+      std::string_view spelling(reinterpret_cast<const char *>(
+          image.data() + header.getStringOffset() + value.getReserved()));
+      if (spelling == "025E-1")
+        realNodeOffset = offset;
+    }
+    if (node.getKind() == vpiConstant && node.getCode() == vpiTimeConst)
+      timeNodeOffset = offset;
+  }
+  ASSERT_NE(realNodeOffset, 0u);
+  ASSERT_NE(timeNodeOffset, 0u);
+  ExpressionNodeView realNode(image.data() + realNodeOffset);
+  ExpressionNodeView timeNode(image.data() + timeNodeOffset);
+  EXPECT_NE(realNode.getSemanticTypeIndex(), timeNode.getSemanticTypeIndex());
+  uint64_t frozenRealOffset =
+      directory.getFrozenValueOffset() +
+      realNode.getFrozenValueIndex() * FrozenValueLayout.size;
+  FrozenValueView frozenReal(image.data() + frozenRealOffset);
+  EXPECT_EQ(frozenReal.getKindAndFlags(),
+            uint32_t(FrozenValueKind::RealLiteral));
+  EXPECT_EQ(frozenReal.getPayloadSize(), 8u);
+  auto rejects = [&](auto mutate) {
+    auto malformed = image;
+    mutate(malformed.data());
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  rejects([&](uint8_t *data) {
+    ExpressionNodeWriter(data + realNodeOffset)
+        .setFrozenValueIndex(timeNode.getFrozenValueIndex());
+  });
+  rejects([&](uint8_t *data) {
+    ExpressionNodeWriter(data + realNodeOffset)
+        .setSemanticTypeIndex(timeNode.getSemanticTypeIndex());
+  });
+  rejects([&](uint8_t *data) {
+    // Dropping the leading zero preserves the value but isn't an entry.
+    FrozenValueWriter(data + frozenRealOffset)
+        .setReserved(frozenReal.getReserved() + 1);
+  });
+  rejects([&](uint8_t *data) {
+    // An unrelated, finite binary64 value would decompile incorrectly.
+    uint8_t *payload = data + directory.getFrozenValuePayloadOffset() +
+                       frozenReal.getPayloadOffset();
+    payload[0] ^= 1;
+  });
+  rejects([&](uint8_t *data) {
+    // A REAL tag with the time literal's spelling is not a real literal.
+    uint64_t frozenTimeOffset =
+        directory.getFrozenValueOffset() +
+        timeNode.getFrozenValueIndex() * FrozenValueLayout.size;
+    FrozenValueWriter(data + frozenRealOffset)
+        .setReserved(
+            FrozenValueView(image.data() + frozenTimeOffset).getReserved());
+  });
   const talos_rt_dpi_scope_v1 scopes[] = {
       {0, UINT64_MAX, "$root", 5, -9, -12, 0},
       {1, 0, "top", 3, -9, -10, 0},
@@ -402,6 +474,22 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
     vpi_get_value(handle, &value);
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
     return value.value.integer;
+  };
+  auto realValue = [](vpiHandle handle) {
+    s_vpi_value value{};
+    value.format = vpiObjTypeVal;
+    vpi_get_value(handle, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_EQ(value.format, vpiRealVal);
+    return value.value.real;
+  };
+  auto expectRealLiteral = [&](vpiHandle handle, const char *spelling,
+                               double expected) {
+    EXPECT_EQ(vpi_get(vpiType, handle), vpiConstant);
+    EXPECT_EQ(vpi_get(vpiConstType, handle), vpiRealConst);
+    EXPECT_EQ(vpi_get(vpiSize, handle), 64);
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, handle), spelling);
+    EXPECT_DOUBLE_EQ(realValue(handle), expected);
   };
   auto base = named("top.count_base");
   auto real = named("top.real_delay");
@@ -465,7 +553,7 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   auto statements = vpi_iterate(vpiStmt, body);
   ASSERT_NE(statements, nullptr);
   unsigned additions = 0, intraAssignments = 0, oneSteps = 0, triples = 0,
-           nestedTriples = 0, realDelay = 0;
+           nestedTriples = 0, realDelay = 0, realLiterals = 0;
   while (auto statement = vpi_scan(statements)) {
     bool intra = vpi_get(vpiType, statement) == vpiAssignment;
     auto control = intra ? vpi_handle(vpiDelayControl, statement) : statement;
@@ -491,7 +579,12 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
     } else {
       ASSERT_NE(controlled, nullptr);
       auto delayKind = vpi_get(vpiType, delay);
-      if (delayKind == vpiConstant) {
+      if (delayKind == vpiConstant &&
+          vpi_get(vpiConstType, delay) == vpiRealConst) {
+        ++realLiterals;
+        expectRealLiteral(delay, "2.50", 2.5);
+        expectTicks(control, {2500, 2500, 2500});
+      } else if (delayKind == vpiConstant) {
         ++oneSteps;
         EXPECT_EQ(vpi_get(vpiConstType, delay), vpiOneStepConst);
         EXPECT_STREQ(vpi_get_str(vpiDecompile, delay), "1step");
@@ -548,16 +641,18 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
         } else {
           ++triples;
           EXPECT_EQ(operation, vpiMinTypMaxOp);
-          for (const char *spelling :
-               std::array<const char *, 3>{"1.5ns", nullptr, "4.5ns"}) {
-            auto operand = vpi_scan(operands);
-            ASSERT_NE(operand, nullptr);
-            if (spelling)
-              EXPECT_STREQ(vpi_get_str(vpiDecompile, operand), spelling);
-            else
-              EXPECT_EQ(intValue(operand), 3);
+          auto minimum = vpi_scan(operands);
+          auto typical = vpi_scan(operands);
+          auto maximum = vpi_scan(operands);
+          ASSERT_NE(minimum, nullptr);
+          ASSERT_NE(typical, nullptr);
+          ASSERT_NE(maximum, nullptr);
+          expectRealLiteral(minimum, "15_0e-2", 1.5);
+          EXPECT_EQ(intValue(typical), 3);
+          EXPECT_EQ(vpi_get(vpiConstType, maximum), vpiTimeConst);
+          EXPECT_STREQ(vpi_get_str(vpiDecompile, maximum), "4.5ns");
+          for (auto operand : {minimum, typical, maximum})
             EXPECT_EQ(vpi_release_handle(operand), 1);
-          }
           EXPECT_EQ(intValue(delay), 3);
           expectTicks(control, {1500, 3000, 4500});
           auto suppressed = getDelays(control, vpiSuppressTime, true);
@@ -581,23 +676,42 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   EXPECT_EQ(triples, 1u);
   EXPECT_EQ(nestedTriples, 1u);
   EXPECT_EQ(realDelay, 1u);
+  EXPECT_EQ(realLiterals, 1u);
   auto edgeTask = named("top.numeric_edge_cases");
   ASSERT_NE(edgeTask, nullptr);
   auto edgeBody = vpi_handle(vpiStmt, edgeTask);
   ASSERT_NE(edgeBody, nullptr);
   auto edgeControls = vpi_iterate(vpiStmt, edgeBody);
   ASSERT_NE(edgeControls, nullptr);
-  unsigned wide = 0, outOfRange = 0;
+  unsigned wide = 0, outOfRange = 0, realTriples = 0;
   while (auto edge = vpi_scan(edgeControls)) {
     auto delay = vpi_handle(vpiDelay, edge);
     ASSERT_NE(delay, nullptr);
-    int typical = intValue(delay);
-    if (typical == 1 && vpi_get(vpiOpType, delay) == vpiMinTypMaxOp) {
+    if (vpi_get(vpiSize, delay) == 64) {
+      ++realTriples;
+      EXPECT_EQ(vpi_get(vpiOpType, delay), vpiMinTypMaxOp);
+      EXPECT_DOUBLE_EQ(realValue(delay), 2.5);
+      auto alternatives = vpi_iterate(vpiOperand, delay);
+      ASSERT_NE(alternatives, nullptr);
+      auto minimum = vpi_scan(alternatives);
+      auto typical = vpi_scan(alternatives);
+      auto maximum = vpi_scan(alternatives);
+      ASSERT_NE(minimum, nullptr);
+      ASSERT_NE(typical, nullptr);
+      ASSERT_NE(maximum, nullptr);
+      EXPECT_EQ(intValue(minimum), 1);
+      expectRealLiteral(typical, "025E-1", 2.5);
+      EXPECT_EQ(vpi_get(vpiConstType, maximum), vpiTimeConst);
+      EXPECT_EQ(vpi_scan(alternatives), nullptr);
+      for (auto operand : {minimum, typical, maximum})
+        EXPECT_EQ(vpi_release_handle(operand), 1);
+      expectTicks(edge, {1000, 2500, 4000});
+    } else if (intValue(delay) == 1 &&
+               vpi_get(vpiOpType, delay) == vpiMinTypMaxOp) {
       ++wide;
       expectTicks(edge, {UINT64_C(4294967296000), 1000, 2000});
     } else {
       ++outOfRange;
-      ASSERT_TRUE(typical == 1 || typical == 3);
       expectRejected(edge, vpiNotice, 1, false);
     }
     EXPECT_EQ(vpi_release_handle(delay), 1);
@@ -605,6 +719,7 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   }
   EXPECT_EQ(wide, 1u);
   EXPECT_EQ(outOfRange, 2u);
+  EXPECT_EQ(realTriples, 1u);
   for (auto handle : {edgeBody, edgeTask})
     EXPECT_EQ(vpi_release_handle(handle), 1);
   for (auto handle : {base, real, body, task})

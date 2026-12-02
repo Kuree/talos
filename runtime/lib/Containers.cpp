@@ -2646,7 +2646,7 @@ talos_rt_v1_string_parse_logic(talos_rt_string_v1 string, uint32_t radix,
 
 // Converts a matched decimal subject sequence independently of setlocale(),
 // as std::from_chars does. Emscripten's musl always uses '.'.
-static double parseRealInCLocale(const char *spelling) {
+double talos_rt_parse_real_in_c_locale(const char *spelling) {
 #if defined(_WIN32)
   static const _locale_t locale = _create_locale(LC_ALL, "C");
   if (locale)
@@ -2723,7 +2723,8 @@ talos_rt_from_chars_real(const char *first, const char *last, double &value) {
       cursor = exponent;
     }
   }
-  double parsed = parseRealInCLocale(std::string(first, cursor).c_str());
+  double parsed =
+      talos_rt_parse_real_in_c_locale(std::string(first, cursor).c_str());
   // Overflow rounds to infinity and underflow to zero; subnormals are values.
   if (std::isinf(parsed) || (parsed == 0.0 && nonzero))
     return {cursor, std::errc::result_out_of_range};

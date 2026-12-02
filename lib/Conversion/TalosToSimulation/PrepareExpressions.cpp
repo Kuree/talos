@@ -1074,11 +1074,11 @@ VPIExpressionMaterializer::resolveImpl(
               !parent.sourceFlags &&
               reflection::vpiClockOperandPermitsEvent(
                   parent.code, parent.children.front() == index ? 0 : 1)));
-        bool realtimeAlternative =
+        bool floatingAlternative =
             parent.kind == uint32_t(Kind::Operation) &&
             parent.code == reflection::vpiMinTypMaxOperation && type &&
-            isa<semantic::RealtimeType>(type.getValue());
-        if (!typedDeclaration && !event && !realtimeAlternative)
+            isa<semantic::RealType, semantic::RealtimeType>(type.getValue());
+        if (!typedDeclaration && !event && !floatingAlternative)
           return unsupported();
       }
       plan[index].endpoint = endpoint;
@@ -1329,15 +1329,19 @@ VPIExpressionMaterializer::resolveImpl(
     } else if (isa<semantic::SVUnboundedLiteralOp>(source)) {
       kind = uint32_t(Kind::Constant);
       sourceOnly = true;
-    } else if (isa<semantic::SVTimeLiteralOp>(source)) {
-      auto spelling =
-          source->getAttrOfType<StringAttr>("time_literal_spelling");
-      if (!spelling ||
-          !reflection::isVPITimeLiteralSpelling(std::string_view(
-              spelling.getValue().data(), spelling.getValue().size())))
+    } else if (isa<semantic::SVRealLiteralOp, semantic::SVTimeLiteralOp>(
+                   source)) {
+      bool time = isa<semantic::SVTimeLiteralOp>(source);
+      auto spelling = source->getAttrOfType<StringAttr>(
+          time ? "time_literal_spelling" : "real_literal_spelling");
+      if (!spelling)
+        return unsupported();
+      std::string_view text = spelling.getValue();
+      if (!(time ? reflection::isVPITimeLiteralSpelling(text)
+                 : reflection::isVPIRealLiteralSpelling(text)))
         return unsupported();
       kind = uint32_t(Kind::Constant);
-      code = reflection::vpiTimeConstant;
+      code = time ? reflection::vpiTimeConstant : reflection::vpiRealConstant;
     } else if (isa<semantic::SVIntegerLiteralOp,
                    semantic::SVUnbasedUnsizedIntegerLiteralOp>(source)) {
       auto value = source->getAttrOfType<StringAttr>("constant_value");
@@ -1451,14 +1455,17 @@ VPIExpressionMaterializer::resolveImpl(
     plan[index].sourceOnly = sourceOnly;
     if (!sourceOnly) {
       auto sourceType = source->getAttrOfType<TypeAttr>("semantic_type");
-      bool timeLiteral = kind == uint32_t(Kind::Constant) &&
-                         code == reflection::vpiTimeConstant;
-      bool realtime =
-          sourceType && isa<semantic::RealtimeType>(sourceType.getValue()) &&
-          (timeLiteral || (kind == uint32_t(Kind::Operation) &&
-                           code == reflection::vpiMinTypMaxOperation));
-      if (!sourceType || (timeLiteral && !realtime) ||
-          (!realtime && !integral(sourceType.getValue())))
+      bool floatingLiteral = kind == uint32_t(Kind::Constant) &&
+                             (code == reflection::vpiTimeConstant ||
+                              code == reflection::vpiRealConstant);
+      bool floating =
+          sourceType &&
+          isa<semantic::RealType, semantic::RealtimeType>(
+              sourceType.getValue()) &&
+          (floatingLiteral || (kind == uint32_t(Kind::Operation) &&
+                               code == reflection::vpiMinTypMaxOperation));
+      if (!sourceType || (floatingLiteral && !floating) ||
+          (!floating && !integral(sourceType.getValue())))
         return unsupported();
       auto normalized = getNormalizedSemanticType(source);
       auto declared = sim::get<sim::metadata::VpiDeclaredType>(source);
@@ -1471,18 +1478,20 @@ VPIExpressionMaterializer::resolveImpl(
                                      getSemanticLocation(source), {}, source);
       if (failed(normalized) || failed(semantic))
         return failure();
-      if (realtime ? (!normalized->isF64() ||
-                      semantic->getKind() != sim::VPITypeKind::Realtime)
+      if (floating ? (!normalized->isF64() ||
+                      (semantic->getKind() != sim::VPITypeKind::Real &&
+                       semantic->getKind() != sim::VPITypeKind::Realtime))
                    : (!sim::getPackedScalarType(*normalized) ||
                       !sim::getPackedWidth(*normalized).value_or(0)))
         return unsupported();
       plan[index].type = *normalized;
       plan[index].semantic = *semantic;
-      if (timeLiteral) {
+      if (floatingLiteral) {
         auto value = source->getAttrOfType<StringAttr>("constant_value");
         double scaled = 0.0;
         if (!value || value.getValue().getAsDouble(scaled) ||
-            !std::isfinite(scaled) || std::signbit(scaled))
+            std::isnan(scaled) || std::signbit(scaled) ||
+            (code == reflection::vpiTimeConstant && !std::isfinite(scaled)))
           return unsupported();
         plan[index].frozen = sim::FrozenConstantAttr::get(
             builder.getContext(), *normalized, builder.getF64FloatAttr(scaled),
@@ -1612,12 +1621,13 @@ VPIExpressionMaterializer::resolveImpl(
     return reflection::VPIIntegralExpressionShape{
         *width, semantic->getIsSigned(), semantic->getIsFourState(), node.code};
   };
-  auto isRealtime = [](const Planned &node) {
+  auto isFloating = [](const Planned &node) {
     if (node.semantic)
-      return node.semantic.getKind() == sim::VPITypeKind::Realtime;
+      return node.semantic.getKind() == sim::VPITypeKind::Real ||
+             node.semantic.getKind() == sim::VPITypeKind::Realtime;
     auto type = node.source->getAttrOfType<TypeAttr>("semantic_type");
     return node.endpoint && type &&
-           isa<semantic::RealtimeType>(type.getValue());
+           isa<semantic::RealType, semantic::RealtimeType>(type.getValue());
   };
   // Prove immutable arithmetic from the exact source tree. These temporary
   // values are validation state only; the database retains the original
@@ -1705,7 +1715,7 @@ VPIExpressionMaterializer::resolveImpl(
         reflection::integralOperatorRule(node.code) !=
             reflection::VPIIntegralOperatorRule::Unsupported) {
       bool timing = node.code == reflection::vpiMinTypMaxOperation;
-      bool realtimeResult = timing && isRealtime(node);
+      bool realtimeResult = timing && isFloating(node);
       auto resultShape =
           realtimeResult
               ? std::optional(reflection::VPIIntegralExpressionShape{64})
@@ -1713,7 +1723,7 @@ VPIExpressionMaterializer::resolveImpl(
       SmallVector<reflection::VPIIntegralExpressionShape, 3> operands;
       uint32_t realtimeOperands = 0;
       for (unsigned child : node.children) {
-        if (timing && isRealtime(plan[child])) {
+        if (timing && isFloating(plan[child])) {
           realtimeOperands |= 1u << operands.size();
           operands.push_back({64});
           continue;
@@ -1817,9 +1827,13 @@ VPIExpressionMaterializer::resolveImpl(
             ? plan[node.matchedSubject].endpoint->reference
             : sim::VPIObjectRefAttr{});
     if (node.kind == uint32_t(Kind::Constant) &&
-        node.code == reflection::vpiTimeConstant)
-      occurrence->setAttr("time_literal_spelling",
-                          node.source->getAttr("time_literal_spelling"));
+        (node.code == reflection::vpiTimeConstant ||
+         node.code == reflection::vpiRealConstant)) {
+      StringRef key = node.code == reflection::vpiTimeConstant
+                          ? "time_literal_spelling"
+                          : "real_literal_spelling";
+      occurrence->setAttr(key, node.source->getAttr(key));
+    }
     if (reflection::isVPIClockingReference(node.kind))
       occurrence->setAttr("clocking_reference_name",
                           node.source->getAttr("member_name"));

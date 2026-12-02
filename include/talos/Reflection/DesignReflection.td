@@ -195,7 +195,8 @@ def StaticObject : ReflectionLayout<"StaticObject", 32,
 // definition specializations and package declarations share one value.
 def FrozenValueKindAndFlags
     : ReflectionField<"KindAndFlags", 0, U32LE>;
-// Relative string offset for a time literal's spelling. Packed values use zero.
+// Relative string offset for a real or time literal's spelling. Packed values
+// use zero.
 def FrozenValueReserved : ReflectionField<"Reserved", 4, U32LE>;
 def FrozenValueBitWidth : ReflectionField<"BitWidth", 8, U64LE>;
 def FrozenValuePayloadOffset

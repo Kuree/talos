@@ -6674,7 +6674,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     uint64_t width = 0;
     talos::reflection::VPIIntegralExpressionShape shape;
     std::vector<uint64_t> value, unknown;
-    bool realtime = false;
+    bool floating = false;
     bool phaseTypeChanged = false;
   };
   struct Pending {
@@ -6697,7 +6697,8 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
           result.width, bool(semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
           bool(semantic.flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE),
           result.info.kind == vpiOperation ? result.info.code : 0};
-      result.realtime = semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REALTIME;
+      result.floating = semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REAL ||
+                        semantic.kind == TALOS_RT_DESIGN_SEMANTIC_REALTIME;
       return true;
     };
     auto readLeaf = [&](talos_rt_design_cursor_v1 cursor, uint32_t kind) {
@@ -6776,7 +6777,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
         bool typeChanged = selected.width != result.width ||
                            selected.shape.isSigned != result.shape.isSigned ||
                            selected.shape.fourState != result.shape.fourState ||
-                           selected.realtime != result.realtime;
+                           selected.floating != result.floating;
         result = selected;
         result.info = current.info;
         result.shape.operation = current.info.code;
@@ -6810,18 +6811,17 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                 handle->owner->context, current.cursor, &frozen) != TALOS_RT_OK)
           return false;
         uint64_t bytes = (result.width + 7) / 8;
-        bool timeLiteral =
-            frozen.kindAndFlags ==
-            uint32_t(talos::reflection::FrozenValueKind::TimeLiteral);
+        bool floatingLiteral =
+            talos::reflection::isVPIFloatingLiteral(frozen.kindAndFlags);
         for (uint64_t byte = 0; byte != bytes; ++byte) {
           result.value[byte / 8] |= uint64_t{frozen.payload[byte]}
                                     << ((byte % 8) * 8);
-          if (!timeLiteral)
+          if (!floatingLiteral)
             result.unknown[byte / 8] |= uint64_t{frozen.payload[bytes + byte]}
                                         << ((byte % 8) * 8);
         }
-      } else if (minTypMax && result.realtime) {
-        // Both nodes have the exact realtime type. Carry the selected bits
+      } else if (minTypMax && result.floating) {
+        // Both nodes have the exact floating type. Carry the selected bits
         // through the operation without a numeric conversion.
         result.value.front() = child(0).value.front();
       } else if (minTypMax) {
@@ -14997,9 +14997,9 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         if (talos_rt_cached_vpi_frozen_value(context, item.cursor, &value) !=
             TALOS_RT_OK)
           return invalid();
-        if (value.kindAndFlags ==
-            uint32_t(talos::reflection::FrozenValueKind::TimeLiteral)) {
-          append(std::string_view(value.timeSpelling, value.timeSpellingSize));
+        if (talos::reflection::isVPIFloatingLiteral(value.kindAndFlags)) {
+          append(std::string_view(value.literalSpelling,
+                                  value.literalSpellingSize));
           continue;
         }
         if ((value.kindAndFlags & talos::reflection::frozenValueKindMask) !=

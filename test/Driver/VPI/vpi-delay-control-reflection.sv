@@ -19,13 +19,15 @@ module top;
   task automatic delays();
     #(count_base + 1) result = 4;
     result = #2.75ns 5;
+    #((2.50));
     #1step;
-    #(1.5ns:3:4.5ns) result = 7;
+    #((15_0e-2):3:(4.5ns)) result = 7;
     #((1:3:4) + (2:4:7)) result = 8;
     #(real_delay);
   endtask
 
   task automatic numeric_edge_cases();
+    #(1:025E-1:4ns);
     #(64'd4294967296:1:2);
     #(1:3:-1);
     #((32'shfffffffe : 32'd3 : 32'd4) >>> 1);

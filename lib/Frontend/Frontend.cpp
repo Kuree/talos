@@ -94,6 +94,20 @@ std::string formatReal(double value) {
   return std::string(buffer.data(), end);
 }
 
+std::string_view literalTokenText(const slang::syntax::SyntaxNode *syntax) {
+  while (syntax) {
+    if (auto *paren =
+            syntax->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
+      syntax = paren->expression;
+      continue;
+    }
+    if (syntax->as_if<slang::syntax::LiteralExpressionSyntax>())
+      return syntax->getFirstToken().rawText();
+    break;
+  }
+  return {};
+}
+
 /// Value of an expression that elaboration folded to an integer constant. It
 /// is redundant with the expression tree beneath it, so consumers may ignore
 /// it; what it buys is not having to fold that tree a second time. Read back
@@ -4630,6 +4644,8 @@ private:
     } else if constexpr (std::same_as<T, slang::ast::RealLiteral>) {
       SET_OP_ATTR(ConstantValue,
                   builder.getStringAttr(formatReal(node.getValue())));
+      if (auto spelling = literalTokenText(node.syntax); !spelling.empty())
+        attrs.set("real_literal_spelling", builder.getStringAttr(spelling));
     } else if constexpr (std::same_as<T, slang::ast::TimeLiteral>) {
       // A time literal is a realtime value scaled to the current time unit.
       // IEEE 1800-2017 5.8 also rounds it to the current time precision;
@@ -4647,10 +4663,8 @@ private:
       }
       SET_OP_ATTR(ConstantValue, builder.getStringAttr(formatReal(value)));
       SET_OP_ATTR(TimeScale, builder.getStringAttr(node.getScale().toString()));
-      if (node.syntax)
-        attrs.set(
-            "time_literal_spelling",
-            builder.getStringAttr(node.syntax->getFirstToken().rawText()));
+      if (auto spelling = literalTokenText(node.syntax); !spelling.empty())
+        attrs.set("time_literal_spelling", builder.getStringAttr(spelling));
     } else if constexpr (std::same_as<T, slang::ast::StringLiteral>) {
       SET_OP_ATTR(ConstantValue, builder.getStringAttr(node.getValue()));
     }

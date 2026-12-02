@@ -11,7 +11,9 @@
 #include "talos/Reflection/VPITemporalBounds.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Error.h"
 #include <limits>
 #include <map>
 #include <optional>
@@ -47,8 +49,35 @@ uint32_t originalSourceSelector(SimVPIDefinitionMemberDeclOp member) {
                                            : Relation::ExprRel);
 }
 
-bool isRealtime(VPITypeSemanticsAttr semantic) {
-  return semantic && semantic.getKind() == VPITypeKind::Realtime;
+bool isFloating(VPITypeSemanticsAttr semantic) {
+  return semantic && (semantic.getKind() == VPITypeKind::Real ||
+                      semantic.getKind() == VPITypeKind::Realtime);
+}
+
+FloatAttr floatingLiteralValue(SimVPIExpressionDeclOp expression) {
+  if (!expression || !(expression->hasAttr("time_literal_spelling") ||
+                       expression->hasAttr("real_literal_spelling")))
+    return {};
+  auto frozen = expression.getImmutableValueAttr();
+  return frozen ? dyn_cast<FloatAttr>(frozen.getValue()) : FloatAttr{};
+}
+
+bool realSpellingMatchesValue(std::string_view spelling, FloatAttr value) {
+  llvm::SmallString<64> digits;
+  if (spelling.find('_') != std::string_view::npos) {
+    for (char byte : spelling)
+      if (byte != '_')
+        digits.push_back(byte);
+    spelling = digits.str();
+  }
+  llvm::APFloat parsed(llvm::APFloat::IEEEdouble());
+  auto status = parsed.convertFromString(llvm::StringRef(spelling),
+                                         llvm::APFloat::rmNearestTiesToEven);
+  if (!status) {
+    llvm::consumeError(status.takeError());
+    return false;
+  }
+  return parsed.bitcastToAPInt() == value.getValue().bitcastToAPInt();
 }
 
 bool isIntegral(VPITypeSemanticsAttr semantic) {
@@ -378,23 +407,34 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
           "clocking reference requires exact source-only name metadata");
     return success();
   }
-  if (auto spelling = (*this)->getAttr("time_literal_spelling")) {
-    auto text = dyn_cast<StringAttr>(spelling);
-    auto frozen = getImmutableValueAttr();
-    auto value = frozen ? dyn_cast<FloatAttr>(frozen.getValue()) : FloatAttr{};
+  auto timeSpelling = (*this)->getAttr("time_literal_spelling");
+  auto realSpelling = (*this)->getAttr("real_literal_spelling");
+  if (timeSpelling || realSpelling) {
+    auto text =
+        dyn_cast<StringAttr>(timeSpelling ? timeSpelling : realSpelling);
+    std::string_view source =
+        text ? std::string_view(text.getValue()) : std::string_view();
+    auto value = floatingLiteralValue(*this);
     auto type = getTypeAttr();
     auto semantics = getVpiTypeAttr();
     if (getVpiKind() != uint32_t(Kind::Constant) || sourceOnly ||
         getDefinitionAttr() || getMatchedSubjectAttr() || getOpTypeAttr() ||
-        getIndexedDirectionAttr() || getSourceFlagsAttr() || !text ||
-        !reflection::isVPITimeLiteralSpelling(
-            std::string_view(text.getValue().data(), text.getValue().size())) ||
+        getIndexedDirectionAttr() || getSourceFlagsAttr() ||
+        (timeSpelling && realSpelling) ||
+        !(timeSpelling ? reflection::isVPITimeLiteralSpelling(source)
+                       : reflection::isVPIRealLiteralSpelling(source)) ||
         !type || !type.getValue().isF64() || !semantics ||
-        semantics.getKind() != VPITypeKind::Realtime || !value ||
-        value.getType() != type.getValue() || frozen.getIsSigned() ||
-        !value.getValue().isFinite() || value.getValue().isNegative())
-      return emitOpError(
-          "time literal requires its exact realtime value and source spelling");
+        semantics.getKind() !=
+            (timeSpelling ? VPITypeKind::Realtime : VPITypeKind::Real) ||
+        !value || value.getType() != type.getValue() ||
+        getImmutableValueAttr().getIsSigned() ||
+        value.getValue().isNegative() ||
+        (timeSpelling ? !value.getValue().isFinite()
+                      : !realSpellingMatchesValue(source, value)))
+      return emitOpError(timeSpelling ? "time literal requires its exact "
+                                        "realtime value and source spelling"
+                                      : "real literal requires its exact real "
+                                        "value and source spelling");
     return verifyVPITypeSemantics([&] { return emitOpError(); },
                                   type.getValue(), semantics);
   }
@@ -446,13 +486,13 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   } else {
     auto type = getTypeAttr();
     auto semantics = getVpiTypeAttr();
-    bool realtime = minTypMax && isRealtime(semantics);
+    bool realtime = minTypMax && isFloating(semantics);
     if (!type || (realtime ? !type.getValue().isF64()
                            : (!isIntegral(semantics) ||
                               !getPackedScalarType(type.getValue()) ||
                               !getPackedWidth(type.getValue()).value_or(0))))
       return emitOpError(realtime
-                             ? "realtime min/typ/max requires an f64 result"
+                             ? "floating min/typ/max requires an f64 result"
                              : "requires an exact fixed integral result type");
     if (failed(verifyVPITypeSemantics([&] { return emitOpError(); },
                                       getTypeAttr().getValue(),
@@ -824,7 +864,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           return std::nullopt;
         auto found = endpoints.find(relation.getTarget());
         if (found == endpoints.end() ||
-            (!(minTypMax && isRealtime(found->second.semantic)) &&
+            (!(minTypMax && isFloating(found->second.semantic)) &&
              (!isIntegral(found->second.semantic) || !found->second.width)))
           return std::nullopt;
         result[relation.getOrdinal()] = &found->second;
@@ -905,8 +945,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                literal->value.isNegative());
     auto root =
         dyn_cast_if_present<SimVPIExpressionDeclOp>(requested.operation);
-    if (root && root->hasAttr("time_literal_spelling"))
-      return true; // The expression declaration verifies this typed literal.
+    if (auto value = floatingLiteralValue(root))
+      return value.getValue().isFinite();
     if (root && root.getVpiKind() == uint32_t(Kind::Constant) &&
         root.getSourceFlags() == reflection::expressionOneStep)
       return true;
@@ -918,8 +958,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       auto computed =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(node->operation);
-      if (computed && computed->hasAttr("time_literal_spelling"))
+      if (auto value = floatingLiteralValue(computed)) {
+        if (!value.getValue().isFinite())
+          return false;
         continue;
+      }
       if (!computed || computed.getSourceOnly() ||
           !seen.insert(computed).second)
         return false;
@@ -940,7 +983,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         pending.push_back(&target->second);
       }
     }
-    if (isRealtime(requested.semantic))
+    if (isFloating(requested.semantic))
       return true;
     auto value = evaluateInteger(requested);
     return !value ||
@@ -1258,17 +1301,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           target->second.kind == uint32_t(Kind::VirtualInterfaceVar) &&
           target->second.semantic &&
           target->second.semantic.getKind() == VPITypeKind::VirtualInterface;
-      bool timeDelay =
+      bool floatingDelay =
           target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
-          isRealtime(target->second.semantic);
-      bool realtimeAlternative =
+          isFloating(target->second.semantic);
+      bool floatingAlternative =
           target != endpoints.end() &&
           expression.getOpType() == reflection::vpiMinTypMaxOperation &&
-          isRealtime(target->second.semantic);
+          isFloating(target->second.semantic);
       if (target == endpoints.end() ||
-          (!borrowed && !virtualClockPrefix && !timeDelay &&
-           !realtimeAlternative &&
+          (!borrowed && !virtualClockPrefix && !floatingDelay &&
+           !floatingAlternative &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -1472,13 +1515,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       }
       continue;
     }
-    if (expression->hasAttr("time_literal_spelling")) {
+    if (floatingLiteralValue(expression)) {
       if (!children.empty())
         return expression.emitOpError(
-            "time literal cannot have value operands");
+            "floating literal cannot have value operands");
       continue;
     }
-    bool realtimeResult = isRealtime(expression.getVpiTypeAttr());
+    bool realtimeResult = isFloating(expression.getVpiTypeAttr());
     uint64_t width = realtimeResult
                          ? 64
                          : *getPackedWidth(expression.getTypeAttr().getValue());
@@ -1496,7 +1539,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         for (const auto &operand : operands) {
           auto child =
               dyn_cast_if_present<SimVPIExpressionDeclOp>(operand.operation);
-          bool realtime = isRealtime(operand.semantic);
+          bool realtime = isFloating(operand.semantic);
           if (realtime && shapes.size() < 3)
             realtimeOperands |= 1u << shapes.size();
           shapes.push_back(
@@ -1507,6 +1550,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         auto semantic = expression.getVpiTypeAttr();
         reflection::VPIIntegralExpressionShape resultShape{
             width, semantic.getIsSigned(), semantic.getIsFourState()};
+        if (code == reflection::vpiMinTypMaxOperation && realtimeResult) {
+          uint32_t selected = reflection::vpiMinTypMaxOperand(
+              expression.getSourceFlags().value_or(0));
+          if (selected >= operands.size() ||
+              operands[selected].semantic.getKind() != semantic.getKind())
+            return expression.emitOpError(
+                "selected min/typ/max operand has a different floating type");
+        }
         if (children.size() != 1 ||
             !(code == reflection::vpiMinTypMaxOperation
                   ? reflection::validVPIMinTypMaxOperator(

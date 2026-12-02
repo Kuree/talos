@@ -6,16 +6,17 @@
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 --execution-tier=bytecode %t/top.sv %t/probe.o -o %t/bytecode.exe
 // RUN: %t/bytecode.exe | FileCheck %s
 
-// CHECK: input_default=1 output_default=1 inherited=1 explicit=1
+// CHECK: input_default=1 output_default=1 inherited=1 explicit_time=1 explicit_real=1
 
 //--- top.sv
 module top;
   timeunit 1ns/1ns;
-  logic clk, in_data, out_data;
+  logic clk, in_data, out_data, real_skew_data;
   clocking sample @(posedge clk);
     default input #100ps output #1ns;
     input in_data;
     output #1fs out_data;
+    output #2.50 real_skew_data;
   endclocking
 
   import "DPI-C" context function void probe();
@@ -32,9 +33,9 @@ static vpiHandle delay(vpiHandle control) {
              ? vpi_handle(vpiDelay, control) : 0;
 }
 
-static int check(vpiHandle literal, const char *spelling, double expected) {
+static int check(vpiHandle literal, int type, const char *spelling, double expected) {
   if (!literal || vpi_get(vpiType, literal) != vpiConstant ||
-      vpi_get(vpiConstType, literal) != vpiTimeConst)
+      vpi_get(vpiConstType, literal) != type)
     return 0;
   const char *text = vpi_get_str(vpiDecompile, literal);
   if (!text || strcmp(text, spelling))
@@ -49,19 +50,23 @@ static int check(vpiHandle literal, const char *spelling, double expected) {
 
 void probe(void) {
   vpiHandle clock = vpi_handle_by_name("top.sample", 0);
-  int input_default = 0, output_default = 0, inherited = 0, explicit = 0;
+  int input_default = 0, output_default = 0, inherited = 0;
+  int explicit_time = 0, explicit_real = 0;
   if (clock) {
-    input_default = check(delay(vpi_handle(vpiInputSkew, clock)), "100ps", 0.1);
-    output_default = check(delay(vpi_handle(vpiOutputSkew, clock)), "1ns", 1.0);
+    input_default = check(delay(vpi_handle(vpiInputSkew, clock)), vpiTimeConst, "100ps", 0.1);
+    output_default = check(delay(vpi_handle(vpiOutputSkew, clock)), vpiTimeConst, "1ns", 1.0);
     vpiHandle iterator = vpi_iterate(vpiClockingIODecl, clock);
     for (vpiHandle io; iterator && (io = vpi_scan(iterator));) {
       int direction = vpi_get(vpiDirection, io);
       if (direction == vpiInput)
-        inherited = check(delay(vpi_handle(vpiInputSkew, io)), "100ps", 0.1);
-      if (direction == vpiOutput)
-        explicit = check(vpi_handle(vpiOutputSkew, io), "1fs", 1e-6);
+        inherited = check(delay(vpi_handle(vpiInputSkew, io)), vpiTimeConst, "100ps", 0.1);
+      if (direction == vpiOutput) {
+        vpiHandle skew = vpi_handle(vpiOutputSkew, io);
+        explicit_time |= check(skew, vpiTimeConst, "1fs", 1e-6);
+        explicit_real |= check(skew, vpiRealConst, "2.50", 2.5);
+      }
     }
   }
-  printf("input_default=%d output_default=%d inherited=%d explicit=%d\n",
-         input_default, output_default, inherited, explicit);
+  printf("input_default=%d output_default=%d inherited=%d explicit_time=%d explicit_real=%d\n",
+         input_default, output_default, inherited, explicit_time, explicit_real);
 }

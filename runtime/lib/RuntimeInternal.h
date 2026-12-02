@@ -191,6 +191,9 @@ bool talos_rt_file_name_unlocked(talos_rt_context *context, uint32_t descriptor,
 std::from_chars_result
 talos_rt_from_chars_real(const char *first, const char *last, double &value);
 
+// Parse a validated, NUL-terminated decimal spelling without locale effects.
+double talos_rt_parse_real_in_c_locale(const char *spelling);
+
 // Parsed dynamic $sscanf/$fscanf formats are feature-local and immutable.
 // Prefix strings are owned by the plan, so scanners may use their bytes after
 // releasing the cache mutex. The cache itself is allocated only on the first
@@ -2155,8 +2158,8 @@ struct VPIFrozenValue {
   uint64_t bitWidth = 0;
   const uint8_t *payload = nullptr;
   uint64_t payloadSize = 0;
-  const char *timeSpelling = nullptr;
-  uint64_t timeSpellingSize = 0;
+  const char *literalSpelling = nullptr;
+  uint64_t literalSpellingSize = 0;
 };
 
 struct VPINetDelayValue {

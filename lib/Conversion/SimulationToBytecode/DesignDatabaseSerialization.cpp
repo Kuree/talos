@@ -333,7 +333,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint64_t bitWidth = 0;
     uint64_t payloadOffset = 0;
     uint64_t payloadSize = 0;
-    StringAttr timeSpelling;
+    StringAttr literalSpelling;
   };
   struct FrozenValueBindingRecord {
     uint32_t sourceIndexAndTable = 0;
@@ -5415,15 +5415,21 @@ SmallVector<uint8_t> serializeDesignDatabase(
       SmallVector<uint8_t> payload;
       auto spelling =
           source->getAttrOfType<StringAttr>("time_literal_spelling");
+      bool timeLiteral = bool(spelling);
+      if (!spelling)
+        spelling = source->getAttrOfType<StringAttr>("real_literal_spelling");
       if (spelling) {
         auto value = dyn_cast<FloatAttr>(frozen.getValue());
         if (!isa<sim::SimVPIExpressionDeclOp>(source) || !value ||
             !value.getType().isF64() ||
-            semantic.getKind() != sim::VPITypeKind::Realtime) {
-          source->emitOpError("time literal requires a frozen realtime value");
+            semantic.getKind() != (timeLiteral ? sim::VPITypeKind::Realtime
+                                               : sim::VPITypeKind::Real)) {
+          source->emitOpError(
+              "floating literal requires an exact frozen f64 value");
           return std::nullopt;
         }
-        kindAndFlags = uint32_t(FrozenValueKind::TimeLiteral);
+        kindAndFlags = uint32_t(timeLiteral ? FrozenValueKind::TimeLiteral
+                                            : FrozenValueKind::RealLiteral);
         width = 64;
         appendPlane(payload, value.getValue().bitcastToAPInt(), 8);
       } else {
@@ -5470,7 +5476,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         record.bitWidth = width;
         record.payloadOffset = frozenValuePayload.size();
         record.payloadSize = payload.size();
-        record.timeSpelling = spelling;
+        record.literalSpelling = spelling;
         frozenValues.push_back(record);
         llvm::append_range(frozenValuePayload, payload);
       }
@@ -5727,6 +5733,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                     node.getIndexedDirection().value_or(0)));
           if (node->hasAttr("time_literal_spelling"))
             code = vpiTimeConstant;
+          else if (node->hasAttr("real_literal_spelling"))
+            code = vpiRealConstant;
           if (auto flags = node.getSourceFlags(); flags && *flags)
             frozen = *flags;
           if (node.getVpiKind() == uint32_t(VPIObjectKind::Constant) &&
@@ -6499,8 +6507,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     return offset;
   };
   for (const auto &value : frozenValues)
-    if (value.timeSpelling)
-      intern(value.timeSpelling.getValue());
+    if (value.literalSpelling)
+      intern(value.literalSpelling.getValue());
   for (auto scope : scopes) {
     intern(scope.getHierarchicalName().value_or(
         scope.getDebugName().value_or(fallbackName("scope", scope.getId()))));
@@ -7633,7 +7641,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                              index * FrozenValueLayout.size);
     writer.setKindAndFlags(frozen.kindAndFlags);
     writer.setReserved(
-        frozen.timeSpelling ? intern(frozen.timeSpelling.getValue()) : 0);
+        frozen.literalSpelling ? intern(frozen.literalSpelling.getValue()) : 0);
     writer.setBitWidth(frozen.bitWidth);
     writer.setPayloadOffset(frozen.payloadOffset);
     writer.setPayloadSize(frozen.payloadSize);
