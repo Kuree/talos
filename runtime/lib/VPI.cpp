@@ -6768,11 +6768,15 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                 handle->owner->context, current.cursor, &frozen) != TALOS_RT_OK)
           return false;
         uint64_t bytes = (result.width + 7) / 8;
+        bool timeLiteral =
+            frozen.kindAndFlags ==
+            uint32_t(talos::reflection::FrozenValueKind::TimeLiteral);
         for (uint64_t byte = 0; byte != bytes; ++byte) {
           result.value[byte / 8] |= uint64_t{frozen.payload[byte]}
                                     << ((byte % 8) * 8);
-          result.unknown[byte / 8] |= uint64_t{frozen.payload[bytes + byte]}
-                                      << ((byte % 8) * 8);
+          if (!timeLiteral)
+            result.unknown[byte / 8] |= uint64_t{frozen.payload[bytes + byte]}
+                                        << ((byte % 8) * 8);
         }
       } else if (minTypMax) {
         const auto &selected = child(0);
@@ -14833,8 +14837,14 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         talos_rt_design_cursor_v1 semantic{};
         talos_rt_design_semantic_type_info_v1 info{};
         if (talos_rt_cached_vpi_frozen_value(context, item.cursor, &value) !=
-                TALOS_RT_OK ||
-            (value.kindAndFlags & talos::reflection::frozenValueKindMask) !=
+            TALOS_RT_OK)
+          return invalid();
+        if (value.kindAndFlags ==
+            uint32_t(talos::reflection::FrozenValueKind::TimeLiteral)) {
+          append(std::string_view(value.timeSpelling, value.timeSpellingSize));
+          continue;
+        }
+        if ((value.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                 static_cast<uint32_t>(
                     talos::reflection::FrozenValueKind::Packed) ||
             !value.bitWidth ||

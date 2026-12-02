@@ -2532,6 +2532,62 @@ TEST(GeneratedVPIStaticArrays, RejectsClockingDelayWithInvalidTimingPhase) {
   FAIL() << "missing compact min/typ/max operation";
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsClockingTimeLiteralAsRealtime) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.clocking";
+  auto block = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(block, nullptr);
+  auto members = vpi_iterate(vpiClockingIODecl, block);
+  ASSERT_NE(members, nullptr);
+  auto io = vpi_scan(members);
+  ASSERT_NE(io, nullptr);
+  EXPECT_EQ(vpi_scan(members), nullptr);
+  auto control = vpi_handle(vpiInputSkew, io);
+  ASSERT_NE(control, nullptr);
+  auto literal = vpi_handle(vpiDelay, control);
+  ASSERT_NE(literal, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, literal), vpiConstant);
+  EXPECT_EQ(vpi_get(vpiConstType, literal), vpiTimeConst);
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, literal), "100ps");
+  s_vpi_value value{vpiObjTypeVal, {}};
+  vpi_get_value(literal, &value);
+  ASSERT_EQ(value.format, vpiRealVal);
+  EXPECT_DOUBLE_EQ(value.value.real, 0.1);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  for (auto handle : {block, io, control, literal})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsMalformedClockingTimeLiteral) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getFrozenValueCount(); ++i) {
+    auto *bytes = image.bytes.data() + directory.getFrozenValueOffset() +
+                  i * FrozenValueLayout.size;
+    FrozenValueView value(bytes);
+    if (value.getKindAndFlags() != uint32_t(FrozenValueKind::TimeLiteral))
+      continue;
+    uint32_t spelling = value.getReserved();
+    FrozenValueWriter(bytes).setReserved(0);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    FrozenValueWriter(bytes).setReserved(spelling);
+    put64(image.bytes,
+          directory.getFrozenValuePayloadOffset() + value.getPayloadOffset(),
+          UINT64_C(0x7ff0000000000000)); // Positive infinity.
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing frozen time literal";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

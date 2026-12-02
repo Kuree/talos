@@ -333,6 +333,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint64_t bitWidth = 0;
     uint64_t payloadOffset = 0;
     uint64_t payloadSize = 0;
+    StringAttr timeSpelling;
   };
   struct FrozenValueBindingRecord {
     uint32_t sourceIndexAndTable = 0;
@@ -5403,33 +5404,49 @@ SmallVector<uint8_t> serializeDesignDatabase(
     auto internFrozenValue =
         [&](Operation *source,
             sim::FrozenConstantAttr frozen) -> std::optional<uint32_t> {
-      auto planes = dyn_cast<ArrayAttr>(frozen.getValue());
-      std::optional<unsigned> width = sim::getPackedWidth(frozen.getType());
-      if (!planes || planes.size() != 2 || !width || *width == 0) {
-        source->emitOpError("immutable VPI value is not a fixed packed value");
-        return std::nullopt;
-      }
-      const llvm::APInt &value = cast<IntegerAttr>(planes[0]).getValue();
-      const llvm::APInt &unknown = cast<IntegerAttr>(planes[1]).getValue();
-      uint64_t planeBytes = (uint64_t{*width} + 7) / 8;
-      if (planeBytes > UINT64_MAX / 2 ||
-          frozenValuePayload.size() > UINT64_MAX - planeBytes * 2) {
-        source->emitOpError("immutable VPI value payload exceeds image limits");
-        return std::nullopt;
-      }
       auto semantic = semanticForObject(source);
       if (!semantic) {
         source->emitOpError("immutable VPI value has no source type");
         return std::nullopt;
       }
-      uint32_t kindAndFlags =
-          static_cast<uint32_t>(FrozenValueKind::Packed) |
-          (frozen.getIsSigned() ? frozenValueSigned : 0) |
-          (semantic.getIsFourState() ? frozenValueFourState : 0);
+      uint32_t kindAndFlags = 0;
+      uint64_t width = 0;
       SmallVector<uint8_t> payload;
-      payload.reserve(static_cast<size_t>(planeBytes * 2));
-      appendPlane(payload, value, planeBytes);
-      appendPlane(payload, unknown, planeBytes);
+      auto spelling =
+          source->getAttrOfType<StringAttr>("time_literal_spelling");
+      if (spelling) {
+        auto value = dyn_cast<FloatAttr>(frozen.getValue());
+        if (!isa<sim::SimVPIExpressionDeclOp>(source) || !value ||
+            !value.getType().isF64() ||
+            semantic.getKind() != sim::VPITypeKind::Realtime) {
+          source->emitOpError("time literal requires a frozen realtime value");
+          return std::nullopt;
+        }
+        kindAndFlags = uint32_t(FrozenValueKind::TimeLiteral);
+        width = 64;
+        appendPlane(payload, value.getValue().bitcastToAPInt(), 8);
+      } else {
+        auto planes = dyn_cast<ArrayAttr>(frozen.getValue());
+        width = sim::getPackedWidth(frozen.getType()).value_or(0);
+        if (!planes || planes.size() != 2 || !width) {
+          source->emitOpError(
+              "immutable VPI value is not a fixed packed value");
+          return std::nullopt;
+        }
+        kindAndFlags = uint32_t(FrozenValueKind::Packed) |
+                       (frozen.getIsSigned() ? frozenValueSigned : 0) |
+                       (semantic.getIsFourState() ? frozenValueFourState : 0);
+        uint64_t planeBytes = (width + 7) / 8;
+        payload.reserve(static_cast<size_t>(planeBytes * 2));
+        appendPlane(payload, cast<IntegerAttr>(planes[0]).getValue(),
+                    planeBytes);
+        appendPlane(payload, cast<IntegerAttr>(planes[1]).getValue(),
+                    planeBytes);
+      }
+      if (frozenValuePayload.size() > UINT64_MAX - payload.size()) {
+        source->emitOpError("immutable VPI value payload exceeds image limits");
+        return std::nullopt;
+      }
 
       // StringMap owns arbitrary byte keys, including NULs. Prefixing the
       // canonical payload with fixed little-endian metadata makes equality
@@ -5439,17 +5456,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
       for (unsigned byte = 0; byte != 4; ++byte)
         key.push_back(static_cast<char>(kindAndFlags >> (byte * 8)));
       for (unsigned byte = 0; byte != 8; ++byte)
-        key.push_back(static_cast<char>(uint64_t{*width} >> (byte * 8)));
+        key.push_back(static_cast<char>(width >> (byte * 8)));
       key.append(reinterpret_cast<const char *>(payload.data()),
                  payload.size());
+      if (spelling)
+        key.append(spelling.getValue().data(), spelling.getValue().size());
       auto [entry, inserted] = frozenValueIndices.try_emplace(
           key, static_cast<uint32_t>(frozenValues.size()));
       if (inserted) {
         FrozenValueRecord record;
         record.kindAndFlags = kindAndFlags;
-        record.bitWidth = *width;
+        record.bitWidth = width;
         record.payloadOffset = frozenValuePayload.size();
         record.payloadSize = payload.size();
+        record.timeSpelling = spelling;
         frozenValues.push_back(record);
         llvm::append_range(frozenValuePayload, payload);
       }
@@ -5704,6 +5724,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                               ? (node.getSourceOnly() ? 10 : 7)
                               : uint16_t(node.getOpType().value_or(
                                     node.getIndexedDirection().value_or(0)));
+          if (node->hasAttr("time_literal_spelling"))
+            code = vpiTimeConstant;
           if (auto flags = node.getSourceFlags(); flags && *flags)
             frozen = *flags;
           if (node.getVpiKind() == uint32_t(VPIObjectKind::Constant) &&
@@ -6448,6 +6470,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
     stringOffsets[value] = offset;
     return offset;
   };
+  for (const auto &value : frozenValues)
+    if (value.timeSpelling)
+      intern(value.timeSpelling.getValue());
   for (auto scope : scopes) {
     intern(scope.getHierarchicalName().value_or(
         scope.getDebugName().value_or(fallbackName("scope", scope.getId()))));
@@ -7567,7 +7592,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     FrozenValueWriter writer(output.data() + frozenValueOffset +
                              index * FrozenValueLayout.size);
     writer.setKindAndFlags(frozen.kindAndFlags);
-    writer.setReserved(0);
+    writer.setReserved(
+        frozen.timeSpelling ? intern(frozen.timeSpelling.getValue()) : 0);
     writer.setBitWidth(frozen.bitWidth);
     writer.setPayloadOffset(frozen.payloadOffset);
     writer.setPayloadSize(frozen.payloadSize);

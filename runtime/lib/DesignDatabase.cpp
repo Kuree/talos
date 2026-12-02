@@ -1968,6 +1968,9 @@ bool findSemanticRootBinding(const Database &database, uint32_t packedObject,
   return true;
 }
 
+bool getString(const Database &database, uint64_t offset,
+               std::string_view &out);
+
 bool frozenValueAt(const Database &database, uint32_t valueIndex,
                    VPIFrozenValue &value) {
   if (valueIndex >= database.frozenValueCount)
@@ -1979,6 +1982,16 @@ bool frozenValueAt(const Database &database, uint32_t valueIndex,
   value.payload =
       database.data + database.frozenValuePayload + read64(record + 16);
   value.payloadSize = read64(record + 24);
+  value.timeSpelling = nullptr;
+  value.timeSpellingSize = 0;
+  if (value.kindAndFlags ==
+      uint32_t(talos::reflection::FrozenValueKind::TimeLiteral)) {
+    std::string_view spelling;
+    if (!getString(database, database.strings + read32(record + 4), spelling))
+      return false;
+    value.timeSpelling = spelling.data();
+    value.timeSpellingSize = spelling.size();
+  }
   return true;
 }
 
@@ -3685,16 +3698,13 @@ bool expressionSingular(const Database &database, uint32_t semantic) {
 }
 bool expressionFrozen(const Database &database, uint32_t index,
                       VPIFrozenValue &out) {
-  if (index >= database.frozenValueCount)
-    return false;
-  const uint8_t *record = database.data + database.frozenValues +
-                          uint64_t{index} * kFrozenValueSize;
-  out.kindAndFlags = read32(record);
-  out.bitWidth = read64(record + 8);
-  out.payload =
-      database.data + database.frozenValuePayload + read64(record + 16);
-  out.payloadSize = read64(record + 24);
-  return true;
+  return frozenValueAt(database, index, out);
+}
+
+bool isTimeLiteralNode(const uint8_t *node) {
+  using namespace talos::reflection;
+  return read16(node) == uint16_t(VPIObjectKind::Constant) &&
+         read16(node + 2) == vpiTimeConstant;
 }
 
 bool frozenExpressionLeaf(const Database &database, uint64_t cursor,
@@ -3711,6 +3721,9 @@ bool frozenExpressionLeaf(const Database &database, uint64_t cursor,
 
 bool validClockingDelayLiteral(const VPIFrozenValue &value) {
   using namespace talos::reflection;
+  if (value.kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral))
+    return true; // Frozen time literals are already checked for finiteness and
+                 // sign.
   if (!value.bitWidth || (value.kindAndFlags & frozenValueKindMask) !=
                              uint32_t(FrozenValueKind::Packed))
     return false;
@@ -4148,10 +4161,21 @@ bool validateExpressions(
       uint64_t width = 0;
       uint32_t flags = 0;
       bool sourceOnly = read32(node + 4) == UINT32_MAX;
+      bool timeLiteral = isTimeLiteralNode(node);
       if (start != nextLocalOperand || uint64_t{start} + size > operands ||
-          (!sourceOnly &&
+          (!sourceOnly && !timeLiteral &&
            !expressionIntegral(database, read32(node + 4), width, flags)))
         return false;
+      if (timeLiteral) {
+        uint32_t semantic = read32(node + 4);
+        if (definitionDefault || semantic >= database.semanticTypeCount ||
+            (read32(database.data + database.semanticTypes +
+                    uint64_t{semantic} * kSemanticTypeSize) &
+             ~TALOS_RT_DESIGN_SEMANTIC_PUBLIC_VPI_KIND_MASK) !=
+                TALOS_RT_DESIGN_SEMANTIC_REALTIME)
+          return false;
+        width = 64;
+      }
       nextLocalOperand += size;
       uint32_t file = read32(node + 16);
       std::string_view text;
@@ -4236,7 +4260,12 @@ bool validateExpressions(
       } else if (kind == Kind::Constant) {
         VPIFrozenValue frozen{};
         uint32_t value = read32(node + 28);
-        if (size || code != 7 || !expressionFrozen(database, value, frozen) ||
+        if (size || (!timeLiteral && code != 7) ||
+            !expressionFrozen(database, value, frozen) ||
+            (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
+                uint32_t(timeLiteral
+                             ? talos::reflection::FrozenValueKind::TimeLiteral
+                             : talos::reflection::FrozenValueKind::Packed) ||
             frozen.bitWidth != width ||
             bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) !=
                 bool(frozen.kindAndFlags &
@@ -4387,7 +4416,8 @@ bool validateExpressions(
           bool oneStep =
               read16(childNode) == uint16_t(Kind::Constant) &&
               read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
-          if (oneStep && kind != Kind::DelayControl)
+          if ((oneStep || isTimeLiteralNode(childNode)) &&
+              kind != Kind::DelayControl)
             return false;
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
@@ -7452,48 +7482,69 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t bitWidth = read64(record + 8);
     uint64_t payloadOffset = read64(record + 16);
     uint64_t payloadSize = read64(record + 24);
-    if (reserved != 0 ||
-        (kindAndFlags & talos::reflection::frozenValueKindMask) !=
-            static_cast<uint32_t>(talos::reflection::FrozenValueKind::Packed) ||
-        (kindAndFlags & ~(talos::reflection::frozenValueKindMask |
-                          talos::reflection::frozenValueSigned |
-                          talos::reflection::frozenValueFourState)) != 0 ||
-        bitWidth == 0 || bitWidth > UINT64_MAX - 7)
-      return false;
-    uint64_t planeBytes = (bitWidth + 7) / 8;
-    if (planeBytes > UINT64_MAX / 2 || payloadSize != planeBytes * 2 ||
-        payloadOffset != nextFrozenPayload ||
+    using namespace talos::reflection;
+    if (payloadOffset != nextFrozenPayload ||
         !validRange(payloadOffset, payloadSize, 1,
                     database.frozenValuePayloadSize))
       return false;
     nextFrozenPayload += payloadSize;
     const uint8_t *payload =
         database.data + database.frozenValuePayload + payloadOffset;
-    bool anyUnknown = false;
-    for (uint64_t byte = 0; byte != planeBytes; ++byte)
-      anyUnknown |= payload[planeBytes + byte] != 0;
-    bool fourState =
-        (kindAndFlags & talos::reflection::frozenValueFourState) != 0;
-    if (anyUnknown && !fourState)
-      return false;
-    unsigned tail = static_cast<unsigned>(bitWidth % 8);
-    if (tail != 0) {
-      uint8_t paddingMask = static_cast<uint8_t>(~((uint16_t{1} << tail) - 1));
-      if ((payload[planeBytes - 1] & paddingMask) != 0 ||
-          (payload[payloadSize - 1] & paddingMask) != 0)
+    bool timeLiteral = kindAndFlags == uint32_t(FrozenValueKind::TimeLiteral);
+    std::string_view spelling;
+    if (timeLiteral) {
+      if (bitWidth != 64 || payloadSize != 8 || !reserved ||
+          !getRelativeString(reserved, spelling) ||
+          !isVPITimeLiteralSpelling(spelling))
         return false;
+      uint64_t value = read64(payload);
+      constexpr uint64_t exponent = UINT64_C(0x7ff0000000000000);
+      if ((value >> 63) || (value & exponent) == exponent)
+        return false;
+    } else {
+      if (reserved ||
+          (kindAndFlags & frozenValueKindMask) !=
+              uint32_t(FrozenValueKind::Packed) ||
+          (kindAndFlags &
+           ~(frozenValueKindMask | frozenValueSigned | frozenValueFourState)) ||
+          !bitWidth || bitWidth > UINT64_MAX - 7)
+        return false;
+      uint64_t planeBytes = (bitWidth + 7) / 8;
+      if (planeBytes > UINT64_MAX / 2 || payloadSize != planeBytes * 2)
+        return false;
+      bool anyUnknown = false;
+      for (uint64_t byte = 0; byte != planeBytes; ++byte)
+        anyUnknown |= payload[planeBytes + byte] != 0;
+      if (anyUnknown && !(kindAndFlags & frozenValueFourState))
+        return false;
+      unsigned tail = static_cast<unsigned>(bitWidth % 8);
+      if (tail != 0) {
+        uint8_t paddingMask =
+            static_cast<uint8_t>(~((uint16_t{1} << tail) - 1));
+        if ((payload[planeBytes - 1] & paddingMask) != 0 ||
+            (payload[payloadSize - 1] & paddingMask) != 0)
+          return false;
+      }
     }
     uint64_t key = nameHash(payload, payloadSize) ^
                    (uint64_t{kindAndFlags} << 32) ^ bitWidth;
+    if (timeLiteral)
+      key ^= nameHash(reinterpret_cast<const uint8_t *>(spelling.data()),
+                      spelling.size());
     std::vector<uint32_t> &bucket = frozenValueKeys[key];
     for (uint32_t candidate : bucket) {
       const uint8_t *other = database.data + database.frozenValues +
                              uint64_t{candidate} * kFrozenValueSize;
-      if (read32(other) == kindAndFlags && read64(other + 8) == bitWidth &&
-          read64(other + 24) == payloadSize &&
+      if (read32(other) != kindAndFlags || read64(other + 8) != bitWidth ||
+          read64(other + 24) != payloadSize ||
           std::memcmp(database.data + database.frozenValuePayload +
                           read64(other + 16),
-                      payload, payloadSize) == 0)
+                      payload, payloadSize) != 0)
+        continue;
+      std::string_view otherSpelling;
+      if (!timeLiteral ||
+          (getRelativeString(read32(other + 4), otherSpelling) &&
+           spelling == otherSpelling))
         return false;
     }
     bucket.push_back(static_cast<uint32_t>(index));
@@ -7526,6 +7577,9 @@ bool validateDatabaseImpl(const Database &database) {
     const uint8_t *record = database.data + database.frozenValues +
                             uint64_t{valueIndex} * kFrozenValueSize;
     uint32_t kindAndFlags = read32(record);
+    if ((kindAndFlags & talos::reflection::frozenValueKindMask) !=
+        uint32_t(talos::reflection::FrozenValueKind::Packed))
+      return false;
     uint32_t semanticRoot = 0;
     if (!findSemanticRootBinding(database, packedSource, semanticRoot))
       return false;
@@ -8263,7 +8317,9 @@ bool validateDatabaseImpl(const Database &database) {
     const uint8_t *value = database.data + database.frozenValues +
                            uint64_t{valueIndex} * kFrozenValueSize;
     uint64_t width = 0;
-    if (semanticPackedBitWidth(database, semanticIndex, &width) !=
+    if ((read32(value) & talos::reflection::frozenValueKindMask) !=
+            uint32_t(talos::reflection::FrozenValueKind::Packed) ||
+        semanticPackedBitWidth(database, semanticIndex, &width) !=
             TALOS_RT_OK ||
         width != read64(value + 8) ||
         ((semanticFlags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) != 0) !=
@@ -14634,7 +14690,9 @@ talos_rt_cached_vpi_frozen_value(const talos_rt_context *context,
   const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
   if (database && expressionForCursor(*database, cursor.offset, rootIndex,
                                       ordinal, root, recipe, node))
-    return read32(node + 4) != UINT32_MAX &&
+    return read16(node) ==
+                       uint16_t(talos::reflection::VPIObjectKind::Constant) &&
+                   read32(node + 4) != UINT32_MAX &&
                    expressionFrozen(*database, read32(node + 28), *outValue)
                ? TALOS_RT_OK
                : TALOS_RT_EOF;

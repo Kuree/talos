@@ -361,6 +361,26 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
+  if (auto spelling = (*this)->getAttr("time_literal_spelling")) {
+    auto text = dyn_cast<StringAttr>(spelling);
+    auto frozen = getImmutableValueAttr();
+    auto value = frozen ? dyn_cast<FloatAttr>(frozen.getValue()) : FloatAttr{};
+    auto type = getTypeAttr();
+    auto semantics = getVpiTypeAttr();
+    if (getVpiKind() != uint32_t(Kind::Constant) || sourceOnly ||
+        getDefinitionAttr() || getMatchedSubjectAttr() || getOpTypeAttr() ||
+        getIndexedDirectionAttr() || getSourceFlagsAttr() || !text ||
+        !reflection::isVPITimeLiteralSpelling(
+            std::string_view(text.getValue().data(), text.getValue().size())) ||
+        !type || !type.getValue().isF64() || !semantics ||
+        semantics.getKind() != VPITypeKind::Realtime || !value ||
+        value.getType() != type.getValue() || frozen.getIsSigned() ||
+        !value.getValue().isFinite() || value.getValue().isNegative())
+      return emitOpError(
+          "time literal requires its exact realtime value and source spelling");
+    return verifyVPITypeSemantics([&] { return emitOpError(); },
+                                  type.getValue(), semantics);
+  }
   if (getMatchedSubjectAttr()) {
     if (!sourceOnly || getDefinitionAttr() || getTypeAttr() ||
         getVpiTypeAttr() || getImmutableValueAttr() || getOpTypeAttr() ||
@@ -858,6 +878,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                literal->value.isNegative());
     auto root =
         dyn_cast_if_present<SimVPIExpressionDeclOp>(requested.operation);
+    if (root && root->hasAttr("time_literal_spelling"))
+      return true; // The expression declaration verifies this typed literal.
     if (root && root.getVpiKind() == uint32_t(Kind::Constant) &&
         root.getSourceFlags() == reflection::expressionOneStep)
       return true;
@@ -1186,8 +1208,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return expression.emitOpError(
             "named event requires an event operand slot");
       bool borrowed = sequenceLeaf || clockDeclaration || namedEvent;
+      bool timeDelay =
+          target != endpoints.end() &&
+          expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
+          isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
+          target->second.operation->hasAttr("time_literal_spelling");
       if (target == endpoints.end() ||
-          (!borrowed &&
+          (!borrowed && !timeDelay &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -1376,6 +1403,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           return expression.emitOpError(
               "unbounded constant requires a temporal upper bound slot");
       }
+      continue;
+    }
+    if (expression->hasAttr("time_literal_spelling")) {
+      if (!children.empty())
+        return expression.emitOpError(
+            "time literal cannot have value operands");
       continue;
     }
     uint64_t width = *getPackedWidth(expression.getTypeAttr().getValue());

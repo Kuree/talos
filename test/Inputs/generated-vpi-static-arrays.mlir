@@ -747,6 +747,18 @@ module attributes {
         {vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 20 : i32, value = 3 : i32>]>}
     simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_sample>
         selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_expression.decl @clocking_time_control id 43 type 11 in 1
+        owned_by <kind = symbol, symbol = @clocking_sample> selector 706 handle ordinal 0 <{source_only}>
+    simulation.vpi_expression.decl @clocking_time id 44 type 7 in 1
+        owned_by <kind = symbol, symbol = @clocking_time_control> selector 72 handle ordinal 0 : f64
+        <{vpi_type = #simulation.vpi_type<kind = realtime, isSigned = false,
+          isFourState = false, range = [], children = [], childNames = []>,
+          immutable_value = #simulation.frozen_constant<value = 1.000000e-01 : f64, isSigned = false> : f64}>
+        {time_literal_spelling = "100ps"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_sample>
+        selector 706 handle ordinal 0 to <kind = symbol, symbol = @clocking_time_control>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_time_control>
+        selector 72 handle ordinal 0 to <kind = symbol, symbol = @clocking_time>
     simulation.vpi_relation.decl <kind = symbol, symbol = @generated_clocking_sample>
         selector 102 handle ordinal 0 to <kind = storage, id = 2 : i64>
     simulation.vpi_object.anchor @output_delay_parameter id 91 type 41 in 1

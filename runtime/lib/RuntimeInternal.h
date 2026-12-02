@@ -2155,6 +2155,8 @@ struct VPIFrozenValue {
   uint64_t bitWidth = 0;
   const uint8_t *payload = nullptr;
   uint64_t payloadSize = 0;
+  const char *timeSpelling = nullptr;
+  uint64_t timeSpellingSize = 0;
 };
 
 struct VPINetDelayValue {

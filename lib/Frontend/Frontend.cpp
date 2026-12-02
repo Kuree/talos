@@ -4647,6 +4647,10 @@ private:
       }
       SET_OP_ATTR(ConstantValue, builder.getStringAttr(formatReal(value)));
       SET_OP_ATTR(TimeScale, builder.getStringAttr(node.getScale().toString()));
+      if (node.syntax)
+        attrs.set(
+            "time_literal_spelling",
+            builder.getStringAttr(node.syntax->getFirstToken().rawText()));
     } else if constexpr (std::same_as<T, slang::ast::StringLiteral>) {
       SET_OP_ATTR(ConstantValue, builder.getStringAttr(node.getValue()));
     }

@@ -6,6 +6,7 @@
 #include "talos/Reflection/DesignReflectionLayout.h.inc"
 
 #include <cstdint>
+#include <string_view>
 
 namespace talos::reflection {
 
@@ -132,7 +133,33 @@ inline constexpr bool validExpressionSourceFlags(uint32_t flags) {
 
 enum class FrozenValueKind : uint8_t {
   Packed = 1,
+  TimeLiteral = 2,
 };
+
+inline constexpr uint16_t vpiTimeConstant = 8;
+
+// IEEE 1800-2023 5.8. A time literal has unsigned decimal syntax and a
+// unit suffix. Exponents are only available for ordinary real literals.
+inline constexpr bool isVPITimeLiteralSpelling(std::string_view text) {
+  auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+  auto consumeNumber = [&] {
+    if (text.empty() || !digit(text.front()))
+      return false;
+    do {
+      text.remove_prefix(1);
+    } while (!text.empty() && (digit(text.front()) || text.front() == '_'));
+    return true;
+  };
+  if (!consumeNumber())
+    return false;
+  if (!text.empty() && text.front() == '.') {
+    text.remove_prefix(1);
+    if (!consumeNumber())
+      return false;
+  }
+  return text == "s" || text == "ms" || text == "us" || text == "ns" ||
+         text == "ps" || text == "fs";
+}
 
 inline constexpr uint32_t frozenValueKindMask = UINT32_C(0xff);
 inline constexpr uint32_t frozenValueSigned = UINT32_C(1) << 8;

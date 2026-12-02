@@ -12,6 +12,8 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
 
+#include <cmath>
+
 using namespace mlir;
 
 namespace talos::simlowering {
@@ -1194,6 +1196,15 @@ VPIExpressionMaterializer::resolveImpl(
     } else if (isa<semantic::SVUnboundedLiteralOp>(source)) {
       kind = uint32_t(Kind::Constant);
       sourceOnly = true;
+    } else if (isa<semantic::SVTimeLiteralOp>(source)) {
+      auto spelling =
+          source->getAttrOfType<StringAttr>("time_literal_spelling");
+      if (!spelling ||
+          !reflection::isVPITimeLiteralSpelling(std::string_view(
+              spelling.getValue().data(), spelling.getValue().size())))
+        return unsupported();
+      kind = uint32_t(Kind::Constant);
+      code = reflection::vpiTimeConstant;
     } else if (isa<semantic::SVIntegerLiteralOp,
                    semantic::SVUnbasedUnsizedIntegerLiteralOp>(source)) {
       auto value = source->getAttrOfType<StringAttr>("constant_value");
@@ -1307,7 +1318,9 @@ VPIExpressionMaterializer::resolveImpl(
     plan[index].sourceOnly = sourceOnly;
     if (!sourceOnly) {
       auto sourceType = source->getAttrOfType<TypeAttr>("semantic_type");
-      if (!sourceType || !integral(sourceType.getValue()))
+      bool timeLiteral = kind == uint32_t(Kind::Constant) &&
+                         code == reflection::vpiTimeConstant;
+      if (!sourceType || (!timeLiteral && !integral(sourceType.getValue())))
         return unsupported();
       auto normalized = getNormalizedSemanticType(source);
       auto declared = sim::get<sim::metadata::VpiDeclaredType>(source);
@@ -1320,12 +1333,23 @@ VPIExpressionMaterializer::resolveImpl(
                                      getSemanticLocation(source), {}, source);
       if (failed(normalized) || failed(semantic))
         return failure();
-      if (!sim::getPackedScalarType(*normalized) ||
-          !sim::getPackedWidth(*normalized).value_or(0))
+      if (timeLiteral ? (!normalized->isF64() ||
+                         semantic->getKind() != sim::VPITypeKind::Realtime)
+                      : (!sim::getPackedScalarType(*normalized) ||
+                         !sim::getPackedWidth(*normalized).value_or(0)))
         return unsupported();
       plan[index].type = *normalized;
       plan[index].semantic = *semantic;
-      if (kind == uint32_t(Kind::Constant)) {
+      if (timeLiteral) {
+        auto value = source->getAttrOfType<StringAttr>("constant_value");
+        double scaled = 0.0;
+        if (!value || value.getValue().getAsDouble(scaled) ||
+            !std::isfinite(scaled) || std::signbit(scaled))
+          return unsupported();
+        plan[index].frozen = sim::FrozenConstantAttr::get(
+            builder.getContext(), *normalized, builder.getF64FloatAttr(scaled),
+            false);
+      } else if (kind == uint32_t(Kind::Constant)) {
         auto frozen = freezeSemanticConstant(source);
         if (failed(frozen))
           return failure();
@@ -1632,6 +1656,10 @@ VPIExpressionMaterializer::resolveImpl(
         node.matchedSubject != SIZE_MAX
             ? plan[node.matchedSubject].endpoint->reference
             : sim::VPIObjectRefAttr{});
+    if (node.kind == uint32_t(Kind::Constant) &&
+        node.code == reflection::vpiTimeConstant)
+      occurrence->setAttr("time_literal_spelling",
+                          node.source->getAttr("time_literal_spelling"));
     if (node.matchedSubject != SIZE_MAX)
       if (auto identifier = plan[node.matchedSubject].identifier)
         sim::set<sim::metadata::VpiExpressionIdentifier>(occurrence,
