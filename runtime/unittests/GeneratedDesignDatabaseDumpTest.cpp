@@ -4,6 +4,7 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -2708,6 +2709,26 @@ static void checkCompilationUnits(bool joined, bool writable) {
     auto corrupt = execution;
     corrupt.design_database = duplicate.data();
     EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+    llvm::copy(encoded->designDatabase, duplicate.begin());
+    bool retargetedNet = false;
+    for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+      uint8_t *row = duplicate.data() + header.getRelationOffset() +
+                     i * RelationLayout.size;
+      RelationView relation(row);
+      uint32_t kind =
+          unpackRelationSourceKind(relation.getSourceKindAndTable());
+      if (vpiObjectSetContains(VPIObjectSetID::NetObjects, kind) &&
+          relation.getSelector() == vpiInstance &&
+          relation.getTargetIndexAndTable() == compactUnits.back()) {
+        RelationWriter(row).setTargetIndexAndTable(compactUnits.front());
+        retargetedNet = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(retargetedNet);
+    HeaderWriter(duplicate.data()).setChecksum(imageChecksum(duplicate));
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
   }
 
   talos_rt_context *runtime = nullptr;
@@ -2725,17 +2746,37 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_NE(packageMember, nullptr);
   EXPECT_NE(lookup("p::imported"), nullptr);
   EXPECT_NE(lookup("top"), nullptr);
-  for (const char *name :
-       {"$unit", "$unit::", "$unit::same", "same", "same.$shadow.0",
-        "$unit::items[0]", "items[0]", "Word", "WHICH", "LocalClass",
-        "local_fn", "local_fn.local_fn", "$root.$unit::same", "imported",
-        "$unit::LocalClass::Nested"})
+  for (const char *name : {"$unit",
+                           "$unit::",
+                           "$unit::same",
+                           "same",
+                           "same.$shadow.0",
+                           "$unit::items[0]",
+                           "items[0]",
+                           "Word",
+                           "WHICH",
+                           "LocalClass",
+                           "local_fn",
+                           "local_fn.local_fn",
+                           "$root.$unit::same",
+                           "imported",
+                           "$unit::LocalClass::Nested",
+                           "unit_net",
+                           "unit_array[2]",
+                           "$unit::unit_net",
+                           "$unit::unit_array[2]",
+                           "UnitNetType",
+                           "unit_inferred",
+                           "unit_interconnect[1]",
+                           "$unit::unit_interconnect[1]"})
     EXPECT_EQ(lookup(name), nullptr) << name;
 
   vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
   ASSERT_NE(instances, nullptr);
   std::vector<vpiHandle> units, variables, typespecs, functions, counters,
       classes;
+  std::vector<vpiHandle> unitNets;
+  vpiHandle receiverNet = nullptr;
   std::vector<int> parameters;
   unsigned included = 0, other = 0, localClasses = 0, nestedClasses = 0;
   while (vpiHandle instance = vpi_scan(instances)) {
@@ -2781,6 +2822,78 @@ static void checkCompilationUnits(bool joined, bool writable) {
       vpi_release_handle(nested);
     }
     classes.push_back(klass);
+
+    const bool hasArrays = localClassName == "LocalClass";
+    vpiHandle nets = vpi_iterate(vpiNet, instance);
+    ASSERT_NE(nets, nullptr);
+    std::vector<std::string> netNames;
+    while (vpiHandle net = vpi_scan(nets)) {
+      const char *local = vpi_get_str(vpiName, net);
+      ASSERT_NE(local, nullptr);
+      const std::string name(local);
+      netNames.push_back(name);
+      EXPECT_EQ(vpi_get_str(vpiFullName, net), "$unit::" + name);
+      checkOwner(net);
+      if (name == "unit_net") {
+        unitNets.push_back(net);
+        if (hasArrays)
+          receiverNet = net;
+      } else {
+        vpi_release_handle(net);
+      }
+    }
+    llvm::sort(netNames);
+    if (joined)
+      EXPECT_EQ(netNames,
+                (std::vector<std::string>{"atomic_net", "other_net",
+                                          "unit_inferred", "unit_net"}));
+    else if (hasArrays)
+      EXPECT_EQ(netNames, (std::vector<std::string>{
+                              "atomic_net", "unit_inferred", "unit_net"}));
+    else
+      EXPECT_EQ(netNames, (std::vector<std::string>{"unit_net"}));
+    vpiHandle arrays = vpi_iterate(vpiNetArray, instance);
+    if (hasArrays) {
+      ASSERT_NE(arrays, nullptr);
+      std::vector<std::string> arrayNames;
+      while (vpiHandle array = vpi_scan(arrays)) {
+        const char *local = vpi_get_str(vpiName, array);
+        ASSERT_NE(local, nullptr);
+        arrayNames.emplace_back(local);
+        checkOwner(array);
+        if (arrayNames.back() == "unit_array") {
+          vpiHandle element = vpi_handle_by_index(array, 2);
+          ASSERT_NE(element, nullptr);
+          EXPECT_STREQ(vpi_get_str(vpiFullName, element),
+                       "$unit::unit_array[2]");
+          checkOwner(element);
+          vpi_release_handle(element);
+        } else if (arrayNames.back() == "unit_interconnect") {
+          EXPECT_EQ(vpi_get(vpiType, array), vpiInterconnectArray);
+          vpiHandle element = vpi_handle_by_index(array, 1);
+          ASSERT_NE(element, nullptr);
+          EXPECT_EQ(vpi_get(vpiType, element), vpiInterconnectNet);
+          EXPECT_STREQ(vpi_get_str(vpiFullName, element),
+                       "$unit::unit_interconnect[1]");
+          checkOwner(element);
+          vpi_release_handle(element);
+        }
+        vpi_release_handle(array);
+      }
+      llvm::sort(arrayNames);
+      EXPECT_EQ(arrayNames,
+                (std::vector<std::string>{"outer_array", "unit_array",
+                                          "unit_interconnect"}));
+      EXPECT_EQ(lookup("unit_array[2]", instance), nullptr);
+      auto type = talos::test::findVPINamedMember(
+          instance, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
+          "UnitNetType");
+      ASSERT_NE(type, nullptr);
+      EXPECT_STREQ(vpi_get_str(vpiFullName, type), "$unit::UnitNetType");
+      vpi_release_handle(type);
+    } else {
+      EXPECT_EQ(arrays, nullptr);
+    }
     vpiHandle members = vpi_iterate(vpiVariables, instance);
     ASSERT_NE(members, nullptr);
     while (vpiHandle member = vpi_scan(members)) {
@@ -2833,6 +2946,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_EQ(units.size(), unitCount);
   ASSERT_EQ(variables.size(), unitCount);
   ASSERT_EQ(typespecs.size(), unitCount);
+  ASSERT_EQ(unitNets.size(), unitCount);
+  ASSERT_NE(receiverNet, nullptr);
   EXPECT_EQ(included, 1u);
   EXPECT_EQ(other, joined ? 1u : 0u);
   EXPECT_EQ(localClasses, 1u);
@@ -2848,6 +2963,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(functions[0], functions[1]), 0);
     EXPECT_EQ(vpi_compare_objects(counters[0], counters[1]), 0);
     EXPECT_EQ(vpi_compare_objects(classes[0], classes[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(unitNets[0], unitNets[1]), 0);
   }
   if (writable) {
     for (auto [ordinal, variable] : llvm::enumerate(variables)) {
@@ -2866,6 +2982,42 @@ static void checkCompilationUnits(bool joined, bool writable) {
   }
   vpiHandle package = lookup("p::");
   ASSERT_NE(package, nullptr);
+  auto inferred =
+      talos::test::findVPINamedMember(package, vpiNet, "package_inferred");
+  ASSERT_NE(inferred, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, inferred), vpiInterconnectNet);
+  auto inferredOwner = vpi_handle(vpiInstance, inferred);
+  ASSERT_NE(inferredOwner, nullptr);
+  EXPECT_EQ(vpi_compare_objects(inferredOwner, package), 1);
+  vpi_release_handle(inferredOwner);
+  vpi_release_handle(inferred);
+  auto packageNet =
+      talos::test::findVPINamedMember(package, vpiNet, "package_net");
+  ASSERT_NE(packageNet, nullptr);
+  auto indexedPackageNet = lookup("p::package_net");
+  ASSERT_NE(indexedPackageNet, nullptr);
+  EXPECT_EQ(vpi_compare_objects(packageNet, indexedPackageNet), 1);
+  auto packageNetOwner = vpi_handle(vpiInstance, packageNet);
+  ASSERT_NE(packageNetOwner, nullptr);
+  EXPECT_EQ(vpi_compare_objects(packageNetOwner, package), 1);
+  vpi_release_handle(packageNetOwner);
+  vpi_release_handle(indexedPackageNet);
+  vpi_release_handle(packageNet);
+
+  auto pin = lookup("top.receiver.pin");
+  auto receiver = lookup("top.receiver");
+  ASSERT_NE(pin, nullptr);
+  ASSERT_NE(receiver, nullptr);
+  auto simulated = vpi_handle(vpiSimNet, pin);
+  auto pinOwner = vpi_handle(vpiInstance, pin);
+  ASSERT_NE(simulated, nullptr);
+  ASSERT_NE(pinOwner, nullptr);
+  EXPECT_EQ(vpi_compare_objects(simulated, receiverNet), 1);
+  EXPECT_EQ(vpi_compare_objects(pinOwner, receiver), 1);
+  for (vpiHandle handle : {pin, receiver, simulated, pinOwner})
+    vpi_release_handle(handle);
+  for (vpiHandle net : unitNets)
+    vpi_release_handle(net);
   vpiHandle packageClass =
       talos::test::findVPINamedMember(package, vpiClassDefn, "LocalClass");
   ASSERT_NE(packageClass, nullptr);

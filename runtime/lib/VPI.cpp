@@ -12571,6 +12571,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
           return nullptr;
       }
     }
+    talos_rt_design_cursor_v1 declaration = owner;
     while (talos_rt_cached_design_parent(context, owner, &owner) ==
            TALOS_RT_OK) {
       uint32_t ownerType = 0;
@@ -12578,6 +12579,37 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
         return nullptr;
       if (talos::reflection::vpiObjectSetContains(edge->targets, ownerType))
         return makeHandle(handle->owner, owner, ownerType);
+    }
+    if (type == vpiInstance) {
+      // A package net has no physical instance ancestor. Its lexical
+      // instance is recorded on the declaration, including for selections.
+      VPIRelationRange range{};
+      uint32_t ownerType = 0;
+      bool ownerIsStatement = false;
+      if (sourceType == vpiInterconnectNet ||
+          sourceType == vpiInterconnectArray) {
+        VPIArrayMemberInfo member{};
+        // Array projections reuse the outer declaration's instance relation.
+        // Detect a cycle if a hand-authored image has recursive parents.
+        uint64_t checkpoint = declaration.offset, distance = 1, traversed = 0;
+        while (talos_rt_cached_vpi_array_member(context, declaration,
+                                                &member) == TALOS_RT_OK) {
+          declaration = member.array;
+          if (declaration.offset == checkpoint)
+            return nullptr;
+          if (++traversed == distance) {
+            checkpoint = declaration.offset;
+            distance *= 2;
+            traversed = 0;
+          }
+        }
+      }
+      if (talos_rt_cached_vpi_relation_range(context, declaration, vpiInstance,
+                                             false, &range) == TALOS_RT_OK &&
+          talos_rt_cached_vpi_relation_target(context, range.first, &owner,
+                                              &ownerType,
+                                              &ownerIsStatement) == TALOS_RT_OK)
+        return makeRelatedHandle(handle, owner, ownerType, ownerIsStatement);
     }
     return nullptr;
   }

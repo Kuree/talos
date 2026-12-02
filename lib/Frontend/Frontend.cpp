@@ -2361,18 +2361,21 @@ private:
       // Slang's display paths can omit lexical block and compilation-unit
       // identity. Bind references to an exact symbol and disambiguate the
       // corresponding compiler paths when two declarations share a spelling.
-      auto isUnitSubroutine = [](const slang::ast::Symbol &declaration) {
+      auto isInCompilationUnit = [](const slang::ast::Symbol &declaration) {
         const auto *scope = declaration.getParentScope();
-        return declaration.kind == slang::ast::SymbolKind::Subroutine &&
-               scope &&
-               scope->asSymbol().kind ==
-                   slang::ast::SymbolKind::CompilationUnit;
+        return scope && scope->asSymbol().kind ==
+                            slang::ast::SymbolKind::CompilationUnit;
       };
-      bool needsExactPath = symbol.kind == slang::ast::SymbolKind::Variable ||
-                            isUnitSubroutine(symbol);
+      bool needsExactPath =
+          symbol.kind == slang::ast::SymbolKind::Variable ||
+          ((symbol.kind == slang::ast::SymbolKind::Subroutine ||
+            symbol.kind == slang::ast::SymbolKind::Net) &&
+           isInCompilationUnit(symbol));
       if (symbol.kind == slang::ast::SymbolKind::FormalArgument)
         if (const auto *scope = symbol.getParentScope())
-          needsExactPath = isUnitSubroutine(scope->asSymbol());
+          needsExactPath =
+              scope->asSymbol().kind == slang::ast::SymbolKind::Subroutine &&
+              isInCompilationUnit(scope->asSymbol());
       if (needsExactPath) {
         auto [claimed, inserted] =
             claimedDeclarationPaths.try_emplace(path, &symbol);

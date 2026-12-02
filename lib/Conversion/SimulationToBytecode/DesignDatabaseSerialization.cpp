@@ -1364,6 +1364,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+  auto netInventoryOwner = [&](sim::SimVPIRelationDeclOp relation) {
+    auto source = relation.getSource();
+    auto target = relation.getTarget();
+    if (relation.getMode() != sim::VPIRelationMode::Iterate ||
+        source.getKind() != sim::VPIObjectRefKind::Symbol ||
+        (target.getKind() != sim::VPIObjectRefKind::Net &&
+         target.getKind() != sim::VPIObjectRefKind::NetIdentity) ||
+        (relation.getSelector() != uint32_t(VPIObjectKind::Net) &&
+         relation.getSelector() != uint32_t(VPIObjectKind::NetArray)))
+      return sim::SimVPIObjectAnchorOp{};
+    return anchorsBySymbol.lookup(source.getSymbol().getValue());
+  };
   // IEEE 1800-2023 37.10 details 5 and 6. Authored unit members can have
   // identical display names. Use exact lexical ownership to qualify their
   // names, and leave them out of the lookup index. The physical root also
@@ -1374,7 +1386,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
   if (firstUnit != anchors.end()) {
     uint64_t unitScope = firstUnit->getEnclosingScopeId();
     DenseMap<Operation *, bool> unitDeclarations;
-    DenseSet<uint64_t> unitStorage, unitCodeUnits;
+    DenseSet<uint64_t> unitStorage, unitCodeUnits, unitNets, unitNetIdentities;
+    for (auto relation : generalRelationDeclarations) {
+      auto owner = netInventoryOwner(relation);
+      if (!owner || !owner.getIsCompilationUnitAttr())
+        continue;
+      auto target = relation.getTarget();
+      auto &ids = target.getKind() == sim::VPIObjectRefKind::Net
+                      ? unitNets
+                      : unitNetIdentities;
+      ids.insert(target.getId().getUInt());
+    }
     std::function<bool(Operation *)> belongsToUnit = [&](Operation *op) {
       auto [entry, inserted] = unitDeclarations.try_emplace(op, false);
       if (!inserted)
@@ -1413,6 +1435,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
         unitStorage.insert(backing.getId().getInt());
       else if (backing.getKind() == sim::VPIObjectBackingKind::CodeUnit)
         unitCodeUnits.insert(backing.getId().getInt());
+      else if (backing.getKind() == sim::VPIObjectBackingKind::Net)
+        unitNets.insert(backing.getId().getInt());
     }
     auto qualify = [](std::string &name) {
       // The importer appends a numeric suffix to disambiguate storage and
@@ -1420,11 +1444,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
       constexpr StringLiteral shadow = ".$shadow.";
       auto position = StringRef(name).rfind(shadow);
       if (position != StringRef::npos) {
-        StringRef ordinal =
-            StringRef(name).drop_front(position + shadow.size());
+        StringRef ordinal = StringRef(name)
+                                .drop_front(position + shadow.size())
+                                .split('[')
+                                .first;
         uint64_t ignored;
         if (!ordinal.getAsInteger(10, ignored))
-          name.erase(position);
+          name.erase(position, shadow.size() + ordinal.size());
       }
       if (StringRef(name).starts_with("$unit."))
         name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
@@ -1447,6 +1473,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
         hasUnitBacking = unitCodeUnits.contains(codeUnit.getId());
       else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity))
         hasUnitBacking = unitCodeUnits.contains(local.getCodeUnitId());
+      else if (auto net = dyn_cast<sim::SimNetDeclOp>(object.identity))
+        hasUnitBacking = unitNets.contains(net.getId());
+      else if (auto net =
+                   dyn_cast<sim::SimVPINetIdentityDeclOp>(object.identity))
+        hasUnitBacking = unitNetIdentities.contains(net.getId());
       if (!hasUnitBacking && !belongsToUnit(object.identity))
         continue;
       qualify(object.name);
@@ -2052,7 +2083,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
   DenseSet<uint32_t> generatedInstanceScopes;
   DenseSet<Operation *> serializedNetInventory;
-  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> generatedNetOrdinals;
+  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> netInventoryOrdinals;
   DenseSet<uint64_t> anchoredVariableStorageIDs;
   DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
   if (includeStatements) {
@@ -2677,32 +2708,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
     }
 
-    // A generated net's explicit declaration edge replaces the inventory
-    // inherited from its physical instance. The flag also excludes it from
-    // the runtime's physical-child fallback if an inventory is empty.
+    // A lexical net declaration replaces the inventory inherited from its
+    // physical scope. The flag excludes it from the physical-child fallback.
     for (auto relation : generalRelationDeclarations) {
-      auto source = relation.getSource();
+      auto owner = netInventoryOwner(relation);
+      if (!owner || (owner.getVpiKind() != uint32_t(VPIObjectKind::GenScope) &&
+                     owner.getVpiKind() != uint32_t(VPIObjectKind::Package)))
+        continue;
       auto target = relation.getTarget();
-      if (relation.getMode() != sim::VPIRelationMode::Iterate ||
-          source.getKind() != sim::VPIObjectRefKind::Symbol ||
-          (relation.getSelector() !=
-               static_cast<uint32_t>(VPIObjectKind::Net) &&
-           relation.getSelector() !=
-               static_cast<uint32_t>(VPIObjectKind::NetArray)))
-        continue;
-      auto owner = anchorsBySymbol.lookup(source.getSymbol().getValue());
-      if (!owner ||
-          owner.getVpiKind() != static_cast<uint32_t>(VPIObjectKind::GenScope))
-        continue;
-      auto *refs = target.getKind() == sim::VPIObjectRefKind::Net ? &netRefs
-                   : target.getKind() == sim::VPIObjectRefKind::NetIdentity
-                       ? &netIdentityRefs
-                       : nullptr;
-      if (!refs)
-        continue;
-      auto found = refs->find(target.getId().getValue().getZExtValue());
-      if (found == refs->end()) {
-        relation.emitOpError("generated net was not serialized");
+      const auto &refs = target.getKind() == sim::VPIObjectRefKind::Net
+                             ? netRefs
+                             : netIdentityRefs;
+      auto found = refs.find(target.getId().getUInt());
+      if (found == refs.end()) {
+        relation.emitOpError("lexically owned net was not serialized");
         return {};
       }
       uint32_t index = found->second.index;
@@ -2716,8 +2735,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
                              targetRef.index, targetRef.vpiKind,
                              static_cast<uint32_t>(relation.getOrdinal()))))
         return {};
+      if (sourceRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          failed(addRelation(
+              relation, targetRef.table, targetRef.index, targetRef.vpiKind,
+              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
+              sourceRef.table, sourceRef.index, sourceRef.vpiKind)))
+        return {};
       serializedNetInventory.insert(relation);
-      ++generatedNetOrdinals[{owner, relation.getSelector()}];
+      ++netInventoryOrdinals[{owner, relation.getSelector()}];
     }
 
     // Emit forward relations in the same deterministic order as the immutable
@@ -2965,7 +2990,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
              std::tuple(rightParent, right.getOwnerOrdinal(),
                         right.getInventoryId());
     });
-    auto lexicalOrdinals = std::move(generatedNetOrdinals);
+    auto lexicalOrdinals = std::move(netInventoryOrdinals);
     DenseMap<uint32_t, uint32_t> rootOrdinals;
     const uint32_t assertionSelector = uint32_t(VPIRelationKind::AssertionRel);
     SmallVector<std::pair<Operation *, ImageObjectRef>> rootAssertions;
@@ -3086,6 +3111,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
             {packed, source.index, anchor.getDebugName().str()});
       }
       uint32_t lexicalSelector = target.vpiKind;
+      bool packageInterconnect =
+          source.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          (target.vpiKind == uint32_t(VPIObjectKind::InterconnectNet) ||
+           target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray));
+      if (packageInterconnect)
+        lexicalSelector =
+            target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray)
+                ? uint32_t(VPIObjectKind::NetArray)
+                : uint32_t(VPIObjectKind::Net);
       if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope)) {
         if (assertion) {
           lexicalSelector = assertionSelector;
@@ -3130,16 +3164,25 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (*indexedOrdinal)
         lexicalOrdinal = **indexedOrdinal;
       if (lexicalEdge &&
-          lexicalEdge->automaticRelation != VPIAutomaticRelation::DirectChild &&
+          (lexicalEdge->automaticRelation !=
+               VPIAutomaticRelation::DirectChild ||
+           packageInterconnect) &&
           vpiObjectSetContains(lexicalEdge->targets, target.vpiKind) &&
           failed(addRelation(parent, source.table, source.index, source.vpiKind,
                              lexicalSelector, VPITraversalMode::Iterate,
                              target.table, target.index, target.vpiKind,
                              lexicalOrdinal)))
         return {};
-      if (failed(addAutomaticRelation(
+      if (!packageInterconnect &&
+          failed(addAutomaticRelation(
               source.table, source.index, source.vpiKind, target.table,
               target.index, target.vpiKind, VPIAutomaticRelation::DirectChild)))
+        return {};
+      if (packageInterconnect &&
+          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
+                             uint32_t(VPIRelationKind::InstanceRel),
+                             VPITraversalMode::Handle, source.table,
+                             source.index, source.vpiKind)))
         return {};
       if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope) &&
           vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,

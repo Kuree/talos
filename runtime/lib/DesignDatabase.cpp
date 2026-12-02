@@ -9407,9 +9407,16 @@ bool validateDatabaseImpl(const Database &database) {
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   std::unordered_set<uint64_t> staticLexicalChildren;
-  // Marked net records can have a generate owner (true) or, for an
+  // Marked net records can have a lexical owner (true) or, for an
   // interconnect declared directly in an instance, its scope owner (false).
   std::unordered_map<uint32_t, bool> lexicalNetDeclarations;
+  struct PackageNetOwner {
+    uint32_t inventory = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+    uint8_t selectors = 0;
+    bool interconnect = false;
+  };
+  std::unordered_map<uint32_t, PackageNetOwner> packageNetOwners;
   // The two low bits record the typed inventory and internal-scope edges.
   // Array members use the same proof slot once their index entry is checked.
   constexpr uint8_t instanceInventory = 1, internalScope = 2;
@@ -10434,6 +10441,32 @@ bool validateDatabaseImpl(const Database &database) {
           !lexicalNetDeclarations.try_emplace(targetIndex, true).second)
         return false;
     }
+    if (iterate && sourceKind == uint32_t(Kind::Package) &&
+        (selector == uint32_t(Kind::Net) ||
+         selector == uint32_t(Kind::NetArray))) {
+      const bool interconnect = targetKind == uint32_t(Kind::InterconnectNet) ||
+                                targetKind == uint32_t(Kind::InterconnectArray);
+      if (targetTable != Table::Object ||
+          (targetKind != uint32_t(Kind::InterconnectArray) &&
+           (recordKind(target) != TALOS_RT_DESIGN_RECORD_NET ||
+            (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) == 0)) ||
+          read64(target + 16) != database.root ||
+          recordedScopeOffset(database, sourceTable, sourceRecord) !=
+              database.root)
+        return false;
+      auto &owner = packageNetOwners[targetIndex];
+      uint8_t selectorBit = selector == uint32_t(Kind::Net) ? 1 : 2;
+      if (owner.selectors == 0) {
+        if (!lexicalNetDeclarations.try_emplace(targetIndex, true).second)
+          return false;
+      } else if (!interconnect || owner.inventory != sourceReference ||
+                 (owner.selectors & selectorBit)) {
+        return false;
+      }
+      owner.inventory = sourceReference;
+      owner.interconnect = interconnect;
+      owner.selectors |= selectorBit;
+    }
     const bool generatedInstance =
         generateInventory && targetTable == Table::Scope &&
         (selector == targetKind ||
@@ -10598,11 +10631,22 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::DefinitionMemberExpr:
     case talos::reflection::VPIAutomaticRelation::
         DefinitionMemberInstanceRelation:
-    case talos::reflection::VPIAutomaticRelation::EnclosingInstance:
     case talos::reflection::VPIAutomaticRelation::IndexedContainerLookup:
       // These edges are reconstructed from the image and must not also
       // appear in the per-instance general relation table.
       return false;
+    case talos::reflection::VPIAutomaticRelation::EnclosingInstance:
+      // A net in a package or $unit is physically stored under the design
+      // root. Only this exception needs an explicit enclosing instance.
+      if (iterate || selector != uint32_t(Relation::InstanceRel) ||
+          sourceTable != Table::Object ||
+          (recordKind(sourceRecord) != TALOS_RT_DESIGN_RECORD_NET &&
+           sourceKind != uint32_t(Kind::InterconnectArray)) ||
+          read64(sourceRecord + 16) != database.root ||
+          targetKind != uint32_t(Kind::Package))
+        return false;
+      packageNetOwners[sourceIndex].reverse = packedTarget;
+      break;
     }
 
     if (!edge->statementContainment)
@@ -10690,6 +10734,46 @@ bool validateDatabaseImpl(const Database &database) {
       ownedAssertionOccurrences != assertionOccurrenceCount ||
       propertyDeclarationLinks != propertyInstanceCount)
     return false;
+  for (const auto &[index, owner] : packageNetOwners) {
+    // Older images can carry only the forward interconnect inventory.
+    if (owner.interconnect && owner.reverse == UINT32_MAX)
+      continue;
+    if (owner.inventory != owner.reverse)
+      return false;
+    const uint8_t *net = database.data + database.objects + index * kObjectSize;
+    if (owner.interconnect) {
+      using Kind = talos::reflection::VPIObjectKind;
+      uint8_t required =
+          recordVPIKind(net) == uint32_t(Kind::InterconnectArray) ? 2 : 1;
+      if (owner.selectors != required)
+        return false;
+    }
+    std::string_view name;
+    if (!getString(database, read64(net + 40), name))
+      return false;
+    if (compilationUnits.count(owner.inventory)) {
+      using talos::reflection::compilationUnitPrefix;
+      if (name.size() <= compilationUnitPrefix.size() ||
+          name.substr(0, compilationUnitPrefix.size()) != compilationUnitPrefix)
+        return false;
+      continue;
+    }
+    uint64_t parentOffset = 0;
+    if (!packedObjectReferenceOffset(database, owner.inventory, parentOffset))
+      return false;
+    const uint8_t *record = database.data + parentOffset;
+    std::string_view parent;
+    if (isStaticObjectOffset(database, parentOffset)
+            ? !getRelativeString(read32(record + 16), parent)
+            : !getString(database, read64(record + 40), parent))
+      return false;
+    if (parent.size() >= 2 && parent.substr(parent.size() - 2) == "::")
+      parent.remove_suffix(2);
+    if (parent.empty() || name.size() <= parent.size() + 2 ||
+        name.substr(0, parent.size()) != parent ||
+        name.substr(parent.size(), 2) != "::")
+      return false;
+  }
   if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
                   [](const auto &unit) { return !unit.second; }))
     return false;

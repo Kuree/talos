@@ -6449,11 +6449,22 @@ LogicalResult SimDesignOp::verifyRegions() {
         relation.getSelector() ==
             static_cast<uint32_t>(reflection::VPIRelationKind::LowConnRel) &&
         mode == reflection::VPITraversalMode::Handle;
+    bool packageNetInventory =
+        *sourceKind == uint32_t(reflection::VPIObjectKind::Package) &&
+        (relation.getTarget().getKind() == VPIObjectRefKind::Net ||
+         relation.getTarget().getKind() == VPIObjectRefKind::NetIdentity) &&
+        (relation.getSelector() == uint32_t(reflection::VPIObjectKind::Net) ||
+         relation.getSelector() ==
+             uint32_t(reflection::VPIObjectKind::NetArray)) &&
+        mode == reflection::VPITraversalMode::Iterate;
     if (!edge || edge->statementContainment ||
         (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
          !(declaredNetConnection &&
            edge->automaticRelation ==
-               reflection::VPIAutomaticRelation::DirectPortConnection)) ||
+               reflection::VPIAutomaticRelation::DirectPortConnection) &&
+         !(packageNetInventory &&
+           edge->automaticRelation ==
+               reflection::VPIAutomaticRelation::DirectChild)) ||
         !reflection::vpiObjectSetContains(edge->targets, *targetKind))
       return relation.emitOpError(
           "is not a legal non-containment traversal in the generated VPI "

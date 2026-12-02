@@ -12,6 +12,13 @@ import p::*;
 
 int same;
 int items[2];
+wire [1:0] unit_net;
+wire [1:0] unit_array[2:1];
+nettype p::net_payload UnitNetType;
+UnitNetType atomic_net;
+UnitNetType outer_array[1:0];
+interconnect unit_inferred;
+interconnect unit_interconnect[1:0];
 parameter int WHICH = 11;
 typedef enum int {HERE = 1} Word;
 class LocalClass;
@@ -25,14 +32,30 @@ function int local_fn(input int base, output int observed);
   return base + observed;
 endfunction
 
+module net_receiver(input wire [1:0] pin);
+endmodule
+
+module net_driver(output wire logic pin);
+  assign pin = 1'b1;
+endmodule
+
 module top;
-  second_scope other();
+  wire [1:0] readback;
+  assign unit_net = 2'b01;
+  second_scope other(readback);
+  net_receiver receiver(.pin(unit_net));
+  net_driver inferred(unit_inferred);
+  net_driver upper(unit_interconnect[1]);
+  net_driver lower(unit_interconnect[0]);
+  net_driver package_driver(p::package_inferred);
   initial begin
     int observed;
     if ($unit::local_fn(10, observed) != 11 || observed != 1) $fatal;
     if (other.call_unit_fn(200, observed) != 220 || observed != 20) $fatal;
     if ($unit::local_fn(10, observed) != 12 || observed != 2) $fatal;
     if (other.call_unit_fn(200, observed) != 221 || observed != 21) $fatal;
+    #1;
+    if (receiver.pin !== 2'b01 || readback !== 2'b10) $fatal;
     $finish;
   end
 endmodule

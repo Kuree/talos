@@ -6372,7 +6372,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     }
     return dimensions;
   };
-  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> generatedNetOrdinals;
+  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> netInventoryOrdinals;
   for (Operation *operation : designObjects) {
     auto net = dyn_cast<semantic::SVNetSymbolOp>(operation);
     if (!net)
@@ -6385,15 +6385,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const bool collapsed =
         declared.reference.getKind() == sim::VPIObjectRefKind::NetIdentity;
     Operation *owner = operation->getParentOp();
-    // IEEE 1800-2023 37.85. Use the exact declaration on this side of a
-    // collapsed connection. The physical net may be in another scope.
+    // IEEE 1800-2023 37.10 and 37.85. Use the exact declaration on this side
+    // of a collapsed connection. The physical net may be in another scope.
     // Noncollapsed interconnects already carry a lexical object anchor.
     if (preserveVPIMethodBindings &&
-        isa<semantic::SVGenerateBlockSymbolOp>(owner) &&
+        isa<semantic::SVGenerateBlockSymbolOp,
+            semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp>(
+            owner) &&
         (collapsed || net.getNetKind() != semantic::SVNetKind::Interconnect)) {
       FlatSymbolRefAttr ownerSymbol = anchorSymbols.lookup(owner);
       if (!ownerSymbol) {
-        net.emitOpError("generated net has no persistent lexical owner");
+        net.emitOpError("net has no persistent lexical owner");
         invalid = true;
         continue;
       }
@@ -6412,7 +6414,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       sim::SimVPIRelationDeclOp::create(
           builder, getSemanticLocation(operation), ownerRef, selector,
           sim::VPIRelationMode::Iterate,
-          generatedNetOrdinals[{owner, selector}]++, declared.reference);
+          netInventoryOrdinals[{owner, selector}]++, declared.reference);
     }
     // IEEE 1800-2023 37.16 requires every collapsed spelling to identify
     // its unique simulated net. The query resolves an uncollapsed net to
