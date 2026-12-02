@@ -538,6 +538,9 @@ def LateGenScopeArrayInstance : VPITraversalEdge<LateGenScopeArraySource,
   AutomaticEnclosingInstance>;
 def LateGenScopeArrayElements : VPITraversalEdge<LateGenScopeArraySource,
   GenScope, IterateMode, GenScopeObjects, IndexOrder, "37.85">;
+def LateGenScopeContainingArray : VPITraversalEdge<LateGenScopeSource,
+  GenScopeArray, HandleMode, GenScopeArrayObjects, NoOrder, "37.85", 0,
+  AutomaticIndexedContainerLookup>;
 def LateGenScopeIndex : VPITraversalEdge<LateGenScopeSource, IndexRel,
   HandleMode, LateOrdinaryExpressionTargets, NoOrder, "37.85">;
 def LateGenScopeNets : VPITraversalEdge<LateGenScopeSource, Net, IterateMode,

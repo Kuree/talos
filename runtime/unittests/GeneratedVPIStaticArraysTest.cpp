@@ -699,6 +699,11 @@ TEST(GeneratedVPIStaticArrays, TraversesSparseAndEmptyGenerateArrays) {
     ASSERT_NE(member, nullptr) << index;
     EXPECT_EQ(vpi_get(vpiType, member), vpiGenScope);
     EXPECT_EQ(vpi_get(vpiArrayMember, member), 1);
+    // IEEE 1800-2023 37.85 gives a generated array member one reverse edge.
+    vpiHandle container = vpi_handle(vpiGenScopeArray, member);
+    ASSERT_NE(container, nullptr);
+    EXPECT_EQ(vpi_compare_objects(container, sparse), 1);
+    EXPECT_EQ(vpi_release_handle(container), 1);
     vpiHandle memberIndex = vpi_handle(vpiIndex, member);
     ASSERT_NE(memberIndex, nullptr);
     EXPECT_EQ(integerValue(memberIndex), index);
@@ -714,6 +719,15 @@ TEST(GeneratedVPIStaticArrays, TraversesSparseAndEmptyGenerateArrays) {
     EXPECT_EQ(vpi_release_handle(member), 1);
   }
   EXPECT_EQ(vpi_handle_by_index(sparse, 4), nullptr);
+
+  char indexedName[] = "top.generated[-3]";
+  vpiHandle namedMember = vpi_handle_by_name(indexedName, nullptr);
+  ASSERT_NE(namedMember, nullptr);
+  vpiHandle container = vpi_handle(vpiGenScopeArray, namedMember);
+  ASSERT_NE(container, nullptr);
+  EXPECT_EQ(vpi_compare_objects(container, sparse), 1);
+  EXPECT_EQ(vpi_release_handle(container), 1);
+  EXPECT_EQ(vpi_release_handle(namedMember), 1);
   EXPECT_EQ(vpi_release_handle(sparse), 1);
 
   char emptyName[] = "top.empty_generated";
@@ -723,6 +737,12 @@ TEST(GeneratedVPIStaticArrays, TraversesSparseAndEmptyGenerateArrays) {
   EXPECT_EQ(vpi_iterate(vpiGenScope, empty), nullptr);
   EXPECT_EQ(vpi_handle_by_index(empty, 0), nullptr);
   EXPECT_EQ(vpi_release_handle(empty), 1);
+
+  char conditionalName[] = "top.conditional";
+  vpiHandle conditional = vpi_handle_by_name(conditionalName, nullptr);
+  ASSERT_NE(conditional, nullptr);
+  EXPECT_EQ(vpi_handle(vpiGenScopeArray, conditional), nullptr);
+  EXPECT_EQ(vpi_release_handle(conditional), 1);
 }
 
 TEST(GeneratedVPIStaticArrays, DiscoversGenerateArraysThroughTheirOwners) {

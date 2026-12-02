@@ -12241,6 +12241,21 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
     }
     return nullptr;
   }
+  if (edge &&
+      edge->automaticRelation ==
+          talos::reflection::VPIAutomaticRelation::IndexedContainerLookup) {
+    // IEEE 1800-2023 37.85. Only generated scopes that are indexed array
+    // members have a containing array.
+    VPIArrayMemberInfo member{};
+    const auto *context = handle->owner->context;
+    if (handle->form != VPIObjectForm::Design ||
+        talos_rt_cached_vpi_array_member(context, handle->cursor, &member) !=
+            TALOS_RT_OK ||
+        !talos::reflection::vpiObjectSetContains(edge->targets,
+                                                member.arrayType))
+      return nullptr;
+    return makeRelatedHandle(handle, member.array, member.arrayType, false);
+  }
   VPIRelationRange range{};
   bool indexedSimNet =
       handle->form == VPIObjectForm::Indexed && type == vpiSimNet;

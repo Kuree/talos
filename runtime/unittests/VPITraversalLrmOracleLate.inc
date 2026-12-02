@@ -3545,6 +3545,8 @@ add("37.85", S({vpiGenScopeArray}), vpiInstance, Mode::Handle,
     S({vpiModule, vpiInterface, vpiProgram}), Order::None);
 add("37.85", S({vpiGenScopeArray}), vpiGenScope, Mode::Iterate,
     S({vpiGenScope}), Order::Index);
+add("37.85", S({vpiGenScope}), vpiGenScopeArray, Mode::Handle,
+    S({vpiGenScopeArray}), Order::None);
 add("37.85", S({vpiGenScope}), vpiInterface, Mode::Iterate, S({vpiInterface}),
     Order::None);
 add("37.85", S({vpiGenScope}), vpiProgram, Mode::Iterate, S({vpiProgram}),

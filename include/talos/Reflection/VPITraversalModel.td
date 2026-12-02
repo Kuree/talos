@@ -116,6 +116,9 @@ def AutomaticDefinitionMemberInstanceRelation :
 // Resolve the containing instance from the existing owner chain, without
 // storing a relation for each declaration or selection.
 def AutomaticEnclosingInstance : VPIAutomaticRelation<"EnclosingInstance", 9>;
+// Recover the reverse edge from the existing relation-index member table.
+def AutomaticIndexedContainerLookup :
+    VPIAutomaticRelation<"IndexedContainerLookup", 10>;
 
 // statementContainment marks forward structural ownership of Statement-family
 // targets. Sources may be scopes, code units/processes, assertions, or other

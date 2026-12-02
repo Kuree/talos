@@ -8905,6 +8905,7 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::
         DefinitionMemberInstanceRelation:
     case talos::reflection::VPIAutomaticRelation::EnclosingInstance:
+    case talos::reflection::VPIAutomaticRelation::IndexedContainerLookup:
       // These edges are reconstructed from the image and must not also
       // appear in the per-instance general relation table.
       return false;

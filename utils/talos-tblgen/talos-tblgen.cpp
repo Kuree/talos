@@ -931,7 +931,8 @@ bool validateVPIObjectModel(const RecordKeeper &records) {
       {"DefinitionMemberParent", 6},
       {"DefinitionMemberExpr", 7},
       {"DefinitionMemberInstanceRelation", 8},
-      {"EnclosingInstance", 9}};
+      {"EnclosingInstance", 9},
+      {"IndexedContainerLookup", 10}};
   const std::pair<StringRef, uint32_t> supportedIndexedAccessKinds[] = {
       {"PortElement", 0},
       {"NetElement", 1},
@@ -1701,7 +1702,8 @@ bool validateVPIObjectModel(const RecordKeeper &records) {
           return false;
         }
       }
-      if (automaticName == "IndexedContainer") {
+      if (automaticName == "IndexedContainer" ||
+          automaticName == "IndexedContainerLookup") {
         const Record *arrayFamily = familyNames.lookup("Array");
         for (const Record *source : expandedSets.lookup(sources)) {
           bool hasIndexedContainer = false;
@@ -3729,7 +3731,9 @@ inline constexpr bool validateVPIObjectModelImageStructure(const uint8_t *data,
         source, selector, static_cast<VPITraversalMode>(mode));
     bool automaticTargetsValid = true;
     if (automaticRelation ==
-        static_cast<uint8_t>(VPIAutomaticRelation::IndexedContainer)) {
+            static_cast<uint8_t>(VPIAutomaticRelation::IndexedContainer) ||
+        automaticRelation ==
+            static_cast<uint8_t>(VPIAutomaticRelation::IndexedContainerLookup)) {
       if (targets >= setCount) {
         automaticTargetsValid = false;
       } else {
@@ -3757,7 +3761,7 @@ inline constexpr bool validateVPIObjectModelImageStructure(const uint8_t *data,
         !descriptor || descriptor->inverseSelector != inverseSelector ||
         !automaticTargetsValid ||
         automaticRelation > static_cast<uint8_t>(
-            VPIAutomaticRelation::EnclosingInstance) ||
+            VPIAutomaticRelation::IndexedContainerLookup) ||
         (automaticRelation !=
              static_cast<uint8_t>(VPIAutomaticRelation::None) &&
          ((flagsAndOrder & vpiObjectModelImageStatementContainment) != 0 ||
