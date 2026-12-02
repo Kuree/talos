@@ -3068,10 +3068,18 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       for (uint32_t index = 0; index != nbaRootCount; ++index)
         maxNBAStaticState =
             std::max(maxNBAStaticState, nbaRoots[index].static_state);
+      // Without the table, every NBA staged outside its static site (each one
+      // to a VPI-watched root, for instance) scans all roots for its own. A
+      // compiled design numbers its states densely, so the table may span
+      // whatever the static state table already spans, as well as any small
+      // range.
       uint64_t denseRootLimit = std::min<uint64_t>(
           UINT64_C(1) << 20,
           std::max<uint64_t>(1024, uint64_t{nbaRootCount} * 4));
-      if (nbaRootCount != 0 && maxNBAStaticState <= denseRootLimit) {
+      if (nbaRootCount != 0 &&
+          (maxNBAStaticState <= denseRootLimit ||
+           maxNBAStaticState <
+               context->nativeScheduleStaticStateIndex.size())) {
         context->nativeScheduleNBARootIndex.assign(
             size_t{maxNBAStaticState} + 1, UINT32_MAX);
         for (uint32_t index = 0; index != nbaRootCount; ++index) {

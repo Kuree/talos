@@ -10180,6 +10180,57 @@ TEST(Scheduler, AOTStaticNBASitesMergeAndCommitEachRootOnce) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, GenericNBAFindsItsRootInTheDenseStateRange) {
+  // IEEE 1800-2023 4.6: an NBA staged outside its static site makes the
+  // root's commit ordered, so it finds its root by static state. A few roots
+  // with large state IDs, past max(1024, four per root), still get the dense
+  // state-to-root table when the static state IDs themselves are dense.
+  constexpr uint32_t stateCount = 2000;
+  AOTTestState state;
+  const talos_rt_static_nba_root roots[] = {
+      {17, 1500, 1, nullptr, nullptr, 0},
+      {17, 1900, 1, nullptr, nullptr, 0},
+      {17, 1700, 1, nullptr, nullptr, 0},
+  };
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+
+  talos_rt_context *context = nullptr;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = stateCount;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  context->stateUnknown.assign((stateCount + 63) / 64, 0);
+  for (uint32_t id = 1; id <= stateCount; ++id)
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, id, id - 1, 1),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  ASSERT_EQ(context->nativeScheduleNBARootIndex.size(), 1901u);
+  EXPECT_EQ(context->nativeScheduleNBARootIndex[1700], 2u);
+  EXPECT_EQ(context->nativeScheduleNBARootIndex[1600], UINT32_MAX);
+
+  std::array<uint8_t, (stateCount + 7) / 8> planes{};
+  uint8_t value = 1;
+  // State 1600 has no NBA root: nothing is marked.
+  ASSERT_EQ(talos_rt_v1_scheduler_nba(
+                context, planes.data(), nullptr, stateCount,
+                talos_rt_v1_native_state_static_handle(1600), 1, 0, &value,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_FALSE(context->staticNBASlowRootsPresent);
+  ASSERT_EQ(talos_rt_v1_scheduler_nba(
+                context, planes.data(), nullptr, stateCount,
+                talos_rt_v1_native_state_static_handle(1700), 1, 0, &value,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->staticNBASlowRootsPresent);
+  EXPECT_EQ(context->staticNBASlowRoots, (std::vector<uint8_t>{0, 0, 1}));
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WideStaticNBACapturesClippedRHSAndOrderedOverwrites) {
   // LRM 10.4.2 captures the selected RHS now, 4.6 preserves overwrite order,
   // and 9.4.2 requires even a round trip to be visible to change waiters.
