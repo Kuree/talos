@@ -15,6 +15,7 @@ struct SpecifyPathOperands {
   mlir::Operation *condition = nullptr;
   mlir::Operation *data = nullptr;
   mlir::SmallVector<mlir::Operation *, 4> terminals;
+  mlir::SmallVector<mlir::Operation *, 4> delays;
   size_t inputCount = 0;
 };
 
@@ -81,13 +82,20 @@ public:
                sim::VPIObjectRefAttr owner, uint32_t ownerKind, uint64_t scope,
                uint32_t selector, mlir::ArrayRef<bool> sequenceOnly = {});
 
+  /// Keep an authored module-path delay as one expression or a vpiListOp.
+  mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
+  resolvePathDelay(mlir::Operation *path,
+                   mlir::ArrayRef<mlir::Operation *> delays,
+                   sim::VPIObjectRefAttr owner, uint64_t scope);
+
 private:
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
   resolveImpl(mlir::Operation *expression, sim::VPIObjectRefAttr owner,
               uint32_t ownerKind, uint64_t scope, uint32_t selector,
               sim::VPIRelationMode mode, uint64_t ordinal, bool materialize,
               bool sequenceOnly = false,
-              mlir::Operation *sequenceClock = nullptr);
+              mlir::Operation *sequenceClock = nullptr,
+              mlir::ArrayRef<mlir::Operation *> pathDelayList = {});
   sim::SimDesignOp design;
   VPIExpressionResolver declarations;
   mlir::OpBuilder &builder;

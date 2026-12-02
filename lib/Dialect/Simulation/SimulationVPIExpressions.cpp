@@ -467,6 +467,12 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
   bool oneStep = unbounded && flags == reflection::expressionOneStep;
   bool minTypMax = getOpType() == reflection::vpiMinTypMaxOperation;
+  if (getOpType() == reflection::vpiPathDelayListOperation &&
+      (getVpiKind() != uint32_t(Kind::Operation) || !sourceOnly ||
+       getDefinitionAttr() || flags ||
+       getSelector() != uint32_t(Relation::DelayRel) ||
+       getMode() != VPIRelationMode::Handle))
+    return emitOpError("delay list requires a source-only module-path slot");
   if (minTypMax && (sourceOnly || getDefinitionAttr() ||
                     reflection::vpiMinTypMaxOperand(flags) >= 3))
     return emitOpError(
@@ -1064,6 +1070,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         owner->second.kind == uint32_t(Kind::ModPath) &&
         expression.getSelector() == uint32_t(Relation::ConditionRel);
+    bool pathDelay = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+                     owner->second.kind == uint32_t(Kind::ModPath) &&
+                     expression.getSelector() == uint32_t(Relation::DelayRel);
+    if (expression.getOpType() == reflection::vpiPathDelayListOperation &&
+        !pathDelay)
+      return expression.emitOpError(
+          "delay list must be owned by its module path");
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
     if (!ownerExpression && expression.getMode() != VPIRelationMode::Handle &&
@@ -1113,7 +1126,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
         !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !propertyArgument && !declarationExpression &&
-        !pathCondition)
+        !pathCondition && !pathDelay)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, or property");
@@ -1335,6 +1348,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       bool floatingOperand =
           target != endpoints.end() &&
           (expression.getOpType() == reflection::vpiMinTypMaxOperation ||
+           expression.getOpType() == reflection::vpiPathDelayListOperation ||
            isRealArithmetic(expression)) &&
           isFloating(target->second.semantic);
       if (target == endpoints.end() ||
@@ -1506,7 +1520,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       uint32_t code = *expression.getOpType();
       uint32_t count = operands->second.size();
       if (temporal ? !reflection::validVPITemporalArity(code, count)
-                   : !reflection::validVPISourceOnlyArity(code, count))
+          : code == reflection::vpiPathDelayListOperation
+              ? !reflection::validVPIPathDelayListArity(count)
+              : !reflection::validVPISourceOnlyArity(code, count))
         return expression.emitOpError(
             "source-only operator requires its exact ordered operands");
       using Bound = reflection::VPITemporalBound;
@@ -1722,6 +1738,43 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     }
     default:
       return expression.emitOpError("unsupported expression kind");
+    }
+  }
+  for (auto expression : expressions) {
+    if (expression.getSelector() != uint32_t(Relation::DelayRel))
+      continue;
+    auto owner = endpoints.find(expression.getOwner());
+    if (owner == endpoints.end() ||
+        owner->second.kind != uint32_t(Kind::ModPath))
+      continue;
+    SmallVector<Attribute> pending{symbolic(expression.getSymNameAttr())};
+    DenseSet<Attribute> visited;
+    while (!pending.empty()) {
+      auto reference = pending.pop_back_val();
+      if (!visited.insert(reference).second)
+        continue;
+      auto operand = endpoints.find(reference);
+      if (operand == endpoints.end())
+        return expression.emitOpError("specify path delay operand is missing");
+      if (operand->second.kind == uint32_t(Kind::SpecParam) &&
+          (operand->second.scope != owner->second.scope ||
+           !operand->second.semantic ||
+           operand->second.semantic.getKind() == VPITypeKind::String))
+        return expression.emitOpError(
+            "specify path delay requires a numeric specparam in its instance");
+      auto node = dyn_cast<SimVPIExpressionDeclOp>(operand->second.operation);
+      bool list = node == expression &&
+                  node.getOpType() == reflection::vpiPathDelayListOperation;
+      if ((!node &&
+           !reflection::isVPIConstantDeclaration(operand->second.kind)) ||
+          (node && node.getSourceOnly() && !list))
+        return expression.emitOpError(
+            "specify path delay requires constant numeric expressions");
+      if (node)
+        for (auto relation : outgoing.lookup(reference))
+          if (reflection::isVPIComputedChildRelation(node.getVpiKind(),
+                                                     relation.getSelector()))
+            pending.push_back(relation.getTarget());
     }
   }
   DenseSet<Attribute> proven;

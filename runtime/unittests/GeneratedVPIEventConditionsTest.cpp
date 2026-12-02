@@ -342,7 +342,39 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
       firstTimingPayload = frozen.getPayloadOffset();
     ++timingValues;
   }
-  EXPECT_EQ(timingValues, 4u); // The two instances share the same four banks.
+  // Two different authored expressions share an effective delay bank.
+  EXPECT_EQ(timingValues, 3u);
+  unsigned delayLists = 0;
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset() +
+                            i * ExpressionNodeLayout.size);
+    delayLists += node.getKind() == vpiOperation && node.getCode() == vpiListOp;
+  }
+  EXPECT_EQ(delayLists, 2u);
+  // A list recipe cannot be transplanted to the condition of the same path.
+  // The expression kind itself would be legal for that edge.
+  malformed = image;
+  bool relocated = false;
+  for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
+    uint64_t offset = directory.getExpressionRootBindingOffset() +
+                      i * ExpressionRootBindingLayout.size;
+    ExpressionRootBindingView root(image.data() + offset);
+    if (root.getSelector() != vpiDelay || root.getTemplateIndex() == UINT32_MAX)
+      continue;
+    ExpressionTemplateView recipe(
+        image.data() + directory.getExpressionTemplateOffset() +
+        root.getTemplateIndex() * ExpressionTemplateLayout.size);
+    ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset() +
+                            recipe.getFirstNode() * ExpressionNodeLayout.size);
+    if (node.getKind() != vpiOperation || node.getCode() != vpiListOp)
+      continue;
+    ExpressionRootBindingWriter(malformed.data() + offset)
+        .setSelector(vpiCondition);
+    relocated = true;
+    break;
+  }
+  ASSERT_TRUE(relocated);
+  rejects(std::move(malformed));
   ASSERT_NE(firstTimingPayload, UINT64_MAX);
   malformed = image;
   malformed[directory.getFrozenValuePayloadOffset() + firstTimingPayload + 7] |=
@@ -375,6 +407,13 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
   auto compare = [](vpiHandle actual, vpiHandle expected) {
     ASSERT_NE(actual, nullptr);
     EXPECT_EQ(vpi_compare_objects(actual, expected), 1);
+  };
+  auto integerValue = [](vpiHandle handle) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(handle, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
   };
   auto checkTerm = [&](vpiHandle path, vpiHandle term, int direction,
                        int edge) {
@@ -421,6 +460,13 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
   for (std::string prefix : {"top.first", "top.second"}) {
     auto instance = lookup(prefix);
     ASSERT_NE(instance, nullptr);
+    auto text = lookup(prefix + ".TXT");
+    ASSERT_NE(text, nullptr);
+    s_vpi_value textValue{};
+    textValue.format = vpiStringVal;
+    vpi_get_value(text, &textValue);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_STREQ(textValue.value.str, "speed");
     auto modulePaths = scan(vpiModPath, instance);
     ASSERT_EQ(modulePaths.size(), 4u);
     if (firstPath)
@@ -437,6 +483,19 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     EXPECT_EQ(vpi_get(vpiDataPolarity, parallel), vpiUnknown);
     EXPECT_EQ(vpi_handle(vpiCondition, parallel), nullptr);
     EXPECT_EQ(vpi_iterate(vpiModDataPathIn, parallel), nullptr);
+    auto authoredPair = vpi_handle(vpiDelay, parallel);
+    ASSERT_NE(authoredPair, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, authoredPair), vpiListOp);
+    auto pair = scan(vpiOperand, authoredPair);
+    ASSERT_EQ(pair.size(), 2u);
+    EXPECT_EQ(integerValue(pair[0]), 3);
+    EXPECT_EQ(vpi_get(vpiConstType, pair[1]), vpiRealConst);
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, pair[1]), "4.0");
+    s_vpi_value realDelay{};
+    realDelay.format = vpiRealVal;
+    vpi_get_value(pair[1], &realDelay);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_DOUBLE_EQ(realDelay.value.real, 4.0);
     checkDelays(parallel, 2, true, true,
                 {3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 4000,
                  4000, 4000, 4000, 4000, 4000, 4000, 4000, 4000});
@@ -477,9 +536,29 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
         ASSERT_NE(condition, nullptr);
         EXPECT_EQ(vpi_get(vpiType, condition), vpiOperation);
         EXPECT_EQ(vpi_get(vpiOpType, condition), vpiLogAndOp);
+        auto specparam = lookup(prefix + ".TC");
+        ASSERT_NE(specparam, nullptr);
+        EXPECT_EQ(vpi_get(vpiType, specparam), vpiSpecParam);
+        compare(vpi_handle(vpiDelay, path), specparam);
+        compare(vpi_handle(vpiInstance, specparam), instance);
+        auto specparams = scan(vpiSpecParam, instance);
+        EXPECT_TRUE(
+            std::any_of(specparams.begin(), specparams.end(), [&](auto member) {
+              return vpi_compare_objects(member, specparam);
+            }));
+        EXPECT_EQ(integerValue(specparam), 2);
         checkDelays(path, 3, false, false, {2000, 2000, 2000});
       } else {
         EXPECT_EQ(condition, nullptr);
+        auto delay = vpi_handle(vpiDelay, path);
+        ASSERT_NE(delay, nullptr);
+        EXPECT_EQ(vpi_get(vpiOpType, delay), vpiMinTypMaxOp);
+        EXPECT_EQ(integerValue(delay), 2);
+        auto alternatives = scan(vpiOperand, delay);
+        ASSERT_EQ(alternatives.size(), 3u);
+        EXPECT_EQ(integerValue(alternatives[0]), 1);
+        EXPECT_EQ(integerValue(alternatives[1]), 2);
+        EXPECT_EQ(integerValue(alternatives[2]), 3);
         checkDelays(path, 1, false, false, {2000});
         checkDelays(path, 1, false, true, {});
       }
@@ -487,6 +566,24 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     auto edgePath = modulePaths.back();
     EXPECT_EQ(vpi_get(vpiPolarity, edgePath), vpiUnknown);
     EXPECT_EQ(vpi_get(vpiDataPolarity, edgePath), vpiNegative);
+    auto list = vpi_handle(vpiDelay, edgePath);
+    ASSERT_NE(list, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, list), vpiListOp);
+    auto authored = scan(vpiOperand, list);
+    ASSERT_EQ(authored.size(), 6u);
+    compare(authored[0], lookup(prefix + ".TR"));
+    compare(authored[1], lookup(prefix + ".TF"));
+    s_vpi_value real{};
+    real.format = vpiRealVal;
+    vpi_get_value(authored[1], &real);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_DOUBLE_EQ(real.value.real, 7.0);
+    EXPECT_EQ(vpi_get(vpiOpType, authored[2]), vpiMinTypMaxOp);
+    auto alternatives = scan(vpiOperand, authored[2]);
+    ASSERT_EQ(alternatives.size(), 3u);
+    EXPECT_EQ(integerValue(alternatives[0]), 7);
+    EXPECT_EQ(integerValue(alternatives[1]), 8);
+    EXPECT_EQ(integerValue(alternatives[2]), 9);
     checkDelays(edgePath, 12, false, false,
                 {6000, 7000, 8000, 9000, 10000, 11000, 6000, 9000, 7000, 11000,
                  10000, 9000});
@@ -536,6 +633,30 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   auto path = vpi_scan(paths);
   ASSERT_NE(path, nullptr);
   EXPECT_EQ(vpi_scan(paths), nullptr);
+  auto authored = vpi_handle(vpiDelay, path);
+  ASSERT_NE(authored, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, authored), vpiListOp);
+  auto operands = vpi_iterate(vpiOperand, authored);
+  ASSERT_NE(operands, nullptr);
+  auto first = vpi_scan(operands), second = vpi_scan(operands);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(vpi_scan(operands), nullptr);
+  auto params = vpi_iterate(vpiSpecParam, instance);
+  ASSERT_NE(params, nullptr);
+  auto specparam = vpi_scan(params);
+  ASSERT_NE(specparam, nullptr);
+  EXPECT_EQ(vpi_compare_objects(first, specparam), 1);
+  EXPECT_EQ(vpi_scan(params), nullptr);
+  s_vpi_value value{};
+  value.format = vpiIntVal;
+  vpi_get_value(first, &value);
+  EXPECT_EQ(value.value.integer, 3);
+  vpi_get_value(second, &value);
+  EXPECT_EQ(value.value.integer, 4);
+  const char *decompiled = vpi_get_str(vpiDecompile, authored);
+  ASSERT_NE(decompiled, nullptr);
+  EXPECT_NE(std::string_view(decompiled).find("\\T"), std::string_view::npos);
   std::array<s_vpi_time, 6> values{};
   s_vpi_delay request{};
   request.da = values.data();

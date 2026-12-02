@@ -3399,6 +3399,8 @@ private:
       attrs.set("timing_output_count",
                 builder.getI64IntegerAttr(outputs.size()));
       attrs.set("timing_source_terminals", builder.getUnitAttr());
+      attrs.set("timing_source_delay_count",
+                builder.getI64IntegerAttr(node.getDelays().size()));
       SmallVector<Attribute> inputPaths;
       SmallVector<int64_t> inputWidths;
       SmallVector<Attribute> inputTerminals;
@@ -8403,6 +8405,10 @@ private:
         input->visit(*this);
       for (const slang::ast::Expression *output : node.getOutputs())
         output->visit(*this);
+      // Keep source delays independently of the effective, possibly annotated
+      // tuple in timing_delay_fs (IEEE 1800-2023 37.3.4).
+      for (const slang::ast::Expression *delay : node.getDelays())
+        delay->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::SystemTimingCheckSymbol>) {
       // Slang stores resolved timing-check operands as ordered metadata, not
       // owned symbol children. Visit expression then &&& condition for each

@@ -1174,8 +1174,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
         !getDebugName().empty() || !getParentAttr() || getMemberIndicesAttr())
       return emitOpError("requires a nonempty source hierarchy name");
   }
-  if (anchorKind == Kind::Parameter || anchorKind == Kind::Task ||
-      anchorKind == Kind::Function)
+  if (anchorKind == Kind::Parameter || anchorKind == Kind::SpecParam ||
+      anchorKind == Kind::Task || anchorKind == Kind::Function)
     if (auto properties = reflectionProperties(*this))
       for (Attribute attribute : properties.getProperties()) {
         auto property = cast<VPIPropertyAttr>(attribute);
@@ -1240,6 +1240,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PathTerm:
   case Kind::NamedEvent:
   case Kind::Parameter:
+  case Kind::SpecParam:
   case Kind::Attribute:
   case Kind::TypeParameter:
   case Kind::Constant:
@@ -1332,6 +1333,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   }
   if (anchorKind == Kind::Constant && !hasImmutableValue)
     return emitOpError("source constant requires an exact immutable value");
+  if (anchorKind == Kind::SpecParam &&
+      (!hasImmutableValue || !getParentAttr() || getDebugName().empty()))
+    return emitOpError(
+        "specparam requires its name, instance, and exact elaborated value");
   if (anchorKind == Kind::Operation && (hasVPIType || hasImmutableValue))
     return emitOpError(
         "unbound source expression cannot carry an effective payload");
@@ -1399,8 +1404,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     return emitOpError(
         "explicit parameter range marker requires immutable type and value");
   if (hasImmutableValue) {
-    if (anchorKind != Kind::Parameter && anchorKind != Kind::Constant &&
-        anchorKind != Kind::Attribute)
+    if (anchorKind != Kind::Parameter && anchorKind != Kind::SpecParam &&
+        anchorKind != Kind::Constant && anchorKind != Kind::Attribute)
       return emitOpError("immutable value is supported only on parameters, "
                          "constants and attributes");
     FrozenConstantAttr value = getImmutableValueAttr();
@@ -1427,9 +1432,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
                            "scalar integral type");
       }
     }
-    bool scalarAttribute = anchorKind == Kind::Attribute &&
-                           isa<FloatType, StringType>(value.getType());
-    if (!scalarAttribute && !getPackedScalarType(value.getType()))
+    bool scalar =
+        (anchorKind == Kind::Attribute || anchorKind == Kind::SpecParam) &&
+        isa<FloatType, StringType>(value.getType());
+    if (!scalar && !getPackedScalarType(value.getType()))
       return emitOpError("immutable parameter requires a fixed packed value");
     if (value.getIsSigned() != getVpiTypeAttr().getIsSigned())
       return emitOpError(
@@ -1680,6 +1686,10 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     case Kind::Parameter:
     case Kind::TypeParameter:
       legal = isDeclarationScope(parentKind);
+      break;
+    case Kind::SpecParam:
+      legal = (parentKind == Kind::Module || parentKind == Kind::Interface) &&
+              getEnclosingScopeId() == getVPILexicalOwnerScope(owner);
       break;
     case Kind::ClockingBlock:
       legal = isDesignScope(parentKind) || parentKind == Kind::GenScope;
@@ -6479,6 +6489,25 @@ LogicalResult SimDesignOp::verifyRegions() {
       if (selector == uint32_t(Rel::ConditionRel) &&
           pathProperty(symbolDeclaration(relation.getSource()), 71))
         return relation.emitOpError("ifnone specify path has no condition");
+      if (selector == uint32_t(Rel::DelayRel) &&
+          !reflection::isVPIConstantDeclaration(*targetKind) &&
+          !isa_and_nonnull<SimVPIExpressionDeclOp>(
+              symbolDeclaration(relation.getTarget())))
+        return relation.emitOpError(
+            "specify path delay must denote a constant expression");
+      if (selector == uint32_t(Rel::DelayRel) &&
+          *targetKind == uint32_t(Kind::SpecParam)) {
+        auto source = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+            symbolDeclaration(relation.getSource()));
+        auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+            symbolDeclaration(relation.getTarget()));
+        if (!source || !target ||
+            source.getEnclosingScopeId() != target.getEnclosingScopeId() ||
+            !target.getVpiTypeAttr() ||
+            target.getVpiTypeAttr().getKind() == VPITypeKind::String)
+          return relation.emitOpError("specify path delay requires a numeric "
+                                      "specparam in its instance");
+      }
     }
     if (*sourceKind == uint32_t(Kind::PathTerm) &&
         selector == uint32_t(Kind::ModPath))

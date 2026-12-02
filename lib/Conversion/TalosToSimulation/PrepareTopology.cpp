@@ -1429,7 +1429,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
              semantic::SVSequenceSymbolOp, semantic::SVClockingBlockSymbolOp,
              semantic::SVClockVarSymbolOp, semantic::SVModportSymbolOp,
              semantic::SVVariableSymbolOp, semantic::SVParameterSymbolOp,
-             semantic::SVTypeParameterSymbolOp,
+             semantic::SVSpecparamSymbolOp, semantic::SVTypeParameterSymbolOp,
              semantic::SVSourceTypeParameterSymbolOp,
              semantic::SVSourceValueParameterSymbolOp,
              semantic::SVInstanceArraySymbolOp,
@@ -1454,6 +1454,22 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     if (isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp>(
             operation))
       return VPIKind::Package;
+    if (isa<semantic::SVSpecparamSymbolOp>(operation)) {
+      auto *owner = operation->getParentOp();
+      if (isa<semantic::SVSpecifyBlockSymbolOp>(owner))
+        owner = owner->getParentOp();
+      if (!preserveVPIMethodBindings ||
+          !isa<semantic::SVInstanceBodySymbolOp>(owner))
+        return std::nullopt;
+      auto type = operation->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type ||
+          !isa<semantic::IntegralType, semantic::LogicType,
+               semantic::PackedArrayType, semantic::RangedPackedArrayType,
+               semantic::EnumType, semantic::RealType, semantic::RealtimeType,
+               semantic::ShortRealType, semantic::StringType>(type.getValue()))
+        return std::nullopt;
+      return VPIKind::SpecParam;
+    }
     if (auto method =
             dyn_cast<semantic::SVSourceClassMethodSymbolOp>(operation))
       return method.getSubroutineKind() == semantic::SVSubroutineKind::Task
@@ -1694,8 +1710,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<ParameterPayload> parameterPayloads(anchorSources.size());
   SmallVector<size_t> parameterIndices;
   for (auto [index, source] : llvm::enumerate(anchorSources))
-    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp>(
-            source))
+    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
+            semantic::SVSpecparamSymbolOp>(source))
       parameterIndices.push_back(index);
   if (failed(failableParallelForEach(
           module.getContext(), parameterIndices, [&](size_t index) {
@@ -1713,7 +1729,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             if (failed(converted))
               return failure();
             sim::FrozenConstantAttr value;
-            if (isa<semantic::SVParameterSymbolOp>(source)) {
+            if (isa<semantic::SVParameterSymbolOp,
+                    semantic::SVSpecparamSymbolOp>(source)) {
               FailureOr<sim::FrozenConstantAttr> frozen =
                   freezeSemanticConstant(source);
               if (failed(frozen))
@@ -2307,8 +2324,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         count += primitiveTerminalDirection(primitive, index, terminal) == 1;
       primitiveInputCount = builder.getI64IntegerAttr(count);
     }
-    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp>(
-            source)) {
+    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
+            semantic::SVSpecparamSymbolOp>(source)) {
       anchorVPIType = parameterPayloads[inventoryId].type;
       immutableValue = parameterPayloads[inventoryId].value;
       if (auto parameter = dyn_cast<semantic::SVParameterSymbolOp>(source))

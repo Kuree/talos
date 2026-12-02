@@ -9,12 +9,14 @@ module leaf(input [3:0] bus, input a, b, en, clk, d,
   assign y = bus;
   assign z = a ^ b;
   assign q = d;
+  specparam TXT = string'("speed");
   specify
     specparam PATHPULSE$clk$q = (1, 2);
-    (bus[2:1] +=> y[2:1]) = (3, 4);
-    if (en && b) (a, b *> z) = 2;
+    specparam TC = 2, TR = 6, TF = 7.0;
+    (bus[2:1] +=> y[2:1]) = (3, 4.0);
+    if (en && b) (a, b *> z) = TC;
     ifnone (a, b *> z) = 1:2:3;
-    (posedge clk *> (q -: d)) = (6, 7, 8, 9, 10, 11);
+    (posedge clk *> (q -: d)) = (TR, TF, 7:8:9, 9, 10, 11);
   endspecify
 endmodule
 

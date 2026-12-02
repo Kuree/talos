@@ -5618,6 +5618,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(source);
       bool attribute =
           anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
+      bool specparam =
+          anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::SpecParam);
       if (spelling) {
         auto value = dyn_cast<FloatAttr>(frozen.getValue());
         if (!isa<sim::SimVPIExpressionDeclOp>(source) || !value ||
@@ -5632,13 +5634,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                             : FrozenValueKind::RealLiteral);
         width = 64;
         appendPlane(payload, value.getValue().bitcastToAPInt(), 8);
-      } else if (attribute && isa<FloatAttr>(frozen.getValue())) {
+      } else if ((attribute || specparam) &&
+                 isa<FloatAttr>(frozen.getValue())) {
         auto bits =
             cast<FloatAttr>(frozen.getValue()).getValue().bitcastToAPInt();
         width = bits.getBitWidth();
         kindAndFlags = uint32_t(FrozenValueKind::Real);
         appendPlane(payload, bits, width / 8);
-      } else if (attribute && isa<StringAttr>(frozen.getValue())) {
+      } else if ((attribute || specparam) &&
+                 isa<StringAttr>(frozen.getValue())) {
         StringRef value = cast<StringAttr>(frozen.getValue()).getValue();
         width = uint64_t(value.size()) * 8;
         kindAndFlags = uint32_t(FrozenValueKind::String);
@@ -6380,6 +6384,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation);
           anchor &&
           (exactKind == static_cast<uint32_t>(VPIObjectKind::Parameter) ||
+           exactKind == static_cast<uint32_t>(VPIObjectKind::SpecParam) ||
            exactKind == static_cast<uint32_t>(VPIObjectKind::Task) ||
            exactKind == static_cast<uint32_t>(VPIObjectKind::Function) ||
            (exactKind == static_cast<uint32_t>(VPIObjectKind::ClassDefn) &&

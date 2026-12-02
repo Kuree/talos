@@ -3883,7 +3883,8 @@ bool validClockingDelayLiteral(const VPIFrozenValue &value) {
 // Elaboration constancy is a syntactic property. Unknown/out-of-range constant
 // indices remain constant even when they do not currently denote an object.
 bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
-                                 const uint8_t *recipe, uint32_t operand) {
+                                 const uint8_t *recipe, uint32_t operand,
+                                 bool authoredPathDelay = false) {
   TALOS_RT_TRY {
     std::vector<uint32_t> pending{operand};
     while (!pending.empty()) {
@@ -3902,17 +3903,25 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
         return false;
       auto kind =
           static_cast<talos::reflection::VPIObjectKind>(read16(expression));
-      if (kind == talos::reflection::VPIObjectKind::Constant)
+      if (kind == talos::reflection::VPIObjectKind::Constant) {
+        if (authoredPathDelay && read32(expression + 4) == UINT32_MAX)
+          return false;
         continue;
+      }
+      bool delayList = authoredPathDelay && current == 0 &&
+                       kind == talos::reflection::VPIObjectKind::Operation &&
+                       read16(expression + 2) ==
+                           talos::reflection::vpiPathDelayListOperation;
       if ((kind != talos::reflection::VPIObjectKind::Operation &&
            kind != talos::reflection::VPIObjectKind::PartSelect &&
            kind != talos::reflection::VPIObjectKind::IndexedPartSelect &&
            !talos::reflection::isVPIBitSelection(uint32_t(kind))) ||
-          read32(expression + 4) == UINT32_MAX)
+          (!delayList && read32(expression + 4) == UINT32_MAX))
         return false;
       uint64_t first = uint64_t{read32(recipe + 12)} + read32(expression + 8);
       uint32_t start = 0, end = read32(expression + 12);
-      if (kind == talos::reflection::VPIObjectKind::Operation &&
+      if (!authoredPathDelay &&
+          kind == talos::reflection::VPIObjectKind::Operation &&
           read16(expression + 2) == talos::reflection::vpiMinTypMaxOperation) {
         start = talos::reflection::vpiMinTypMaxOperand(read32(expression + 28));
         if (start >= end)
@@ -4347,6 +4356,10 @@ bool validateExpressions(
       uint16_t code = read16(node + 2);
       bool minTypMax = kind == Kind::Operation &&
                        code == talos::reflection::vpiMinTypMaxOperation;
+      bool delayList = kind == Kind::Operation &&
+                       code == talos::reflection::vpiPathDelayListOperation;
+      if (delayList && (!sourceOnly || ordinal != 0 || definitionDefault))
+        return false;
       uint32_t floatingKind =
           expressionFloatingKind(database, read32(node + 4));
       bool realArithmetic = floatingKind && kind == Kind::Operation &&
@@ -4449,7 +4462,8 @@ bool validateExpressions(
                !vpiTemporalSequenceOperator(code)))
             return false;
         } else if (read32(node + 28) != UINT32_MAX ||
-                   !validVPISourceOnlyArity(code, size)) {
+                   (delayList ? !validVPIPathDelayListArity(size)
+                              : !validVPISourceOnlyArity(code, size))) {
           return false;
         }
       } else if (kind == Kind::Constant) {
@@ -4591,7 +4605,7 @@ bool validateExpressions(
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_EVENT;
-          else if ((minTypMax || realArithmetic) &&
+          else if ((minTypMax || realArithmetic || delayList) &&
                    expressionFloatingKind(database, semantic))
             valid = true;
           else if (clockDeclaration)
@@ -4628,7 +4642,7 @@ bool validateExpressions(
           if ((oneStep && kind != Kind::DelayControl) ||
               (expressionFloatingKind(database, read32(childNode + 4)) &&
                kind != Kind::DelayControl && !minTypMax && !realArithmetic &&
-               !(matchProjection && child == 0)))
+               !delayList && !(matchProjection && child == 0)))
             return false;
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
@@ -4863,6 +4877,9 @@ bool validateExpressions(
     bool proceduralDelay = table == talos::reflection::TableKind::Statement &&
                            ownerKind == uint32_t(Kind::DelayControl) &&
                            selector == uint16_t(Rel::DelayRel);
+    bool pathDelay = table == talos::reflection::TableKind::StaticObject &&
+                     ownerKind == uint32_t(Kind::ModPath) &&
+                     selector == uint16_t(Rel::DelayRel);
     if (clockingSkew && ownerKind == uint32_t(Kind::ClockingIODecl)) {
       uint32_t direction = talos::reflection::decodeAssertionFormalDirection(
           read16(database.data + owner + 30));
@@ -4891,7 +4908,7 @@ bool validateExpressions(
         ownerKind != uint32_t(Kind::Port) &&
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
         !assertionClock && !clockingEvent && !clockingSkew &&
-        !propertyExpression && !pathExpression &&
+        !propertyExpression && !pathExpression && !pathDelay &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::ClockingIODecl)) &&
@@ -4951,6 +4968,14 @@ bool validateExpressions(
         }
       } else if (!expressionLeaf(database, root, leafIndex, leaf))
         return false;
+      if (pathDelay && leaf.kind == uint32_t(Kind::SpecParam) &&
+          (!isStaticObjectOffset(database, leaf.cursor) ||
+           read32(database.data + leaf.cursor + 8) != scope ||
+           leaf.semantic >= database.semanticTypeCount ||
+           (read32(database.data + database.semanticTypes +
+                   uint64_t{leaf.semantic} * kSemanticTypeSize) &
+            0xff) == TALOS_RT_DESIGN_SEMANTIC_STRING))
+        return false;
       uint32_t encoded =
           read32(database.data + database.expressionLeaves +
                  uint64_t{first + leafIndex} * kExpressionLeafSize);
@@ -4973,6 +4998,9 @@ bool validateExpressions(
           return false;
       } else if (!talos::reflection::vpiObjectSetContains(edge->targets,
                                                           leaf.kind))
+        return false;
+      if (!recipe && pathDelay &&
+          !talos::reflection::isVPIConstantDeclaration(leaf.kind))
         return false;
       if (!recipe && clockingSkew) {
         VPIFrozenValue value{};
@@ -5019,6 +5047,14 @@ bool validateExpressions(
       continue;
     const uint8_t *rootNode = expressionNode(database, recipe, 0);
     Kind rootKind = static_cast<Kind>(read16(rootNode));
+    bool delayList =
+        rootKind == Kind::Operation &&
+        read16(rootNode + 2) == talos::reflection::vpiPathDelayListOperation;
+    if (delayList && !pathDelay)
+      return false;
+    if (pathDelay &&
+        !expressionOperandIsConstant(database, root, recipe, 0, true))
+      return false;
     if ((rootKind == Kind::EventControl && !clockingEvent) ||
         ((rootKind == Kind::DelayControl) != delayControl) ||
         (rootKind == Kind::Constant &&
@@ -5542,7 +5578,8 @@ bool validateDatabaseImpl(const Database &database) {
         return false;
       if (kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT) {
         if (intrinsicKind == uint32_t(VPIKind::ModPath) ||
-            intrinsicKind == uint32_t(VPIKind::PathTerm))
+            intrinsicKind == uint32_t(VPIKind::PathTerm) ||
+            intrinsicKind == uint32_t(VPIKind::SpecParam))
           return false; // Specify inventories always use compact records.
         const auto *indexed =
             talos::reflection::findVPIIndexedAccess(intrinsicKind);
@@ -7949,7 +7986,8 @@ bool validateDatabaseImpl(const Database &database) {
       continue;
     }
     bool attribute = objectKind == VPIObjectKind::Attribute;
-    if (!attribute && objectKind != VPIObjectKind::Parameter &&
+    bool specparam = objectKind == VPIObjectKind::SpecParam;
+    if (!attribute && !specparam && objectKind != VPIObjectKind::Parameter &&
         objectKind != VPIObjectKind::EnumConst &&
         sourceExpressionConstants.count(packedSource) == 0)
       return false;
@@ -7960,12 +7998,14 @@ bool validateDatabaseImpl(const Database &database) {
                               uint64_t{semanticRoot} * kSemanticTypeSize;
     uint32_t semanticFlags = read32(semantic);
     uint32_t semanticKind = semanticFlags & 0xff;
-    if (attribute && kindAndFlags == uint32_t(FrozenValueKind::String)) {
+    if ((attribute || specparam) &&
+        kindAndFlags == uint32_t(FrozenValueKind::String)) {
       if (semanticKind != TALOS_RT_DESIGN_SEMANTIC_STRING)
         return false;
       continue;
     }
-    if (attribute && kindAndFlags == uint32_t(FrozenValueKind::Real)) {
+    if ((attribute || specparam) &&
+        kindAndFlags == uint32_t(FrozenValueKind::Real)) {
       uint64_t width = semanticKind == TALOS_RT_DESIGN_SEMANTIC_SHORT_REAL ? 32
                        : semanticKind == TALOS_RT_DESIGN_SEMANTIC_REAL ||
                                semanticKind == TALOS_RT_DESIGN_SEMANTIC_REALTIME
@@ -8359,6 +8399,7 @@ bool validateDatabaseImpl(const Database &database) {
   };
   std::unordered_map<uint32_t, PathProof> modulePaths;
   std::unordered_map<uint32_t, PathTermProof> pathTerms;
+  std::unordered_map<uint32_t, uint8_t> specparams;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
         database.data + database.staticObjects + index * kStaticObjectSize;
@@ -8385,6 +8426,17 @@ bool validateDatabaseImpl(const Database &database) {
       supportedFlags |= clockingEdgeMask;
       if (!validClockingEdgeFlags(flags))
         return false;
+    }
+    if (vpiKind == uint32_t(VPIObjectKind::SpecParam)) {
+      if (!name || flags || scopeIndex >= database.scopeCount ||
+          !staticObjectSemanticRoots[index])
+        return false;
+      uint32_t instance = recordVPIKind(database.data + database.scopes +
+                                        uint64_t{scopeIndex} * kScopeSize);
+      if (instance != uint32_t(VPIObjectKind::Module) &&
+          instance != uint32_t(VPIObjectKind::Interface))
+        return false;
+      specparams.try_emplace(index, 0);
     }
     if (vpiKind == uint32_t(VPIObjectKind::ModPath) ||
         vpiKind == uint32_t(VPIObjectKind::PathTerm)) {
@@ -9511,6 +9563,26 @@ bool validateDatabaseImpl(const Database &database) {
       using namespace talos::reflection;
       using Kind = VPIObjectKind;
       using Rel = VPIRelationKind;
+      if (targetKind == uint32_t(Kind::SpecParam) &&
+          selector == uint32_t(Kind::SpecParam)) {
+        auto found = specparams.find(targetIndex);
+        if (sourceTable != TableKind::Scope ||
+            targetTable != TableKind::StaticObject ||
+            sourceIndex != read32(target + 8) || found == specparams.end() ||
+            (found->second & 1))
+          return false;
+        found->second |= 1;
+      }
+      if (sourceKind == uint32_t(Kind::SpecParam) &&
+          selector == uint32_t(Rel::InstanceRel)) {
+        auto found = specparams.find(sourceIndex);
+        if (sourceTable != TableKind::StaticObject ||
+            targetTable != TableKind::Scope ||
+            targetIndex != read32(sourceRecord + 8) ||
+            found == specparams.end() || (found->second & 2))
+          return false;
+        found->second |= 2;
+      }
       if (targetKind == uint32_t(Kind::ModPath) &&
           selector == uint32_t(Kind::ModPath)) {
         auto path = modulePaths.find(targetIndex);
@@ -9567,6 +9639,19 @@ bool validateDatabaseImpl(const Database &database) {
             ++path->second.outputs;
           else
             ++path->second.data;
+        } else if (selector == uint32_t(Rel::DelayRel)) {
+          if (!isVPIConstantDeclaration(targetKind))
+            return false;
+          if (targetKind == uint32_t(Kind::SpecParam)) {
+            uint32_t semantic = 0;
+            if (targetTable != TableKind::StaticObject ||
+                read32(target + 8) != read32(sourceRecord + 8) ||
+                !findSemanticRootBinding(database, packedTarget, semantic) ||
+                (read32(database.data + database.semanticTypes +
+                        uint64_t{semantic} * kSemanticTypeSize) &
+                 0xff) == TALOS_RT_DESIGN_SEMANTIC_STRING)
+              return false;
+          }
         } else if (selector == uint32_t(Rel::ConditionRel) &&
                    modulePathProperty(71, read16(sourceRecord + 30))) {
           return false;
@@ -10543,6 +10628,9 @@ bool validateDatabaseImpl(const Database &database) {
     return false;
   if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
                   [](const auto &unit) { return !unit.second; }))
+    return false;
+  if (std::any_of(specparams.begin(), specparams.end(),
+                  [](const auto &parameter) { return parameter.second != 3; }))
     return false;
   for (const auto &[index, path] : modulePaths) {
     using namespace talos::reflection;

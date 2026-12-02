@@ -5,7 +5,8 @@
 module sdf_path_leaf(input a, output y);
   assign y = a;
   specify
-    (a => y) = (1, 2);
+    specparam T = 1;
+    (a => y) = (T, T + 1);
   endspecify
 endmodule
 

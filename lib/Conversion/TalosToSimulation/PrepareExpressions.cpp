@@ -37,12 +37,21 @@ getSpecifyPathOperands(ir::SVTimingPathSymbolOp path) {
     return terms.empty() ? std::optional(std::move(result)) : std::nullopt;
   auto inputs = path->getAttrOfType<IntegerAttr>("timing_input_count");
   auto outputs = path->getAttrOfType<IntegerAttr>("timing_output_count");
+  auto delays = path->getAttrOfType<IntegerAttr>("timing_source_delay_count");
   if (!inputs || !outputs || inputs.getInt() <= 0 || outputs.getInt() <= 0 ||
       inputs.getUInt() > terms.size() ||
-      terms.size() - inputs.getUInt() != outputs.getUInt())
+      outputs.getUInt() > terms.size() - inputs.getUInt())
+    return std::nullopt;
+  size_t terminalCount = inputs.getUInt() + outputs.getUInt();
+  auto delayChildren = terms.drop_front(terminalCount);
+  if (delays ? (delays.getUInt() != delayChildren.size() ||
+                (delayChildren.size() != 1 &&
+                 !reflection::validVPIPathDelayListArity(delayChildren.size())))
+             : !delayChildren.empty())
     return std::nullopt;
   result.inputCount = inputs.getUInt();
-  result.terminals.append(terms.begin(), terms.end());
+  llvm::append_range(result.terminals, terms.take_front(terminalCount));
+  llvm::append_range(result.delays, delayChildren);
   return result;
 }
 
@@ -722,11 +731,26 @@ orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
 } // namespace
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
+VPIExpressionMaterializer::resolvePathDelay(Operation *path,
+                                            ArrayRef<Operation *> delays,
+                                            sim::VPIObjectRefAttr owner,
+                                            uint64_t scope) {
+  if (delays.empty())
+    return std::optional<VPIExpressionEndpoint>{};
+  using Kind = reflection::VPIObjectKind;
+  using Rel = reflection::VPIRelationKind;
+  return resolveImpl(delays.size() == 1 ? delays.front() : path, owner,
+                     uint32_t(Kind::ModPath), scope, uint32_t(Rel::DelayRel),
+                     sim::VPIRelationMode::Handle, 0, true, false, nullptr,
+                     delays.size() == 1 ? ArrayRef<Operation *>{} : delays);
+}
+
+FailureOr<std::optional<VPIExpressionEndpoint>>
 VPIExpressionMaterializer::resolveImpl(
     Operation *expression, sim::VPIObjectRefAttr owner, uint32_t ownerKind,
     uint64_t scope, uint32_t selector, sim::VPIRelationMode mode,
     uint64_t ordinal, bool materialize, bool sequenceOnly,
-    Operation *sequenceClock) {
+    Operation *sequenceClock, ArrayRef<Operation *> pathDelayList) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
@@ -914,6 +938,14 @@ VPIExpressionMaterializer::resolveImpl(
                                          : std::nullopt);
     return success();
   };
+  if (!pathDelayList.empty()) {
+    plan.front().kind = uint32_t(Kind::Operation);
+    plan.front().code = reflection::vpiPathDelayListOperation;
+    plan.front().sourceOnly = true;
+    for (Operation *delay : pathDelayList)
+      if (failed(appendChild(0, {delay, {}})))
+        return failure();
+  }
   // The source AST is an owned tree. Each visit is a separate occurrence;
   // even repeated declaration leaves occupy distinct ordered operand slots.
   for (size_t index = 0; index != plan.size(); ++index) {
@@ -1124,6 +1156,7 @@ VPIExpressionMaterializer::resolveImpl(
         bool floatingOperand =
             parent.kind == uint32_t(Kind::Operation) &&
             (parent.realArithmetic ||
+             parent.code == reflection::vpiPathDelayListOperation ||
              parent.code == reflection::vpiMinTypMaxOperation) &&
             type && binary64(type.getValue());
         if (!typedDeclaration && !event && !floatingOperand)
@@ -1803,6 +1836,7 @@ VPIExpressionMaterializer::resolveImpl(
       // Source-only event and assertion syntax cannot use this value recipe.
       if (!plan[child].endpoint && isFloating(plan[child]) &&
           node.kind != uint32_t(Kind::DelayControl) &&
+          node.code != reflection::vpiPathDelayListOperation &&
           node.code != reflection::vpiMinTypMaxOperation &&
           !node.realArithmetic)
         return unsupported();
@@ -2381,6 +2415,16 @@ LogicalResult materializeVPIModulePaths(
     auto pathName = FlatSymbolRefAttr::get(pathAnchor);
     sim::set<sim::metadata::VpiAnchor>(path, pathName);
     auto pathRef = reference(pathName);
+    if (!operands->delays.empty()) {
+      auto delay =
+          expressions.resolvePathDelay(path, operands->delays, pathRef, scope);
+      if (failed(delay))
+        return failure();
+      if (*delay)
+        sim::SimVPIRelationDeclOp::create(
+            builder, getSemanticLocation(operands->delays.front()), pathRef,
+            uint32_t(Relation::DelayRel), Mode::Handle, 0, (**delay).reference);
+    }
     if (operands->condition) {
       auto location = getSemanticLocation(operands->condition);
       auto condition = expressions.resolve(operands->condition, pathRef,

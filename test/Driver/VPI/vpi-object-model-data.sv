@@ -15,7 +15,7 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: selects and operations inside expressions, defparam, specparam,
+// Today: selects and operations inside expressions, defparam,
 // param assigns and the real localparam are not reachable, and one
 // assignment's lhs/rhs are empty (IEEE 1800-2023 37.19, 37.28, 37.58-37.59).
 
@@ -92,11 +92,12 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=18
 // CHECK-NEXT: vpiIntegerVar objects=1 properties=21/24 relations=4/19 answers=25
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=13/52 answers=56
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=14/52 answers=57
 // CHECK-NEXT: vpiParameter objects=2 properties=15/15 relations=4/12 answers=38
 // CHECK-NEXT: vpiRealVar objects=3 properties=21/24 relations=5/19 answers=76
 // CHECK-NEXT: vpiReg objects=15 properties=21/24 relations=12/24 answers=452
 // CHECK-NEXT: vpiRegBit objects=85 properties=21/24 relations=8/20 answers=2388
+// CHECK-NEXT: vpiSpecParam objects=1 properties=13/13 relations=1/6 answers=14
 // CHECK-NEXT: vpiTimeVar objects=2 properties=21/24 relations=4/19 answers=50
 // CHECK-NEXT: vpiTimeQueue objects=1 properties=3/3 relations=0/1 answers=3
 // CHECK-NEXT: vpiRange objects=25 properties=6/6 relations=2/2 answers=192

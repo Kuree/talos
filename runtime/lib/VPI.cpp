@@ -7108,17 +7108,18 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
     talos_rt_status frozenStatus = talos_rt_cached_vpi_frozen_value(
         handle->owner->context, source.cursor, &frozen);
     if (frozenStatus == TALOS_RT_OK) {
-      bool realAttribute =
-          source.exactType == vpiAttribute &&
+      bool immutableReal =
+          (source.exactType == vpiAttribute ||
+           source.exactType == vpiSpecParam) &&
           frozen.kindAndFlags ==
               uint32_t(talos::reflection::FrozenValueKind::Real);
-      if ((!realAttribute &&
+      if ((!immutableReal &&
            (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                static_cast<uint32_t>(
                    talos::reflection::FrozenValueKind::Packed)) ||
           frozen.bitWidth != info.bit_width ||
           frozen.payloadSize !=
-              ((info.bit_width + 7) / 8) * (realAttribute ? 1 : 2)) {
+              ((info.bit_width + 7) / 8) * (immutableReal ? 1 : 2)) {
         setError(handle->owner, "invalid immutable VPI value metadata",
                  vpiInternal);
         return false;
@@ -7128,7 +7129,7 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
         size_t word = static_cast<size_t>(byte / 8);
         unsigned shift = static_cast<unsigned>((byte % 8) * 8);
         value[word] |= uint64_t{frozen.payload[byte]} << shift;
-        if (!realAttribute)
+        if (!immutableReal)
           unknown[word] |= uint64_t{frozen.payload[planeBytes + byte]} << shift;
       }
       return true;
@@ -15626,6 +15627,12 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
                                     : !operation->rightAssociative);
           ordered.push_back(std::move(children[index]));
         }
+      } else if (item.kind == vpiOperation && expression.code == vpiListOp) {
+        for (auto &child : children) {
+          if (&child != children.data())
+            ordered.push_back(token(", "));
+          ordered.push_back(std::move(child));
+        }
       } else if (item.kind == vpiOperation) {
         bool repeated = expression.code == vpiMultiConcatOp;
         ordered.push_back(token("{ "));
@@ -16398,12 +16405,12 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
         !valueRequirementsSatisfied(handle, source, *source.policy))))
     return;
   const PLI_INT32 exactType = static_cast<PLI_INT32>(source.exactType);
-  VPIFrozenValue attributeValue{};
+  VPIFrozenValue immutableValue{};
   bool immutableString =
-      exactType == vpiAttribute &&
+      (exactType == vpiAttribute || exactType == vpiSpecParam) &&
       talos_rt_cached_vpi_frozen_value(handle->owner->context, source.cursor,
-                                       &attributeValue) == TALOS_RT_OK &&
-      attributeValue.kindAndFlags ==
+                                       &immutableValue) == TALOS_RT_OK &&
+      immutableValue.kindAndFlags ==
           uint32_t(talos::reflection::FrozenValueKind::String);
   const bool managedStringSource =
       exactType == vpiStringVar && source.form != VPIObjectForm::SnapshotValue;
@@ -16531,8 +16538,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
     const char *bytes = nullptr;
     uint64_t size = 0;
     if (immutableString) {
-      bytes = reinterpret_cast<const char *>(attributeValue.payload);
-      size = attributeValue.payloadSize;
+      bytes = reinterpret_cast<const char *>(immutableValue.payload);
+      size = immutableValue.payloadSize;
     } else if (handle->form == VPIObjectForm::SnapshotValue &&
                handle->snapshot->isString) {
       bytes = handle->snapshot->string.data();

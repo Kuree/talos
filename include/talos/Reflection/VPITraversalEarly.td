@@ -699,6 +699,9 @@ def VPIEarlyParameterModule : VPITraversalEdge<VPIEarlyParameters, Module,
   HandleMode, ModuleTarget, NoOrder, "37.28", 0, AutomaticParentScope>;
 def VPIEarlyParameterInstance : VPITraversalEdge<ParameterObjects, InstanceRel,
   HandleMode, VPIEarlyInstances, NoOrder, "37.10", 0, AutomaticParentScope>;
+def VPIEarlySpecParamInstance : VPITraversalEdge<SpecParamObjects, InstanceRel,
+  HandleMode, VPIEarlyModPathInstances, NoOrder, "37.10", 0,
+  AutomaticParentScope>;
 def VPIEarlyParameterTypespec : VPITraversalEdge<ParameterObjects, Typespec,
   HandleMode, VPIEarlyTypespecs, NoOrder, "37.28">;
 def VPIEarlyParameterExpr : VPITraversalEdge<ParameterObjects, ExprRel,

@@ -1,6 +1,6 @@
 // CLAUSE: Parameter, spec param, def param, param assign: values are the elaborated ones while vpiExpr keeps the default, and param assign, def param and spec param objects report their sides
 // XFAIL: *
-// Only partly implemented: vpiExpr reports the default of a value parameter unavailable, real parameters and spec params are not found, and vpiDefParam returns NULL (docs/vpi.md admits nonpacked parameters and defparam).
+// Value parameter defaults, real value parameters, and vpiDefParam remain unavailable.
 // RUN: %clang -c -fPIC %S/Inputs/37.28/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

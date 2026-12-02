@@ -100,6 +100,12 @@ inline constexpr bool validClockingEdgeFlags(uint16_t flags) {
 // flags for fixed properties. Zero denotes omitted polarity internally.
 inline constexpr uint16_t modulePathFlagMask = 0x3f;
 inline constexpr uint16_t pathTermFlagMask = 0x07;
+// IEEE 1800-2023 37.3.4 and Syntax 30-6. A min/typ/max expression
+// occupies one operand of a multiple-delay list.
+inline constexpr uint16_t vpiPathDelayListOperation = 37;
+inline constexpr bool validVPIPathDelayListArity(uint64_t count) {
+  return count == 2 || count == 3 || count == 6 || count == 12;
+}
 inline constexpr bool isModulePathProperty(uint32_t selector) {
   return selector == 34 || selector == 35 || selector == 37 || selector == 71;
 }
