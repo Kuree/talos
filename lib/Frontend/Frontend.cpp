@@ -7956,6 +7956,43 @@ private:
     return &result;
   }
 
+  void appendVPIAttributes(
+      std::span<const slang::ast::AttributeSymbol *const> source,
+      SmallVectorImpl<Attribute> &result, bool onDefinition = false) {
+    for (const auto *attribute : source) {
+      const auto &value = attribute->getValue();
+      Type type;
+      if (value.isInteger()) {
+        const auto &integer = value.integer();
+        auto *syntax = attribute->getSyntax();
+        const auto *spec =
+            syntax ? syntax->as_if<slang::syntax::AttributeSpecSyntax>()
+                   : nullptr;
+        bool defaultValue = spec && !spec->value;
+        type = slangir::IntegralType::get(
+            builder.getContext(), integer.getBitWidth(), integer.isSigned(),
+            integer.hasUnknown(), integer.getBitWidth() - 1, 0,
+            defaultValue ? slangir::IntegralFlavor::Bit
+                         : slangir::IntegralFlavor::Generic);
+      } else if (value.isReal())
+        type = slangir::RealType::get(builder.getContext());
+      else if (value.isShortReal())
+        type = slangir::ShortRealType::get(builder.getContext());
+      else if (value.isString())
+        type = slangir::StringType::get(builder.getContext());
+      if (!type)
+        continue;
+      NamedAttrList fields;
+      fields.set("name", builder.getStringAttr(attribute->name));
+      fields.set("type", TypeAttr::get(type));
+      fields.set("value", builder.getStringAttr(formatConstant(value)));
+      fields.set("location", LocationAttr(sourceLocation(attribute->location)));
+      if (onDefinition)
+        fields.set("on_definition", builder.getUnitAttr());
+      result.push_back(fields.getDictionary(builder.getContext()));
+    }
+  }
+
   template <typename Op, typename Node>
   void importNode(const Node &node, bool assertionLocalDeclaration = false) {
     using BareNode = std::remove_cvref_t<Node>;
@@ -8033,7 +8070,8 @@ private:
       // attributes and instance overlays have different precedence; do not
       // recover them from source text or copy them onto inferred registers.
       NamedAttrList powerAttributes;
-      for (const auto *attribute : compilation.getAttributes(node))
+      auto authoredAttributes = compilation.getAttributes(node);
+      for (const auto *attribute : authoredAttributes)
         if (enableUPF || attribute->name == "UPF_retention" ||
             attribute->name == "UPF_is_hard_macro" ||
             attribute->name == "UPF_is_soft_macro") {
@@ -8058,6 +8096,16 @@ private:
       if (!powerAttributes.empty())
         attrs.set("hdl_power_attributes",
                   powerAttributes.getDictionary(builder.getContext()));
+      // IEEE 1800-2023 5.12 and 37.83. Definition attributes are visible
+      // through the elaborated instance, separately from its own attributes.
+      SmallVector<Attribute> vpiAttributes;
+      if constexpr (!std::same_as<BareNode, slang::ast::DefinitionSymbol>)
+        appendVPIAttributes(authoredAttributes, vpiAttributes);
+      if constexpr (std::same_as<BareNode, slang::ast::InstanceSymbol>)
+        appendVPIAttributes(compilation.getAttributes(node.getDefinition()),
+                            vpiAttributes, /*onDefinition=*/true);
+      if (!vpiAttributes.empty())
+        attrs.set("hdl_vpi_attributes", builder.getArrayAttr(vpiAttributes));
     }
 
     if (std::optional<Type> type = getSemanticType(node)) {
@@ -8735,6 +8783,13 @@ private:
 
       NamedAttrList attrs;
       attrs.set("node_id", builder.getI64IntegerAttr(nextNodeId++));
+      SmallVector<Attribute> vpiAttributes;
+      appendVPIAttributes(compilation.getAttributes(*connection),
+                          vpiAttributes);
+      appendVPIAttributes(compilation.getAttributes(formal), vpiAttributes,
+                          /*onDefinition=*/true);
+      if (!vpiAttributes.empty())
+        attrs.set("hdl_vpi_attributes", builder.getArrayAttr(vpiAttributes));
       attrs.set("formal_path", builder.getStringAttr(getSymbolPath(formal)));
       attrs.set("formal_ordinal", builder.getI64IntegerAttr(ordinal));
       if (!formal.name.empty())

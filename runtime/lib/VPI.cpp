@@ -2725,6 +2725,10 @@ bool resolveObjectTypeValueFormat(__vpiHandle *handle,
     default:
       break;
     }
+    if (source.exactType == vpiAttribute) {
+      format = source.info.bit_width == 1 ? vpiScalarVal : vpiVectorVal;
+      return true;
+    }
     VPIValueShape shape = VPIValueShape::Neither;
     if (!valueShapeFor(handle, source.info, shape))
       return false;
@@ -7094,21 +7098,28 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
     talos_rt_status frozenStatus = talos_rt_cached_vpi_frozen_value(
         handle->owner->context, source.cursor, &frozen);
     if (frozenStatus == TALOS_RT_OK) {
-      if ((frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
-              static_cast<uint32_t>(
-                  talos::reflection::FrozenValueKind::Packed) ||
+      bool realAttribute =
+          source.exactType == vpiAttribute &&
+          frozen.kindAndFlags ==
+              uint32_t(talos::reflection::FrozenValueKind::Real);
+      if ((!realAttribute &&
+           (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
+               static_cast<uint32_t>(
+                   talos::reflection::FrozenValueKind::Packed)) ||
           frozen.bitWidth != info.bit_width ||
-          frozen.payloadSize != ((info.bit_width + 7) / 8) * 2) {
+          frozen.payloadSize !=
+              ((info.bit_width + 7) / 8) * (realAttribute ? 1 : 2)) {
         setError(handle->owner, "invalid immutable VPI value metadata",
                  vpiInternal);
         return false;
       }
-      uint64_t planeBytes = frozen.payloadSize / 2;
+      uint64_t planeBytes = (info.bit_width + 7) / 8;
       for (uint64_t byte = 0; byte != planeBytes; ++byte) {
         size_t word = static_cast<size_t>(byte / 8);
         unsigned shift = static_cast<unsigned>((byte % 8) * 8);
         value[word] |= uint64_t{frozen.payload[byte]} << shift;
-        unknown[word] |= uint64_t{frozen.payload[planeBytes + byte]} << shift;
+        if (!realAttribute)
+          unknown[word] |= uint64_t{frozen.payload[planeBytes + byte]} << shift;
       }
       return true;
     }
@@ -16365,6 +16376,13 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
         !valueRequirementsSatisfied(handle, source, *source.policy))))
     return;
   const PLI_INT32 exactType = static_cast<PLI_INT32>(source.exactType);
+  VPIFrozenValue attributeValue{};
+  bool immutableString =
+      exactType == vpiAttribute &&
+      talos_rt_cached_vpi_frozen_value(handle->owner->context, source.cursor,
+                                       &attributeValue) == TALOS_RT_OK &&
+      attributeValue.kindAndFlags ==
+          uint32_t(talos::reflection::FrozenValueKind::String);
   const bool managedStringSource =
       exactType == vpiStringVar && source.form != VPIObjectForm::SnapshotValue;
   std::optional<ContextTransaction> stringTransaction;
@@ -16417,7 +16435,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
       setError(handle->owner, "VPI design read failed");
       return;
     }
-  } else if (!readValue(handle, source, value, unknown)) {
+  } else if (!immutableString && !readValue(handle, source, value, unknown)) {
     return;
   }
   uint64_t width = source.info.bit_width;
@@ -16437,7 +16455,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
                           exactType == vpiShortRealVar ||
                           exactType == vpiShortRealNet ||
                           exactType == vpiRealVar || exactType == vpiRealNet;
-  const bool stringSource = semanticKind == TALOS_RT_DESIGN_SEMANTIC_STRING ||
+  const bool stringSource = immutableString ||
+                            semanticKind == TALOS_RT_DESIGN_SEMANTIC_STRING ||
                             exactType == vpiStringVar;
   double sourceReal = 0;
   if (realSource) {
@@ -16489,8 +16508,11 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
     char scratch[8]{};
     const char *bytes = nullptr;
     uint64_t size = 0;
-    if (handle->form == VPIObjectForm::SnapshotValue &&
-        handle->snapshot->isString) {
+    if (immutableString) {
+      bytes = reinterpret_cast<const char *>(attributeValue.payload);
+      size = attributeValue.payloadSize;
+    } else if (handle->form == VPIObjectForm::SnapshotValue &&
+               handle->snapshot->isString) {
       bytes = handle->snapshot->string.data();
       size = handle->snapshot->string.size();
     } else {

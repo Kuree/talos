@@ -1081,7 +1081,19 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
   const bool assertionFormal = reflection::isVPIAssertionFormal(getVpiKind());
   const bool assertionLocal = isVPIAssertionLocal(*this);
-  if (anchorKind == Kind::ClockingIODecl) {
+  if (anchorKind == Kind::Attribute) {
+    if (!getHierarchicalName().empty() || getDebugName().empty() ||
+        getDebugName().contains('\0') || getParentAttr() || getBackingAttr() ||
+        !getVpiTypeAttr() || !getImmutableValueAttr() ||
+        reflectionDefinitionLoc(*this))
+      return emitOpError(
+          "attribute requires a local name and typed immutable value");
+    if (auto properties = reflectionProperties(*this))
+      for (Attribute entry : properties.getProperties())
+        if (cast<VPIPropertyAttr>(entry).getSelector().getInt() != 55)
+          return emitOpError(
+              "attribute name and definition location use the anchor");
+  } else if (anchorKind == Kind::ClockingIODecl) {
     if (!getHierarchicalName().empty() || getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
       return emitOpError("clocking IO requires an exact owner and local name");
@@ -1179,6 +1191,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PrimTerm:
   case Kind::NamedEvent:
   case Kind::Parameter:
+  case Kind::Attribute:
   case Kind::TypeParameter:
   case Kind::Constant:
   case Kind::Operation:
@@ -1337,9 +1350,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     return emitOpError(
         "explicit parameter range marker requires immutable type and value");
   if (hasImmutableValue) {
-    if (anchorKind != Kind::Parameter && anchorKind != Kind::Constant)
-      return emitOpError(
-          "immutable value is supported only on parameters and constants");
+    if (anchorKind != Kind::Parameter && anchorKind != Kind::Constant &&
+        anchorKind != Kind::Attribute)
+      return emitOpError("immutable value is supported only on parameters, "
+                         "constants and attributes");
     FrozenConstantAttr value = getImmutableValueAttr();
     if (anchorKind == Kind::Constant) {
       auto type = getVpiTypeAttr();
@@ -1364,7 +1378,9 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
                            "scalar integral type");
       }
     }
-    if (!getPackedScalarType(value.getType()))
+    bool scalarAttribute = anchorKind == Kind::Attribute &&
+                           isa<FloatType, StringType>(value.getType());
+    if (!scalarAttribute && !getPackedScalarType(value.getType()))
       return emitOpError("immutable parameter requires a fixed packed value");
     if (value.getIsSigned() != getVpiTypeAttr().getIsSigned())
       return emitOpError(
@@ -1705,7 +1721,8 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     using Kind = reflection::VPIObjectKind;
     Kind kind = static_cast<Kind>(getVpiKind());
     if (kind != Kind::Package && kind != Kind::Module &&
-        kind != Kind::Interface && kind != Kind::Program)
+        kind != Kind::Interface && kind != Kind::Program &&
+        kind != Kind::Attribute)
       return emitOpError("kind requires a lexical parent anchor");
     if (getMemberIndicesAttr())
       return emitOpError(
@@ -4668,6 +4685,7 @@ LogicalResult SimDesignOp::verifyRegions() {
       break;
     }
     case VPIObjectRefKind::Statement:
+    case VPIObjectRefKind::CodeUnit:
     case VPIObjectRefKind::Port:
     case VPIObjectRefKind::Symbol:
     case VPIObjectRefKind::DefinitionMember:
@@ -6102,9 +6120,11 @@ LogicalResult SimDesignOp::verifyRegions() {
   SmallVector<GeneralRelation> generalRelations;
   generalRelations.reserve(vpiRelations.size());
   DenseSet<uint64_t> generatedNetDeclarations;
+  DenseMap<uint64_t, uint64_t> attributeOwners, attributeParents;
   for (SimVPIRelationDeclOp relation : vpiRelations) {
-    auto resolveKind = [&](VPIObjectRefAttr reference, StringRef endpoint,
-                           uint64_t &identity) -> FailureOr<uint32_t> {
+    auto resolveKind =
+        [&](VPIObjectRefAttr reference, StringRef endpoint, uint64_t &identity,
+            Operation **physical = nullptr) -> FailureOr<uint32_t> {
       uint64_t id =
           reference.getId() ? reference.getId().getValue().getZExtValue() : 0;
       Operation *declaration = nullptr;
@@ -6121,6 +6141,14 @@ LogicalResult SimDesignOp::verifyRegions() {
         if (found == statements.end())
           return missing();
         kind = found->second.getVpiKind();
+        declaration = found->second;
+        break;
+      }
+      case VPIObjectRefKind::CodeUnit: {
+        auto found = codeUnits.find(id);
+        if (found == codeUnits.end())
+          return missing();
+        kind = vpiKindForCodeUnit(found->second);
         declaration = found->second;
         break;
       }
@@ -6216,14 +6244,19 @@ LogicalResult SimDesignOp::verifyRegions() {
         if (inserted)
           ++nextContextualDeclarationId;
         identity = entry->second;
-      } else
-        identity = declarationIds.lookup(canonicalDeclaration(declaration));
+      } else {
+        auto *canonical = canonicalDeclaration(declaration);
+        identity = declarationIds.lookup(canonical);
+        if (physical)
+          *physical = canonical;
+      }
       return kind;
     };
 
     uint64_t sourceIdentity = 0, targetIdentity = 0;
-    FailureOr<uint32_t> sourceKind =
-        resolveKind(relation.getSource(), "source", sourceIdentity);
+    Operation *physicalSource = nullptr;
+    FailureOr<uint32_t> sourceKind = resolveKind(
+        relation.getSource(), "source", sourceIdentity, &physicalSource);
     if (failed(sourceKind))
       return failure();
     FailureOr<uint32_t> targetKind =
@@ -6238,6 +6271,36 @@ LogicalResult SimDesignOp::verifyRegions() {
                                                        reference.getSymbol())
                  : nullptr;
     };
+    if (relation.getSelector() ==
+        uint32_t(reflection::VPIObjectKind::Attribute)) {
+      auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getTarget()));
+      if (!physicalSource || isa<SimVPIExpressionDeclOp>(physicalSource))
+        return relation.emitOpError(
+            "attribute requires an exact physical owner");
+      auto scope =
+          llvm::TypeSwitch<Operation *, std::optional<uint64_t>>(physicalSource)
+              .Case<SimScopeDeclOp>([](auto op) { return op.getId(); })
+              .Case<SimStatementDeclOp, SimStorageDeclOp, SimNetDeclOp,
+                    SimCodeUnitDeclOp, SimPortDeclOp, SimVPILocalDeclOp,
+                    SimVPINetIdentityDeclOp, SimVPIClassMemberDeclOp,
+                    SimVPICallDeclOp>([](auto op) { return op.getScopeId(); })
+              .Case<SimVPIObjectAnchorOp>(
+                  [](auto op) { return op.getEnclosingScopeId(); })
+              .Default([](Operation *) { return std::nullopt; });
+      if (!target ||
+          *targetKind != uint32_t(reflection::VPIObjectKind::Attribute) ||
+          !scope || *scope != target.getEnclosingScopeId() ||
+          relation.getOrdinal() != target.getOwnerOrdinal() ||
+          !attributeOwners.try_emplace(targetIdentity, sourceIdentity).second)
+        return relation.emitOpError(
+            "attribute requires one exact physical owner");
+    }
+    if (*sourceKind == uint32_t(reflection::VPIObjectKind::Attribute) &&
+        relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::ParentRel) &&
+        !attributeParents.try_emplace(sourceIdentity, targetIdentity).second)
+      return relation.emitOpError("attribute requires one exact parent");
     if (isa_and_nonnull<SimVPILexicalClassTypespecDeclOp,
                         SimVPIClassExtendsDeclOp,
                         SimVPIClassParameterAssignDeclOp>(
@@ -6527,6 +6590,16 @@ LogicalResult SimDesignOp::verifyRegions() {
                       reflection::VPIRelationKind::OperandRel) &&
               mode == reflection::VPITraversalMode::Iterate),
          relation});
+  }
+  for (auto anchor : vpiAnchors) {
+    if (anchor.getVpiKind() != uint32_t(reflection::VPIObjectKind::Attribute))
+      continue;
+    uint64_t identity = declarationIds.lookup(anchor);
+    auto owner = attributeOwners.find(identity);
+    auto parent = attributeParents.find(identity);
+    if (owner == attributeOwners.end() || parent == attributeParents.end() ||
+        owner->second != parent->second)
+      return anchor.emitOpError("attribute inventory and parent must agree");
   }
   llvm::sort(generalRelations,
              [](const GeneralRelation &left, const GeneralRelation &right) {
@@ -6882,6 +6955,8 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
     if (!scopeIds.count(anchor.getEnclosingScopeId()))
       return anchor.emitOpError("references an unknown enclosing scope ID");
+    if (anchor.getVpiKind() == uint32_t(reflection::VPIObjectKind::Attribute))
+      continue; // The exact Attribute relation supplies the owner's ordinals.
     Attribute parent = anchor.getParentAttr();
     if (!parent)
       parent = UnitAttr::get(getContext());

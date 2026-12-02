@@ -134,6 +134,11 @@ VPIExpressionResolver::resolve(Operation *expression) {
       expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
   Operation *source =
       reference && module ? symbols.lookupSymbolIn(module, reference) : nullptr;
+  return resolveDeclaration(source);
+}
+
+std::optional<VPIExpressionEndpoint>
+VPIExpressionResolver::resolveDeclaration(Operation *source) {
   if (!source)
     return std::nullopt;
   if (isa<semantic::SVLocalAssertionVarSymbolOp>(source)) {
@@ -170,7 +175,7 @@ VPIExpressionResolver::resolve(Operation *expression) {
     if (!kind)
       return std::nullopt;
     return VPIExpressionEndpoint{
-        sim::VPIObjectRefAttr::get(expression->getContext(),
+        sim::VPIObjectRefAttr::get(source->getContext(),
                                    sim::VPIObjectRefKind::Symbol, {}, symbol),
         kind};
   };
@@ -201,7 +206,7 @@ VPIExpressionResolver::resolve(Operation *expression) {
   if (descriptor.viewOffset || descriptor.packedViewOffset ||
       !descriptor.viewIndices.empty() || descriptor.type != descriptor.rootType)
     return std::nullopt;
-  Builder builder(expression->getContext());
+  Builder builder(source->getContext());
   if (descriptor.kind == DescriptorInfo::Kind::Net) {
     auto declared = netIdentities.find(path);
     if (declared != netIdentities.end()) {
@@ -209,7 +214,7 @@ VPIExpressionResolver::resolve(Operation *expression) {
       if (!identity || identity.getBackingNetId() != descriptor.id)
         return std::nullopt;
       return VPIExpressionEndpoint{
-          sim::VPIObjectRefAttr::get(expression->getContext(),
+          sim::VPIObjectRefAttr::get(source->getContext(),
                                      sim::VPIObjectRefKind::NetIdentity,
                                      identity.getIdAttr()),
           sim::vpiKindForNet(identity.getVpiType())};
@@ -218,7 +223,7 @@ VPIExpressionResolver::resolve(Operation *expression) {
     if (!net || !net.getVpiTypeAttr() || net.getHierarchicalName() != path)
       return std::nullopt;
     return VPIExpressionEndpoint{
-        sim::VPIObjectRefAttr::get(expression->getContext(),
+        sim::VPIObjectRefAttr::get(source->getContext(),
                                    sim::VPIObjectRefKind::Net,
                                    builder.getI64IntegerAttr(descriptor.id)),
         sim::vpiKindForNet(net.getVpiTypeAttr())};
@@ -229,7 +234,7 @@ VPIExpressionResolver::resolve(Operation *expression) {
         storage.getHierarchicalName() != path)
       return std::nullopt;
     return VPIExpressionEndpoint{
-        sim::VPIObjectRefAttr::get(expression->getContext(),
+        sim::VPIObjectRefAttr::get(source->getContext(),
                                    sim::VPIObjectRefKind::Storage,
                                    builder.getI64IntegerAttr(descriptor.id)),
         sim::vpiKindForStorage(storage.getVpiTypeAttr())};
@@ -2255,6 +2260,160 @@ static LogicalResult materializeAssertionExpressions(
   return success();
 }
 } // namespace
+
+LogicalResult
+materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
+                         const PreparedUnits &units,
+                         const llvm::StringMap<DescriptorInfo> &descriptors,
+                         OpBuilder &builder) {
+  using Kind = reflection::VPIObjectKind;
+  using Reference = sim::VPIObjectRefKind;
+  using Relation = reflection::VPIRelationKind;
+  constexpr auto attributeKind = uint32_t(Kind::Attribute);
+  constexpr StringLiteral attributesKey("hdl_vpi_attributes");
+  SmallVector<Operation *> sources;
+  sourceRoot.walk([&](Operation *source) {
+    if (source->hasAttr(attributesKey))
+      sources.push_back(source);
+  });
+  SmallVector<sim::SimPortDeclOp> ports;
+  for (auto port : design.getOps<sim::SimPortDeclOp>())
+    if (port->hasAttr(attributesKey))
+      ports.push_back(port);
+  if (sources.empty() && ports.empty())
+    return success();
+  auto *context = builder.getContext();
+  auto numeric = [&](Reference category, uint64_t id) {
+    return sim::VPIObjectRefAttr::get(context, category,
+                                      builder.getI64IntegerAttr(id));
+  };
+  auto symbolic = [&](StringAttr name) {
+    return sim::VPIObjectRefAttr::get(context, Reference::Symbol, {},
+                                      FlatSymbolRefAttr::get(name));
+  };
+
+  uint64_t nextId = 0;
+  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
+    nextId = std::max(nextId, anchor.getInventoryId() + 1);
+  DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
+  for (auto statement : design.getOps<sim::SimStatementDeclOp>())
+    statements[statement.getId()] = statement;
+  DenseMap<sim::VPIObjectRefAttr, unsigned> nextOrdinal;
+  DenseSet<std::pair<sim::VPIObjectRefAttr, Attribute>> seen;
+  auto emit = [&](Operation *source, sim::VPIObjectRefAttr owner,
+                  uint32_t ownerKind, uint64_t scope,
+                  ArrayAttr attributes) -> LogicalResult {
+    if (!reflection::findVPITraversal(ownerKind, attributeKind,
+                                      reflection::VPITraversalMode::Iterate))
+      return success();
+    for (Attribute item : attributes) {
+      auto entry = dyn_cast<DictionaryAttr>(item);
+      auto name = entry ? entry.getAs<StringAttr>("name") : StringAttr{};
+      auto type = entry ? entry.getAs<TypeAttr>("type") : TypeAttr{};
+      auto value = entry ? entry.getAs<StringAttr>("value") : StringAttr{};
+      auto location =
+          entry ? entry.getAs<LocationAttr>("location") : LocationAttr{};
+      if (!name || name.empty() || !type || !value || !location)
+        return source->emitError("malformed authored VPI attribute");
+      if (!seen.insert({owner, item}).second)
+        continue;
+      auto storage = normalizeSemanticType(type.getValue(), location, source);
+      auto semantic =
+          makeVPITypeSemantics(type.getValue(), location, {}, source);
+      if (failed(storage) || failed(semantic))
+        return failure();
+      auto frozen = freezeConstantSpelling(*storage, type.getValue(),
+                                           value.getValue(), location);
+      if (failed(frozen))
+        return failure();
+      if (nextId > INT64_MAX)
+        return source->emitError("VPI attribute inventory ID space exhausted");
+      auto id = nextId++;
+      unsigned ordinal = nextOrdinal[owner]++;
+      auto anchor = sim::SimVPIObjectAnchorOp::create(
+          builder, location, "__talos_vpi_attribute_" + std::to_string(id), id,
+          attributeKind, scope, FlatSymbolRefAttr{}, ordinal,
+          builder.getStringAttr(""), name, UnitAttr{},
+          sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+          DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{}, *semantic,
+          *frozen, UnitAttr{}, FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{},
+          UnitAttr{});
+      if (entry.getAs<UnitAttr>("on_definition")) {
+        auto flag = sim::VPIPropertyAttr::get(
+            context, builder.getI32IntegerAttr(55), builder.getBoolAttr(true));
+        anchor->setAttr("vpi_properties",
+                        sim::VPIPropertySetAttr::get(
+                            context, builder.getArrayAttr({flag})));
+      }
+      auto reference = symbolic(anchor.getSymNameAttr());
+      sim::SimVPIRelationDeclOp::create(builder, location, owner, attributeKind,
+                                        sim::VPIRelationMode::Iterate, ordinal,
+                                        reference);
+      sim::SimVPIRelationDeclOp::create(builder, location, reference,
+                                        uint32_t(Relation::ParentRel),
+                                        sim::VPIRelationMode::Handle, 0, owner);
+    }
+    return success();
+  };
+
+  VPIExpressionResolver declarations(design, descriptors);
+  SymbolTableCollection symbols;
+  for (Operation *source : sources) {
+    auto attributes = source->getAttrOfType<ArrayAttr>(attributesKey);
+    if (!attributes)
+      return source->emitError("authored VPI attributes require an array");
+    sim::VPIObjectRefAttr owner;
+    uint32_t ownerKind = 0;
+    uint64_t scope = 0;
+    Operation *declarationSource = source;
+    if (isa<semantic::SVInstanceSymbolOp>(source))
+      for (Operation *child : getChildren(source))
+        if (isa<semantic::SVInstanceBodySymbolOp>(child)) {
+          declarationSource = child;
+          break;
+        }
+    if (auto identity = sim::get<sim::metadata::VpiStatementId>(source)) {
+      if (auto statement =
+              statements.lookup(identity.getValue().getZExtValue())) {
+        owner = numeric(Reference::Statement, statement.getId());
+        ownerKind = statement.getVpiKind();
+        scope = statement.getScopeId();
+      }
+    } else if (auto endpoint =
+                   declarations.resolveDeclaration(declarationSource);
+               endpoint &&
+               endpoint->reference.getKind() != Reference::DefinitionMember) {
+      owner = endpoint->reference;
+      ownerKind = endpoint->kind;
+      if (owner.getKind() == Reference::Symbol) {
+        auto *declaration = symbols.lookupSymbolIn(design, owner.getSymbol());
+        if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(declaration))
+          scope = anchor.getEnclosingScopeId();
+        else
+          scope = cast<sim::SimVPILocalDeclOp>(declaration).getScopeId();
+      } else {
+        scope = descriptors.find(getHierarchyName(source))->second.scopeId;
+      }
+    } else if (auto unit = units.declarations.lookup(source)) {
+      ownerKind = sim::vpiKindForCodeUnit(unit);
+      if (ownerKind) {
+        owner = numeric(Reference::CodeUnit, unit.getId());
+        scope = unit.getScopeId();
+      }
+    }
+    if (owner && failed(emit(source, owner, ownerKind, scope, attributes)))
+      return failure();
+  }
+  for (auto port : ports) {
+    auto attributes = port->getAttrOfType<ArrayAttr>(attributesKey);
+    if (attributes &&
+        failed(emit(port, numeric(Reference::Port, port.getId()),
+                    uint32_t(Kind::Port), port.getScopeId(), attributes)))
+      return failure();
+    port->removeAttr(attributesKey);
+  }
+  return success();
+}
 
 LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,

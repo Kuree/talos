@@ -142,7 +142,13 @@ enum class FrozenValueKind : uint8_t {
   Packed = 1,
   TimeLiteral = 2,
   RealLiteral = 3,
+  Real = 4,
+  String = 5,
 };
+
+// IEEE 1800-2023 37.83. The attribute's name and definition location
+// occupy the ordinary compact record fields, with one bit for provenance.
+inline constexpr uint16_t attributeOnDefinition = UINT16_C(1) << 0;
 
 inline constexpr uint16_t vpiRealConstant = 2;
 inline constexpr uint16_t vpiTimeConstant = 8;

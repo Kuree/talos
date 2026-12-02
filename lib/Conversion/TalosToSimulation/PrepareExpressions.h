@@ -26,6 +26,8 @@ public:
                         const llvm::StringMap<DescriptorInfo> &descriptors);
   std::optional<VPIExpressionEndpoint> resolve(mlir::Operation *expression);
   std::optional<VPIExpressionEndpoint>
+  resolveDeclaration(mlir::Operation *source);
+  std::optional<VPIExpressionEndpoint>
   resolveNamedEventElement(mlir::Operation *expression);
   void registerAssertionLocal(mlir::Operation *source,
                               sim::SimVPIObjectAnchorOp anchor);
@@ -92,6 +94,12 @@ mlir::LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedConcurrentAssertions &assertions, mlir::OpBuilder &builder);
+
+/// Retain authored attributes on exact physical VPI owners.
+mlir::LogicalResult materializeVPIAttributes(
+    sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
+    const PreparedUnits &units,
+    const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.
 std::string getExplicitDelayedSignalPath(llvm::StringRef sourcePath);

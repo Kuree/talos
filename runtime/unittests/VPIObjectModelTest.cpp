@@ -2357,6 +2357,7 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiIsFinal ||
         descriptor.property == vpiDefFile ||
         descriptor.property == vpiDefLineNo ||
+        descriptor.property == vpiDefAttribute ||
         descriptor.property == vpiAlwaysType ||
         descriptor.property == vpiCaseType ||
         descriptor.property == vpiLocalParam ||

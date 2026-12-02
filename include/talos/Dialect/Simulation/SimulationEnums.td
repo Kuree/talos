@@ -104,11 +104,12 @@ def SimVPIObjectRefPort : I32EnumAttrCase<"Port", 4, "port">;
 def SimVPIObjectRefSymbol : I32EnumAttrCase<"Symbol", 5, "symbol">;
 def SimVPIObjectRefDefinitionMember
     : I32EnumAttrCase<"DefinitionMember", 6, "definition_member">;
+def SimVPIObjectRefCodeUnit : I32EnumAttrCase<"CodeUnit", 7, "code_unit">;
 def SimVPIObjectRefKind : I32EnumAttr<
     "VPIObjectRefKind", "stable VPI relation endpoint identity", [
       SimVPIObjectRefStatement, SimVPIObjectRefStorage, SimVPIObjectRefNet,
       SimVPIObjectRefNetIdentity, SimVPIObjectRefPort, SimVPIObjectRefSymbol,
-      SimVPIObjectRefDefinitionMember
+      SimVPIObjectRefDefinitionMember, SimVPIObjectRefCodeUnit
     ]> {
   let cppNamespace = "::talos::sim";
 }

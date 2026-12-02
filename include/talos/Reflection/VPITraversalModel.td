@@ -1114,7 +1114,9 @@ def ConfigProperty : VPIProperty<"vpiConfig", 52, StringProperty,
 def DecompileProperty : VPIProperty<"vpiDecompile", 54, StringProperty,
   DecompilePropertyObjects, "37.42; 37.59">;
 def DefAttributeProperty : VPIProperty<"vpiDefAttribute", 55,
-  BooleanProperty, ReadAttributeObjects, "37.83">;
+  BooleanProperty, ReadAttributeObjects, "37.83", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  FixedImageProperty>;
 def DelayTypeProperty : VPIProperty<"vpiDelayType", 56, IntegerProperty,
   DelayTypePropertyObjects, "37.45", StaticProperty, DeniedWhenProtected, 1>;
 def IteratorTypeProperty : VPIProperty<"vpiIteratorType", 57,

@@ -908,6 +908,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
               static_cast<uint32_t>(VPIObjectKind::Operation);
       bool primitiveTerminal =
           anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
+      bool attribute =
+          anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
       bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
       bool compact =
           assertionLocal ||
@@ -932,6 +934,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (assertionLocal) {
         name = anchor.getDebugName().str();
         staticFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
+      }
+      if (attribute) {
+        name = anchor.getDebugName().str();
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute entry : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(entry);
+            if (property.getSelector().getInt() == 55 &&
+                cast<BoolAttr>(property.getValue()).getValue())
+              staticFlags |= attributeOnDefinition;
+          }
       }
       if (compact &&
           vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
@@ -1335,6 +1348,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   // Assertion formals and locals store unqualified source identifiers.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
     return !object.name.empty() &&
+           object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
            !hasVPILocalDeclarationDirection(object.vpiKind) &&
            !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
   };
@@ -2273,6 +2287,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         break;
       }
       case sim::VPIObjectRefKind::Statement:
+      case sim::VPIObjectRefKind::CodeUnit:
       case sim::VPIObjectRefKind::Port:
       case sim::VPIObjectRefKind::Symbol:
       case sim::VPIObjectRefKind::DefinitionMember:
@@ -4211,6 +4226,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                   statementKinds.lookup(id)};
       break;
     }
+    case sim::VPIObjectRefKind::CodeUnit: {
+      auto found = codeUnitObjectIndices.find(id);
+      if (found != codeUnitObjectIndices.end() &&
+          objects[found->second].vpiKind)
+        resolved = ImageObjectRef{TableKind::Object, found->second,
+                                  objects[found->second].vpiKind};
+      break;
+    }
     case sim::VPIObjectRefKind::Storage: {
       auto found = storageRefs.find(id);
       if (found != storageRefs.end())
@@ -5418,6 +5441,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
       bool timeLiteral = bool(spelling);
       if (!spelling)
         spelling = source->getAttrOfType<StringAttr>("real_literal_spelling");
+      auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(source);
+      bool attribute =
+          anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
       if (spelling) {
         auto value = dyn_cast<FloatAttr>(frozen.getValue());
         if (!isa<sim::SimVPIExpressionDeclOp>(source) || !value ||
@@ -5432,6 +5458,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                             : FrozenValueKind::RealLiteral);
         width = 64;
         appendPlane(payload, value.getValue().bitcastToAPInt(), 8);
+      } else if (attribute && isa<FloatAttr>(frozen.getValue())) {
+        auto bits =
+            cast<FloatAttr>(frozen.getValue()).getValue().bitcastToAPInt();
+        width = bits.getBitWidth();
+        kindAndFlags = uint32_t(FrozenValueKind::Real);
+        appendPlane(payload, bits, width / 8);
+      } else if (attribute && isa<StringAttr>(frozen.getValue())) {
+        StringRef value = cast<StringAttr>(frozen.getValue()).getValue();
+        width = uint64_t(value.size()) * 8;
+        kindAndFlags = uint32_t(FrozenValueKind::String);
+        llvm::append_range(payload, value.bytes());
       } else {
         auto planes = dyn_cast<ArrayAttr>(frozen.getValue());
         width = sim::getPackedWidth(frozen.getType()).value_or(0);
@@ -6266,6 +6303,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
                 isVPIClockingEdgeProperty(selector) ||
+                (selector == 55 &&
+                 exactKind == uint32_t(VPIObjectKind::Attribute)) ||
                 (hasVPILocalDeclarationDirection(exactKind) &&
                  selector == 20))))
             continue;

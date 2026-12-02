@@ -6204,6 +6204,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             ? builder.getStringAttr(*connection.getFormalName())
             : StringAttr{},
         *formalVPIType);
+    if (preserveVPIMethodBindings)
+      if (auto attributes =
+              connection->getAttrOfType<ArrayAttr>("hdl_vpi_attributes"))
+        declaration->setAttr("hdl_vpi_attributes", attributes);
     declaredPorts.emplace_back(declaration, connection);
     if (source->second.kind == DescriptorInfo::Kind::Net)
       declaredNetPorts.emplace_back(declaration, connection);

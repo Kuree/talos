@@ -10037,6 +10037,10 @@ void TalosSimPreparePass::runOnOperation() {
   if (failed(materializeProceduralExpressionRelations(
           design, *preparedUnits, descriptors, assertions, builder)))
     return abort();
+  if (preserveVPIMethodBindings &&
+      failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
+                                      descriptors, builder)))
+    return abort();
   auto &unitCaptures = preparedCaptures->descriptors;
   auto &unitReadCaptures = preparedCaptures->readDescriptors;
   auto &unitWrittenCaptures = preparedCaptures->writtenDescriptors;
