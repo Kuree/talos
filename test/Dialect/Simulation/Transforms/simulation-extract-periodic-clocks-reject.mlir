@@ -35,6 +35,46 @@ module {
 
 // -----
 
+// A net read is accepted as a read, but unequal delays still have no
+// uniform cadence.
+// CHECK: simulation.design @unequal_net_read
+module {
+  simulation.design @unequal_net_read {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
+    simulation.net.decl 0 in 0 : i1 design
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %net = simulation.context.net %ctx[0] : !simulation.net<i1>
+      %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
+      %p = simulation.spawn @clock(%ctx, %net, %ref) : !simulation.context, !simulation.net<i1>, !simulation.ref<i1> -> !simulation.process
+      simulation.return
+    }
+    simulation.func private @clock(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %enable: !simulation.net<i1> {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64},
+        %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^wait
+    ^wait:
+      %a = simulation.time.constant 4
+      simulation.suspend.delay %a to ^low
+    ^low:
+      %zero = arith.constant false
+      simulation.ref.store %zero to %clock : i1, !simulation.ref<i1>
+      %b = simulation.time.constant 5
+      simulation.suspend.delay %b to ^high
+    ^high:
+      %on = simulation.net.read %enable : !simulation.net<i1> -> i1
+      simulation.ref.store %on to %clock : i1, !simulation.ref<i1>
+      cf.br ^wait
+    }
+  }
+}
+
+// -----
+
 // CHECK: simulation.design @zero
 module {
   simulation.design @zero {

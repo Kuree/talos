@@ -75,6 +75,12 @@ bool hasUniformCadence(sim::SimFuncOp function,
         written = nba.getValue();
       } else if (isa<sim::SimRefLoadOp>(operation)) {
         ++loads;
+      } else if (isa<sim::SimNetReadOp>(operation)) {
+        // A net read, like a variable load, may run whenever the source
+        // resumes: the private clock resumes it in the same time step's
+        // Active region, whose events "can be processed in any order" (IEEE
+        // 1800-2023 4.4.2.2). It is not a load of the clock itself, so it
+        // does not count toward the blocking toggle below.
       } else if (!isMemoryEffectFree(&operation) ||
                  operation.hasTrait<OpTrait::IsTerminator>()) {
         return false;
