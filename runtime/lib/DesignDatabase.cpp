@@ -204,6 +204,10 @@ uint32_t compactStaticCapabilities(const uint8_t *record) {
     privateFlags |= clockingEdgeMask;
   if (kind == uint16_t(VPIObjectKind::Attribute))
     privateFlags |= attributeOnDefinition;
+  if (kind == uint16_t(VPIObjectKind::ModPath))
+    privateFlags |= modulePathFlagMask;
+  if (kind == uint16_t(VPIObjectKind::PathTerm))
+    privateFlags |= pathTermFlagMask;
   return read16(record + 30) & ~privateFlags;
 }
 
@@ -4230,7 +4234,8 @@ bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
     std::vector<std::pair<uint64_t, uint64_t>> &matchOwners,
-    const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets) {
+    const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets,
+    std::unordered_map<uint32_t, uint64_t> &pathTermNets) {
   using Kind = talos::reflection::VPIObjectKind;
   using Rel = talos::reflection::VPIRelationKind;
   using Mode = talos::reflection::VPITraversalMode;
@@ -4873,12 +4878,19 @@ bool validateExpressions(
                               ((ownerKind == uint32_t(Kind::PropertySpec) ||
                                 ownerKind == uint32_t(Kind::PropertyInst)) &&
                                selector == uint16_t(Rel::DisableConditionRel));
+    bool pathExpression = table == talos::reflection::TableKind::StaticObject &&
+                          ((ownerKind == uint32_t(Kind::ModPath) &&
+                            selector == uint16_t(Rel::ConditionRel) &&
+                            !talos::reflection::modulePathProperty(
+                                71, read16(database.data + owner + 30))) ||
+                           (ownerKind == uint32_t(Kind::PathTerm) &&
+                            selector == uint16_t(Rel::ExprRel)));
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
         !assertionClock && !clockingEvent && !clockingSkew &&
-        !propertyExpression &&
+        !propertyExpression && !pathExpression &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::ClockingIODecl)) &&
@@ -4968,6 +4980,38 @@ bool validateExpressions(
             !frozenExpressionLeaf(database, leaf.cursor, value) ||
             !validClockingDelayLiteral(value))
           return false;
+      }
+    }
+    if (ownerKind == uint32_t(Kind::PathTerm)) {
+      using namespace talos::reflection;
+      uint32_t operand = recipe ? 0 : kExpressionOperandLeafFlag;
+      while (!(operand & kExpressionOperandLeafFlag)) {
+        const uint8_t *node = expressionNode(database, recipe, operand);
+        uint32_t kind = read16(node);
+        if (kind != uint32_t(Kind::PartSelect) &&
+            kind != uint32_t(Kind::IndexedPartSelect) &&
+            !isVPIBitSelection(kind))
+          break;
+        const uint8_t *operands =
+            database.data + database.expressionOperands +
+            (uint64_t{read32(recipe + 12)} + read32(node + 8)) *
+                kExpressionOperandSize;
+        bool constant = true;
+        for (uint32_t child = 1; child != read32(node + 12); ++child)
+          constant &= expressionOperandIsConstant(
+              database, root, recipe,
+              read32(operands + child * kExpressionOperandSize));
+        if (!constant)
+          break;
+        operand = read32(operands);
+      }
+      if (operand & kExpressionOperandLeafFlag) {
+        ExpressionLeafInfo leaf{};
+        if (!expressionLeaf(database, root,
+                            operand & ~kExpressionOperandLeafFlag, leaf))
+          return false;
+        if (vpiObjectSetContains(VPIObjectSetID::NetObjects, leaf.kind))
+          pathTermNets.try_emplace(unpackTableIndex(read32(root)), leaf.cursor);
       }
     }
     if (!recipe)
@@ -5496,6 +5540,9 @@ bool validateDatabaseImpl(const Database &database) {
           !validSource(database, read64(record + 32), read64(record + 88)))
         return false;
       if (kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT) {
+        if (intrinsicKind == uint32_t(VPIKind::ModPath) ||
+            intrinsicKind == uint32_t(VPIKind::PathTerm))
+          return false; // Specify inventories always use compact records.
         const auto *indexed =
             talos::reflection::findVPIIndexedAccess(intrinsicKind);
         bool relationIndexed =
@@ -5692,6 +5739,11 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
     if (exactKind == uint32_t(talos::reflection::VPIObjectKind::Attribute))
       return false; // The compact record contains all immutable properties.
+    if ((exactKind == uint32_t(talos::reflection::VPIObjectKind::ModPath) &&
+         talos::reflection::isModulePathProperty(selector)) ||
+        (exactKind == uint32_t(talos::reflection::VPIObjectKind::PathTerm) &&
+         talos::reflection::isPathTermProperty(selector)))
+      return false;
     if (talos::reflection::isVPIClockingEdgeProperty(selector) &&
         (table == talos::reflection::TableKind::StaticObject ||
          !talos::reflection::isVPIClockingEdgeValue(payload)))
@@ -8265,6 +8317,16 @@ bool validateDatabaseImpl(const Database &database) {
   uint64_t previousStaticObjectID = 0;
   uint32_t clockingIOCount = 0;
   uint32_t attributeCount = 0;
+  struct PathProof {
+    bool inventory = false, instance = false, module = false;
+    uint32_t inputs = 0, outputs = 0, data = 0, edge = UINT32_MAX;
+  };
+  struct PathTermProof {
+    uint32_t owner = UINT32_MAX, reverse = UINT32_MAX;
+    uint64_t net = 0;
+  };
+  std::unordered_map<uint32_t, PathProof> modulePaths;
+  std::unordered_map<uint32_t, PathTermProof> pathTerms;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
         database.data + database.staticObjects + index * kStaticObjectSize;
@@ -8291,6 +8353,19 @@ bool validateDatabaseImpl(const Database &database) {
       supportedFlags |= clockingEdgeMask;
       if (!validClockingEdgeFlags(flags))
         return false;
+    }
+    if (vpiKind == uint32_t(VPIObjectKind::ModPath) ||
+        vpiKind == uint32_t(VPIObjectKind::PathTerm)) {
+      bool path = vpiKind == uint32_t(VPIObjectKind::ModPath);
+      supportedFlags = path ? modulePathFlagMask : pathTermFlagMask;
+      if (name || scopeIndex >= database.scopeCount ||
+          staticObjectSemanticRoots[index] ||
+          (path && ((flags & 3) == 3 || ((flags >> 2) & 3) == 3)))
+        return false;
+      if (path)
+        modulePaths.try_emplace(index);
+      else
+        pathTerms.try_emplace(index);
     }
     bool assertionLocal = flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
     if (assertionLocal !=
@@ -8690,8 +8765,9 @@ bool validateDatabaseImpl(const Database &database) {
   }
   std::sort(attributeTargets.begin(), attributeTargets.end());
   std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
+  std::unordered_map<uint32_t, uint64_t> pathTermNets;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           matchOwners, attributeTargets))
+                           matchOwners, attributeTargets, pathTermNets))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -9399,6 +9475,85 @@ bool validateDatabaseImpl(const Database &database) {
         ordinal != expectedOrdinal || (!iterate && ordinal != 0))
       return false;
     ++expectedOrdinal;
+    {
+      using namespace talos::reflection;
+      using Kind = VPIObjectKind;
+      using Rel = VPIRelationKind;
+      if (targetKind == uint32_t(Kind::ModPath) &&
+          selector == uint32_t(Kind::ModPath)) {
+        auto path = modulePaths.find(targetIndex);
+        if (targetTable != TableKind::StaticObject || path == modulePaths.end())
+          return false;
+        if (iterate) {
+          if (sourceTable != TableKind::Scope ||
+              sourceIndex != read32(target + 8) || path->second.inventory)
+            return false;
+          path->second.inventory = true;
+        } else {
+          auto term = pathTerms.find(sourceIndex);
+          if (sourceTable != TableKind::StaticObject ||
+              term == pathTerms.end() ||
+              read32(sourceRecord + 8) != read32(target + 8) ||
+              term->second.reverse != UINT32_MAX)
+            return false;
+          term->second.reverse = targetIndex;
+        }
+      }
+      if (sourceKind == uint32_t(Kind::ModPath)) {
+        auto path = modulePaths.find(sourceIndex);
+        if (sourceTable != TableKind::StaticObject || path == modulePaths.end())
+          return false;
+        if (selector == uint32_t(Rel::InstanceRel) ||
+            selector == uint32_t(Kind::Module)) {
+          if (targetTable != TableKind::Scope ||
+              targetIndex != read32(sourceRecord + 8))
+            return false;
+          if (selector == uint32_t(Rel::InstanceRel))
+            path->second.instance = true;
+          else
+            path->second.module = true;
+        } else if (selector == uint32_t(Rel::ModPathInRel) ||
+                   selector == uint32_t(Rel::ModPathOutRel) ||
+                   selector == uint32_t(Rel::ModDataPathInRel)) {
+          bool input = selector == uint32_t(Rel::ModPathInRel);
+          bool output = selector == uint32_t(Rel::ModPathOutRel);
+          auto term = pathTerms.find(targetIndex);
+          if (targetTable != TableKind::StaticObject ||
+              term == pathTerms.end() || term->second.owner != UINT32_MAX ||
+              read32(sourceRecord + 8) != read32(target + 8) ||
+              pathTermProperty(20, read16(target + 30)) != (output ? 2u : 1u) ||
+              (!input && pathTermProperty(36, read16(target + 30))))
+            return false;
+          term->second.owner = sourceIndex;
+          if (input) {
+            uint32_t edge = pathTermProperty(36, read16(target + 30));
+            if (path->second.inputs && path->second.edge != edge)
+              return false;
+            path->second.edge = edge;
+            ++path->second.inputs;
+          } else if (output)
+            ++path->second.outputs;
+          else
+            ++path->second.data;
+        } else if (selector == uint32_t(Rel::ConditionRel) &&
+                   modulePathProperty(71, read16(sourceRecord + 30))) {
+          return false;
+        }
+      }
+      if (targetKind == uint32_t(Kind::PathTerm) &&
+          selector == uint32_t(Kind::PathTerm)) {
+        auto term = pathTerms.find(targetIndex);
+        if (targetTable != TableKind::StaticObject || term == pathTerms.end() ||
+            term->second.net ||
+            !vpiObjectSetContains(VPIObjectSetID::NetObjects, sourceKind))
+          return false;
+        term->second.net = sourceRecord - database.data;
+      }
+      if (sourceKind == uint32_t(Kind::PathTerm) &&
+          selector == uint32_t(Rel::ExprRel) &&
+          vpiObjectSetContains(VPIObjectSetID::NetObjects, targetKind))
+        pathTermNets.try_emplace(sourceIndex, target - database.data);
+    }
     const bool assertionInventory =
         iterate &&
         selector == uint32_t(talos::reflection::VPIRelationKind::AssertionRel);
@@ -10357,6 +10512,31 @@ bool validateDatabaseImpl(const Database &database) {
   if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
                   [](const auto &unit) { return !unit.second; }))
     return false;
+  for (const auto &[index, path] : modulePaths) {
+    using namespace talos::reflection;
+    const uint8_t *object = database.data + database.staticObjects +
+                            uint64_t{index} * kStaticObjectSize;
+    uint32_t scope = read32(object + 8);
+    uint16_t flags = read16(object + 30);
+    const uint8_t *instance =
+        database.data + database.scopes + uint64_t{scope} * kScopeSize;
+    if (!path.inventory || !path.instance ||
+        path.module !=
+            (recordVPIKind(instance) == uint32_t(VPIObjectKind::Module)) ||
+        !path.inputs || !path.outputs || path.data > 1 ||
+        (modulePathProperty(37, flags) == 2 &&
+         (path.inputs != 1 || path.outputs != 1)) ||
+        ((path.data || path.edge) && modulePathProperty(71, flags)) ||
+        (!path.data && modulePathProperty(35, flags) != 3))
+      return false;
+  }
+  for (const auto &[index, term] : pathTerms) {
+    auto expected = pathTermNets.find(index);
+    if (term.owner == UINT32_MAX || term.owner != term.reverse ||
+        (term.net &&
+         (expected == pathTermNets.end() || expected->second != term.net)))
+      return false;
+  }
   for (auto [owner, local] : matchOwners) {
     using Kind = talos::reflection::VPIObjectKind;
     Kind kind = static_cast<Kind>(objectReferenceVPIKind(database, owner));
@@ -12268,6 +12448,26 @@ talos_rt_status designVPIFixedProperty(const Database &database,
     outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
     outValue->payload = vpiClockingEdgeValue(edge);
     return TALOS_RT_OK;
+  }
+  if ((talos::reflection::isModulePathProperty(selector) ||
+       talos::reflection::isPathTermProperty(selector)) &&
+      isStaticObjectOffset(database, cursor.offset)) {
+    using namespace talos::reflection;
+    const uint8_t *record = database.data + cursor.offset;
+    uint16_t kind = read16(record + 28);
+    if (kind == uint16_t(VPIObjectKind::ModPath) &&
+        isModulePathProperty(selector)) {
+      outValue->kind = uint8_t(selector == 71 ? VPIPropertyValueKind::Boolean
+                                              : VPIPropertyValueKind::Integer);
+      outValue->payload = modulePathProperty(selector, read16(record + 30));
+      return TALOS_RT_OK;
+    }
+    if (kind == uint16_t(VPIObjectKind::PathTerm) &&
+        isPathTermProperty(selector)) {
+      outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
+      outValue->payload = pathTermProperty(selector, read16(record + 30));
+      return TALOS_RT_OK;
+    }
   }
   auto assertionBits =
       talos::reflection::concurrentAssertionPropertyBits(selector);

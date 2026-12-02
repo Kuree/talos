@@ -1,6 +1,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- PrepareUnits.cpp - Simulation code-unit planning -------------------===//
 
+#include "PrepareExpressions.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
 #include "UnitLoweringInputs.h"
@@ -1345,9 +1346,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     if (!path->hasAttr("talos.simple_timing_path") ||
         !path->hasAttr("timing_condition"))
       return;
-    SmallVector<Operation *> children = getChildren(path);
-    size_t expectedChildren = path->hasAttr("timing_edge_sensitive") ? 2 : 1;
-    if (children.size() != expectedChildren) {
+    auto operands = getSpecifyPathOperands(path);
+    if (!operands || !operands->condition) {
       emitError(getSemanticLocation(path))
           << "conditional specify path has no unique frozen condition";
       invalid = true;
@@ -1356,7 +1356,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     uint64_t nodeID = path.getNodeId();
     std::string hierarchy =
         (getHierarchyName(path) + ".$timing_path." + Twine(nodeID)).str();
-    observerCandidates.push_back({children.front(), ObserverResult::Truth,
+    observerCandidates.push_back({operands->condition, ObserverResult::Truth,
                                   "specify_condition", nodeID,
                                   std::move(hierarchy)});
   });

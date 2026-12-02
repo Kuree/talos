@@ -15,9 +15,10 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: module paths, path terms, timing checks and the specparam are not
-// reachable, and the 4 timing checks appear as vpiAlways processes (2 real)
-// instead of vpiTchk (IEEE 1800-2023 37.39-37.40).
+// Today: module paths and their terminals are reachable through the owning
+// instance. The authored delay relation, timing checks, and the specparam
+// are still missing. The timing checks contribute synthetic vpiAlways
+// processes (IEEE 1800-2023 37.39-37.40).
 
 // IEEE 1800-2023 37.39-37.40, 37.45: module paths, path terms and timing
 // checks.
@@ -64,9 +65,11 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=8 properties=11/11 relations=4/10 answers=120
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=12/52 answers=58
-// CHECK-NEXT: vpiNet objects=11 properties=25/28 relations=13/24 answers=373
+// CHECK-NEXT: vpiModPath objects=3 properties=9/9 relations=6/8 answers=41
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=13/52 answers=59
+// CHECK-NEXT: vpiNet objects=11 properties=25/28 relations=14/24 answers=380
 // CHECK-NEXT: vpiOperation objects=2 properties=7/11 relations=4/7 answers=19
+// CHECK-NEXT: vpiPathTerm objects=7 properties=7/7 relations=2/3 answers=63
 // CHECK-NEXT: vpiPort objects=8 properties=12/14 relations=5/7 answers=136
 // CHECK-NEXT: vpiReg objects=11 properties=21/24 relations=9/24 answers=305
 // CHECK-NEXT: vpiSysTaskCall objects=1 properties=7/9 relations=1/6 answers=8

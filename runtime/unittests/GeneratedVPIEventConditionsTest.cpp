@@ -228,7 +228,8 @@ TEST(GeneratedDesignDatabase, CompoundEventConditions) {
 
 static void
 encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
-                          talos_rt_execution_descriptor_v1 &execution) {
+                          talos_rt_execution_descriptor_v1 &execution,
+                          const char *profile = "full") {
   using namespace talos;
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
@@ -243,7 +244,7 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
                      mlir::StringAttr::get(&context, "e-p:64:64-i64:64"));
   auto design = *module->getOps<sim::SimDesignOp>().begin();
   SimulationBytecodeOptions options;
-  options.vpi = "full";
+  options.vpi = profile;
   auto encoded = encodeSimulationDesign(design, options);
   ASSERT_TRUE(mlir::succeeded(encoded));
   result = std::move(*encoded);
@@ -257,6 +258,215 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   for (unsigned byte = 0; byte != 8; ++byte)
     execution.checksum |= uint64_t{result.bytecode[32 + byte]} << (byte * 8);
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
+}
+
+TEST(GeneratedDesignDatabase, ModulePathRelations) {
+  using namespace talos;
+  using namespace talos::reflection;
+  EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, profile ? profile : "full"));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  unsigned paths = 0, terms = 0;
+  uint64_t firstTerm = 0;
+  for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
+    uint64_t offset =
+        directory.getStaticObjectOffset() + i * StaticObjectLayout.size;
+    StaticObjectView object(image.data() + offset);
+    paths += object.getVPIKind() == vpiModPath;
+    if (object.getVPIKind() == vpiPathTerm) {
+      if (!firstTerm)
+        firstTerm = offset;
+      ++terms;
+    }
+  }
+  EXPECT_EQ(paths, 8u);
+  EXPECT_EQ(terms, 22u);
+  ASSERT_NE(firstTerm, 0u);
+  auto rejects = [&](auto malformed) {
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  auto malformed = image;
+  StaticObjectWriter(malformed.data() + firstTerm)
+      .setFlags(StaticObjectView(image.data() + firstTerm).getFlags() ^ 1);
+  rejects(std::move(malformed));
+  // Swap two distinct nets' inverse targets without changing relation ranges.
+  // Both targets are still valid path terms in the image.
+  malformed = image;
+  uint8_t *firstInverse = nullptr;
+  bool swapped = false;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    uint8_t *row =
+        malformed.data() + header.getRelationOffset() + i * RelationLayout.size;
+    RelationView relation(row);
+    if (relation.getSelector() != vpiPathTerm)
+      continue;
+    if (!firstInverse) {
+      firstInverse = row;
+      continue;
+    }
+    RelationView first(firstInverse);
+    if (first.getSourceIndex() == relation.getSourceIndex())
+      continue;
+    const uint32_t firstTarget = first.getTargetIndexAndTable();
+    RelationWriter(firstInverse)
+        .setTargetIndexAndTable(relation.getTargetIndexAndTable());
+    RelationWriter(row).setTargetIndexAndTable(firstTarget);
+    swapped = true;
+    break;
+  }
+  ASSERT_TRUE(swapped);
+  rejects(std::move(malformed));
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  auto lookup = [](const std::string &name) {
+    return vpi_handle_by_name(const_cast<char *>(name.c_str()), nullptr);
+  };
+  auto scan = [](int selector, vpiHandle owner) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto item = vpi_scan(iterator))
+        result.push_back(item);
+    return result;
+  };
+  auto compare = [](vpiHandle actual, vpiHandle expected) {
+    ASSERT_NE(actual, nullptr);
+    EXPECT_EQ(vpi_compare_objects(actual, expected), 1);
+  };
+  auto checkTerm = [&](vpiHandle path, vpiHandle term, int direction,
+                       int edge) {
+    EXPECT_EQ(vpi_get(vpiType, term), vpiPathTerm);
+    EXPECT_EQ(vpi_get(vpiDirection, term), direction);
+    EXPECT_EQ(vpi_get(vpiEdge, term), edge);
+    compare(vpi_handle(vpiModPath, term), path);
+    auto expression = vpi_handle(vpiExpr, term);
+    EXPECT_NE(expression, nullptr);
+    return expression;
+  };
+  vpiHandle firstPath = nullptr;
+  for (std::string prefix : {"top.first", "top.second"}) {
+    auto instance = lookup(prefix);
+    ASSERT_NE(instance, nullptr);
+    auto modulePaths = scan(vpiModPath, instance);
+    ASSERT_EQ(modulePaths.size(), 4u);
+    if (firstPath)
+      EXPECT_EQ(vpi_compare_objects(firstPath, modulePaths.front()), 0);
+    firstPath = modulePaths.front();
+    for (auto path : modulePaths) {
+      EXPECT_EQ(vpi_get(vpiType, path), vpiModPath);
+      compare(vpi_handle(vpiInstance, path), instance);
+      compare(vpi_handle(vpiModule, path), instance);
+    }
+    auto parallel = modulePaths[0];
+    EXPECT_EQ(vpi_get(vpiPathType, parallel), vpiPathParallel);
+    EXPECT_EQ(vpi_get(vpiPolarity, parallel), vpiPositive);
+    EXPECT_EQ(vpi_get(vpiDataPolarity, parallel), vpiUnknown);
+    EXPECT_EQ(vpi_handle(vpiCondition, parallel), nullptr);
+    EXPECT_EQ(vpi_iterate(vpiModDataPathIn, parallel), nullptr);
+    auto selectedInput = scan(vpiModPathIn, parallel);
+    auto selectedOutput = scan(vpiModPathOut, parallel);
+    ASSERT_EQ(selectedInput.size(), 1u);
+    ASSERT_EQ(selectedOutput.size(), 1u);
+    auto inputSelect =
+        checkTerm(parallel, selectedInput[0], vpiInput, vpiNoEdge);
+    auto outputSelect =
+        checkTerm(parallel, selectedOutput[0], vpiOutput, vpiNoEdge);
+    EXPECT_EQ(vpi_get(vpiType, inputSelect), vpiPartSelect);
+    EXPECT_EQ(vpi_get(vpiType, outputSelect), vpiPartSelect);
+    auto bus = lookup(prefix + ".bus");
+    ASSERT_NE(bus, nullptr);
+    auto busTerms = scan(vpiPathTerm, bus);
+    ASSERT_EQ(busTerms.size(), 1u);
+    compare(busTerms[0], selectedInput[0]);
+
+    for (unsigned i : {1u, 2u}) {
+      auto path = modulePaths[i];
+      EXPECT_EQ(vpi_get(vpiPathType, path), vpiPathFull);
+      EXPECT_EQ(vpi_get(vpiModPathHasIfNone, path), i == 2);
+      auto inputs = scan(vpiModPathIn, path);
+      auto outputs = scan(vpiModPathOut, path);
+      ASSERT_EQ(inputs.size(), 2u);
+      ASSERT_EQ(outputs.size(), 1u);
+      compare(checkTerm(path, inputs[0], vpiInput, vpiNoEdge),
+              lookup(prefix + ".a"));
+      compare(checkTerm(path, inputs[1], vpiInput, vpiNoEdge),
+              lookup(prefix + ".b"));
+      compare(checkTerm(path, outputs[0], vpiOutput, vpiNoEdge),
+              lookup(prefix + ".z"));
+      auto condition = vpi_handle(vpiCondition, path);
+      if (i == 1) {
+        ASSERT_NE(condition, nullptr);
+        EXPECT_EQ(vpi_get(vpiType, condition), vpiOperation);
+        EXPECT_EQ(vpi_get(vpiOpType, condition), vpiLogAndOp);
+      } else {
+        EXPECT_EQ(condition, nullptr);
+      }
+    }
+    auto edgePath = modulePaths.back();
+    EXPECT_EQ(vpi_get(vpiPolarity, edgePath), vpiUnknown);
+    EXPECT_EQ(vpi_get(vpiDataPolarity, edgePath), vpiNegative);
+    auto inputs = scan(vpiModPathIn, edgePath);
+    auto outputs = scan(vpiModPathOut, edgePath);
+    auto data = scan(vpiModDataPathIn, edgePath);
+    ASSERT_EQ(inputs.size(), 1u);
+    ASSERT_EQ(outputs.size(), 1u);
+    ASSERT_EQ(data.size(), 1u);
+    compare(checkTerm(edgePath, inputs[0], vpiInput, vpiPosedge),
+            lookup(prefix + ".clk"));
+    compare(checkTerm(edgePath, outputs[0], vpiOutput, vpiNoEdge),
+            lookup(prefix + ".q"));
+    compare(checkTerm(edgePath, data[0], vpiInput, vpiNoEdge),
+            lookup(prefix + ".d"));
+  }
+}
+
+TEST(GeneratedDesignDatabase, InterfaceModulePathOwner) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char name[] = "top.i";
+  auto iface = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(iface, nullptr);
+  auto paths = vpi_iterate(vpiModPath, iface);
+  ASSERT_NE(paths, nullptr);
+  auto path = vpi_scan(paths);
+  ASSERT_NE(path, nullptr);
+  EXPECT_EQ(vpi_scan(paths), nullptr);
+  auto owner = vpi_handle(vpiInstance, path);
+  ASSERT_NE(owner, nullptr);
+  EXPECT_EQ(vpi_compare_objects(owner, iface), 1);
+  EXPECT_EQ(vpi_handle(vpiModule, path), nullptr);
+  auto inputs = vpi_iterate(vpiModPathIn, path);
+  ASSERT_NE(inputs, nullptr);
+  auto input = vpi_scan(inputs);
+  ASSERT_NE(input, nullptr);
+  EXPECT_EQ(vpi_get(vpiEdge, input), vpiPosedge);
+  EXPECT_EQ(vpi_scan(inputs), nullptr);
+  EXPECT_EQ(vpi_iterate(vpiModDataPathIn, path), nullptr);
 }
 
 TEST(GeneratedDesignDatabase, EventTriggerRelations) {

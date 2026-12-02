@@ -492,7 +492,7 @@ def PortDirectionProperty : VPIProperty<"vpiDirection", 20, IntegerProperty,
   "37.13; 37.14; 37.35; 37.39; 37.48; 37.51; 37.53",
   StaticProperty, DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
   DerivedProperty, VPIObjectSet<"FixedDirectionObjects",
-                                [PrimTerm, ClockingIODecl, PropFormalDecl, SeqFormalDecl]>>;
+                                [PrimTerm, PathTerm, ClockingIODecl, PropFormalDecl, SeqFormalDecl]>>;
 def PortIndexProperty : VPIProperty<"vpiPortIndex", 29, IntegerProperty,
   PortIndexPropertyObjects, "37.14">;
 def PortTypeProperty : VPIProperty<"vpiPortType", 611, IntegerProperty,
@@ -965,13 +965,19 @@ def PrimitivePulldown : VPIBuiltinPrimitive<26, "vpiPulldownPrim", "pulldown", G
 def PrimitiveSeq : VPISymbolicPropertyValue<PrimTypeProperty, 27, "vpiSeqPrim">;
 def PrimitiveComb : VPISymbolicPropertyValue<PrimTypeProperty, 28, "vpiCombPrim">;
 def PolarityProperty : VPIProperty<"vpiPolarity", 34, IntegerProperty,
-  ReadModPathObjects, "37.39">;
+  ReadModPathObjects, "37.39", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def DataPolarityProperty : VPIProperty<"vpiDataPolarity", 35,
-  IntegerProperty, ReadModPathObjects, "37.39">;
+  IntegerProperty, ReadModPathObjects, "37.39", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  FixedImageProperty>;
 def EdgeProperty : VPIProperty<"vpiEdge", 36, IntegerProperty,
-  EdgePropertyObjects, "37.39; 37.40">;
+  EdgePropertyObjects, "37.39; 37.40", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, DerivedProperty,
+  VPIObjectSet<"PathTermEdgeImageObjects", [PathTerm]>>;
 def PathTypeProperty : VPIProperty<"vpiPathType", 37, IntegerProperty,
-  ReadModPathObjects, "37.39">;
+  ReadModPathObjects, "37.39", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def TchkTypeProperty : VPIProperty<"vpiTchkType", 38, IntegerProperty,
   TimingCheckObjects, "37.40", StaticProperty, DeniedWhenProtected, 1>;
 def OpTypeProperty : VPIProperty<"vpiOpType", 39, IntegerProperty,
@@ -1180,7 +1186,9 @@ def LocalParamProperty : VPIProperty<"vpiLocalParam", 70, BooleanProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
   FixedImageProperty, ReadParameterObjects>;
 def ModPathHasIfNoneProperty : VPIProperty<"vpiModPathHasIfNone", 71,
-  BooleanProperty, ReadModPathObjects, "37.39">;
+  BooleanProperty, ReadModPathObjects, "37.39", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  FixedImageProperty>;
 def IndexedPartSelectTypeProperty : VPIProperty<"vpiIndexedPartSelectType",
   72, IntegerProperty, IndexedPartSelectObjects, "37.59">;
 def IsMemoryProperty : VPIProperty<"vpiIsMemory", 73, BooleanProperty,

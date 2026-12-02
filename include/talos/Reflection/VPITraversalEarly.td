@@ -233,7 +233,8 @@ def VPIEarlyInstanceOfInterfaceChild : VPITraversalEdge<
   VPIEarlyInterfaceChildren, InstanceRel, HandleMode, VPIEarlyInstances,
   NoOrder, "37.6; 37.9; 37.39; 37.48", 0, AutomaticParentScope>;
 def VPIEarlyModPathInstance : VPITraversalEdge<ModPathObjects, InstanceRel,
-  HandleMode, VPIEarlyModPathInstances, NoOrder, "37.39">;
+  HandleMode, VPIEarlyModPathInstances, NoOrder, "37.39", 0,
+  AutomaticParentScope>;
 
 // 37.7 Modport and 37.8 interface task/function declaration.
 def VPIEarlyModportInterface : VPITraversalEdge<ModportObjects, Interface,

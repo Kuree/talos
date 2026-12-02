@@ -3451,6 +3451,7 @@ private:
       attrs.set("timing_input_count", builder.getI64IntegerAttr(inputs.size()));
       attrs.set("timing_output_count",
                 builder.getI64IntegerAttr(outputs.size()));
+      attrs.set("timing_source_terminals", builder.getUnitAttr());
       SmallVector<Attribute> inputPaths;
       SmallVector<int64_t> inputWidths;
       SmallVector<Attribute> inputTerminals;
@@ -8442,6 +8443,12 @@ private:
         condition->visit(*this);
       if (const slang::ast::Expression *edgeSource = node.getEdgeSourceExpr())
         edgeSource->visit(*this);
+      // The execution prefix above is followed by the authored terminal
+      // expressions, in order, for IEEE 1800-2023 37.39 reflection.
+      for (const slang::ast::Expression *input : node.getInputs())
+        input->visit(*this);
+      for (const slang::ast::Expression *output : node.getOutputs())
+        output->visit(*this);
     } else if constexpr (std::same_as<T, slang::ast::SystemTimingCheckSymbol>) {
       // Slang stores resolved timing-check operands as ordered metadata, not
       // owned symbol children. Visit expression then &&& condition for each

@@ -3681,13 +3681,9 @@ void TalosSimPreparePass::runOnOperation() {
       invalid = true;
       return;
     }
-    SmallVector<Operation *> children = getChildren(path);
-    bool conditional = path->hasAttr("timing_condition");
+    auto pathOperands = getSpecifyPathOperands(path);
     bool ifnone = path->hasAttr("timing_ifnone");
-    size_t expectedChildren =
-        static_cast<size_t>(conditional) + static_cast<size_t>(edgeSensitive);
-    if ((conditional && ifnone) || (edgeSensitive && ifnone) ||
-        children.size() != expectedChildren) {
+    if (!pathOperands) {
       emitError(getSemanticLocation(path))
           << "simple conditional specify path has malformed condition data";
       invalid = true;
@@ -3852,7 +3848,7 @@ void TalosSimPreparePass::runOnOperation() {
            static_cast<int32_t>(edgeIdentifierValue),
            static_cast<int32_t>(edgePolarityValue), normalizedDelays,
            rejectLimits, errorLimits, pulseOnDetect, pulseShowCancelled,
-           conditional ? children.front() : nullptr, ifnone});
+           pathOperands->condition, ifnone});
     }
   });
 
@@ -10038,8 +10034,10 @@ void TalosSimPreparePass::runOnOperation() {
           design, *preparedUnits, descriptors, assertions, builder)))
     return abort();
   if (preserveVPIMethodBindings &&
-      failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
-                                      descriptors, builder)))
+      (failed(materializeVPIModulePaths(design, semanticRoot, descriptors,
+                                        builder)) ||
+       failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
+                                       descriptors, builder))))
     return abort();
   auto &unitCaptures = preparedCaptures->descriptors;
   auto &unitReadCaptures = preparedCaptures->readDescriptors;

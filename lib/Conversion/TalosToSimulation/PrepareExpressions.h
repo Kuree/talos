@@ -11,6 +11,17 @@
 #include <optional>
 
 namespace talos::simlowering {
+struct SpecifyPathOperands {
+  mlir::Operation *condition = nullptr;
+  mlir::Operation *data = nullptr;
+  mlir::SmallVector<mlir::Operation *, 4> terminals;
+  size_t inputCount = 0;
+};
+
+/// Decode the execution prefix and optional authored reflection terminals.
+std::optional<SpecifyPathOperands>
+getSpecifyPathOperands(ir::SVTimingPathSymbolOp path);
+
 struct VPIExpressionEndpoint {
   sim::VPIObjectRefAttr reference;
   uint32_t kind;
@@ -99,6 +110,9 @@ mlir::LogicalResult materializeProceduralExpressionRelations(
 mlir::LogicalResult materializeVPIAttributes(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const PreparedUnits &units,
+    const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
+mlir::LogicalResult materializeVPIModulePaths(
+    sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.

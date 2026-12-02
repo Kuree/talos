@@ -2363,15 +2363,22 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiLocalParam ||
         descriptor.property == vpiInputEdge ||
         descriptor.property == vpiOutputEdge ||
+        descriptor.property == vpiPolarity ||
+        descriptor.property == vpiDataPolarity ||
+        descriptor.property == vpiPathType ||
+        descriptor.property == vpiModPathHasIfNone ||
         descriptor.property == vpiQualifier)
       expected = PropertyRealization::FixedImage;
     if (descriptor.sourceType == vpiFunction && descriptor.property == vpiSize)
       expected = PropertyRealization::FixedImage;
     if ((descriptor.sourceType == vpiPrimTerm ||
+         descriptor.sourceType == vpiPathTerm ||
          descriptor.sourceType == vpiClockingIODecl ||
          descriptor.sourceType == vpiPropFormalDecl ||
          descriptor.sourceType == vpiSeqFormalDecl) &&
         descriptor.property == vpiDirection)
+      expected = PropertyRealization::FixedImage;
+    if (descriptor.sourceType == vpiPathTerm && descriptor.property == vpiEdge)
       expected = PropertyRealization::FixedImage;
     if (descriptor.property == vpiConnByName &&
         descriptor.sourceType == vpiParamAssign)

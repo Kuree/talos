@@ -18,6 +18,34 @@
 using namespace mlir;
 
 namespace talos::simlowering {
+std::optional<SpecifyPathOperands>
+getSpecifyPathOperands(ir::SVTimingPathSymbolOp path) {
+  auto children = getChildren(path);
+  bool hasCondition = path->hasAttr("timing_condition");
+  bool hasData = path->hasAttr("timing_edge_sensitive");
+  bool ifnone = path->hasAttr("timing_ifnone");
+  size_t prefix = size_t(hasCondition) + size_t(hasData);
+  if ((ifnone && (hasCondition || hasData)) || children.size() < prefix)
+    return std::nullopt;
+  SpecifyPathOperands result;
+  if (hasCondition)
+    result.condition = children[0];
+  if (hasData)
+    result.data = children[size_t(hasCondition)];
+  auto terms = ArrayRef(children).drop_front(prefix);
+  if (!path->hasAttr("timing_source_terminals"))
+    return terms.empty() ? std::optional(std::move(result)) : std::nullopt;
+  auto inputs = path->getAttrOfType<IntegerAttr>("timing_input_count");
+  auto outputs = path->getAttrOfType<IntegerAttr>("timing_output_count");
+  if (!inputs || !outputs || inputs.getInt() <= 0 || outputs.getInt() <= 0 ||
+      inputs.getUInt() > terms.size() ||
+      terms.size() - inputs.getUInt() != outputs.getUInt())
+    return std::nullopt;
+  result.inputCount = inputs.getUInt();
+  result.terminals.append(terms.begin(), terms.end());
+  return result;
+}
+
 VPIExpressionResolver::VPIExpressionResolver(
     sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors)
     : design(design), module(design->getParentOfType<ModuleOp>()),
@@ -2267,6 +2295,164 @@ static LogicalResult materializeAssertionExpressions(
   return success();
 }
 } // namespace
+
+LogicalResult materializeVPIModulePaths(
+    sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
+    const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder) {
+  using Kind = reflection::VPIObjectKind;
+  using Relation = reflection::VPIRelationKind;
+  using Mode = sim::VPIRelationMode;
+  SmallVector<ir::SVTimingPathSymbolOp> paths;
+  sourceRoot.walk([&](ir::SVTimingPathSymbolOp path) {
+    if (path->hasAttr("talos.simple_timing_path") &&
+        path->hasAttr("timing_source_terminals"))
+      paths.push_back(path);
+  });
+  if (paths.empty())
+    return success();
+
+  VPIExpressionMaterializer expressions(design, descriptors, builder);
+  VPIExpressionResolver declarations(design, descriptors);
+  SymbolTableCollection symbols;
+  DenseMap<FlatSymbolRefAttr, uint64_t> nextOrdinal;
+  DenseMap<sim::VPIObjectRefAttr, uint32_t> terminalOrdinals;
+  uint64_t nextId = 0;
+  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>()) {
+    nextId = std::max(nextId, anchor.getInventoryId() + 1);
+    if (auto parent = anchor.getParentAttr()) {
+      auto &ordinal = nextOrdinal[parent];
+      ordinal = std::max(ordinal, anchor.getOwnerOrdinal() + 1);
+    }
+  }
+  auto reference = [&](FlatSymbolRefAttr symbol) {
+    return sim::VPIObjectRefAttr::get(builder.getContext(), symbol);
+  };
+  auto integerProperty = [&](uint32_t selector, uint32_t value) {
+    return sim::VPIPropertyAttr::get(builder.getContext(),
+                                     builder.getI32IntegerAttr(selector),
+                                     builder.getI32IntegerAttr(value));
+  };
+  auto add = [&](Operation *source, Kind kind, uint64_t scope,
+                 FlatSymbolRefAttr parent, ArrayRef<Attribute> properties) {
+    auto id = nextId++;
+    auto empty = builder.getStringAttr("");
+    auto anchor = sim::SimVPIObjectAnchorOp::create(
+        builder, getSemanticLocation(source),
+        "__talos_vpi_timing_" + std::to_string(id), id, uint32_t(kind), scope,
+        parent, nextOrdinal[parent]++, empty, empty, UnitAttr{},
+        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{},
+        sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{}, UnitAttr{},
+        FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
+    anchor->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
+                                          builder.getContext(),
+                                          builder.getArrayAttr(properties)));
+    return FlatSymbolRefAttr::get(anchor);
+  };
+  auto polarity = [](ir::SVTimingPathSymbolOp path, StringRef name) {
+    auto value = path->getAttrOfType<IntegerAttr>(name);
+    return value && value.getInt() ? uint32_t(value.getInt()) : 3u;
+  };
+  for (auto path : paths) {
+    auto body = path->getParentOfType<ir::SVInstanceBodySymbolOp>();
+    auto owner =
+        body ? sim::get<sim::metadata::VpiAnchor>(body) : FlatSymbolRefAttr{};
+    if (!owner)
+      continue; // Definition or compile-time-only interface body.
+    auto instance =
+        symbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(design, owner);
+    auto operands = getSpecifyPathOperands(path);
+    auto full = path->getAttrOfType<BoolAttr>("timing_connection_full");
+    if (!instance || !operands || !full)
+      return path.emitError("cannot retain the authored VPI module path");
+    uint64_t scope = instance.getEnclosingScopeId();
+    bool ifnone = path->hasAttr("timing_ifnone");
+    auto pathName =
+        add(path, Kind::ModPath, scope, owner,
+            {integerProperty(34, polarity(path, "timing_polarity")),
+             integerProperty(35, polarity(path, "timing_edge_polarity")),
+             integerProperty(37, full.getValue() ? 1 : 2),
+             sim::VPIPropertyAttr::get(builder.getContext(),
+                                       builder.getI32IntegerAttr(71),
+                                       builder.getBoolAttr(ifnone))});
+    sim::set<sim::metadata::VpiAnchor>(path, pathName);
+    auto pathRef = reference(pathName);
+    if (operands->condition) {
+      auto location = getSemanticLocation(operands->condition);
+      auto condition = expressions.resolve(operands->condition, pathRef,
+                                           uint32_t(Kind::ModPath), scope,
+                                           uint32_t(Relation::ConditionRel));
+      if (failed(condition))
+        return failure();
+      if (*condition)
+        sim::SimVPIRelationDeclOp::create(
+            builder, location, pathRef, uint32_t(Relation::ConditionRel),
+            Mode::Handle, 0, (**condition).reference);
+    }
+    auto edgeAttr = path->getAttrOfType<IntegerAttr>("timing_edge_identifier");
+    uint32_t edge =
+        reflection::vpiClockingEdgeValue(edgeAttr ? edgeAttr.getUInt() : 0);
+    auto addTerminal = [&](Operation *source, Relation role,
+                           uint32_t ordinal) -> LogicalResult {
+      bool output = role == Relation::ModPathOutRel;
+      auto location = getSemanticLocation(source);
+      auto name =
+          add(source, Kind::PathTerm, scope, pathName,
+              {integerProperty(20, output ? 2 : 1),
+               integerProperty(36, role == Relation::ModPathInRel ? edge : 0)});
+      auto termRef = reference(name);
+      sim::SimVPIRelationDeclOp::create(builder, location, pathRef,
+                                        uint32_t(role), Mode::Iterate, ordinal,
+                                        termRef);
+      sim::SimVPIRelationDeclOp::create(builder, location, termRef,
+                                        uint32_t(Kind::ModPath), Mode::Handle,
+                                        0, pathRef);
+      auto expression =
+          expressions.resolve(source, termRef, uint32_t(Kind::PathTerm), scope,
+                              uint32_t(Relation::ExprRel));
+      if (failed(expression))
+        return failure();
+      if (!*expression)
+        return success();
+      sim::SimVPIRelationDeclOp::create(
+          builder, location, termRef, uint32_t(Relation::ExprRel), Mode::Handle,
+          0, (**expression).reference);
+      // A selected terminal contributes to the declared signal's inventory.
+      // Other computed data expressions do not designate a single signal.
+      Operation *signal = source;
+      while (
+          role != Relation::ModDataPathInRel &&
+          isa<ir::SVElementSelectExpressionOp, ir::SVRangeSelectExpressionOp>(
+              signal)) {
+        auto children = getChildren(signal);
+        if (children.empty())
+          return source->emitError("malformed specify path terminal select");
+        signal = children.front();
+      }
+      if (auto declaration = declarations.resolve(signal);
+          declaration &&
+          reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::NetObjects, declaration->kind))
+        sim::SimVPIRelationDeclOp::create(
+            builder, location, declaration->reference, uint32_t(Kind::PathTerm),
+            Mode::Iterate, terminalOrdinals[declaration->reference]++, termRef);
+      return success();
+    };
+    auto terminals = ArrayRef(operands->terminals);
+    for (auto [ordinal, terminal] :
+         llvm::enumerate(terminals.take_front(operands->inputCount)))
+      if (failed(addTerminal(terminal, Relation::ModPathInRel, ordinal)))
+        return failure();
+    for (auto [ordinal, terminal] :
+         llvm::enumerate(terminals.drop_front(operands->inputCount)))
+      if (failed(addTerminal(terminal, Relation::ModPathOutRel, ordinal)))
+        return failure();
+    if (operands->data &&
+        failed(addTerminal(operands->data, Relation::ModDataPathInRel, 0)))
+      return failure();
+  }
+  return success();
+}
 
 LogicalResult
 materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,

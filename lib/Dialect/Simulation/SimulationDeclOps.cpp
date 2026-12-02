@@ -1013,6 +1013,21 @@ SimVPIRelationDeclOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
          getOrdinal() != target.getOwnerOrdinal()))
       return emitOpError(
           "primitive terminal inventory must preserve exact owner and index");
+    using Relation = reflection::VPIRelationKind;
+    uint32_t selector = getSelector();
+    if (selector == uint32_t(Relation::ModPathInRel) ||
+        selector == uint32_t(Relation::ModPathOutRel) ||
+        selector == uint32_t(Relation::ModDataPathInRel)) {
+      if (!source || source.getVpiKind() != uint32_t(Kind::ModPath) ||
+          !target || target.getVpiKind() != uint32_t(Kind::PathTerm) ||
+          target.getParentAttr() != getSource().getSymbol())
+        return emitOpError(
+            "specify terminal inventory requires its exact path");
+    }
+    if (selector == uint32_t(Kind::ModPath) && source &&
+        source.getVpiKind() == uint32_t(Kind::PathTerm) &&
+        (!target || source.getParentAttr() != getTarget().getSymbol()))
+      return emitOpError("path term must refer to its exact owning path");
   }
   if (getSelector() ==
           static_cast<uint32_t>(reflection::VPIRelationKind::ExprRel) &&
@@ -1108,6 +1123,33 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
         !getParentAttr() || getBackingAttr())
       return emitOpError("assertion declaration member requires an exact owner "
                          "and local name");
+  } else if (anchorKind == Kind::ModPath || anchorKind == Kind::PathTerm) {
+    if (!getHierarchicalName().empty() || !getDebugName().empty() ||
+        !getParentAttr() || getBackingAttr() || getVpiTypeAttr() ||
+        getImmutableValueAttr())
+      return emitOpError("specify path inventory requires an unnamed lexical "
+                         "owner and no value storage");
+    bool path = anchorKind == Kind::ModPath;
+    unsigned requiredProperties = 0;
+    if (auto properties = reflectionProperties(*this))
+      for (Attribute entry : properties.getProperties()) {
+        auto property = cast<VPIPropertyAttr>(entry);
+        uint32_t selector = property.getSelector().getInt();
+        uint64_t value;
+        if (auto boolean = dyn_cast<BoolAttr>(property.getValue()))
+          value = boolean.getValue();
+        else if (auto integer = dyn_cast<IntegerAttr>(property.getValue()))
+          value = integer.getUInt();
+        else
+          return emitOpError(
+              "specify path property must be an integer or Boolean");
+        if (!(path ? reflection::validModulePathProperty(selector, value)
+                   : reflection::validPathTermProperty(selector, value)))
+          return emitOpError("invalid specify path property");
+        requiredProperties += selector != 71; // False ifnone may be omitted.
+      }
+    if (requiredProperties != (path ? 3u : 2u))
+      return emitOpError("specify path inventory is missing fixed properties");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
@@ -1189,6 +1231,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::Switch:
   case Kind::Udp:
   case Kind::PrimTerm:
+  case Kind::ModPath:
+  case Kind::PathTerm:
   case Kind::NamedEvent:
   case Kind::Parameter:
   case Kind::Attribute:
@@ -1660,6 +1704,19 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     case Kind::PrimTerm:
       legal = parentKind == Kind::Gate || parentKind == Kind::Switch ||
               parentKind == Kind::Udp;
+      break;
+    case Kind::ModPath:
+      legal = parentKind == Kind::Module || parentKind == Kind::Interface;
+      if (legal &&
+          (!target.getBackingAttr() ||
+           target.getBackingAttr().getKind() != VPIObjectBackingKind::Scope ||
+           getEnclosingScopeId() != target.getEnclosingScopeId()))
+        return emitOpError("specify path scope must match the owning instance");
+      break;
+    case Kind::PathTerm:
+      legal = parentKind == Kind::ModPath;
+      if (legal && getEnclosingScopeId() != target.getEnclosingScopeId())
+        return emitOpError("path term scope must match its module path");
       break;
     case Kind::Gate:
       legal = parentKind == Kind::GateArray || isDeclarationScope(parentKind);
@@ -6121,6 +6178,23 @@ LogicalResult SimDesignOp::verifyRegions() {
   generalRelations.reserve(vpiRelations.size());
   DenseSet<uint64_t> generatedNetDeclarations;
   DenseMap<uint64_t, uint64_t> attributeOwners, attributeParents;
+  struct SpecifyRoles {
+    unsigned inputs = 0, outputs = 0, data = 0, edge = 0;
+  };
+  DenseMap<uint64_t, SpecifyRoles> specifyRoles;
+  DenseSet<uint64_t> termInventories, termBacklinks;
+  auto pathProperty = [](Operation *anchor, uint32_t selector) {
+    if (auto properties = reflectionProperties(anchor))
+      for (auto property :
+           properties.getProperties().getAsRange<VPIPropertyAttr>())
+        if (property.getSelector().getInt() == selector) {
+          if (auto integer = dyn_cast<IntegerAttr>(property.getValue()))
+            return uint32_t(integer.getUInt());
+          if (auto flag = dyn_cast<BoolAttr>(property.getValue()))
+            return uint32_t(flag.getValue());
+        }
+    return 0u;
+  };
   for (SimVPIRelationDeclOp relation : vpiRelations) {
     auto resolveKind =
         [&](VPIObjectRefAttr reference, StringRef endpoint, uint64_t &identity,
@@ -6371,6 +6445,39 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    using Rel = reflection::VPIRelationKind;
+    auto selector = relation.getSelector();
+    if (*sourceKind == uint32_t(Kind::ModPath)) {
+      bool input = selector == uint32_t(Rel::ModPathInRel);
+      bool output = selector == uint32_t(Rel::ModPathOutRel);
+      if (input || output || selector == uint32_t(Rel::ModDataPathInRel)) {
+        auto *term = symbolDeclaration(relation.getTarget());
+        if (!term || !termInventories.insert(targetIdentity).second ||
+            pathProperty(term, 20) != (output ? 2u : 1u))
+          return relation.emitOpError("path term must have one exact role");
+        auto &roles = specifyRoles[sourceIdentity];
+        uint32_t edge = pathProperty(term, 36);
+        if (input) {
+          if (roles.inputs && roles.edge != edge)
+            return relation.emitOpError("specify path input edges must agree");
+          roles.edge = edge;
+          ++roles.inputs;
+        } else {
+          if (edge)
+            return relation.emitOpError("only specify inputs carry an edge");
+          if (output)
+            ++roles.outputs;
+          else
+            ++roles.data;
+        }
+      }
+      if (selector == uint32_t(Rel::ConditionRel) &&
+          pathProperty(symbolDeclaration(relation.getSource()), 71))
+        return relation.emitOpError("ifnone specify path has no condition");
+    }
+    if (*sourceKind == uint32_t(Kind::PathTerm) &&
+        selector == uint32_t(Kind::ModPath))
+      termBacklinks.insert(sourceIdentity);
     if (relation.getSelector() == uint32_t(Kind::ClockingIODecl))
       return relation.emitOpError(
           "clocking IO inventory is supplied by lexical owners");
@@ -6595,9 +6702,24 @@ LogicalResult SimDesignOp::verifyRegions() {
          relation});
   }
   for (auto anchor : vpiAnchors) {
-    if (anchor.getVpiKind() != uint32_t(reflection::VPIObjectKind::Attribute))
-      continue;
+    using Kind = reflection::VPIObjectKind;
     uint64_t identity = declarationIds.lookup(anchor);
+    if (anchor.getVpiKind() == uint32_t(Kind::ModPath)) {
+      auto roles = specifyRoles.lookup(identity);
+      if (!roles.inputs || !roles.outputs || roles.data > 1 ||
+          (pathProperty(anchor, 37) == 2 &&
+           (roles.inputs != 1 || roles.outputs != 1)) ||
+          ((roles.data || roles.edge) && pathProperty(anchor, 71)) ||
+          (!roles.data && pathProperty(anchor, 35) != 3))
+        return anchor.emitOpError("invalid specify path terminal inventory");
+    }
+    if (anchor.getVpiKind() == uint32_t(Kind::PathTerm) &&
+        (!termInventories.contains(identity) ||
+         !termBacklinks.contains(identity)))
+      return anchor.emitOpError(
+          "path term requires an inventory role and a backlink to its path");
+    if (anchor.getVpiKind() != uint32_t(Kind::Attribute))
+      continue;
     auto owner = attributeOwners.find(identity);
     auto parent = attributeParents.find(identity);
     if (owner == attributeOwners.end() || parent == attributeParents.end() ||

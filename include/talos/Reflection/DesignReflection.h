@@ -96,6 +96,50 @@ inline constexpr bool validClockingEdgeFlags(uint16_t flags) {
          (!output || (output & clockingEdgePresent));
 }
 
+// IEEE 1800-2023 37.39 and Annex M. Both kinds use their compact static
+// flags for fixed properties. Zero denotes omitted polarity internally.
+inline constexpr uint16_t modulePathFlagMask = 0x3f;
+inline constexpr uint16_t pathTermFlagMask = 0x07;
+inline constexpr bool isModulePathProperty(uint32_t selector) {
+  return selector == 34 || selector == 35 || selector == 37 || selector == 71;
+}
+inline constexpr bool isPathTermProperty(uint32_t selector) {
+  return selector == 20 || selector == 36;
+}
+inline constexpr bool validModulePathProperty(uint32_t selector, uint64_t value) {
+  if (selector == 34 || selector == 35)
+    return value >= 1 && value <= 3;
+  if (selector == 37)
+    return value == 1 || value == 2;
+  return selector == 71 && value <= 1;
+}
+inline constexpr bool validPathTermProperty(uint32_t selector, uint64_t value) {
+  if (selector == 20)
+    return value == 1 || value == 2;
+  return selector == 36 && isVPIClockingEdgeValue(value);
+}
+inline constexpr uint16_t encodeModulePathProperty(uint32_t selector, uint32_t value) {
+  if (selector == 34 || selector == 35)
+    return (value == 3 ? 0 : value) << (selector == 34 ? 0 : 2);
+  return selector == 37 ? (value == 1 ? 0x10 : 0) : (value ? 0x20 : 0);
+}
+inline constexpr uint16_t encodePathTermProperty(uint32_t selector, uint32_t value) {
+  if (selector == 20)
+    return value == 2 ? 1 : 0;
+  return (encodeClockingEdge(651, value) & 3) << 1;
+}
+inline constexpr uint32_t modulePathProperty(uint32_t selector, uint16_t flags) {
+  if (selector == 34 || selector == 35) {
+    uint32_t polarity = (flags >> (selector == 34 ? 0 : 2)) & 3;
+    return polarity ? polarity : 3;
+  }
+  return selector == 37 ? (flags & 0x10 ? 1 : 2) : bool(flags & 0x20);
+}
+inline constexpr uint32_t pathTermProperty(uint32_t selector, uint16_t flags) {
+  return selector == 20 ? (flags & 1 ? 2 : 1)
+                        : vpiClockingEdgeValue(flags >> 1);
+}
+
 // The upper four compact StaticObject.Flags bits are private to concurrent
 // assertions on concurrent assertion objects. Formal declarations reuse
 // bit 12 for direction. A cleared pair preserves unavailable values in older images.

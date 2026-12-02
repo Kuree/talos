@@ -1057,8 +1057,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         (reflection::isVPIAssertionFormal(owner->second.kind) ||
          owner->second.kind == uint32_t(Kind::SequenceDecl) ||
-         owner->second.kind == uint32_t(Kind::ClockingIODecl)) &&
+         owner->second.kind == uint32_t(Kind::ClockingIODecl) ||
+         owner->second.kind == uint32_t(Kind::PathTerm)) &&
         expression.getSelector() == uint32_t(Relation::ExprRel);
+    bool pathCondition =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        owner->second.kind == uint32_t(Kind::ModPath) &&
+        expression.getSelector() == uint32_t(Relation::ConditionRel);
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
     if (!ownerExpression && expression.getMode() != VPIRelationMode::Handle &&
@@ -1107,7 +1112,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           expression.getSelector() == uint32_t(Relation::DisableConditionRel)));
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
         !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
-        !propertyExpression && !propertyArgument && !declarationExpression)
+        !propertyExpression && !propertyArgument && !declarationExpression &&
+        !pathCondition)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, or property");

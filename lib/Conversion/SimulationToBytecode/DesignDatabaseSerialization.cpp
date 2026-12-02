@@ -990,6 +990,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
               staticFlags |= encodeClockingEdge(
                   selector, cast<IntegerAttr>(property.getValue()).getInt());
           }
+      bool modulePath = anchor.getVpiKind() == uint32_t(VPIObjectKind::ModPath);
+      bool pathTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::PathTerm);
+      if (modulePath || pathTerm)
+        for (auto property :
+             anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
+                 .getProperties()
+                 .getAsRange<sim::VPIPropertyAttr>()) {
+          uint32_t selector = property.getSelector().getInt();
+          uint32_t value =
+              selector == 71 ? cast<BoolAttr>(property.getValue()).getValue()
+                             : cast<IntegerAttr>(property.getValue()).getInt();
+          staticFlags |= modulePath ? encodeModulePathProperty(selector, value)
+                                    : encodePathTermProperty(selector, value);
+        }
       if (compact)
         staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
                                  std::move(name), anchor.getVpiKind(),
@@ -3157,6 +3171,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
         if (edge->mode != VPITraversalMode::Handle ||
             (edge->automaticRelation != VPIAutomaticRelation::ParentScope &&
              edge->automaticRelation != VPIAutomaticRelation::IndexedContainer))
+          continue;
+        // IEEE 1800-2023 37.39 detail 1. vpiModule does not escape an
+        // interface that owns the specify block.
+        if (target.vpiKind == uint32_t(VPIObjectKind::ModPath) &&
+            edge->selector == uint32_t(VPIObjectKind::Module) &&
+            source.vpiKind == uint32_t(VPIObjectKind::Interface))
           continue;
         Operation *ancestor = parent;
         while (ancestor) {
@@ -6477,6 +6497,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
                 isVPIClockingEdgeProperty(selector) ||
+                (exactKind == uint32_t(VPIObjectKind::ModPath) &&
+                 isModulePathProperty(selector)) ||
+                (exactKind == uint32_t(VPIObjectKind::PathTerm) &&
+                 isPathTermProperty(selector)) ||
                 (selector == 55 &&
                  exactKind == uint32_t(VPIObjectKind::Attribute)) ||
                 (hasVPILocalDeclarationDirection(exactKind) &&
