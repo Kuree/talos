@@ -8,6 +8,7 @@
 // CHECK-NEXT: formal x nodir=1 input=0 typed=0 default=null
 // CHECK-NEXT: formal y nodir=1 input=0 typed=1 default=3
 // CHECK-NEXT: formal z nodir=0 input=1 typed=1 default=5
+// CHECK-NEXT: variable counter type=vpiIntVar typed=1 inaccessible=1
 // CHECK-NEXT: spec=vpiPropertySpec
 // CHECK: inst type=vpiPropertyInst
 // CHECK-NEXT: decl=p
@@ -21,7 +22,8 @@
 module top;
   logic clk = 0, a = 1;
   property p(x, int y = 3, local input int z = 5);
-    @(posedge clk) x |-> y + z > 0;
+    int counter = y;
+    @(posedge clk) x |-> counter + z > 0;
   endproperty
   pa: assert property (p(a));
   event pulse;

@@ -2,6 +2,7 @@
 
 module top;
   logic clk, a;
+  logic [3:0] first;
   typedef logic [3:0] word;
   sequence declared(untyped raw, word typed = 4'd7, local input int i = 4,
                     local output int o, local inout int io);
@@ -11,7 +12,10 @@ module top;
     a ##1 a;
   endsequence
   sequence with_default(int expected = 1);
-    expected ##1 a;
+    int first = expected, second = first + 1;
+    var type(first) typed_from_local = 2;
+    var type(expected) typed_from_formal = 3;
+    second ##1 a;
   endsequence
   plain_cover: cover sequence (@(posedge clk) plain);
 endmodule
@@ -30,4 +34,8 @@ endmodule
 // CHECK: type 679 in 1 parent @[[DECL]] ordinal 4 hierarchy "" debug "io" {{.*}}selector = 20 : i32, value = 3 : i32
 // CHECK: simulation.vpi_expression.decl {{.*}}type 39 in 1 owned_by <kind = symbol, symbol = @[[PLAIN]]> selector 102 handle ordinal 0 <{op_type = 54 : i32
 // CHECK: type 679 in 1 parent @[[WITH_DEFAULT]] ordinal 0 hierarchy "" debug "expected"
+// CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 1 hierarchy "" debug "first"
+// CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 2 hierarchy "" debug "second"
+// CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 3 hierarchy "" debug "typed_from_local"
+// CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 4 hierarchy "" debug "typed_from_formal"
 // CHECK-NOT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[WITH_DEFAULT]]> selector 102

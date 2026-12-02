@@ -23,6 +23,7 @@ enum class EntryKind : uint32_t;
 class SimCodeUnitDeclOp;
 class SimDesignOp;
 class SimScopeDeclOp;
+class SimVPIObjectAnchorOp;
 class VPITypeSemanticsAttr;
 class VPIObjectRefAttr;
 
@@ -44,6 +45,8 @@ std::optional<EntryKind> vpiCallableSourceKind(SimCodeUnitDeclOp codeUnit);
 uint32_t vpiKindForCodeUnit(SimCodeUnitDeclOp codeUnit);
 uint32_t vpiKindForScope(SimScopeDeclOp scope);
 uint32_t vpiKindForStorage(VPITypeSemanticsAttr type);
+/// An assertion local anchor describes a declaration with per-attempt values.
+bool isVPIAssertionLocal(SimVPIObjectAnchorOp anchor);
 uint32_t vpiKindForClassMember(VPITypeSemanticsAttr type);
 uint32_t vpiKindForNet(VPITypeSemanticsAttr type);
 std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type);

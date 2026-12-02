@@ -12,6 +12,7 @@ checker handshake_checker(
   default disable iff (!reset_n);
 
   property response;
+    var type(request) request_at_start;
     request |-> ##[1:2] acknowledge;
   endproperty
 
@@ -62,6 +63,9 @@ endmodule
 // SLANG: slang.symbol.property
 // SLANG-SAME: default_clocking_path = "sva_checker_semantic_import.checker_i.cb"
 // SLANG-SAME: name = "response"
+// SLANG: slang.symbol.local_assertion_var
+// SLANG-SAME: name = "request_at_start"
+// SLANG: assertion_local_declaration
 // SLANG: slang.statement.concurrent_assertion
 // SLANG-SAME: default_clocking_path = "sva_checker_semantic_import.checker_i.cb"
 // SLANG-SAME: has_default_disable = true
@@ -94,6 +98,9 @@ endmodule
 // TALOS-SAME: hierarchical_name = "sva_checker_semantic_import.checker_i.cb"
 // TALOS: talos.sv.symbol.property
 // TALOS-SAME: default_clocking_path = "sva_checker_semantic_import.checker_i.cb"
+// TALOS: talos.sv.symbol.local_assertion_var
+// TALOS-SAME: name = "request_at_start"
+// TALOS: assertion_local_declaration
 // TALOS: talos.sv.statement.concurrent_assertion
 // TALOS-SAME: has_default_disable = true
 // TALOS: talos.sv.symbol.checker_instance

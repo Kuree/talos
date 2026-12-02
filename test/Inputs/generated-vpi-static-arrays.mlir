@@ -502,6 +502,12 @@ module attributes {
           #simulation.vpi_property<selector = 20 : i32, value = 3 : i32>]>}
     simulation.vpi_object.anchor @plain_seq id 71 type 661 in 1
         parent @top ordinal 18 hierarchy "top.plain_seq" debug "plain_seq"
+    simulation.vpi_object.anchor @prop_local id 72 type 612 in 1
+        parent @property_decl ordinal 4 hierarchy "" debug "top" <{vpi_type = #index}>
+    simulation.vpi_object.anchor @seq_local id 73 type 612 in 1
+        parent @ordered_seq ordinal 5 hierarchy "" debug "scratch.slot" <{vpi_type = #index}>
+    simulation.vpi_object.anchor @seq_array id 74 type 116 in 1
+        parent @ordered_seq ordinal 6 hierarchy "" debug "words" <{vpi_type = #words}>
     simulation.vpi_expression.decl @seq_default_value id 16 type 7 in 1
         owned_by <kind = symbol, symbol = @seq_default> selector 102 handle ordinal 0
         : i32 <{vpi_type = #index,

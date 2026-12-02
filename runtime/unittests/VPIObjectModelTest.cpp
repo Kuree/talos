@@ -1911,12 +1911,14 @@ TEST(VPIObjectModel, ObjectRepresentationsExhaustivelyMatchIndependentOracle) {
          family(VPIObjectFamily::Primitive) ||
          family(VPIObjectFamily::Timing) ||
          family(VPIObjectFamily::Assertion) ||
+         family(VPIObjectFamily::Variable) ||
          listed(value,
                 {vpiPackage, vpiClockingBlock, vpiGenScope, vpiModuleArray,
                  vpiInterfaceArray, vpiProgramArray, vpiGenScopeArray,
                  vpiNamedEvent, vpiNamedEventArray, vpiInterconnectArray})) &&
         !listed(value, {vpiPort, vpiInterModPath, vpiImmediateAssert,
-                        vpiImmediateAssume, vpiImmediateCover, vpiExpectStmt}))
+                        vpiImmediateAssume, vpiImmediateCover, vpiExpectStmt,
+                        vpiRegBit}))
       result |= bit(Representation::StaticImage);
     if (family(VPIObjectFamily::Typespec) ||
         ((family(VPIObjectFamily::Variable) || family(VPIObjectFamily::Net)) &&

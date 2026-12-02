@@ -881,6 +881,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (!id)
         return {};
       const bool assertionFormal = isVPIAssertionFormal(anchor.getVpiKind());
+      const bool assertionLocal = sim::isVPIAssertionLocal(anchor);
       std::string name = anchor.getHierarchicalName().str();
       if (anchor.getVpiKind() ==
               static_cast<uint32_t>(VPIObjectKind::Package) &&
@@ -906,13 +907,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
           anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
       bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
       bool compact =
-          !sourceExpression &&
-          hasVPIObjectRepresentation(anchor.getVpiKind(),
-                                     VPIObjectRepresentation::StaticImage) &&
-          (primitiveTerminal || !findVPIValuePolicy(anchor.getVpiKind()) ||
-           anchor.getImmutableValueAttr()) &&
-          !indexed && !hasSemanticShape && !semanticIdentity &&
-          !specializedOwner;
+          assertionLocal ||
+          (!sourceExpression &&
+           hasVPIObjectRepresentation(anchor.getVpiKind(),
+                                      VPIObjectRepresentation::StaticImage) &&
+           (primitiveTerminal || !findVPIValuePolicy(anchor.getVpiKind()) ||
+            anchor.getImmutableValueAttr()) &&
+           !indexed && !hasSemanticShape && !semanticIdentity &&
+           !specializedOwner);
       uint16_t staticFlags =
           anchor.getHasExplicitParameterRangeAttr()
               ? static_cast<uint16_t>(
@@ -924,6 +926,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
         staticFlags |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
       if (anchor.getUnresolvedValueParameterAttr())
         staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER;
+      if (assertionLocal) {
+        name = anchor.getDebugName().str();
+        staticFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
+      }
       if (compact &&
           vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
                                anchor.getVpiKind()))
@@ -1313,9 +1319,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
   // Preserve ambiguous hierarchy names in the full object table, where
   // relation-only objects retain a display name independently of the index.
-  // Assertion formals store local identifiers in compact records.
+  // Assertion formals and locals store unqualified source identifiers.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
-    return !object.name.empty() && !isVPIAssertionFormal(object.vpiKind);
+    return !object.name.empty() && !isVPIAssertionFormal(object.vpiKind) &&
+           !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
   };
   llvm::StringMap<uint32_t> staticNameCounts;
   for (const Record &object : objects)
@@ -2853,6 +2860,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       }
       ImageObjectRef source = lexicalOwnerRef(parent);
+      if (sim::isVPIAssertionLocal(anchor)) {
+        uint32_t selector = uint32_t(VPIRelationKind::VariablesRel);
+        if (failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, selector,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, selector}]++)))
+          return {};
+        continue;
+      }
       if (target.vpiKind == uint32_t(VPIObjectKind::PropertySpec) ||
           propertyInstance) {
         uint32_t selector = uint32_t(VPIRelationKind::PropertyRel);

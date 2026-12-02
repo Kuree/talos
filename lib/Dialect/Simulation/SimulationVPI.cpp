@@ -149,6 +149,13 @@ uint32_t vpiKindForClassMember(VPITypeSemanticsAttr type) {
   return vpiKindForStorage(type);
 }
 
+bool isVPIAssertionLocal(SimVPIObjectAnchorOp anchor) {
+  return anchor && !anchor.getBackingAttr() &&
+         reflection::vpiObjectSetContains(
+             reflection::VPIObjectSetID::DataVariableObjects,
+             anchor.getVpiKind());
+}
+
 uint32_t vpiKindForStorage(VPITypeSemanticsAttr type) {
   using Kind = VPITypeKind;
   using VPIKind = reflection::VPIObjectKind;

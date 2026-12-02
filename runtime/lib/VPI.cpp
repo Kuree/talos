@@ -2357,15 +2357,30 @@ bool isSourceClassProperty(const talos_rt_design_info_v1 &info) {
          (info.capabilities & TALOS_RT_DESIGN_CAP_SOURCE_CLASS_PROPERTY) != 0;
 }
 
-bool rejectSourceClassPropertyValue(__vpiHandle *handle) {
+bool isAssertionLocal(const talos_rt_design_info_v1 &info) {
+  return info.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
+         (info.capabilities & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL) != 0;
+}
+
+const char *unavailableVariableValue(const talos_rt_design_info_v1 &info) {
+  if (isAssertionLocal(info))
+    return "assertion local declaration has no accessible value";
+  if (isSourceClassProperty(info))
+    return "lexical generic class property has no elaborated value";
+  return nullptr;
+}
+
+bool rejectUnavailableVariableValue(__vpiHandle *handle) {
   if (handle->form != VPIObjectForm::Design)
     return false;
   talos_rt_design_info_v1 info{};
-  if (!infoFor(handle, info) || !isSourceClassProperty(info))
+  if (!infoFor(handle, info))
     return false;
-  setError(handle->owner,
-           "lexical generic class property has no elaborated value", vpiNotice);
-  return true;
+  if (const char *message = unavailableVariableValue(info)) {
+    setError(handle->owner, message, vpiNotice);
+    return true;
+  }
+  return false;
 }
 
 bool isUnresolvedTypeAlias(__vpiHandle *handle) {
@@ -2529,10 +2544,8 @@ bool valueSourceFor(
   } else {
     source.hasSemanticCursor = semanticCursorFor(handle, source.semanticCursor);
   }
-  if (isSourceClassProperty(source.info)) {
-    setError(handle->owner,
-             "lexical generic class property has no elaborated value",
-             vpiNotice);
+  if (const char *message = unavailableVariableValue(source.info)) {
+    setError(handle->owner, message, vpiNotice);
     return false;
   }
   if (unresolvedValueParameter(source.exactType, source.info)) {
@@ -4645,7 +4658,7 @@ vpiHandle handleByIndices(vpiHandle opaque, PLI_INT32 count,
   // denied by IEEE 1800's protected-object rules.
   if (!directNameLookup && !allowProtectedSource(source, "indexed access"))
     return nullptr;
-  if (rejectSourceClassPropertyValue(source))
+  if (rejectUnavailableVariableValue(source))
     return nullptr;
   if (count <= 0 || !indices) {
     setError(source->owner, "VPI indexed access requires at least one index");
@@ -13793,7 +13806,7 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
     talos_rt_design_info_v1 info{};
     if (handle->classDefinitionOrigin ||
         (handle->form == VPIObjectForm::Design && infoFor(handle, info) &&
-         isSourceClassProperty(info)))
+         (isSourceClassProperty(info) || isAssertionLocal(info))))
       return 0;
     if (frameLocalInfo(handle, info)) {
       auto frame = handle->owner->frames.find(handle->frameActivation);
@@ -13820,7 +13833,7 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
   // a live frame.
   if (property == vpiAutomatic) {
     talos_rt_design_info_v1 localInfo{};
-    if (frameLocalInfo(handle, localInfo))
+    if (frameLocalInfo(handle, localInfo) || isAssertionLocal(localInfo))
       return 1;
     const uint32_t objectType = static_cast<uint32_t>(vpiTypeForHandle(handle));
     if (objectType == vpiClassDefn || objectType == vpiClassTypespec)
@@ -13978,7 +13991,8 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
     if (!usesSemanticSignedness) {
       talos_rt_design_info_v1 info{};
       usesSemanticSignedness =
-          infoFor(handle, info) && isSourceClassProperty(info);
+          infoFor(handle, info) &&
+          (isSourceClassProperty(info) || isAssertionLocal(info));
     }
     if (usesSemanticSignedness && semanticCursorFor(handle, semanticCursor)) {
       talos_rt_design_semantic_type_info_v1 semantic{};
@@ -14138,11 +14152,14 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       // their shape is semantic (a managed container reference in storage).
       talos_rt_design_cursor_v1 semantic{};
       talos_rt_design_semantic_type_info_v1 type{};
+      talos_rt_design_info_v1 declaration{};
       if (semanticCursorFor(handle, semantic) &&
           semanticTypeInfo(handle, semantic, type) &&
           (isManagedArrayKind(type.kind) ||
            isVirtualInterfaceSequence(handle, semantic) ||
-           hasManagedArrayDimensionBelow(handle, semantic))) {
+           hasManagedArrayDimensionBelow(handle, semantic) ||
+           (type.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY &&
+            infoFor(handle, declaration) && isAssertionLocal(declaration)))) {
         if (property == vpiArrayType) {
           if (type.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY)
             return vpiStaticArray;
@@ -14241,14 +14258,29 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
         return static_cast<PLI_INT32>(
             std::min<uint32_t>(aggregate.edge_count, INT32_MAX));
     }
-    if (isSourceClassProperty(info)) {
+    if (isAssertionLocal(info) && exactType == vpiRegArray) {
+      VPIFixedArrayShape shape;
+      if (semanticCursorFor(handle, semantic) &&
+          !hasManagedArrayDimensionBelow(handle, semantic) &&
+          fixedArrayShape(handle, shape) && !shape.dimensions.empty())
+        return static_cast<PLI_INT32>(
+            std::min<uint64_t>(shape.count, INT32_MAX));
+      setError(handle->owner,
+               "assertion local declaration has no value-dependent size",
+               vpiNotice);
+      return vpiUndefined;
+    }
+    if (isSourceClassProperty(info) || isAssertionLocal(info)) {
       uint64_t width = 0;
       if (semanticCursorFor(handle, semantic) &&
           talos_rt_cached_design_semantic_bit_width(
               handle->owner->context, semantic, &width) == TALOS_RT_OK)
         return static_cast<PLI_INT32>(std::min<uint64_t>(width, INT32_MAX));
       setError(handle->owner,
-               "lexical class property has no value-dependent size", vpiNotice);
+               isAssertionLocal(info)
+                   ? "assertion local declaration has no value-dependent size"
+                   : "lexical class property has no value-dependent size",
+               vpiNotice);
       return vpiUndefined;
     }
     if (exactType == vpiRegArray && semanticCursorFor(handle, semantic) &&
@@ -14396,6 +14428,32 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
     }
     if (exactType == vpiNetBit || exactType == vpiRegBit)
       return property == vpiScalar;
+    if (isAssertionLocal(info)) {
+      talos_rt_design_cursor_v1 semantic{};
+      talos_rt_design_semantic_type_info_v1 type{};
+      if (!semanticCursorFor(handle, semantic) ||
+          !semanticTypeInfo(handle, semantic, type))
+        return vpiUndefined;
+      while (type.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY) {
+        talos_rt_design_cursor_v1 child{};
+        if (!semanticElement(handle, semantic, child) ||
+            !semanticTypeInfo(handle, child, type))
+          return vpiUndefined;
+        semantic = child;
+      }
+      if (type.kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_ARRAY ||
+          type.kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_STRUCT ||
+          type.kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_UNION)
+        return property == vpiVector;
+      if (type.kind < TALOS_RT_DESIGN_SEMANTIC_GENERIC_INTEGRAL ||
+          type.kind > TALOS_RT_DESIGN_SEMANTIC_TIME)
+        return 0;
+      uint64_t width = 0;
+      if (talos_rt_cached_design_semantic_bit_width(
+              handle->owner->context, semantic, &width) != TALOS_RT_OK)
+        return vpiUndefined;
+      return property == vpiScalar ? width == 1 : width != 1;
+    }
     VPIValueShape shape = VPIValueShape::Neither;
     if (!valueShapeFor(handle, info, shape))
       return vpiUndefined;
@@ -15734,12 +15792,19 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
           !member.isStatic && !member.isMethod)
         return nullptr;
     }
-    if (property == vpiName && !handle->statement) {
+    bool localName = talos::reflection::isVPIAssertionFormal(objectType);
+    if (!handle->statement &&
+        (property == vpiName || isVariableVPIKind(objectType))) {
       talos_rt_design_info_v1 info{};
-      if (talos_rt_cached_design_info(handle->owner->context, handle->cursor,
-                                      &info) != TALOS_RT_OK)
+      if (!infoFor(handle, info))
         return nullptr;
-      if (info.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
+      if (isAssertionLocal(info)) {
+        if (property == vpiFullName)
+          return nullptr;
+        localName = true;
+      }
+      if (property == vpiName &&
+          info.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
           concreteTypespec && handle->exactVpiType != vpiClassTypespec &&
           (info.capabilities & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) == 0)
         return nullptr;
@@ -15753,8 +15818,7 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
         return nullptr;
       return scratch.data();
     }
-    if (property == vpiName &&
-        !talos::reflection::isVPIAssertionFormal(objectType)) {
+    if (property == vpiName && !localName) {
       if (handle->exactVpiType == vpiPackage && scratch.size() >= 2 &&
           scratch.compare(scratch.size() - 2, 2, "::") == 0)
         scratch.resize(scratch.size() - 2);
@@ -16395,7 +16459,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     return nullptr;
   }
   if (!allowProtectedSource(handle, "vpi_put_value") ||
-      rejectSourceClassPropertyValue(handle))
+      rejectUnavailableVariableValue(handle))
     return nullptr;
   talos_rt_design_info_v1 localInfo{};
   if (frameLocalInfo(handle, localInfo)) {
@@ -17872,7 +17936,8 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   __vpiHandle *source = findHandle(opaque);
   if (!source)
     return;
-  if (!allowProtectedSource(source, "vpi_get_value_array"))
+  if (!allowProtectedSource(source, "vpi_get_value_array") ||
+      rejectUnavailableVariableValue(source))
     return;
   if (source->kind != VPIHandleKind::Object || source->classDefinitionOrigin ||
       (source->form != VPIObjectForm::Design &&

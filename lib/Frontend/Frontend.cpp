@@ -7892,7 +7892,8 @@ private:
     return &result;
   }
 
-  template <typename Op, typename Node> void importNode(const Node &node) {
+  template <typename Op, typename Node>
+  void importNode(const Node &node, bool assertionLocalDeclaration = false) {
     using BareNode = std::remove_cvref_t<Node>;
     if constexpr (std::same_as<BareNode, slang::ast::CallExpression>) {
       if (const slang::ast::CallExpression *rebound =
@@ -8036,6 +8037,9 @@ private:
     currentPendingReferences.clear();
     currentPendingReferenceArrays.clear();
     addSpecificAttributes<Op>(node, attrs);
+    if constexpr (std::same_as<BareNode, slang::ast::LocalAssertionVarSymbol>)
+      if (assertionLocalDeclaration)
+        attrs.set("assertion_local_declaration", builder.getUnitAttr());
 #undef SET_OP_ATTR
 
     Op operation = Op::create(builder, location, TypeRange{}, ValueRange{},
@@ -8349,7 +8353,14 @@ private:
       slang::ast::AssertionInstanceDetails defaults;
       defaults.symbol = &node;
       defaults.prevContext = &lexical;
-      if (llvm::any_of(node.ports, [](const auto *formal) {
+      using Syntax =
+          std::conditional_t<std::same_as<T, slang::ast::SequenceSymbol>,
+                             slang::syntax::SequenceDeclarationSyntax,
+                             slang::syntax::PropertyDeclarationSyntax>;
+      const auto *source = node.getSyntax();
+      const auto *syntax = source ? &source->template as<Syntax>() : nullptr;
+      if ((syntax && !syntax->variables.empty()) ||
+          llvm::any_of(node.ports, [](const auto *formal) {
             return formal->defaultValueSyntax != nullptr;
           }))
         for (const auto *formal : node.ports)
@@ -8359,8 +8370,52 @@ private:
       assertionDefaults = &defaults;
       this->visitDefault(node);
       assertionDefaults = previous;
+      // IEEE 1800-2023 16.10. Import the written variable declarations
+      // without binding their per-attempt initialization expressions.
+      if (syntax) {
+        auto typeContext = lexical;
+        typeContext.assertionInstance = &defaults;
+        auto &comp = lexical.getCompilation();
+        if (!syntax->variables.empty())
+          for (const auto *formal : node.ports) {
+            const auto &type = formal->declaredType.getType();
+            // A type query of a data formal uses its declared type. The
+            // proxy has no call-site value and stays outside the inventory.
+            if (type.isValidForSequence() || type.isBitstreamType()) {
+              auto &proxy =
+                  slang::ast::LocalAssertionVarSymbol::fromPort(node, *formal);
+              defaults.localVars.emplace(proxy.name, &proxy);
+            }
+          }
+        for (const auto *declaration : syntax->variables) {
+          const auto &base = comp.getType(*declaration->type, typeContext);
+          for (const auto *declarator : declaration->declarators) {
+            const auto &type =
+                base.isError() || declarator->dimensions.empty()
+                    ? base
+                    : comp.getType(base, declarator->dimensions, typeContext);
+            auto *local =
+                comp.template emplace<slang::ast::LocalAssertionVarSymbol>(
+                    declarator->name.valueText(), declarator->name.location());
+            local->setParent(node);
+            local->setSyntax(*declarator);
+            local->setAttributes(node, declaration->attributes);
+            local->setType(type);
+            // Later type queries can name an earlier local, even when
+            // its type could not be resolved without an actual argument.
+            defaults.localVars.emplace(local->name, local);
+            if (type.isError() ||
+                (!type.isValidForSequence() && !type.isBitstreamType()))
+              continue;
+            importNode<slangir::LocalAssertionVarSymbolOp>(*local, true);
+          }
+        }
+      }
       if (canMakeDefaultAssertionInstance(node))
         slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
+    } else if constexpr (std::same_as<T, slang::ast::LocalAssertionVarSymbol>) {
+      if (!assertionLocalDeclaration)
+        this->visitDefault(node);
     } else if constexpr (std::same_as<
                              T, slang::ast::AssertionInstanceExpression>) {
       if (!node.isRecursiveProperty)

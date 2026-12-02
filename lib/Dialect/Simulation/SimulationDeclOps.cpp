@@ -1052,11 +1052,12 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   bool propertyOccurrence =
       anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
   const bool assertionFormal = reflection::isVPIAssertionFormal(getVpiKind());
-  if (assertionFormal) {
+  const bool assertionLocal = isVPIAssertionLocal(*this);
+  if (assertionFormal || assertionLocal) {
     if (!getHierarchicalName().empty() || getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
-      return emitOpError("assertion formal requires an exact declaration and "
-                         "local name");
+      return emitOpError("assertion declaration member requires an exact owner "
+                         "and local name");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
@@ -1147,8 +1148,9 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::Restrict:
     break;
   default:
-    if (dataVariable && getBackingAttr() &&
-        getBackingAttr().getKind() == VPIObjectBackingKind::Storage)
+    if (assertionLocal ||
+        (dataVariable && getBackingAttr() &&
+         getBackingAttr().getKind() == VPIObjectBackingKind::Storage))
       break;
     return emitOpError("kind cannot be a persistent lexical source anchor");
   }
@@ -1273,8 +1275,19 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
        (hasVPIType && getVpiTypeAttr().getKind() == VPITypeKind::Untyped)))
     return emitOpError("assertion formal requires a concrete typespec or no "
                        "typespec, without a value");
+  if (assertionLocal) {
+    auto typespec =
+        hasVPIType ? vpiKindForTypespec(getVpiTypeAttr()) : std::nullopt;
+    const auto *variable =
+        typespec
+            ? reflection::findVPIIndexedTypeResult(
+                  reflection::VPIIndexedAccessKind::VariableElement, *typespec)
+            : nullptr;
+    if (!variable || variable->resultType != getVpiKind() || hasImmutableValue)
+      return emitOpError("assertion local requires its exact declared type");
+  }
   if (anchorKind != Kind::TypeParameter && !assertionFormal &&
-      hasVPIType != hasImmutableValue)
+      !assertionLocal && hasVPIType != hasImmutableValue)
     return emitOpError(
         "immutable source type and value must be present together");
   if (getHasExplicitParameterRangeAttr() && anchorKind != Kind::Parameter)
@@ -1437,10 +1450,11 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     using Kind = reflection::VPIObjectKind;
     Kind childKind = static_cast<Kind>(getVpiKind());
     Kind parentKind = static_cast<Kind>(getVPILexicalOwnerKind(owner));
+    const bool assertionLocal = isVPIAssertionLocal(*this);
     if ((childKind == Kind::Constant || childKind == Kind::Operation ||
          childKind == Kind::PrimTerm || childKind == Kind::PropertySpec ||
          childKind == Kind::PropertyInst ||
-         reflection::isVPIAssertionFormal(getVpiKind())) &&
+         reflection::isVPIAssertionFormal(getVpiKind()) || assertionLocal) &&
         getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
       return emitOpError("source expression scope must match its exact owner");
     if (getUnresolvedValueParameterAttr() && parentKind != Kind::ClassDefn)
@@ -1629,6 +1643,11 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       if (!reflection::vpiObjectSetContains(
               reflection::VPIObjectSetID::DataVariableObjects, getVpiKind()))
         return emitOpError("kind cannot be a persistent lexical source anchor");
+      if (assertionLocal) {
+        legal = parentKind == Kind::PropertyDecl ||
+                parentKind == Kind::SequenceDecl;
+        break;
+      }
       if ((parentKind != Kind::Package && parentKind != Kind::GenScope) ||
           getVPILexicalOwnerScope(owner) != getEnclosingScopeId())
         return emitOpError("variable storage anchor requires a package or "
@@ -6243,6 +6262,14 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (relation.getSelector() ==
+            static_cast<uint32_t>(reflection::VPIRelationKind::VariablesRel) &&
+        (*sourceKind == uint32_t(Kind::PropertyDecl) ||
+         *sourceKind == uint32_t(Kind::SequenceDecl) ||
+         isVPIAssertionLocal(dyn_cast_or_null<SimVPIObjectAnchorOp>(
+             symbolDeclaration(relation.getTarget())))))
+      return relation.emitOpError(
+          "assertion local inventory is supplied by lexical owners");
     if (*sourceKind == uint32_t(Kind::SeqFormalDecl) &&
         relation.getSelector() ==
             uint32_t(reflection::VPIRelationKind::ExprRel))

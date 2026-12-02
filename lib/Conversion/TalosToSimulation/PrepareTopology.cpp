@@ -3037,11 +3037,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     return *layers;
   };
 
-  // Assertion formals share the declaration's semantic type graph, including
-  // the same canonical typedef aliases as ordinary data objects.
-  auto recordAssertionFormalTypes = [&](Operation *declaration) {
+  // Preserve canonical types and typedef aliases on assertion declarations.
+  auto recordAssertionDeclarationTypes = [&](Operation *declaration) {
     for (Operation *child : getChildren(declaration)) {
-      if (!isa<semantic::SVAssertionPortSymbolOp>(child))
+      if (!isa<semantic::SVAssertionPortSymbolOp>(child) &&
+          !(isa<semantic::SVLocalAssertionVarSymbolOp>(child) &&
+            child->hasAttrOfType<UnitAttr>("assertion_local_declaration")))
         continue;
       auto type = child->getAttrOfType<TypeAttr>("semantic_type");
       if (!type || isa<semantic::UntypedType>(type.getValue()))
@@ -3053,13 +3054,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         invalid = true;
         continue;
       }
-      assertions.assertionFormalTypes[child] = *converted;
+      assertions.assertionDeclarationTypes[child] = *converted;
     }
   };
   for (const auto &declaration : assertions.propertyDeclarations)
-    recordAssertionFormalTypes(declaration.first);
+    recordAssertionDeclarationTypes(declaration.first);
   for (const auto &declaration : assertions.sequenceDeclarations)
-    recordAssertionFormalTypes(declaration.first);
+    recordAssertionDeclarationTypes(declaration.first);
 
   // Parameter payloads are prepared before typedef symbols are inventoried.
   // Complete their declared type now so vpiTypespec preserves alias identity.

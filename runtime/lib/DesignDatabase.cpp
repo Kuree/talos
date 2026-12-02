@@ -6191,8 +6191,11 @@ bool validateDatabaseImpl(const Database &database) {
     if (!packedObjectReferenceOffset(database, read32(binding), objectOffset))
       return false;
     uint32_t root = read32(binding + 4);
+    bool assertionLocal = isStaticObjectOffset(database, objectOffset) &&
+                          (read16(database.data + objectOffset + 30) &
+                           TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
     if (sourceClassProperties.count(read32(binding)) != 0 ||
-        frameLocals.count(read32(binding)) != 0) {
+        frameLocals.count(read32(binding)) != 0 || assertionLocal) {
       // Reuse the generated typespec-to-variable mapping. Events are separate
       // declaration kinds, including an unpacked event-array declaration.
       const uint8_t *semantic = database.data + database.semanticTypes +
@@ -7260,8 +7263,8 @@ bool validateDatabaseImpl(const Database &database) {
             static_cast<uint32_t>(
                 talos::reflection::VPIObjectKind::Operation) ||
         !talos::reflection::findVPIValuePolicy(read16(object + 28)) ||
-        (read16(object + 30) &
-         TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER) != 0)
+        (read16(object + 30) & (TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER |
+                                TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL)) != 0)
       continue;
     uint32_t packedSource = 0;
     VPIFrozenValue value{};
@@ -7582,6 +7585,16 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t supportedFlags = parameterSourceFlags;
     using namespace talos::reflection;
     bool assertionFormal = isVPIAssertionFormal(vpiKind);
+    bool assertionLocal = flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
+    if (assertionLocal !=
+        vpiObjectSetContains(VPIObjectSetID::DataVariableObjects, vpiKind))
+      return false;
+    if (assertionLocal) {
+      if (flags != TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL || name == 0 ||
+          scopeIndex == UINT32_MAX || !staticObjectSemanticRoots[index])
+        return false;
+      supportedFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
+    }
     if (assertionFormal) {
       supportedFlags |= assertionFormalDirectionMask;
       if (name == 0 || !isVPIAssertionFormalDirection(
@@ -7592,7 +7605,8 @@ bool validateDatabaseImpl(const Database &database) {
     propertyInstanceCount += isPropertyInstance;
     assertionOccurrenceCount +=
         isPropertyInstance ||
-        vpiKind == uint32_t(VPIObjectKind::PropertySpec) || assertionFormal;
+        vpiKind == uint32_t(VPIObjectKind::PropertySpec) || assertionFormal ||
+        assertionLocal;
     if (!assertionFormal && (flags & concurrentAssertionPropertyMask)) {
       if (!vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
                                 vpiKind) ||
@@ -9124,6 +9138,16 @@ bool validateDatabaseImpl(const Database &database) {
                         selector == uint32_t(Kind::PropFormalDecl)) ||
                        (sourceKind == uint32_t(Kind::SequenceDecl) &&
                         selector == uint32_t(Kind::SeqFormalDecl)));
+    bool targetAssertionLocal =
+        targetTable == Table::StaticObject &&
+        (read16(target + 30) & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
+    bool ownsAssertionLocal = iterate &&
+                              selector == uint32_t(Relation::VariablesRel) &&
+                              (sourceKind == uint32_t(Kind::PropertyDecl) ||
+                               sourceKind == uint32_t(Kind::SequenceDecl));
+    if (iterate && selector == uint32_t(Relation::VariablesRel) &&
+        (ownsAssertionLocal != targetAssertionLocal))
+      return false;
     bool ownsSpec = !iterate && targetKind == uint32_t(Kind::PropertySpec) &&
                     (selector == uint32_t(Relation::PropertyRel) ||
                      selector == uint32_t(Kind::PropertySpec));
@@ -9136,7 +9160,7 @@ bool validateDatabaseImpl(const Database &database) {
     if (!iterate && sourceKind == uint32_t(Kind::PropertyInst) &&
         selector == uint32_t(Kind::PropertyDecl))
       ++propertyDeclarationLinks;
-    if (ownsSpec || ownsInstance || ownsFormal) {
+    if (ownsSpec || ownsInstance || ownsFormal || ownsAssertionLocal) {
       if ((targetTable != Table::StaticObject &&
            targetTable != Table::Object) ||
           recordedScopeOffset(database, sourceTable, sourceRecord) !=
@@ -10169,9 +10193,11 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t offset = database.staticObjects + index * kStaticObjectSize;
     uint32_t name = read32(database.data + offset + 16);
     bool indexed = indexedStatics[index];
-    bool assertionFormal = talos::reflection::isVPIAssertionFormal(
-        read16(database.data + offset + 28));
-    if ((name != 0 && !assertionFormal) != indexed)
+    bool localName = talos::reflection::isVPIAssertionFormal(
+                         read16(database.data + offset + 28)) ||
+                     (read16(database.data + offset + 30) &
+                      TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
+    if ((name != 0 && !localName) != indexed)
       return false;
     if (indexed)
       reachableStatic[index] = true;
@@ -10899,6 +10925,8 @@ talos_rt_status designInfo(const Database &database,
              talos::reflection::VPIObjectFamily::Typespec)) != 0)
       outInfo->capabilities |= TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC;
     outInfo->handle = {TALOS_RT_DESCRIPTOR_INVALID, 0, read64(record)};
+    if (outInfo->capabilities & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL)
+      return TALOS_RT_OK;
     uint32_t packedSource = 0;
     VPIFrozenValue frozen{};
     if (packedObjectReferenceForCursor(database, cursor.offset, packedSource) &&

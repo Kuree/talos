@@ -1793,6 +1793,9 @@ enum {
   // Marks a VPI-profile port whose lower connection is an unselected whole
   // storage or net object. Its vpiLowConn relation is mandatory.
   TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE = UINT32_C(1) << 6,
+  // On a compact static object this bit identifies a sequence or property
+  // local declaration. Its values belong to individual assertion attempts.
+  TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL = UINT32_C(1) << 6,
   // Distinguishes a user-defined typedef typespec, whose vpiName is defined,
   // from unnamed built-in and anonymous static typespec records.
   TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC = UINT32_C(1) << 7,

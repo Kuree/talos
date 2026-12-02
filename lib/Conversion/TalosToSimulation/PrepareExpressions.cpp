@@ -1252,6 +1252,15 @@ static LogicalResult materializeAssertionExpressions(
                           sequenceOnly);
   };
 
+  auto setDeclarationType = [&](Operation *source,
+                                sim::SimVPIObjectAnchorOp target) {
+    if (auto type = assertions.assertionDeclarationTypes.lookup(source)) {
+      target.setVpiTypeAttr(type);
+      if (auto identity =
+              source->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
+        sim::set<sim::metadata::VpiSourceTypeIdentity>(target, identity);
+    }
+  };
   auto emitFormals = [&](auto source, sim::SimVPIObjectAnchorOp anchor,
                          Kind kind, uint64_t firstOrdinal) -> LogicalResult {
     auto module = source->template getParentOfType<ModuleOp>();
@@ -1269,12 +1278,7 @@ static LogicalResult materializeAssertionExpressions(
             "assertion formal requires a unique exact declaration");
       auto port = create(formal, kind, anchor, ordinal + firstOrdinal,
                          getDebugName(formal));
-      if (auto type = assertions.assertionFormalTypes.lookup(formal)) {
-        port.setVpiTypeAttr(type);
-        if (auto identity = formal->getAttrOfType<IntegerAttr>(
-                vpiSourceTypeIdentityAttrName))
-          sim::set<sim::metadata::VpiSourceTypeIdentity>(port, identity);
-      }
+      setDeclarationType(formal, port);
       using Direction = semantic::SVArgumentDirection;
       uint32_t directionValue = 5; // vpiNoDirection
       if (formal.getIsLocalVariable()) {
@@ -1307,6 +1311,22 @@ static LogicalResult materializeAssertionExpressions(
     }
     return success();
   };
+  auto emitLocals = [&](Operation *source, sim::SimVPIObjectAnchorOp anchor,
+                        uint64_t ordinal) {
+    for (Operation *child : getChildren(source)) {
+      if (!isa<semantic::SVLocalAssertionVarSymbolOp>(child) ||
+          !child->hasAttrOfType<UnitAttr>("assertion_local_declaration"))
+        continue;
+      auto type = assertions.assertionDeclarationTypes.lookup(child);
+      uint32_t kind = type ? sim::vpiKindForStorage(type) : 0;
+      if (!reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::DataVariableObjects, kind))
+        continue;
+      auto declaration = create(child, static_cast<Kind>(kind), anchor,
+                                ordinal++, getDebugName(child));
+      setDeclarationType(child, declaration);
+    }
+  };
   auto noFormalBody = [&](auto source) -> Operation * {
     if (!source.getHasDefaultInstance() || source.getPortCount() != 0)
       return nullptr;
@@ -1328,11 +1348,13 @@ static LogicalResult materializeAssertionExpressions(
         failed(emitExpression(anchor, uint32_t(Rel::ExprRel),
                               noFormalBody(source), true)))
       return failure();
+    emitLocals(source, anchor, source.getPortCount());
   }
   for (auto [source, anchor] : assertions.propertyDeclarations) {
     // Anchor ordinal zero belongs to the specification.
     if (failed(emitFormals(source, anchor, Kind::PropFormalDecl, 1)))
       return failure();
+    emitLocals(source, anchor, source.getPortCount() + 1);
     Operation *body = noFormalBody(source);
     // The imported default instance substitutes actuals. It represents the
     // lexical declaration only when there are no formals to substitute.

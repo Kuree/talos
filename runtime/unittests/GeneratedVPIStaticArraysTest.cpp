@@ -1580,6 +1580,94 @@ TEST(GeneratedVPIStaticArrays, ReadsPropertyFormalsInDeclarationOrder) {
   EXPECT_EQ(vpi_release_handle(declaration), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsAssertionLocalDeclarationsWithoutValues) {
+  VPIContext fixture;
+  fixture.start();
+  char topName[] = "top";
+  char propertyName[] = "top.prop_decl";
+  char sequenceName[] = "top.ordered_seq";
+  char localPath[] = "top.ordered_seq.scratch.slot";
+  vpiHandle top = vpi_handle_by_name(topName, nullptr);
+  vpiHandle property = vpi_handle_by_name(propertyName, nullptr);
+  vpiHandle sequence = vpi_handle_by_name(sequenceName, nullptr);
+  ASSERT_NE(top, nullptr);
+  ASSERT_NE(property, nullptr);
+  ASSERT_NE(sequence, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, top), vpiModule);
+  EXPECT_EQ(vpi_handle_by_name(localPath, nullptr), nullptr);
+
+  for (vpiHandle declaration : {property, sequence}) {
+    vpiHandle variables = vpi_iterate(vpiVariables, declaration);
+    ASSERT_NE(variables, nullptr);
+    vpiHandle local = vpi_scan(variables);
+    ASSERT_NE(local, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, local), vpiIntVar);
+    EXPECT_STREQ(vpi_get_str(vpiName, local),
+                 declaration == property ? "top" : "scratch.slot");
+    EXPECT_EQ(vpi_get_str(vpiFullName, local), nullptr);
+    EXPECT_EQ(vpi_get(vpiSize, local), 32);
+    EXPECT_EQ(vpi_get(vpiSigned, local), 1);
+    EXPECT_EQ(vpi_get(vpiScalar, local), 0);
+    EXPECT_EQ(vpi_get(vpiVector, local), 1);
+    EXPECT_EQ(vpi_get(vpiAutomatic, local), 1);
+    vpiHandle type = vpi_handle(vpiTypespec, local);
+    ASSERT_NE(type, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, type), vpiIntTypespec);
+    EXPECT_EQ(vpi_release_handle(type), 1);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    value.value.integer = 27;
+    vpi_get_value(local, &value);
+    EXPECT_EQ(value.format, vpiIntVal);
+    EXPECT_EQ(value.value.integer, 27);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+    EXPECT_EQ(vpi_put_value(local, &value, nullptr, vpiNoDelay), nullptr);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+    EXPECT_EQ(vpi_release_handle(local), 1);
+
+    if (declaration == sequence) {
+      vpiHandle array = vpi_scan(variables);
+      ASSERT_NE(array, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, array), vpiRegArray);
+      EXPECT_STREQ(vpi_get_str(vpiName, array), "words");
+      EXPECT_EQ(vpi_get(vpiSize, array), 2);
+      EXPECT_EQ(vpi_get(vpiArrayType, array), vpiStaticArray);
+      EXPECT_EQ(vpi_get(vpiIsMemory, array), 1);
+      vpiHandle arrayType = vpi_handle(vpiTypespec, array);
+      ASSERT_NE(arrayType, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, arrayType), vpiArrayTypespec);
+      EXPECT_EQ(vpi_handle_by_index(array, 0), nullptr);
+      EXPECT_EQ(vpi_release_handle(arrayType), 1);
+      EXPECT_EQ(vpi_release_handle(array), 1);
+    }
+    EXPECT_EQ(vpi_scan(variables), nullptr);
+  }
+  for (vpiHandle handle : {top, property, sequence})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsAssertionLocalWithMismatchedType) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getStaticObjectCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getStaticObjectOffset() +
+                     index * StaticObjectLayout.size;
+    StaticObjectView variable(bytes);
+    if (!(variable.getFlags() & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL) ||
+        variable.getVPIKind() != vpiIntVar)
+      continue;
+    StaticObjectWriter(bytes).setVPIKind(vpiRealVar);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing assertion local fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, ReadsOrderedSequenceFormalsAndDefaults) {
   VPIContext fixture;
   fixture.start();

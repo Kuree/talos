@@ -407,12 +407,12 @@ def StatementRepresentationObjects
 def StaticImageRepresentationObjects
     : VPIObjectSet<"StaticImageRepresentationObjects",
                    [Package, ClockingBlock, GenScope, ModuleArray,
-                    InterfaceArray, ProgramArray, GenScopeArray, NamedEvent,
-                    NamedEventArray, InterconnectArray],
+                    InterfaceArray, ProgramArray, GenScopeArray, InterconnectArray],
                    [DeclarationFamily, ExpressionFamily, TypespecFamily,
-                    PrimitiveFamily, TimingFamily, AssertionFamily],
+                    PrimitiveFamily, TimingFamily, AssertionFamily,
+                    VariableFamily],
                    [Port, InterModPath, ImmediateAssert, ImmediateAssume,
-                    ImmediateCover, ExpectStmt]>;
+                    ImmediateCover, ExpectStmt, RegBit]>;
 def SemanticSyntheticRepresentationObjects
     : VPIObjectSet<"SemanticSyntheticRepresentationObjects",
                    [Range, Port, PortBit, Constant, EnumConst, ModuleArray,

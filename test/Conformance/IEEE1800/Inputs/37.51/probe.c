@@ -54,6 +54,20 @@ void probe(void) {
         print_expression(vpi_handle(vpiExpr, f));
         putchar('\n');
       }
+    vpiHandle variables = vpi_iterate(vpiVariables, p);
+    for (vpiHandle local; variables && (local = vpi_scan(variables));) {
+      printf("variable %s", str(vpiName, local));
+      printf(" type=%s", str(vpiType, local));
+      vpiHandle type = vpi_handle(vpiTypespec, local);
+      s_vpi_value value = {.format = vpiIntVal};
+      value.value.integer = 27;
+      vpi_get_value(local, &value);
+      int inaccessible = value.format == vpiIntVal &&
+                         value.value.integer == 27 &&
+                         vpi_chk_error(0) == vpiNotice;
+      printf(" typed=%d inaccessible=%d\n",
+             type && vpi_get(vpiType, type) == vpiIntTypespec, inaccessible);
+    }
     printf("spec=%s\n", str(vpiType, vpi_handle(vpiPropertySpec, p)));
   }
   vpiHandle pa = vpi_handle_by_name("top.pa", 0);
