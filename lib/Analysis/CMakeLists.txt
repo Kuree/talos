@@ -7,6 +7,7 @@ add_mlir_library(TalosSimulationAnalysis
   ActivationRegionAnalysis.cpp
   AccessFootprintAnalysis.cpp
   BoundedLoopAnalysis.cpp
+  ClockedGuardArmAnalysis.cpp
   ScopedIntegerRangeAnalysis.cpp
   ScalarEvolutionAnalysis.cpp
   IntegerRangeIPO.cpp
@@ -67,6 +68,7 @@ add_mlir_library(TalosSimulationAnalysis
   MLIRControlFlowDialect
   MLIRControlFlowInterfaces
   MLIRFuncDialect
+  MLIRLLVMDialect
   MLIRTransforms
   MLIRUBDialect
   MLIRIR

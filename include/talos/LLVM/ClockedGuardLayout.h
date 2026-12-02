@@ -47,6 +47,14 @@ inline constexpr llvm::StringLiteral kNBAResetBaseBit =
 /// Only conditions determined by those bits receive a hardware-derived hint.
 /// Combinational kernels keep the default layout: their arms are value
 /// selections taken on most evaluations.
+///
+/// Before LLVM optimization, the MLIR pass weight-native-clocked-guards gives
+/// the arms and entry-condition diamonds of the lowered kernel a weaker hint
+/// (ClockedGuardArmAnalysis), so every partition gets it, including those
+/// ThinLTO optimizes. This pass runs after the driver's own optimization of a
+/// partition and skips branches that carry weights: it weights branches
+/// optimization created and gives reset-level hints to two-sided updates the
+/// MLIR pass left unweighted.
 struct ClockedGuardLayoutPass : llvm::PassInfoMixin<ClockedGuardLayoutPass> {
   llvm::PreservedAnalyses run(llvm::Module &module,
                               llvm::ModuleAnalysisManager &analyses);

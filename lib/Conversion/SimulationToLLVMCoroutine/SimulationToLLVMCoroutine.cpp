@@ -5040,6 +5040,7 @@ public:
       functions.addPass(createTalosThreadConstantBranchesPass());
       functions.addPass(createCanonicalizerPass());
       functions.addPass(createCSEPass());
+      functions.addPass(createWeightNativeClockedGuardsPass());
     }
     if (failed(runPipeline(finalization, module))) {
       signalPassFailure();

@@ -24,7 +24,7 @@
 // CHECK-NEXT: %[[UNKNOWN_POSITIONED:.*]] = llvm.shl %[[UNKNOWN_SELECTED]], %[[DEST]] : i64
 // CHECK-NEXT: %[[UNKNOWN_MASKED:.*]] = llvm.and %[[UNKNOWN_POSITIONED]], %[[MASK]] : i64
 // CHECK-NEXT: %[[HAS_XZ:.*]] = llvm.icmp "ne" %[[UNKNOWN_MASKED]], %[[ZERO]] : i64
-// CHECK-NEXT: llvm.cond_br %[[HAS_XZ]], ^[[MARK:bb[0-9]+]], ^[[MERGE:bb[0-9]+]]
+// CHECK-NEXT: llvm.cond_br %[[HAS_XZ]] weights([1, 16]), ^[[MARK:bb[0-9]+]], ^[[MERGE:bb[0-9]+]]
 // CHECK: ^[[MARK]]:
 // CHECK: llvm.store %[[TRUE]], %[[FALLBACK]] {{.*}} : i8, !llvm.ptr
 // CHECK: %[[OLD_TAINT:.*]] = llvm.load %[[TAINT]]

@@ -616,6 +616,25 @@ def LowerNativeStateAccessPass
                            "talos::native::NativeDialect"];
 }
 
+def WeightNativeClockedGuardsPass
+    : Pass<"weight-native-clocked-guards", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Weight the guards of clocked kernels for block layout";
+  let description = [{
+    In an llvm.func with the clocked_kernel eval role, gives each one-sided
+    guard (ClockedGuardArmAnalysis) branch_weights that predict the bypass of
+    its arm, so code generation lays the arm out of the fall-through path. A
+    two-sided update testing the kernel's entry condition gets the direction
+    most one-sided guards of that condition take, when they agree clearly.
+    Branches that already carry weights keep them.
+
+    The weights are 16:1, below LLVM's predictable-branch threshold on
+    purpose: they order blocks without making LLVM treat the branch as
+    predictable, which would keep a small guarded update as a branch instead
+    of a select. Runs last in finalize-native-functions of optimized modules.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
 def FinalizeNativeFunctionsPass
     : Pass<"finalize-native-functions", "mlir::ModuleOp"> {
   let summary = "Finalize native functions and publish partition manifests";

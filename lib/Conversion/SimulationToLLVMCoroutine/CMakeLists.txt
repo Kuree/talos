@@ -77,6 +77,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   SimulationStatePlaneLowering.cpp
   SimulationStatePlaneMaterialization.cpp
   SimulationSuspensionTypeLowering.cpp
+  NativeClockedGuardWeights.cpp
   SimulationToLLVMCoroutine.cpp
   SimulationToLLVMCoroutineUtils.cpp
   SimulationWaitLowering.cpp
