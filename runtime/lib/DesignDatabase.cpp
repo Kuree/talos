@@ -3590,7 +3590,8 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
         !packedObjectReferenceOffset(database, packed, out.cursor))
       return false;
     out.kind = objectReferenceVPIKind(database, out.cursor);
-    if (out.kind == uint32_t(talos::reflection::VPIObjectKind::SequenceDecl)) {
+    if (out.kind == uint32_t(talos::reflection::VPIObjectKind::SequenceDecl) ||
+        talos::reflection::isVPIMatchCall(out.kind)) {
       out.semantic = UINT32_MAX;
       return true;
     }
@@ -3962,6 +3963,7 @@ bool originalBuiltinTypeDefault(const Database &database, uint32_t index,
 
 bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
+    std::unordered_set<uint32_t> &unclaimedMatchCalls,
     std::vector<std::pair<uint64_t, uint64_t>> &matchOwners) {
   using Kind = talos::reflection::VPIObjectKind;
   using Rel = talos::reflection::VPIRelationKind;
@@ -4243,6 +4245,8 @@ bool validateExpressions(
           childKind = read16(shape + 4);
           bool sequenceDecl = kind == Kind::SequenceInst && child == 0 &&
                               childKind == uint32_t(Kind::SequenceDecl);
+          bool matchCall = matchProjection && child != 0 &&
+                           talos::reflection::isVPIMatchCall(childKind);
           bool sequenceArgument =
               kind == Kind::SequenceInst && child != 0 &&
               talos::reflection::isVPISequenceArgumentDeclaration(childKind);
@@ -4251,7 +4255,7 @@ bool validateExpressions(
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
           bool valid = false;
-          if (sequenceDecl)
+          if (sequenceDecl || matchCall)
             valid = semantic == UINT32_MAX;
           else if (childKind == uint32_t(Kind::NamedEvent))
             valid = eventSlot && semantic < database.semanticTypeCount &&
@@ -4271,7 +4275,8 @@ bool validateExpressions(
           uint32_t name = read32(shape + 8);
           if (name != UINT32_MAX) {
             std::string_view identifier;
-            if (!getString(database, database.strings + name, identifier) ||
+            if (matchCall ||
+                !getString(database, database.strings + name, identifier) ||
                 identifier.empty() ||
                 std::any_of(identifier.begin(), identifier.end(),
                             [](unsigned char byte) {
@@ -4310,7 +4315,8 @@ bool validateExpressions(
               return false;
             continue; // The subject edge is private.
           }
-          if (!childNode || !talos::reflection::isVPIMatchAssignment(childKind))
+          if (childNode ? !talos::reflection::isVPIMatchAssignment(childKind)
+                        : !talos::reflection::isVPIMatchCall(childKind))
             return false;
           selector = uint32_t(Rel::MatchItemRel);
           mode = Mode::Iterate;
@@ -4573,6 +4579,15 @@ bool validateExpressions(
                  uint64_t{first + leafIndex} * kExpressionLeafSize);
       if (encoded >> 30 == 2)
         boundUsed[encoded & ((UINT32_C(1) << 30) - 1)] = 1;
+      if (talos::reflection::isVPIMatchCall(leaf.kind)) {
+        uint32_t packed = 0;
+        if (!recipe || !isObjectOffset(database, leaf.cursor) ||
+            !packedObjectReferenceForCursor(database, leaf.cursor, packed) ||
+            read64(database.data + leaf.cursor + 16) !=
+                database.scopes + uint64_t{scope} * kScopeSize ||
+            !unclaimedMatchCalls.erase(packed))
+          return false;
+      }
       if (recipe) {
         const uint8_t *shape = database.data + database.expressionLeafShapes +
                                (uint64_t{read32(recipe + 24)} + leafIndex) *
@@ -7511,6 +7526,7 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
   }
   std::unordered_set<uint32_t> callObjects;
+  std::unordered_set<uint32_t> unclaimedMatchCalls;
   std::unordered_map<uint32_t, uint32_t> callOwners;
   std::unordered_set<uint32_t> callScopes;
   if (database.threadOriginBindingCount || database.callSiteBindingCount) {
@@ -7571,7 +7587,8 @@ bool validateDatabaseImpl(const Database &database) {
       uint32_t owner = binding.getOwnerCodeUnitIndex();
       if (!id || id > INT64_MAX || (index && id <= previous) ||
           owner >= database.objectCount || !callObjects.insert(packed).second ||
-          (binding.getFlags() & ~UINT32_C(7)) ||
+          (binding.getFlags() &
+           ~(UINT32_C(7) | talos::reflection::callSiteSequenceMatchItem)) ||
           ((binding.getFlags() & 6) && !(binding.getFlags() & 1)) ||
           ((binding.getFlags() & 6) == 6) || binding.getReserved())
         return false;
@@ -7628,6 +7645,13 @@ bool validateDatabaseImpl(const Database &database) {
           kind != static_cast<uint32_t>(Kind::FuncCall) &&
           kind != static_cast<uint32_t>(Kind::TaskCall))
         return false;
+      if (binding.getFlags() & talos::reflection::callSiteSequenceMatchItem) {
+        if (talos::reflection::unpackTableIndexKind(packed) !=
+                TableKind::Object ||
+            !talos::reflection::isVPIMatchCall(kind))
+          return false;
+        unclaimedMatchCalls.insert(packed);
+      }
       uint32_t initializer = 0;
       if (findInitializerSource(database, read64(codeUnit + 8), initializer) &&
           talos::reflection::unpackTableIndexKind(packed) ==
@@ -8052,7 +8076,8 @@ bool validateDatabaseImpl(const Database &database) {
     frozenValueReferenced[valueIndex] = 1;
   }
   std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
-  if (!validateExpressions(database, frozenValueReferenced, matchOwners))
+  if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
+                           matchOwners))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -9166,6 +9191,8 @@ bool validateDatabaseImpl(const Database &database) {
     bool targetExpression = sourceExpressionObjects.count(packedTarget) != 0;
     using Kind = talos::reflection::VPIObjectKind;
     using Relation = talos::reflection::VPIRelationKind;
+    if (selector == uint32_t(Relation::MatchItemRel))
+      return false; // Match items use checked compact expression slots.
     if (sourceKind == uint32_t(Kind::Operation) &&
         targetKind == uint32_t(Kind::NamedEvent) &&
         selector == uint32_t(Relation::OperandRel))

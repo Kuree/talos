@@ -37,6 +37,11 @@
 // CHECK: top.parameter_items subject=1 operation=1
 // CHECK-NEXT: item type=vpiAssignment op=vpiAssignmentOp blocking=1 local=1 rhs=14
 // CHECK-NEXT: match count=1
+// CHECK: compiled match subject=1
+// CHECK-NEXT: subroutine match vpiTaskCall name=record_task target=1 arg=21 end=1
+// CHECK-NEXT: subroutine match vpiFuncCall name=record_function target=1 arg=22 end=1
+// CHECK-NEXT: subroutine match vpiSysTaskCall name=$display
+// CHECK-NEXT: subroutine match end=1
 
 // Details 1 and 3: ## with a range lists both sequences then both bounds; [*3] has one bound as its right bound equals its left.
 module top;
@@ -77,6 +82,15 @@ module top;
     int value;
     (sample_enable, value = 14);
   endsequence
+  int task_value, function_value;
+  task automatic record_task(input int value);
+    task_value = value;
+  endtask
+  function automatic void record_function(input int value);
+    function_value = value;
+  endfunction
+  c_actions: cover sequence (@(posedge clk)
+      (a, record_task(21), record_function(22), $display("matched")));
   import "DPI-C" context function void probe();
   initial begin probe(); $finish; end
 endmodule

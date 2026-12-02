@@ -1004,6 +1004,23 @@ VPIExpressionMaterializer::resolveImpl(
         (!temporal || !reflection::vpiTemporalSequenceOperator(temporal->code)))
       return unsupported();
     if (plan[index].matchItem) {
+      // IEEE 1800-2023 16.11 and 37.54. Reuse the exact source call identity
+      // that the executable match action already exposes through callbacks.
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source)) {
+        auto site = sim::get<sim::metadata::VpiCallSite>(call);
+        auto occurrence =
+            site ? sourceSymbols.lookupSymbolIn<sim::SimVPICallDeclOp>(design,
+                                                                       site)
+                 : sim::SimVPICallDeclOp{};
+        if (!occurrence || !occurrence.getIsMatchItem() ||
+            occurrence.getScopeId() != scope)
+          return unsupported();
+        kind = occurrence.getVpiKind();
+        plan[index].kind = kind;
+        plan[index].endpoint = VPIExpressionEndpoint{
+            sim::VPIObjectRefAttr::get(builder.getContext(), site), kind};
+        continue;
+      }
       kind = uint32_t(Kind::Assignment);
       sourceOnly = true;
       children = getChildren(source);

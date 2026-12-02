@@ -865,6 +865,16 @@ materializeProceduralCalls(sim::SimDesignOp design, const PreparedUnits &units,
                   : call.getIsSystemCall()
                       ? (task ? Kind::SysTaskCall : Kind::SysFuncCall)
                       : (task ? Kind::TaskCall : Kind::FuncCall);
+      // IEEE 1800-2023 16.11. The subject is the first child. Only calls in
+      // the direct match-item slots are eligible, even if an argument itself
+      // contains another call in the same scope.
+      bool matchItem =
+          source->getPrevNode() &&
+          isa<semantic::SVSequenceWithMatchExprOp,
+              semantic::SVFirstMatchAssertionExprOp>(source->getParentOp()) &&
+          (task ||
+           (kind != Kind::SysFuncCall &&
+            isa_and_nonnull<semantic::VoidType>(call.getSemanticType())));
       IntegerAttr statementID, enclosingID, calleeID;
       for (Operation *parent = call->getParentOp();
            parent && parent != unit.source; parent = parent->getParentOp()) {
@@ -916,7 +926,7 @@ materializeProceduralCalls(sim::SimDesignOp design, const PreparedUnits &units,
           builder, getSemanticLocation(call),
           ("__talos_vpi_call_" + Twine(nextID)).str(), nextID, unit.id,
           owner.getScopeId(), static_cast<uint32_t>(kind), call.getCalleeName(),
-          statementID, enclosingID, calleeID, isVirtual);
+          statementID, enclosingID, calleeID, isVirtual, matchItem);
       symbols.insert(declaration);
       sim::set<sim::metadata::VpiCallSite>(
           call, FlatSymbolRefAttr::get(declaration.getSymNameAttr()));

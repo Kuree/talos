@@ -1,5 +1,6 @@
 //===- GeneratedVPIStaticArraysTest.cpp - Static array VPI tests --------===//
 
+#include "../lib/RuntimeInternal.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
@@ -2036,6 +2037,124 @@ TEST(GeneratedVPIStaticArrays, RejectsIncorrectMatchAssignmentArity) {
     return;
   }
   FAIL() << "missing match increment fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, ReusesCompiledMatchCallOccurrencesInOrder) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.compiled_match";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  vpiHandle subject = vpi_handle(vpiExpr, declaration);
+  ASSERT_NE(subject, nullptr);
+  vpiHandle items = vpi_iterate(vpiMatchItem, subject);
+  ASSERT_NE(items, nullptr);
+  vpiHandle first = vpi_scan(items);
+  vpiHandle second = vpi_scan(items);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, first), vpiSysTaskCall);
+  EXPECT_EQ(vpi_get(vpiType, second), vpiSysTaskCall);
+  EXPECT_STREQ(vpi_get_str(vpiName, first), "$display");
+  EXPECT_STREQ(vpi_get_str(vpiName, second), "$display");
+  EXPECT_EQ(vpi_compare_objects(first, second), 0);
+  EXPECT_EQ(vpi_scan(items), nullptr);
+
+  talos_rt_design_cursor_v1 owner{};
+  ASSERT_EQ(talos_rt_cached_design_lookup(
+                fixture.context, reinterpret_cast<const uint8_t *>(name),
+                sizeof(name) - 1, &owner),
+            TALOS_RT_OK);
+  VPIRelationRange relation;
+  ASSERT_EQ(talos_rt_cached_vpi_relation_range(fixture.context, owner, vpiExpr,
+                                               false, &relation),
+            TALOS_RT_OK);
+  talos_rt_design_cursor_v1 projection{};
+  uint32_t kind = 0;
+  bool statement = false;
+  ASSERT_EQ(talos_rt_cached_vpi_relation_target(fixture.context, relation.first,
+                                                &projection, &kind, &statement),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_cached_vpi_relation_range(fixture.context, projection,
+                                               vpiMatchItem, true, &relation),
+            TALOS_RT_OK);
+  ASSERT_EQ(relation.count, 2u);
+  for (uint32_t ordinal = 0; ordinal != relation.count; ++ordinal) {
+    talos_rt_design_cursor_v1 site{}, target{};
+    uint64_t codeUnit = 0;
+    ASSERT_EQ(talos_rt_cached_vpi_call(fixture.context, ordinal + 1, &site,
+                                       &codeUnit, &statement),
+              TALOS_RT_OK);
+    EXPECT_FALSE(statement);
+    ASSERT_EQ(talos_rt_cached_vpi_relation_target(fixture.context,
+                                                  relation.first + ordinal,
+                                                  &target, &kind, &statement),
+              TALOS_RT_OK);
+    EXPECT_EQ(target.offset, site.offset);
+    EXPECT_EQ(kind, vpiSysTaskCall);
+    EXPECT_FALSE(statement);
+  }
+  for (vpiHandle handle : {declaration, subject, first, second})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsMatchCallLeafWithAnInvalidShape) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionLeafShapeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() +
+                     directory.getExpressionLeafShapeOffset() +
+                     index * ExpressionLeafShapeLayout.size;
+    if (ExpressionLeafShapeView(bytes).getKind() != vpiSysTaskCall)
+      continue;
+    ExpressionLeafShapeWriter(bytes).setKind(vpiSysFuncCall);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing system task match call fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsUnmarkedAndReusedMatchCallSites) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  ASSERT_EQ(directory.getCallSiteBindingCount(), 2u);
+  uint8_t *first = image.bytes.data() + directory.getCallSiteBindingOffset();
+  CallSiteBindingView a(first), b(first + CallSiteBindingLayout.size);
+  ASSERT_EQ(a.getFlags(), callSiteSequenceMatchItem);
+  ASSERT_EQ(b.getFlags(), callSiteSequenceMatchItem);
+  CallSiteBindingWriter(first).setFlags(0);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+  CallSiteBindingWriter(first).setFlags(callSiteSequenceMatchItem);
+
+  constexpr uint32_t physicalObjectLeaf = UINT32_C(1) << 30;
+  uint32_t firstTarget =
+      physicalObjectLeaf | unpackTableIndex(a.getObjectIndexAndTable());
+  uint32_t secondTarget =
+      physicalObjectLeaf | unpackTableIndex(b.getObjectIndexAndTable());
+  for (uint64_t index = 0; index != directory.getExpressionLeafCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionLeafOffset() +
+                     index * ExpressionLeafLayout.size;
+    if (ExpressionLeafView(bytes).getTarget() != secondTarget)
+      continue;
+    ExpressionLeafWriter(bytes).setTarget(firstTarget);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing second system task match call target";
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsMatchWritesToAnotherSequenceLocal) {

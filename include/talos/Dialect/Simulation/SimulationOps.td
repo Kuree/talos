@@ -448,7 +448,7 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
                        OptionalAttr<I64Attr>:$statement_id,
                        OptionalAttr<I64Attr>:$enclosing_statement_id,
                        OptionalAttr<I64Attr>:$callee_code_unit_id,
-                       UnitAttr:$is_indirect);
+                       UnitAttr:$is_indirect, UnitAttr:$is_match_item);
   let assemblyFormat = [{$sym_name `id` $id `in` $code_unit_id `scope`
     $scope_id `type` $vpi_kind `name` $name
     (`statement` $statement_id^)? (`within` $enclosing_statement_id^)?

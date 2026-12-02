@@ -469,6 +469,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
   SymbolTableCollection referenceSymbols;
   std::optional<DenseSet<Attribute>> caseItems;
   for (auto relation : design.getOps<SimVPIRelationDeclOp>()) {
+    if (relation.getSelector() == uint32_t(Relation::MatchItemRel)) {
+      auto source = relation.getSource();
+      auto projection =
+          source.getKind() == VPIObjectRefKind::Symbol
+              ? referenceSymbols
+                    .lookupNearestSymbolFrom<SimVPIExpressionDeclOp>(
+                        relation, source.getSymbol())
+              : SimVPIExpressionDeclOp{};
+      if (!projection || !projection.getMatchedSubjectAttr())
+        return relation.emitOpError("match items require a source projection");
+    }
     if (relation.getTarget().getKind() != VPIObjectRefKind::DefinitionMember ||
         relation.getMode() == VPIRelationMode::Handle)
       continue;
@@ -826,6 +837,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     return {};
   };
   DenseMap<Attribute, Attribute> parents;
+  DenseSet<Operation *> usedMatchCalls;
   for (auto expression : expressions) {
     auto self = symbolic(expression.getSymNameAttr());
     auto owner = endpoints.find(expression.getOwner());
@@ -954,11 +966,23 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         auto item = endpoints.find(relation.getTarget());
         if (relation.getSelector() != uint32_t(Relation::MatchItemRel) ||
             relation.getMode() != VPIRelationMode::Iterate ||
-            item == endpoints.end() ||
-            !isa_and_nonnull<SimVPIExpressionDeclOp>(item->second.operation) ||
-            !reflection::isVPIMatchAssignment(item->second.kind))
+            item == endpoints.end())
           return expression.emitOpError(
-              "projection items require exact owned match assignments");
+              "projection requires an exact match-item relation");
+        auto call =
+            dyn_cast_if_present<SimVPICallDeclOp>(item->second.operation);
+        bool assignment =
+            isa_and_nonnull<SimVPIExpressionDeclOp>(item->second.operation) &&
+            reflection::isVPIMatchAssignment(item->second.kind);
+        if (!assignment && (!call || !call.getIsMatchItem() ||
+                            call.getScopeId() != *expression.getScopeId()))
+          return expression.emitOpError(
+              "projection items require an owned assignment or an exact "
+              "expression call in the same scope");
+        if (call && (get<metadata::VpiExpressionIdentifier>(relation) ||
+                     !usedMatchCalls.insert(call).second))
+          return relation.emitOpError(
+              "match call requires one projection slot without a leaf name");
       }
       continue;
     }

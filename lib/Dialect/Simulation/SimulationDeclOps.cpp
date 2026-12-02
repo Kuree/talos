@@ -12,6 +12,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -861,6 +862,9 @@ LogicalResult SimVPICallDeclOp::verify() {
        getVpiKind() == static_cast<uint32_t>(Kind::SysTaskCall)) &&
       getCalleeCodeUnitIdAttr())
     return emitOpError("system call cannot name a source code-unit callee");
+  if (getIsMatchItem() &&
+      (getStatementId() || !reflection::isVPIMatchCall(getVpiKind())))
+    return emitOpError("sequence match call requires an exact expression call");
   return success();
 }
 

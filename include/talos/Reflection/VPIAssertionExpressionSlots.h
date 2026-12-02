@@ -19,6 +19,20 @@ inline constexpr bool isVPIMatchAssignment(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::Assignment);
 }
 
+// IEEE 1800-2023 16.11 permits tasks and void functions as match items.
+inline constexpr bool isVPIMatchCall(uint32_t kind) {
+  switch (static_cast<VPIObjectKind>(kind)) {
+  case VPIObjectKind::TaskCall:
+  case VPIObjectKind::SysTaskCall:
+  case VPIObjectKind::MethodTaskCall:
+  case VPIObjectKind::FuncCall:
+  case VPIObjectKind::MethodFuncCall:
+    return true;
+  default:
+    return false;
+  }
+}
+
 inline constexpr bool isVPIMatchLvalueSelection(uint32_t kind) {
   return isVPIBitSelection(kind) ||
          kind == uint32_t(VPIObjectKind::PartSelect) ||

@@ -670,6 +670,20 @@ module attributes {
         selector 77 handle ordinal 0 to <kind = symbol, symbol = @matched_local>
         {simulation.vpi_expression_identifier = "sample"}
 
+    simulation.vpi_object.anchor @compiled_match id 85 type 661 in 1
+        parent @top ordinal 22 hierarchy "top.compiled_match" debug "compiled_match"
+    simulation.vpi_expression.decl @call_subject id 35 type 48 in 1
+        owned_by <kind = symbol, symbol = @compiled_match> selector 102 handle ordinal 0
+        <{source_only, matched_subject = #simulation.vpi_ref<kind = storage, id = 0 : i64>}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @compiled_match>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @call_subject>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @call_subject>
+        selector 741 iterate ordinal 0 to <kind = symbol, symbol = @first_match_call>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @call_subject>
+        selector 741 iterate ordinal 1 to <kind = symbol, symbol = @second_match_call>
+    simulation.vpi_call.decl @first_match_call id 1 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:12)
+    simulation.vpi_call.decl @second_match_call id 2 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:25)
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

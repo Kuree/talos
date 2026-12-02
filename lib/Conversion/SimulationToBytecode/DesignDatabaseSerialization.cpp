@@ -1778,7 +1778,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
          codeUnitObjectIndices.lookup(call.getCodeUnitId()),
          static_cast<uint32_t>(call.getIsIndirect()) |
              (classDispatchCalls.contains(call.getSymName()) ? 2u : 0u) |
-             (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u)});
+             (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u) |
+             (call.getIsMatchItem() ? callSiteSequenceMatchItem : 0u)});
   }
 
   for (sim::SimVPILocalDeclOp local : localDeclarations) {
@@ -5565,7 +5566,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                 ? objects[object->index].identity
                                 : staticObjects[object->index].identity;
       uint32_t type = UINT32_MAX;
-      if (object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
+      auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(use);
+      auto call = dyn_cast_if_present<sim::SimVPICallDeclOp>(identity);
+      bool matchCall =
+          call && call.getIsMatchItem() && relation &&
+          relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel);
+      if (!matchCall &&
+          object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
         if (!index)

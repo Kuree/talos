@@ -112,6 +112,32 @@ static void match_assignments(char *name, int operator, char *subject_name) {
   }
   printf("match count=%d\n", count);
 }
+static void match_calls(void) {
+  vpiHandle subject = expr_of("top.c_actions");
+  printf("compiled match subject=%d\n",
+         same(subject, vpi_handle_by_name("top.a", 0)));
+  vpiHandle items = subject ? vpi_iterate(vpiMatchItem, subject) : 0;
+  for (vpiHandle item; items && (item = vpi_scan(items));) {
+    int type = vpi_get(vpiType, item);
+    printf("subroutine match %s", str(vpiType, item));
+    printf(" name=%s", str(vpiName, item));
+    if (type == vpiTaskCall || type == vpiFuncCall) {
+      vpiHandle expected = vpi_handle_by_name(
+          type == vpiTaskCall ? "top.record_task" : "top.record_function", 0);
+      vpiHandle target =
+          vpi_handle(type == vpiTaskCall ? vpiTask : vpiFunction, item);
+      vpiHandle args = vpi_iterate(vpiArgument, item);
+      vpiHandle arg = args ? vpi_scan(args) : 0;
+      s_vpi_value value = {.format = vpiIntVal};
+      if (arg)
+        vpi_get_value(arg, &value);
+      printf(" target=%d arg=%d end=%d", same(target, expected),
+             value.value.integer, args && vpi_scan(args) == 0);
+    }
+    puts("");
+  }
+  printf("subroutine match end=%d\n", items != 0);
+}
 void probe(void) {
   vpiHandle e = expr_of("top.c_int");
   printf("top=%s intersect=%d\n", str(vpiType, e), e && vpi_get(vpiOpType, e) == vpiIntersectOp);
@@ -144,4 +170,5 @@ void probe(void) {
   match_assignments("top.first_items", vpiFirstMatchOp, "top.a");
   match_assignments("top.repeat_items", vpiConsecutiveRepeatOp, "top.a");
   match_assignments("top.parameter_items", 0, "top.sample_enable");
+  match_calls();
 }
