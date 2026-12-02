@@ -1,0 +1,6 @@
+// REQUIRES: native-elf
+// The driver reads the dynamic segment, so it finds the startup table of a
+// library without section headers too.
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_second.so -o %t.full.so
+// RUN: llvm-objcopy --strip-sections %t.full.so %t.so
+// RUN: not talos --vpi=off %S/vpi-startup-off.sv %t.so -o %t.exe 2>&1 | FileCheck %S/vpi-startup-off.sv

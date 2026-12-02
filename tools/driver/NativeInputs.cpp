@@ -11,7 +11,6 @@
 #include "llvm/Object/ELF.h"
 #include "llvm/Object/MachO.h"
 #include "llvm/Object/MachOUniversal.h"
-#include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -63,12 +62,24 @@ bool isTextual(StringRef contents) {
   return true;
 }
 
-Expected<std::optional<std::string>> readELFSoname(StringRef path) {
+struct ELFSharedObject {
+  std::optional<std::string> soname;
+  bool hasVPIStartup = false;
+};
+
+/// Reads a shared object's DT_SONAME and whether its dynamic symbol table
+/// defines `vlog_startup_routines` (IEEE 1800-2023 36.9.1), without loading it:
+/// a VPI application leaves the vpi_* routines undefined for the simulator to
+/// provide, so the compiler's own process cannot load one bound immediately.
+/// Both come from the dynamic segment, as the loader sees them, so a library
+/// without section headers is read too.
+Expected<ELFSharedObject> readELFSharedObject(StringRef path) {
+  using ELFT = object::ELF64LE;
   ErrorOr<std::unique_ptr<MemoryBuffer>> buffer = MemoryBuffer::getFile(path);
   if (!buffer)
     return errorCodeToError(buffer.getError());
-  Expected<object::ELFFile<object::ELF64LE>> elf =
-      object::ELFFile<object::ELF64LE>::create((*buffer)->getBuffer());
+  Expected<object::ELFFile<ELFT>> elf =
+      object::ELFFile<ELFT>::create((*buffer)->getBuffer());
   if (!elf)
     return elf.takeError();
   Triple targetTriple(TALOS_NATIVE_TARGET_TRIPLE);
@@ -77,40 +88,98 @@ Expected<std::optional<std::string>> readELFSoname(StringRef path) {
       ELF::convertArchNameToEMachine(targetTriple.getArchName()))
     return createStringError(inconvertibleErrorCode(),
                              "ELF shared object is not for the native target");
-  Expected<object::ELFFile<object::ELF64LE>::Elf_Shdr_Range> sections =
-      elf->sections();
+  Expected<object::ELFFile<ELFT>::Elf_Dyn_Range> entries =
+      elf->dynamicEntries();
+  if (!entries)
+    return entries.takeError();
+  std::optional<uint64_t> sonameOffset, stringsAddress, stringsSize,
+      symbolsAddress;
+  for (const ELFT::Dyn &entry : *entries) {
+    if (entry.d_tag == ELF::DT_NULL)
+      break;
+    if (entry.d_tag == ELF::DT_SONAME)
+      sonameOffset = entry.getVal();
+    else if (entry.d_tag == ELF::DT_STRTAB)
+      stringsAddress = entry.getPtr();
+    else if (entry.d_tag == ELF::DT_STRSZ)
+      stringsSize = entry.getVal();
+    else if (entry.d_tag == ELF::DT_SYMTAB)
+      symbolsAddress = entry.getPtr();
+  }
+  ELFSharedObject result;
+  if (!sonameOffset && !symbolsAddress)
+    return result;
+  StringRef contents = (*buffer)->getBuffer();
+  auto mapped = [&](uint64_t address, uint64_t size,
+                    StringRef what) -> Expected<const char *> {
+    Expected<const uint8_t *> pointer = elf->toMappedAddr(address);
+    if (!pointer)
+      return pointer.takeError();
+    const char *begin = reinterpret_cast<const char *>(*pointer);
+    if (begin < contents.begin() || begin > contents.end() ||
+        size > static_cast<uint64_t>(contents.end() - begin))
+      return createStringError(inconvertibleErrorCode(),
+                               Twine(what) + " extends past the end of file");
+    return begin;
+  };
+  if (!stringsAddress || !stringsSize)
+    return createStringError(inconvertibleErrorCode(),
+                             "dynamic section has no string table");
+  Expected<const char *> stringsBegin =
+      mapped(*stringsAddress, *stringsSize, "dynamic string table");
+  if (!stringsBegin)
+    return stringsBegin.takeError();
+  StringRef strings(*stringsBegin, *stringsSize);
+  auto stringAt = [&](uint64_t offset, StringRef what) -> Expected<StringRef> {
+    if (offset >= strings.size())
+      return createStringError(inconvertibleErrorCode(),
+                               Twine(what) + " has an invalid string offset");
+    StringRef tail = strings.drop_front(offset);
+    size_t terminator = tail.find('\0');
+    if (terminator == StringRef::npos)
+      return createStringError(inconvertibleErrorCode(),
+                               Twine(what) + " is not NUL terminated");
+    return tail.take_front(terminator);
+  };
+  if (sonameOffset) {
+    Expected<StringRef> soname = stringAt(*sonameOffset, "DT_SONAME");
+    if (!soname)
+      return soname.takeError();
+    result.soname = soname->str();
+  }
+  if (!symbolsAddress)
+    return result;
+  // getDynSymtabSize divides by the .dynsym entry size without checking it.
+  Expected<object::ELFFile<ELFT>::Elf_Shdr_Range> sections = elf->sections();
   if (!sections)
     return sections.takeError();
-  for (const object::ELF64LE::Shdr &section : *sections) {
-    if (section.sh_type != ELF::SHT_DYNAMIC)
+  for (const ELFT::Shdr &section : *sections)
+    if (section.sh_type == ELF::SHT_DYNSYM &&
+        section.sh_entsize != sizeof(ELFT::Sym))
+      return createStringError(inconvertibleErrorCode(),
+                               "dynamic symbol table has an invalid entry size");
+  Expected<uint64_t> symbolCount = elf->getDynSymtabSize();
+  if (!symbolCount)
+    return symbolCount.takeError();
+  if (*symbolCount > contents.size() / sizeof(ELFT::Sym))
+    return createStringError(inconvertibleErrorCode(),
+                             "dynamic symbol table is larger than the file");
+  Expected<const char *> symbolsBegin =
+      mapped(*symbolsAddress, *symbolCount * sizeof(ELFT::Sym),
+             "dynamic symbol table");
+  if (!symbolsBegin)
+    return symbolsBegin.takeError();
+  ArrayRef<ELFT::Sym> symbols(
+      reinterpret_cast<const ELFT::Sym *>(*symbolsBegin), *symbolCount);
+  for (const ELFT::Sym &symbol : symbols) {
+    if (symbol.isUndefined() || symbol.getBinding() == ELF::STB_LOCAL)
       continue;
-    Expected<ArrayRef<object::ELF64LE::Dyn>> entries =
-        elf->template getSectionContentsAsArray<object::ELF64LE::Dyn>(section);
-    if (!entries)
-      return entries.takeError();
-    Expected<const object::ELF64LE::Shdr *> stringSection =
-        elf->getSection(section.sh_link);
-    if (!stringSection)
-      return stringSection.takeError();
-    Expected<StringRef> strings = elf->getStringTable(**stringSection);
-    if (!strings)
-      return strings.takeError();
-    for (const object::ELF64LE::Dyn &entry : *entries) {
-      if (entry.d_tag != ELF::DT_SONAME)
-        continue;
-      uint64_t offset = entry.getVal();
-      if (offset >= strings->size())
-        return createStringError(inconvertibleErrorCode(),
-                                 "DT_SONAME has an invalid string offset");
-      StringRef tail = strings->drop_front(offset);
-      size_t terminator = tail.find('\0');
-      if (terminator == StringRef::npos)
-        return createStringError(inconvertibleErrorCode(),
-                                 "DT_SONAME is not NUL terminated");
-      return std::optional<std::string>(tail.take_front(terminator).str());
-    }
+    Expected<StringRef> name = stringAt(symbol.st_name, "dynamic symbol name");
+    if (!name)
+      return name.takeError();
+    result.hasVPIStartup |= *name == "vlog_startup_routines";
   }
-  return std::optional<std::string>();
+  return result;
 }
 
 // Universal files are linked through their native slice, which may be an
@@ -303,23 +372,24 @@ LogicalResult classifySharedLibrary(StringRef suppliedPath, file_magic magic,
     flatNamespace = dylib->flatNamespace;
     hasVPIStartup = dylib->hasVPIStartup;
   } else {
-    Expected<std::optional<std::string>> soname = readELFSoname(canonical);
-    if (!soname) {
+    Expected<ELFSharedObject> shared = readELFSharedObject(canonical);
+    if (!shared) {
       error(Twine("could not inspect shared library '") + suppliedPath +
-            "': " + toString(soname.takeError()));
+            "': " + toString(shared.takeError()));
       return failure();
     }
-    if (soname->has_value() && (*soname)->empty()) {
+    if (shared->soname && shared->soname->empty()) {
       error(Twine("shared library '") + suppliedPath +
             "' has an empty DT_SONAME");
       return failure();
     }
-    if (soname->has_value() && (*soname)->find('/') != std::string::npos) {
+    if (shared->soname && shared->soname->find('/') != std::string::npos) {
       error(Twine("shared library '") + suppliedPath +
             "' has a DT_SONAME containing '/'");
       return failure();
     }
-    embeddedName = std::move(*soname);
+    embeddedName = std::move(shared->soname);
+    hasVPIStartup = shared->hasVPIStartup;
   }
 
   SmallString<256> parent(sys::path::parent_path(suppliedPath));
@@ -342,19 +412,6 @@ LogicalResult classifySharedLibrary(StringRef suppliedPath, file_magic magic,
     return failure();
   }
 
-  if (!coff && !macho) {
-    std::string loaderDiagnostic;
-    sys::DynamicLibrary library =
-        sys::DynamicLibrary::getLibrary(canonical.c_str(), &loaderDiagnostic);
-    if (!library.isValid()) {
-      error(Twine("could not load shared library '") + suppliedPath +
-            "' while probing VPI startup: " + loaderDiagnostic);
-      return failure();
-    }
-    hasVPIStartup =
-        library.getAddressOfSymbol("vlog_startup_routines") != nullptr;
-    sys::DynamicLibrary::closeLibrary(library);
-  }
   if (hasVPIStartup && vpiMode == "off") {
     error(Twine("shared library '") + suppliedPath +
           "' exports vlog_startup_routines but --vpi=off");

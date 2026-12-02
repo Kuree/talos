@@ -1,9 +1,10 @@
 // REQUIRES: native-elf
 // Each library's startup table runs once, in positional-input order, before
-// the lifecycle callbacks; the simulator exports the vpi_* routines.
+// the lifecycle callbacks; the simulator exports the vpi_* routines that an
+// immediately bound library needs.
 // RUN: mkdir -p %t.dir/lib %t.dir/bin
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_first.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_first.so -o %t.dir/lib/libtalos_vpi_first.so
-// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_second.so -o %t.dir/lib/libtalos_vpi_second.so
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi_startup_second.c -I%resource_dir/include -Wl,-soname,libtalos_vpi_second.so -Wl,-z,now -o %t.dir/lib/libtalos_vpi_second.so
 // RUN: cd %t.dir && talos --vpi=full %s lib/libtalos_vpi_first.so lib/libtalos_vpi_first.so lib/libtalos_vpi_second.so -o bin/simulator
 // RUN: %t.dir/bin/simulator | FileCheck %s --check-prefix=OUTPUT
 // RUN: llvm-readelf -d %t.dir/bin/simulator | FileCheck %s --check-prefix=DYNAMIC

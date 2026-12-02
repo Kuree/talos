@@ -8,6 +8,8 @@
 // RUN: not talos %S/dpi.sv %t.probe-failure.so -o %t.probe-failure 2>&1 | FileCheck %s --check-prefix=PROBE-FAILURE
 
 // COLLISION: duplicate runtime loader identity 'plugin.so'
-// PROBE-FAILURE: could not load shared library
-// PROBE-FAILURE-SAME: undefined symbol: talos_missing_probe_symbol
+// The driver reads shared libraries without loading them, so the final link
+// reports a symbol that nothing provides.
+// PROBE-FAILURE: undefined reference: talos_missing_probe_symbol
+// PROBE-FAILURE-NEXT: referenced by {{.*}}probe-failure.so
 // WASM-NATIVE: native input '{{.*}}.so' is only valid when linking a final executable
