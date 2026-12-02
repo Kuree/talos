@@ -64,6 +64,22 @@ inline constexpr uint16_t expressionRootDefinitionMember = UINT16_C(1) << 1;
 // when absent), and Ordinal the source line. No recipe or leaf is referenced.
 inline constexpr uint16_t expressionRootConcreteTypeDefault = UINT16_C(1) << 2;
 
+// Source-only operations reuse ExpressionNode.FrozenValueIndex. The legacy
+// no-value sentinel continues to describe an ordinary source-only operation.
+inline constexpr uint32_t expressionTemporal = UINT32_C(1) << 0;
+inline constexpr uint32_t expressionStrengthKnown = UINT32_C(1) << 1;
+inline constexpr uint32_t expressionStrong = UINT32_C(1) << 2;
+inline constexpr uint32_t expressionSourceFlagMask =
+    expressionTemporal | expressionStrengthKnown | expressionStrong;
+inline constexpr uint32_t expressionSourceFlags(uint32_t word) {
+  return word == UINT32_MAX ? 0 : word;
+}
+inline constexpr bool validExpressionSourceFlags(uint32_t flags) {
+  return !(flags & ~expressionSourceFlagMask) &&
+         (!flags || (flags & expressionTemporal)) &&
+         (!(flags & expressionStrong) || (flags & expressionStrengthKnown));
+}
+
 enum class FrozenValueKind : uint8_t {
   Packed = 1,
 };

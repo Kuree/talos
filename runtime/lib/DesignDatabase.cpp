@@ -6,6 +6,7 @@
 #include "VPIExpressionValue.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITemporalBounds.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -4064,15 +4065,39 @@ bool validateExpressions(const Database &database,
         return false;
       Kind kind = static_cast<Kind>(read16(node));
       uint16_t code = read16(node + 2);
+      uint32_t sourceFlags =
+          sourceOnly
+              ? talos::reflection::expressionSourceFlags(read32(node + 28))
+              : 0;
+      bool temporal = sourceFlags & talos::reflection::expressionTemporal;
+      uint32_t firstBound = temporal
+                                ? talos::reflection::firstVPITemporalBound(code)
+                                : UINT32_MAX;
       if (definitionDefault && kind != Kind::Constant &&
           (kind != Kind::Operation || !sourceOnly ||
            (!talos::reflection::findVPISourceOperator(code) && code != 33 &&
             code != 34)))
         return false;
       if (sourceOnly) {
-        if (kind != Kind::Operation || read32(node + 28) != UINT32_MAX ||
-            !talos::reflection::validVPISourceOnlyArity(code, size))
+        using namespace talos::reflection;
+        if (kind == Kind::Constant) {
+          if (definitionDefault || code != 10 || size ||
+              read32(node + 28) != UINT32_MAX)
+            return false;
+        } else if (kind != Kind::Operation ||
+                   !validExpressionSourceFlags(sourceFlags)) {
           return false;
+        } else if (temporal) {
+          bool strength = sourceFlags & expressionStrengthKnown;
+          if (definitionDefault || !validVPITemporalArity(code, size) ||
+              (vpiTemporalOperatorHasStrength(code) && !strength) ||
+              (strength && !vpiTemporalOperatorHasStrength(code) &&
+               !vpiTemporalSequenceOperator(code)))
+            return false;
+        } else if (read32(node + 28) != UINT32_MAX ||
+                   !validVPISourceOnlyArity(code, size)) {
+          return false;
+        }
       } else if (kind == Kind::Constant) {
         VPIFrozenValue frozen{};
         uint32_t value = read32(node + 28);
@@ -4115,10 +4140,46 @@ bool validateExpressions(const Database &database,
         } else
           return false;
       }
+      auto readOperand = [&](uint32_t child) {
+        return read32(database.data + database.expressionOperands +
+                      (nextOperand + start + child) * kExpressionOperandSize);
+      };
+      using Bound = talos::reflection::VPITemporalBound;
+      auto readBound = [&](uint32_t child) -> Bound {
+        uint32_t operand = readOperand(child);
+        if (operand & kExpressionOperandLeafFlag)
+          return {};
+        const uint8_t *bound = expressionNode(database, recipe, operand);
+        if (!bound || read16(bound) != uint16_t(Kind::Constant))
+          return {};
+        if (read32(bound + 4) == UINT32_MAX)
+          return {Bound::Unbounded};
+        VPIFrozenValue value{};
+        if (!expressionFrozen(database, read32(bound + 28), value) ||
+            !value.bitWidth || value.bitWidth > 64)
+          return {};
+        uint64_t result = 0;
+        uint64_t bytes = (value.bitWidth + 7) / 8;
+        if (value.payloadSize != bytes * 2)
+          return {};
+        for (uint64_t byte = 0; byte != bytes; ++byte) {
+          if (value.payload[bytes + byte])
+            return {};
+          result |= uint64_t{value.payload[byte]} << (8 * byte);
+        }
+        if (result > INT64_MAX ||
+            ((value.kindAndFlags & talos::reflection::frozenValueSigned) &&
+             (result >> (value.bitWidth - 1))))
+          return {};
+        return {Bound::Finite, result};
+      };
+      if (temporal &&
+          !talos::reflection::validVPITemporalBounds(
+              code, size, sourceFlags & talos::reflection::expressionStrong,
+              readBound))
+        return false;
       for (uint32_t child = 0; child != size; ++child) {
-        uint32_t operand =
-            read32(database.data + database.expressionOperands +
-                   (nextOperand + start + child) * kExpressionOperandSize);
+        uint32_t operand = readOperand(child);
         uint32_t childKind = 0;
         if (operand & kExpressionOperandLeafFlag) {
           uint32_t leafIndex = operand & ~kExpressionOperandLeafFlag;
@@ -4153,7 +4214,9 @@ bool validateExpressions(const Database &database,
           if (operand <= ordinal || operand >= count || owned[operand]++)
             return false;
           const uint8_t *childNode = expressionNode(database, recipe, operand);
-          if (!sourceOnly && read32(childNode + 4) == UINT32_MAX)
+          if (read32(childNode + 4) == UINT32_MAX &&
+              (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
+                               child < firstBound)))
             return false;
           childKind = read16(childNode);
         }
@@ -11164,6 +11227,15 @@ talos_rt_status designVPIFixedProperty(const Database &database,
       outValue->payload = read16(node + 2);
       return TALOS_RT_OK;
     }
+    if (selector == 656 /* vpiOpStrong */ && read32(node + 4) == UINT32_MAX) {
+      auto flags = talos::reflection::expressionSourceFlags(read32(node + 28));
+      if (!(flags & talos::reflection::expressionStrengthKnown))
+        return TALOS_RT_EOF;
+      outValue->kind =
+          uint8_t(talos::reflection::VPIPropertyValueKind::Boolean);
+      outValue->payload = (flags & talos::reflection::expressionStrong) != 0;
+      return TALOS_RT_OK;
+    }
     if (selector == 6 && read32(node + 20)) {
       outValue->kind =
           uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
@@ -13952,7 +14024,8 @@ talos_rt_cached_vpi_frozen_value(const talos_rt_context *context,
   const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
   if (database && expressionForCursor(*database, cursor.offset, rootIndex,
                                       ordinal, root, recipe, node))
-    return expressionFrozen(*database, read32(node + 28), *outValue)
+    return read32(node + 4) != UINT32_MAX &&
+                   expressionFrozen(*database, read32(node + 28), *outValue)
                ? TALOS_RT_OK
                : TALOS_RT_EOF;
   uint32_t scope = 0, memberIndex = 0, specialization = 0;
@@ -15046,8 +15119,11 @@ talos_rt_cached_vpi_expression(const talos_rt_context *context,
   outInfo->code = read16(node + 2);
   outInfo->operandCount = read32(node + 12);
   outInfo->sourceOnly = read32(node + 4) == UINT32_MAX;
-  if (outInfo->sourceOnly)
+  if (outInfo->sourceOnly) {
+    outInfo->sourceFlags =
+        talos::reflection::expressionSourceFlags(read32(node + 28));
     return TALOS_RT_OK;
+  }
   outInfo->semantic.offset = uint64_t{read32(node + 4)} + 1;
   if (semanticPackedBitWidth(*database, read32(node + 4), &outInfo->bitWidth) !=
       TALOS_RT_OK)

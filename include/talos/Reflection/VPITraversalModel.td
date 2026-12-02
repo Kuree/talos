@@ -1267,7 +1267,8 @@ def GenericProperty : VPIProperty<"vpiGeneric", 653, BooleanProperty,
 def CompatibilityModeProperty : VPIProperty<"vpiCompatibilityMode", 654,
   IntegerProperty, NullOnlyPropertyObjects, "Annex M">;
 def OpStrongProperty : VPIProperty<"vpiOpStrong", 656, BooleanProperty,
-  PropertySpecificationObjects, "37.52">;
+  PropertySpecificationObjects, "37.52", StaticProperty, DeniedWhenProtected,
+  0, NoPropertyObjects, NoPropertyObjects, OptionalImageProperty>;
 def IsDeferredProperty : VPIProperty<"vpiIsDeferred", 657, IntegerProperty,
   ImmediateAssertionPropertyObjects, "37.55", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,

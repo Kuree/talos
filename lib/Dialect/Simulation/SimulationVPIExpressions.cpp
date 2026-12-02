@@ -5,7 +5,9 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
+#include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITemporalBounds.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -357,11 +359,15 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     return emitOpError(
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
+  uint32_t flags = getSourceFlags().value_or(0);
+  bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
   if (sourceOnly) {
-    if (getVpiKind() != uint32_t(Kind::Operation) || getTypeAttr() ||
-        getVpiTypeAttr())
+    if ((!unbounded && getVpiKind() != uint32_t(Kind::Operation)) ||
+        getTypeAttr() || getVpiTypeAttr() || getImmutableValueAttr() ||
+        (unbounded && getDefinitionAttr()))
       return emitOpError(
-          "source_only requires an Operation without result types");
+          "source_only requires an Operation or unbounded Constant without "
+          "result types or stored value");
   } else {
     if (!getTypeAttr() || !getVpiTypeAttr() || !isIntegral(getVpiTypeAttr()) ||
         !getPackedScalarType(getTypeAttr().getValue()) ||
@@ -377,7 +383,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       kind != Kind::PartSelect && kind != Kind::IndexedPartSelect &&
       !reflection::isVPIBitSelection(getVpiKind()))
     return emitOpError("unsupported exact expression kind");
-  if ((kind == Kind::Constant) != bool(getImmutableValueAttr()) ||
+  if ((kind == Kind::Constant && !unbounded) != bool(getImmutableValueAttr()) ||
       (kind == Kind::Operation) != bool(getOpTypeAttr()) ||
       (kind == Kind::IndexedPartSelect) != bool(getIndexedDirectionAttr()))
     return emitOpError(
@@ -392,6 +398,17 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
+  if (flags && (!sourceOnly || kind != Kind::Operation || getDefinitionAttr() ||
+                !reflection::validExpressionSourceFlags(flags)))
+    return emitOpError("temporal flags require source-only assertion syntax");
+  if (flags & reflection::expressionTemporal) {
+    uint32_t code = *getOpType();
+    const bool strength = flags & reflection::expressionStrengthKnown;
+    if ((reflection::vpiTemporalOperatorHasStrength(code) && !strength) ||
+        (strength && !reflection::vpiTemporalOperatorHasStrength(code) &&
+         !reflection::vpiTemporalSequenceOperator(code)))
+      return emitOpError("invalid strength for the temporal operation");
+  }
   if (auto direction = getIndexedDirection();
       direction && *direction != 1 && *direction != 2)
     return emitOpError(
@@ -857,12 +874,55 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
+      if (expression.getVpiKind() == uint32_t(Kind::Constant)) {
+        if (!children.empty())
+          return expression.emitOpError(
+              "unbounded constant cannot have operands");
+        continue;
+      }
       auto operands = children.find(uint32_t(Relation::OperandRel));
-      if (children.size() != 1 || operands == children.end() ||
-          !reflection::validVPISourceOnlyArity(*expression.getOpType(),
-                                               operands->second.size()))
+      if (children.size() != 1 || operands == children.end())
+        return expression.emitOpError("source-only operator requires operands");
+      bool temporal = expression.getSourceFlags().value_or(0) &
+                      reflection::expressionTemporal;
+      uint32_t code = *expression.getOpType();
+      uint32_t count = operands->second.size();
+      if (temporal ? !reflection::validVPITemporalArity(code, count)
+                   : !reflection::validVPISourceOnlyArity(code, count))
         return expression.emitOpError(
             "source-only operator requires its exact ordered operands");
+      using Bound = reflection::VPITemporalBound;
+      auto bound = [&](uint32_t index) -> Bound {
+        const auto &endpoint = operands->second[index];
+        auto literal =
+            dyn_cast_if_present<SimVPIExpressionDeclOp>(endpoint.operation);
+        if (literal && literal.getVpiKind() == uint32_t(Kind::Constant) &&
+            literal.getSourceOnly())
+          return {Bound::Unbounded};
+        auto value = constantLeaf(endpoint);
+        if (!literal || !value)
+          return {};
+        auto known =
+            knownVPIConstantInteger(*value, endpoint.semantic.getIsSigned());
+        return known && *known >= 0 ? Bound{Bound::Finite, uint64_t(*known)}
+                                    : Bound{};
+      };
+      if (temporal && !reflection::validVPITemporalBounds(
+                          code, count,
+                          expression.getSourceFlags().value_or(0) &
+                              reflection::expressionStrong,
+                          bound))
+        return expression.emitOpError("invalid temporal bound operands");
+      uint32_t first =
+          temporal ? reflection::firstVPITemporalBound(code) : UINT32_MAX;
+      for (uint32_t index = 0; index < std::min(count, first); ++index) {
+        auto literal = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+            operands->second[index].operation);
+        if (literal && literal.getVpiKind() == uint32_t(Kind::Constant) &&
+            literal.getSourceOnly())
+          return expression.emitOpError(
+              "unbounded constant requires a temporal upper bound slot");
+      }
       continue;
     }
     uint64_t width = *getPackedWidth(expression.getTypeAttr().getValue());

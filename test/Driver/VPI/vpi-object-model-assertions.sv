@@ -15,8 +15,8 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: let, clocking IO declarations, sequence instances, temporal property
-// operators, and multiclock sequence expressions remain pending. The five concurrent
+// Today: let, clocking IO declarations, sequence instances, and multiclock
+// sequence expressions remain pending. The five concurrent
 // directives still contribute five synthetic vpiAlways and five named-block
 // occurrences. Immediate labels and timing flags are carried by their assertion
 // statements. A bare assertion terminator has no pass action handle. All
@@ -88,7 +88,7 @@ endmodule
 // CHECK-NEXT: vpiNamedBegin objects=6 properties=7/7 relations=2/21 answers=53
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=1 properties=5/6 relations=1/3 answers=6
-// CHECK-NEXT: vpiOperation objects=13 properties=7/11 relations=4/7 answers=113
+// CHECK-NEXT: vpiOperation objects=14 properties=7/11 relations=4/7 answers=121
 // CHECK-NEXT: vpiPort objects=4 properties=12/14 relations=5/7 answers=68
 // CHECK-NEXT: vpiReg objects=6 properties=21/24 relations=8/24 answers=169
 // CHECK-NEXT: vpiSysTaskCall objects=2 properties=7/9 relations=1/6 answers=16
@@ -97,7 +97,7 @@ endmodule
 // CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
-// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=32
+// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=33
 // CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=4/6 answers=13
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15

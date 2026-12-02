@@ -14716,6 +14716,14 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         continue;
       }
       if (item.type == vpiConstant) {
+        VPIFixedPropertyValue classification{};
+        if (talos_rt_cached_vpi_fixed_property(context, item.cursor,
+                                               vpiConstType, &classification) ==
+                TALOS_RT_OK &&
+            classification.payload == vpiUnboundedConst) {
+          append("$");
+          continue;
+        }
         VPIFrozenValue value{};
         talos_rt_design_cursor_v1 semantic{};
         talos_rt_design_semantic_type_info_v1 info{};
@@ -14806,6 +14814,52 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
 
 // Render retained syntax without evaluating live leaves or inferring a name
 // from a display hierarchy. A missing exact identifier is an unavailable query.
+struct TemporalSpelling {
+  uint32_t code;
+  const char *token;
+  uint32_t precedence;
+  bool rightAssociative = false;
+};
+
+// IEEE 1800-2023 Table 16-3. Value expressions use a separate precedence
+// domain and always bind tighter than sequence and property operators.
+const TemporalSpelling *temporalSpelling(uint32_t code) {
+  static constexpr TemporalSpelling spellings[] = {
+      {vpiAcceptOnOp, "accept_on", 1},
+      {vpiRejectOnOp, "reject_on", 1},
+      {vpiSyncAcceptOnOp, "sync_accept_on", 1},
+      {vpiSyncRejectOnOp, "sync_reject_on", 1},
+      {vpiAlwaysOp, "always", 1},
+      {vpiEventuallyOp, "eventually", 1},
+      {vpiIfOp, "if", 1},
+      {vpiIfElseOp, "if", 1},
+      {vpiOverlapImplyOp, "|->", 2, true},
+      {vpiNonOverlapImplyOp, "|=>", 2, true},
+      {vpiOverlapFollowedByOp, "#-#", 2, true},
+      {vpiNonOverlapFollowedByOp, "#=#", 2, true},
+      {vpiUntilOp, "until", 3, true},
+      {vpiUntilWithOp, "until_with", 3, true},
+      {vpiImpliesOp, "implies", 3, true},
+      {vpiIffOp, "iff", 4, true},
+      {vpiCompOrOp, "or", 5},
+      {vpiCompAndOp, "and", 6},
+      {vpiNotOp, "not", 7},
+      {vpiNexttimeOp, "nexttime", 7},
+      {vpiIntersectOp, "intersect", 8},
+      {vpiWithinOp, "within", 9},
+      {vpiThroughoutOp, "throughout", 10, true},
+      {vpiUnaryCycleDelayOp, "##", 11},
+      {vpiCycleDelayOp, "##", 11},
+      {vpiRepeatOp, "[=", 12},
+      {vpiConsecutiveRepeatOp, "[*", 12},
+      {vpiGotoRepeatOp, "[->", 12},
+      {vpiFirstMatchOp, "first_match", 13}};
+  for (const auto &spelling : spellings)
+    if (spelling.code == code)
+      return &spelling;
+  return nullptr;
+}
+
 bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
   struct Pending {
     talos_rt_design_cursor_v1 cursor{};
@@ -14814,6 +14868,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
     std::string token;
     uint32_t parentPrecedence = 0;
     bool parenthesizeEqual = false;
+    bool temporalParent = false;
   };
   auto *context = handle->owner->context;
   TALOS_RT_TRY {
@@ -14884,17 +14939,119 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         children.push_back(std::move(child));
       }
       std::vector<Pending> ordered;
+      bool temporal =
+          expression.sourceFlags & talos::reflection::expressionTemporal;
+      auto *syntax = temporal ? temporalSpelling(expression.code) : nullptr;
+      if (temporal && !syntax)
+        return false;
       const auto *operation =
-          item.kind == vpiOperation
+          !temporal && item.kind == vpiOperation
               ? talos::reflection::findVPISourceOnlyOperator(expression.code)
               : nullptr;
+      bool strong =
+          expression.sourceFlags & talos::reflection::expressionStrong;
+      bool sequenceStrength =
+          (expression.sourceFlags &
+           talos::reflection::expressionStrengthKnown) &&
+          talos::reflection::vpiTemporalSequenceOperator(expression.code);
+      uint32_t precedence = syntax      ? syntax->precedence
+                            : operation ? operation->precedence
+                                        : 0;
       bool parenthesize =
-          operation && (operation->precedence < item.parentPrecedence ||
-                        (operation->precedence == item.parentPrecedence &&
-                         item.parenthesizeEqual));
+          (syntax || operation) && temporal == item.temporalParent &&
+          !sequenceStrength &&
+          (precedence < item.parentPrecedence ||
+           (precedence == item.parentPrecedence && item.parenthesizeEqual));
       if (parenthesize)
         ordered.push_back(token("("));
-      if (operation && expression.code == vpiCastOp) {
+      if (syntax) {
+        uint32_t code = expression.code;
+        if (sequenceStrength)
+          ordered.push_back(token(strong ? "strong(" : "weak("));
+        auto child = [&](unsigned index, bool equal = false) {
+          children[index].parentPrecedence = precedence;
+          children[index].parenthesizeEqual = equal;
+          children[index].temporalParent = true;
+          ordered.push_back(std::move(children[index]));
+        };
+        auto range = [&](unsigned first) {
+          ordered.push_back(std::move(children[first]));
+          if (first + 1 != children.size()) {
+            ordered.push_back(token(":"));
+            ordered.push_back(std::move(children[first + 1]));
+          }
+        };
+        std::string keyword = syntax->token;
+        if (strong && talos::reflection::vpiTemporalOperatorHasStrength(code))
+          keyword = "s_" + keyword;
+        switch (code) {
+        case vpiAlwaysOp:
+        case vpiEventuallyOp:
+        case vpiNexttimeOp:
+          ordered.push_back(token(std::move(keyword)));
+          if (children.size() > 1) {
+            ordered.push_back(token("["));
+            range(1);
+            ordered.push_back(token("]"));
+          }
+          ordered.push_back(token(" "));
+          child(0);
+          break;
+        case vpiNotOp:
+          ordered.push_back(token("not "));
+          child(0);
+          break;
+        case vpiFirstMatchOp:
+          ordered.push_back(token("first_match("));
+          ordered.push_back(std::move(children[0]));
+          ordered.push_back(token(")"));
+          break;
+        case vpiIfOp:
+        case vpiIfElseOp:
+        case vpiAcceptOnOp:
+        case vpiRejectOnOp:
+        case vpiSyncAcceptOnOp:
+        case vpiSyncRejectOnOp:
+          ordered.push_back(token(std::move(keyword) + " ("));
+          ordered.push_back(std::move(children[0]));
+          ordered.push_back(token(") "));
+          child(1, code == vpiIfElseOp);
+          if (code == vpiIfElseOp) {
+            ordered.push_back(token(" else "));
+            child(2);
+          }
+          break;
+        case vpiCycleDelayOp:
+        case vpiUnaryCycleDelayOp: {
+          unsigned first = code == vpiCycleDelayOp ? 2 : 1;
+          if (code == vpiCycleDelayOp) {
+            child(0);
+            ordered.push_back(token(" "));
+          }
+          bool ranged = children.size() > first + 1;
+          ordered.push_back(token(ranged ? "##[" : "##"));
+          range(first);
+          ordered.push_back(token(ranged ? "] " : " "));
+          child(first - 1, code == vpiCycleDelayOp);
+          break;
+        }
+        case vpiRepeatOp:
+        case vpiConsecutiveRepeatOp:
+        case vpiGotoRepeatOp:
+          child(0);
+          ordered.push_back(token(std::move(keyword)));
+          range(1);
+          ordered.push_back(token("]"));
+          break;
+        default:
+          child(0, syntax->rightAssociative);
+          ordered.push_back(token(" " + keyword + " "));
+          child(1, !syntax->rightAssociative);
+          break;
+        }
+        if (sequenceStrength)
+          ordered.push_back(token(")"));
+      } else if (operation && expression.code == vpiCastOp) {
         // A cast's Typespec is already retained by its semantic root. Render
         // a proven equivalent integral type without inventing an alias name
         // from hierarchy (6.24.1, 37.59 details 3 and 5).

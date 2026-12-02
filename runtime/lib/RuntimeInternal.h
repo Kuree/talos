@@ -2104,7 +2104,7 @@ talos_rt_status talos_rt_cached_vpi_type_default(const talos_rt_context *,
                                                  VPITypeDefaultInfo *) noexcept;
 
 struct VPIExpressionInfo {
-  uint32_t kind = 0, code = 0, operandCount = 0;
+  uint32_t kind = 0, code = 0, operandCount = 0, sourceFlags = 0;
   uint64_t bitWidth = 0;
   talos_rt_design_cursor_v1 semantic{};
   bool constantSelect = false;

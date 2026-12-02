@@ -5643,9 +5643,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
           if (!semantic || !frozen)
             return {};
           uint16_t code = node.getVpiKind() == uint32_t(VPIObjectKind::Constant)
-                              ? uint16_t(7) // Integral frozen literal.
+                              ? (node.getSourceOnly() ? 10 : 7)
                               : uint16_t(node.getOpType().value_or(
                                     node.getIndexedDirection().value_or(0)));
+          if (auto flags = node.getSourceFlags(); flags && *flags)
+            frozen = *flags;
           if (operands.size() >= expressionCursorLimit ||
               expressionChildren[node].size() >=
                   expressionCursorLimit - operands.size()) {

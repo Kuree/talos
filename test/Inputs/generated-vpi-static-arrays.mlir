@@ -345,6 +345,36 @@ module attributes {
     simulation.vpi_object.anchor @other_package id 52 type 600 in 0
         ordinal 3 hierarchy "other::" debug "other"
 
+    simulation.vpi_object.anchor @temporal_spec id 64 type 656 in 10
+        parent @other_assertion ordinal 0 hierarchy "" debug ""
+    simulation.vpi_expression.decl @temporal_root id 6 type 39 in 10
+        owned_by <kind = symbol, symbol = @temporal_spec> selector 657 handle ordinal 0
+        <{op_type = 91 : i32, source_only, source_flags = 7 : i32}>
+    simulation.vpi_expression.decl @temporal_operand id 7 type 39 in 10
+        owned_by <kind = symbol, symbol = @temporal_root> selector 97 iterate ordinal 0
+        <{op_type = 52 : i32, source_only, source_flags = 1 : i32}>
+    simulation.vpi_expression.decl @temporal_lower id 8 type 7 in 10
+        owned_by <kind = symbol, symbol = @temporal_root> selector 97 iterate ordinal 1
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [2 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_expression.decl @temporal_upper id 9 type 7 in 10
+        owned_by <kind = symbol, symbol = @temporal_root> selector 97 iterate ordinal 2
+        <{source_only}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_spec>
+        selector 657 handle ordinal 0 to <kind = symbol, symbol = @temporal_root>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_root>
+        selector 97 iterate ordinal 0 to <kind = symbol, symbol = @temporal_operand>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_root>
+        selector 97 iterate ordinal 1 to <kind = symbol, symbol = @temporal_lower>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_root>
+        selector 97 iterate ordinal 2 to <kind = symbol, symbol = @temporal_upper>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_operand>
+        selector 97 iterate ordinal 0 to <kind = net, id = 2 : i64>
+        {simulation.vpi_expression_identifier = "net"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @temporal_operand>
+        selector 97 iterate ordinal 1 to <kind = net, id = 2 : i64>
+        {simulation.vpi_expression_identifier = "net"}
+
     simulation.vpi_object.anchor @property_decl id 53 type 655 in 1
         parent @top ordinal 15 hierarchy "top.prop_decl" debug "prop_decl"
     simulation.vpi_object.anchor @decl_spec id 54 type 656 in 1

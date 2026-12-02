@@ -5,6 +5,7 @@
 #include "PrepareStatements.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
+#include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -177,6 +178,160 @@ VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
   return std::optional<SmallVector<VPIExpressionEndpoint>>(std::move(targets));
 }
 
+namespace {
+struct TemporalOperands {
+  uint32_t code = 0;
+  std::optional<bool> strength;
+  SmallVector<Operation *, 3> expressions;
+  SmallVector<std::optional<int64_t>, 2> bounds;
+  unsigned leftSequenceCount = 0;
+};
+
+static uint32_t temporalBinaryCode(semantic::SVAssertionBinaryOperator op) {
+  using Operator = semantic::SVAssertionBinaryOperator;
+  switch (op) {
+  case Operator::And:
+    return 79; // vpiCompAndOp
+  case Operator::Or:
+    return 80; // vpiCompOrOp
+  case Operator::Intersect:
+    return 55;
+  case Operator::Throughout:
+    return 57;
+  case Operator::Within:
+    return 58;
+  case Operator::Iff:
+    return 68;
+  case Operator::Until:
+  case Operator::SUntil:
+    return 92;
+  case Operator::UntilWith:
+  case Operator::SUntilWith:
+    return 93;
+  case Operator::Implies:
+    return 94;
+  case Operator::OverlappedImplication:
+    return 52;
+  case Operator::NonOverlappedImplication:
+    return 51;
+  case Operator::OverlappedFollowedBy:
+    return 87;
+  case Operator::NonOverlappedFollowedBy:
+    return 88;
+  }
+  llvm_unreachable("unhandled temporal binary operator");
+}
+
+static std::optional<TemporalOperands>
+temporalOperands(Operation *source, unsigned sequenceCount) {
+  TemporalOperands result;
+  if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(source)) {
+    using Operator = semantic::SVAssertionBinaryOperator;
+    auto op = binary.getOperatorKind();
+    result.code = temporalBinaryCode(op);
+    if (reflection::vpiTemporalOperatorHasStrength(result.code))
+      result.strength = op == Operator::SUntil || op == Operator::SUntilWith;
+  } else if (auto unary = dyn_cast<semantic::SVUnaryAssertionExprOp>(source)) {
+    using Operator = semantic::SVAssertionUnaryOperator;
+    switch (unary.getOperatorKind()) {
+    case Operator::Not:
+      result.code = 3;
+      break;
+    case Operator::NextTime:
+    case Operator::SNextTime:
+      result.code = 89;
+      result.strength = unary.getOperatorKind() == Operator::SNextTime;
+      if (int64_t bound = unary.getRangeMin().value_or(1); bound != 1)
+        result.bounds.push_back(bound);
+      break;
+    case Operator::Always:
+    case Operator::SAlways:
+    case Operator::Eventually:
+    case Operator::SEventually: {
+      auto op = unary.getOperatorKind();
+      result.code = op == Operator::Always || op == Operator::SAlways ? 90 : 91;
+      result.strength = op == Operator::SAlways || op == Operator::SEventually;
+      result.bounds.push_back(unary.getRangeMin().value_or(0));
+      result.bounds.push_back(unary.getRangeMax());
+      break;
+    }
+    }
+  } else if (auto conditional =
+                 dyn_cast<semantic::SVConditionalAssertionExprOp>(source)) {
+    result.code = conditional.getHasElse() ? 78 : 77;
+  } else if (auto abort = dyn_cast<semantic::SVAbortAssertionExprOp>(source)) {
+    result.code =
+        abort.getAction() == semantic::SVAssertionAbortAction::Accept ? 83 : 84;
+    if (abort.getIsSynchronous())
+      result.code += 2;
+  } else if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(source);
+             simple && simple.getHasRepetition()) {
+    using Repetition = semantic::SVSequenceRepetitionKind;
+    auto repetition =
+        simple.getRepetitionKind().value_or(Repetition::Consecutive);
+    result.code = repetition == Repetition::Consecutive ? 60
+                  : repetition == Repetition::GoTo      ? 61
+                                                        : 59;
+    int64_t lower = simple.getRepetitionMin().value_or(0);
+    auto upper = simple.getRepetitionMax();
+    result.bounds.push_back(lower);
+    if (upper != lower)
+      result.bounds.push_back(upper);
+  } else if (auto sequence =
+                 dyn_cast<semantic::SVSequenceConcatExprOp>(source)) {
+    auto children = getChildren(sequence);
+    ArrayRef<Attribute> delays = sequence.getDelays().getValue();
+    if (children.empty() || children.size() != delays.size() ||
+        sequenceCount > children.size())
+      return std::nullopt;
+    unsigned count = sequenceCount ? sequenceCount : children.size();
+    auto delay = cast<DictionaryAttr>(delays[count - 1]);
+    auto minimum = delay.getAs<IntegerAttr>("min");
+    auto maximum = delay.getAs<IntegerAttr>("max");
+    if (!minimum)
+      return std::nullopt;
+    bool binary = count > 1;
+    result.code = binary ? 54 : 53;
+    if (binary) {
+      result.expressions.push_back(source);
+      result.leftSequenceCount = count - 1;
+    }
+    result.expressions.push_back(children[count - 1]);
+    result.bounds.push_back(minimum.getInt());
+    if (!maximum || maximum.getInt() != minimum.getInt())
+      result.bounds.push_back(maximum ? std::optional(maximum.getInt())
+                                      : std::nullopt);
+    return result;
+  } else if (auto first =
+                 dyn_cast<semantic::SVFirstMatchAssertionExprOp>(source);
+             first && first.getMatchItemCount() == 0) {
+    result.code = 56;
+  } else {
+    return std::nullopt;
+  }
+  result.expressions = getChildren(source);
+  return result;
+}
+
+// Slang gives the first concatenand an implicit zero delay. Only a written
+// leading ##, including ##0, gets a unary delay occurrence.
+static Operation *undelayedFirstSequence(Operation *source, unsigned count) {
+  auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(source);
+  if (!concat || (count != 1 && concat.getDelays().size() != 1))
+    return nullptr;
+  auto children = getChildren(source);
+  if (children.empty() || concat.getDelays().size() != children.size())
+    return nullptr;
+  auto delay = cast<DictionaryAttr>(concat.getDelays()[0]);
+  auto minimum = delay.getAs<IntegerAttr>("min");
+  auto maximum = delay.getAs<IntegerAttr>("max");
+  return !delay.contains("source_range") && minimum && maximum &&
+                 minimum.getInt() == 0 && maximum.getInt() == 0
+             ? children.front()
+             : nullptr;
+}
+} // namespace
+
 FailureOr<std::optional<VPIExpressionEndpoint>>
 VPIExpressionMaterializer::resolveImpl(Operation *expression,
                                        sim::VPIObjectRefAttr owner,
@@ -202,7 +357,8 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
   struct Planned {
     Operation *source;
     std::optional<VPIExpressionEndpoint> endpoint;
-    uint32_t kind = 0, code = 0;
+    uint32_t kind = 0, code = 0, sourceFlags = 0;
+    unsigned sequenceCount = 0;
     Type type{};
     sim::VPITypeSemanticsAttr semantic{};
     sim::FrozenConstantAttr frozen{};
@@ -211,12 +367,15 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     bool sourceOnly = false;
     bool unqualifiedEvent = false;
     size_t parent = SIZE_MAX;
+    std::optional<bool> sequenceStrength{};
   };
   SmallVector<Planned> plan;
   plan.push_back({expression, {}});
   // The source AST is an owned tree. Each visit is a separate occurrence;
   // even repeated declaration leaves occupy distinct ordered operand slots.
   for (size_t index = 0; index != plan.size(); ++index) {
+    if (plan[index].kind) // A retained bound already has its exact payload.
+      continue;
     Operation *source = plan[index].source;
     // Bound implicit integral conversions apply the surrounding context; they
     // are not explicit source cast occurrences. Exact child operations already
@@ -254,9 +413,24 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
         continue;
       }
       auto children = getChildren(source);
-      if (auto signal = dyn_cast<semantic::SVSignalEventControlOp>(source);
-          signal && signal.getEdgeKind() == semantic::EdgeKind::Change &&
-          !signal.getHasIff() && children.size() == 1)
+      if (auto strength =
+              dyn_cast<semantic::SVStrongWeakAssertionExprOp>(source);
+          strength && children.size() == 1) {
+        plan[index].sequenceStrength =
+            strength.getStrength() == semantic::SVAssertionStrength::Strong;
+        source = children.front();
+      } else if (auto simple =
+                     dyn_cast<semantic::SVSimpleAssertionExprOp>(source);
+                 simple && !simple.getHasRepetition() && children.size() == 1) {
+        source = children.front();
+      } else if (auto first = undelayedFirstSequence(
+                     source, plan[index].sequenceCount)) {
+        plan[index].sequenceCount = 0;
+        source = first;
+      } else if (auto signal =
+                     dyn_cast<semantic::SVSignalEventControlOp>(source);
+                 signal && signal.getEdgeKind() == semantic::EdgeKind::Change &&
+                 !signal.getHasIff() && children.size() == 1)
         source = children.front();
       else if (isa<semantic::SVEventListControlOp>(source) &&
                children.size() == 1)
@@ -279,6 +453,8 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     }
     plan[index].source = source;
     if (auto endpoint = declarations.resolve(source)) {
+      if (plan[index].sequenceStrength)
+        return unsupported(); // A shared declaration has no sequence strength.
       auto type = source->getAttrOfType<TypeAttr>("semantic_type");
       if (index != 0 && (!type || !integral(type.getValue())))
         return unsupported();
@@ -309,7 +485,28 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     SmallVector<Operation *> children;
     uint32_t kind = 0, code = 0;
     bool sourceOnly = false;
-    if (auto signal = dyn_cast<semantic::SVSignalEventControlOp>(source)) {
+    auto temporal = temporalOperands(source, plan[index].sequenceCount);
+    if (plan[index].sequenceStrength &&
+        (!temporal || !reflection::vpiTemporalSequenceOperator(temporal->code)))
+      return unsupported();
+    if (temporal) {
+      kind = uint32_t(Kind::Operation);
+      code = temporal->code;
+      sourceOnly = true;
+      children = std::move(temporal->expressions);
+      uint32_t flags = reflection::expressionTemporal;
+      auto strength = plan[index].sequenceStrength
+                          ? plan[index].sequenceStrength
+                          : temporal->strength;
+      if (strength)
+        flags |= reflection::expressionStrengthKnown |
+                 (*strength ? reflection::expressionStrong : 0);
+      plan[index].sourceFlags = flags;
+      if (!reflection::validVPITemporalArity(code, children.size() +
+                                                       temporal->bounds.size()))
+        return unsupported();
+    } else if (auto signal =
+                   dyn_cast<semantic::SVSignalEventControlOp>(source)) {
       auto syntax = getChildren(source);
       if (syntax.size() != (signal.getHasIff() ? 2u : 1u))
         return unsupported();
@@ -343,9 +540,10 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
     } else if (isa<semantic::SVIntegerLiteralOp,
                    semantic::SVUnbasedUnsizedIntegerLiteralOp>(source)) {
       auto value = source->getAttrOfType<StringAttr>("constant_value");
-      if (!value || value.getValue() == "$")
+      if (!value)
         return unsupported();
       kind = uint32_t(Kind::Constant);
+      sourceOnly = value.getValue() == "$";
     } else if (isa<semantic::SVUnaryExpressionOp,
                    semantic::SVBinaryExpressionOp,
                    semantic::SVConditionalExpressionOp>(source)) {
@@ -468,18 +666,48 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
         plan[index].frozen = *frozen;
       }
     }
-    for (Operation *child : children) {
-      if (plan.size() >= std::numeric_limits<unsigned>::max()) {
-        source->emitError(
+    auto appendChild = [&](Planned child) -> LogicalResult {
+      if (plan.size() >= std::numeric_limits<unsigned>::max())
+        return source->emitError(
             "VPI expression occurrence count exceeds the supported limit");
-        return failure();
-      }
       unsigned childIndex = static_cast<unsigned>(plan.size());
-      plan.push_back({child, {}});
-      plan.back().parent = index;
-      plan.back().unqualifiedEvent = child == source;
+      child.parent = index;
+      plan.push_back(std::move(child));
       plan[index].children.push_back(childIndex);
+      return success();
+    };
+    for (auto [ordinal, child] : llvm::enumerate(children)) {
+      Planned operand{child, {}};
+      if (temporal && ordinal == 0)
+        operand.sequenceCount = temporal->leftSequenceCount;
+      operand.unqualifiedEvent = child == source && !operand.sequenceCount;
+      if (failed(appendChild(std::move(operand))))
+        return failure();
     }
+    if (temporal)
+      for (auto bound : temporal->bounds) {
+        Planned operand{source, {}};
+        operand.kind = uint32_t(Kind::Constant);
+        operand.sourceOnly = !bound;
+        if (bound) {
+          if (*bound < 0)
+            return unsupported();
+          auto type = builder.getIntegerType(*bound <= INT32_MAX ? 32 : 64);
+          auto semantic = makeVPITypeSemantics(
+              type, getSemanticLocation(source), {}, nullptr);
+          if (failed(semantic))
+            return failure();
+          operand.type = type;
+          operand.semantic = *semantic;
+          operand.frozen = sim::FrozenConstantAttr::get(
+              builder.getContext(), type,
+              builder.getArrayAttr({builder.getIntegerAttr(type, *bound),
+                                    builder.getIntegerAttr(type, 0)}),
+              false);
+        }
+        if (failed(appendChild(std::move(operand))))
+          return failure();
+      }
   }
   auto legal = [](uint32_t sourceKind, uint32_t selector,
                   sim::VPIRelationMode mode, uint32_t targetKind) {
@@ -685,7 +913,9 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
         node.kind == uint32_t(Kind::IndexedPartSelect)
             ? builder.getI32IntegerAttr(node.code)
             : IntegerAttr{},
-        node.sourceOnly, FlatSymbolRefAttr{});
+        node.sourceOnly, FlatSymbolRefAttr{},
+        node.sourceFlags ? builder.getI32IntegerAttr(node.sourceFlags)
+                         : IntegerAttr{});
     for (unsigned child : node.children) {
       auto edge = incoming[child];
       auto relation = sim::SimVPIRelationDeclOp::create(

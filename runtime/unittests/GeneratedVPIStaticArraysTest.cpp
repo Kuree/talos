@@ -1330,6 +1330,87 @@ TEST(GeneratedVPIStaticArrays, TraversesAssertionPropertiesAndDisables) {
     EXPECT_EQ(vpi_release_handle(handle), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsTemporalOperandsAndStrength) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "standalone.check";
+  vpiHandle assertion = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(assertion, nullptr);
+  vpiHandle specification = vpi_handle(vpiProperty, assertion);
+  ASSERT_NE(specification, nullptr);
+  vpiHandle temporal = vpi_handle(vpiPropertyExpr, specification);
+  ASSERT_NE(temporal, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, temporal), vpiOperation);
+  EXPECT_EQ(vpi_get(vpiOpType, temporal), vpiEventuallyOp);
+  EXPECT_EQ(vpi_get(vpiOpStrong, temporal), 1);
+
+  vpiHandle arguments = vpi_iterate(vpiOperand, temporal);
+  ASSERT_NE(arguments, nullptr);
+  vpiHandle property = vpi_scan(arguments);
+  vpiHandle lower = vpi_scan(arguments);
+  vpiHandle upper = vpi_scan(arguments);
+  ASSERT_NE(property, nullptr);
+  ASSERT_NE(lower, nullptr);
+  ASSERT_NE(upper, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, property), vpiOverlapImplyOp);
+  EXPECT_EQ(vpi_get(vpiOpStrong, property), vpiUndefined);
+  EXPECT_EQ(integerValue(lower), 2);
+  EXPECT_EQ(vpi_get(vpiType, upper), vpiConstant);
+  EXPECT_EQ(vpi_get(vpiConstType, upper), vpiUnboundedConst);
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, upper), "$");
+  EXPECT_EQ(vpi_scan(arguments), nullptr);
+  const char *spelling = vpi_get_str(vpiDecompile, temporal);
+  ASSERT_NE(spelling, nullptr);
+  EXPECT_NE(std::string_view(spelling).find("s_eventually["),
+            std::string_view::npos);
+  EXPECT_NE(std::string_view(spelling).find(":$]"), std::string_view::npos);
+  for (vpiHandle handle :
+       {assertion, specification, temporal, property, lower, upper})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsCorruptTemporalEncoding) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  uint8_t *eventually = nullptr;
+  uint8_t *unbounded = nullptr;
+  for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+    ExpressionNodeView node(bytes);
+    if (node.getKind() == vpiOperation && node.getCode() == vpiEventuallyOp)
+      eventually = bytes;
+    else if (node.getKind() == vpiConstant &&
+             node.getCode() == vpiUnboundedConst)
+      unbounded = bytes;
+  }
+  ASSERT_NE(eventually, nullptr);
+  ASSERT_NE(unbounded, nullptr);
+  EXPECT_EQ(ExpressionNodeView(eventually).getFrozenValueIndex(),
+            expressionTemporal | expressionStrengthKnown | expressionStrong);
+  ExpressionNodeWriter(eventually)
+      .setFrozenValueIndex(expressionTemporal | expressionStrong);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+  ExpressionNodeWriter(eventually)
+      .setFrozenValueIndex(expressionTemporal | expressionStrengthKnown);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+  ExpressionNodeWriter(eventually)
+      .setFrozenValueIndex(expressionTemporal | expressionStrengthKnown |
+                           expressionStrong);
+  ExpressionNodeWriter(unbounded).setFrozenValueIndex(0);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, ReadsPropertyFormalsInDeclarationOrder) {
   VPIContext fixture;
   fixture.start();

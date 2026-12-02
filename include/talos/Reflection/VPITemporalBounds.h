@@ -1,0 +1,58 @@
+//===- VPITemporalBounds.h - VPI assertion range validation -----*- C++ -*-===//
+
+#ifndef TALOS_REFLECTION_VPITEMPORALBOUNDS_H
+#define TALOS_REFLECTION_VPITEMPORALBOUNDS_H
+
+#include <cstdint>
+
+namespace talos::reflection {
+
+struct VPITemporalBound {
+  enum Kind { Invalid, Finite, Unbounded } kind = Invalid;
+  uint64_t value = 0;
+};
+
+inline constexpr uint32_t firstVPITemporalBound(uint32_t code) {
+  switch (code) {
+  case 54: // vpiCycleDelayOp
+    return 2;
+  case 53: // vpiUnaryCycleDelayOp
+  case 59: // vpiRepeatOp
+  case 60: // vpiConsecutiveRepeatOp
+  case 61: // vpiGotoRepeatOp
+  case 89: // vpiNexttimeOp
+  case 90: // vpiAlwaysOp
+  case 91: // vpiEventuallyOp
+    return 1;
+  default:
+    return UINT32_MAX;
+  }
+}
+
+// The caller has already verified operator arity. IEEE 1800-2023 37.52
+// and 37.54 give these bounds exact slots and distinct omission rules.
+template <typename ReadBound>
+bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
+                            ReadBound readBound) {
+  uint32_t first = firstVPITemporalBound(code);
+  if (first >= count)
+    return true;
+  VPITemporalBound lower = readBound(first);
+  if (lower.kind != VPITemporalBound::Finite)
+    return false;
+  if (code == 89)
+    return lower.value != 1;
+  if (first + 1 == count)
+    return true;
+  VPITemporalBound upper = readBound(first + 1);
+  if (upper.kind == VPITemporalBound::Unbounded)
+    return !(code == 90 && strong) && !(code == 91 && !strong);
+  if (upper.kind != VPITemporalBound::Finite)
+    return false;
+  return upper.value > lower.value ||
+         ((code == 90 || code == 91) && upper.value == lower.value);
+}
+
+} // namespace talos::reflection
+
+#endif // TALOS_REFLECTION_VPITEMPORALBOUNDS_H

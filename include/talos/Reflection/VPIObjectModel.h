@@ -63,6 +63,58 @@ inline constexpr bool validVPISourceOnlyArity(uint32_t operation,
     return false;
   }
 }
+// IEEE 1800-2023 37.52 and 37.54. These are syntax operators with
+// ordered operands, independently of the integral expression operators.
+inline constexpr bool vpiTemporalOperatorHasStrength(uint32_t operation) {
+  return operation >= 89 && operation <= 93; // nexttime through until_with
+}
+inline constexpr bool vpiTemporalSequenceOperator(uint32_t operation) {
+  return (operation >= 53 && operation <= 61) || // delay/match/repetition
+         operation == 79 || operation == 80;   // composite and/or
+}
+inline constexpr bool validVPITemporalArity(uint32_t operation,
+                                            uint32_t operands) {
+  switch (operation) {
+  case 3:  // vpiNotOp
+  case 56: // vpiFirstMatchOp
+    return operands == 1;
+  case 51: // vpiNonOverlapImplyOp
+  case 52: // vpiOverlapImplyOp
+  case 55: // vpiIntersectOp
+  case 57: // vpiThroughoutOp
+  case 58: // vpiWithinOp
+  case 68: // vpiIffOp
+  case 77: // vpiIfOp
+  case 79: // vpiCompAndOp
+  case 80: // vpiCompOrOp
+  case 83: // vpiAcceptOnOp
+  case 84: // vpiRejectOnOp
+  case 85: // vpiSyncAcceptOnOp
+  case 86: // vpiSyncRejectOnOp
+  case 87: // vpiOverlapFollowedByOp
+  case 88: // vpiNonOverlapFollowedByOp
+  case 92: // vpiUntilOp
+  case 93: // vpiUntilWithOp
+  case 94: // vpiImpliesOp
+    return operands == 2;
+  case 53: // vpiUnaryCycleDelayOp
+  case 59: // vpiRepeatOp
+  case 60: // vpiConsecutiveRepeatOp
+  case 61: // vpiGotoRepeatOp
+    return operands == 2 || operands == 3;
+  case 54: // vpiCycleDelayOp
+    return operands == 3 || operands == 4;
+  case 78: // vpiIfElseOp
+  case 90: // vpiAlwaysOp
+  case 91: // vpiEventuallyOp
+    return operands == 3;
+  case 89: // vpiNexttimeOp
+    return operands == 1 || operands == 2;
+  default:
+    return false;
+  }
+}
+
 // Integral expression results include their elaborated context. Declaration
 // leaves retain their declared types; context-sensitive child operations must
 // already include the propagated context before their arithmetic is evaluated

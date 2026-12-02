@@ -57,7 +57,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.statement_site.decl 112 on 12 phase 0
     simulation.vpi_statement_relation.decl code_unit 45 type 24 selector 104 ordinal 0 modes 1 to 12
     simulation.func @run_event(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 45 : i64}> { simulation.return }
-    // expected-error @+1 {{source_only requires an Operation without result types}}
+    // expected-error @+1 {{source_only requires an Operation or unbounded Constant without result types or stored value}}
     simulation.vpi_expression.decl @product id 100 type 39 in 1 owned_by #simulation.vpi_ref<kind = statement, id = 11 : i64> selector 82 handle ordinal 0 : i32 <{source_only, vpi_type = #int, op_type = 25 : i32}>
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = statement, id = 11 : i64> selector 82 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @product>
     simulation.vpi_expression.decl @sum id 101 type 39 in 1 owned_by #simulation.vpi_ref<kind = symbol, symbol = @product> selector 97 iterate ordinal 0 <{source_only, op_type = 24 : i32}>
@@ -135,7 +135,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     simulation.statement_site.decl 112 on 12 phase 0
     simulation.vpi_statement_relation.decl code_unit 45 type 24 selector 104 ordinal 0 modes 1 to 12
     simulation.func @run_event(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 45 : i64}> { simulation.return }
-    // expected-error @+1 {{source_only requires an Operation without result types}}
+    // expected-error @+1 {{literal, operator and selection metadata must match kind}}
     simulation.vpi_expression.decl @product id 100 type 7 in 1 owned_by #simulation.vpi_ref<kind = statement, id = 11 : i64> selector 82 handle ordinal 0 <{source_only, op_type = 25 : i32}>
     simulation.vpi_relation.decl #simulation.vpi_ref<kind = statement, id = 11 : i64> selector 82 handle ordinal 0 to #simulation.vpi_ref<kind = symbol, symbol = @product>
     simulation.vpi_expression.decl @sum id 101 type 39 in 1 owned_by #simulation.vpi_ref<kind = symbol, symbol = @product> selector 97 iterate ordinal 0 <{source_only, op_type = 24 : i32}>

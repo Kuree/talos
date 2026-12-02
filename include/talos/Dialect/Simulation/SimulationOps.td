@@ -622,8 +622,9 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
     relation slot. This structural ownership is separate from the public Parent
     relation of a selection. Value occurrences have an exact packed result type;
     integral Constants also have immutable planes. A source_only Operation
-    explicitly retains syntax without an elaborated result type or value.
-    Its physical and semantic type pair must be absent. Operation and indexed-select
+    or unbounded Constant retains syntax without an elaborated type or value.
+    A temporal operation can also carry source_flags for its syntax and
+    strength. Operation and indexed-select
     classifications are retained explicitly. These records neither allocate
     simulation storage nor execute or schedule the expression. Exactly one
     source context is retained: an instance scope, or a shared definition whose
@@ -638,7 +639,8 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
       OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type,
       OptionalAttr<SimFrozenConstantAttr>:$immutable_value,
       OptionalAttr<I32Attr>:$op_type, OptionalAttr<I32Attr>:$indexed_direction,
-      UnitAttr:$source_only, OptionalAttr<FlatSymbolRefAttr>:$definition);
+      UnitAttr:$source_only, OptionalAttr<FlatSymbolRefAttr>:$definition,
+      OptionalAttr<I32Attr>:$source_flags);
   let assemblyFormat = [{
     $sym_name `id` $id `type` $vpi_kind (`in` $scope_id^)? `owned_by` $owner
     `selector` $selector $mode `ordinal` $ordinal (`:` $type^)? prop-dict attr-dict
