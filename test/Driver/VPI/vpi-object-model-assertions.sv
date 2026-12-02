@@ -99,8 +99,8 @@ endmodule
 // CHECK-NEXT: vpiIntVar objects=1 properties=20/24 relations=1/19 answers=21
 // CHECK-NEXT: vpiIntTypespec objects=1 properties=5/6 relations=1/2 answers=6
 // CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
-// CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=5/26 answers=12
-// CHECK-NEXT: vpiClockingIODecl objects=2 properties=7/9 relations=1/3 answers=16
+// CHECK-NEXT: vpiClockingBlock objects=1 properties=9/9 relations=5/26 answers=14
+// CHECK-NEXT: vpiClockingIODecl objects=2 properties=9/9 relations=1/3 answers=20
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
 // CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=35
 // CHECK-NEXT: vpiMulticlockSequenceExpr objects=1 properties=3/6 relations=1/2 answers=4

@@ -191,9 +191,12 @@ uint16_t read16(const uint8_t *data) {
 }
 
 uint32_t compactStaticCapabilities(const uint8_t *record) {
-  return uint32_t{read16(record + 30)} &
-         ~uint32_t{talos::reflection::concurrentAssertionPropertyMask |
-                   talos::reflection::assertionFormalDirectionMask};
+  using namespace talos::reflection;
+  uint32_t privateFlags =
+      concurrentAssertionPropertyMask | assertionFormalDirectionMask;
+  if (isVPIClockingObject(read16(record + 28)))
+    privateFlags |= clockingEdgeMask;
+  return read16(record + 30) & ~privateFlags;
 }
 
 uint32_t read32(const uint8_t *data) {
@@ -5269,6 +5272,10 @@ bool validateDatabaseImpl(const Database &database) {
     if (exactKind == uint32_t(talos::reflection::VPIObjectKind::ClockingIODecl) &&
         (selector == 2 || selector == 20))
       return false;
+    if (talos::reflection::isVPIClockingEdgeProperty(selector) &&
+        (table == talos::reflection::TableKind::StaticObject ||
+         !talos::reflection::isVPIClockingEdgeValue(payload)))
+      return false;
     if (selector == 20 && talos::reflection::isVPIAssertionFormal(exactKind) &&
         (table == talos::reflection::TableKind::StaticObject ||
          !talos::reflection::isVPIAssertionFormalDirection(exactKind, payload)))
@@ -7781,6 +7788,11 @@ bool validateDatabaseImpl(const Database &database) {
     using namespace talos::reflection;
     bool assertionFormal = isVPIAssertionFormal(vpiKind);
     bool clockingIO = vpiKind == uint32_t(VPIObjectKind::ClockingIODecl);
+    if (isVPIClockingObject(vpiKind)) {
+      supportedFlags |= clockingEdgeMask;
+      if (!validClockingEdgeFlags(flags))
+        return false;
+    }
     bool assertionLocal = flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
     if (assertionLocal !=
         vpiObjectSetContains(VPIObjectSetID::DataVariableObjects, vpiKind))
@@ -7800,8 +7812,11 @@ bool validateDatabaseImpl(const Database &database) {
     if (clockingIO) {
       ++clockingIOCount;
       supportedFlags |= assertionFormalDirectionMask;
+      uint32_t direction = decodeAssertionFormalDirection(flags);
       if (name == 0 || scopeIndex == UINT32_MAX ||
-          !isVPIClockingIODirection(decodeAssertionFormalDirection(flags)))
+          !isVPIClockingIODirection(direction) ||
+          (!(direction & 1) && (clockingEdgeField(flags, 651) & 3)) ||
+          (!(direction & 2) && (clockingEdgeField(flags, 652) & 3)))
         return false;
     }
     bool isPropertyInstance = vpiKind == uint32_t(VPIObjectKind::PropertyInst);
@@ -11564,6 +11579,19 @@ talos_rt_status designVPIFixedProperty(const Database &database,
           read16(record + 30));
       return TALOS_RT_OK;
     }
+  }
+  if (talos::reflection::isVPIClockingEdgeProperty(selector) &&
+      isStaticObjectOffset(database, cursor.offset)) {
+    using namespace talos::reflection;
+    const uint8_t *record = database.data + cursor.offset;
+    if (!isVPIClockingObject(read16(record + 28)))
+      return TALOS_RT_EOF;
+    uint16_t edge = clockingEdgeField(read16(record + 30), selector);
+    if (!(edge & clockingEdgePresent))
+      return TALOS_RT_EOF;
+    outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
+    outValue->payload = vpiClockingEdgeValue(edge);
+    return TALOS_RT_OK;
   }
   auto assertionBits =
       talos::reflection::concurrentAssertionPropertyBits(selector);

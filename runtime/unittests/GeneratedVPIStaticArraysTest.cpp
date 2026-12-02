@@ -2320,6 +2320,76 @@ TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithoutDirection) {
   FAIL() << "missing compact clocking IO fixture";
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsPackedClockingEdges) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.clocking";
+  vpiHandle block = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(block, nullptr);
+  EXPECT_EQ(vpi_get(vpiInputEdge, block), vpiNegedge);
+  EXPECT_EQ(vpi_get(vpiOutputEdge, block), vpiAnyEdge);
+  vpiHandle members = vpi_iterate(vpiClockingIODecl, block);
+  ASSERT_NE(members, nullptr);
+  vpiHandle input = vpi_scan(members);
+  ASSERT_NE(input, nullptr);
+  EXPECT_EQ(vpi_get(vpiInputEdge, input), vpiPosedge);
+  EXPECT_EQ(vpi_get(vpiOutputEdge, input), vpiNoEdge);
+  EXPECT_EQ(vpi_scan(members), nullptr);
+  EXPECT_EQ(vpi_release_handle(input), 1);
+  EXPECT_EQ(vpi_release_handle(block), 1);
+  char legacyName[] = "top.conditional.cb";
+  vpiHandle legacy = vpi_handle_by_name(legacyName, nullptr);
+  ASSERT_NE(legacy, nullptr);
+  EXPECT_EQ(vpi_get(vpiInputEdge, legacy), vpiUndefined);
+  EXPECT_EQ(vpi_release_handle(legacy), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingEdgeWithoutPresenceBit) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
+    auto *row = image.bytes.data() + directory.getStaticObjectOffset() +
+                i * StaticObjectLayout.size;
+    StaticObjectView object(row);
+    if (object.getVPIKind() != vpiClockingBlock ||
+        clockingEdgeField(object.getFlags(), vpiInputEdge) !=
+            encodeClockingEdge(vpiInputEdge, vpiNegedge))
+      continue;
+    StaticObjectWriter(row).setFlags(object.getFlags() & ~clockingEdgePresent);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing packed clocking edge fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsClockingEdgeForAbsentDirection) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getStaticObjectCount(); ++i) {
+    auto *row = image.bytes.data() + directory.getStaticObjectOffset() +
+                i * StaticObjectLayout.size;
+    StaticObjectView object(row);
+    if (object.getVPIKind() != vpiClockingIODecl ||
+        decodeAssertionFormalDirection(object.getFlags()) != vpiInput)
+      continue;
+    StaticObjectWriter(row).setFlags(
+        object.getFlags() | encodeClockingEdge(vpiOutputEdge, vpiPosedge));
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing packed input clocking fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsClockingIOWithTwoOwners) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

@@ -28,6 +28,11 @@ inline constexpr bool isVPIClockingIODirection(uint64_t direction) {
   return direction >= 1 && direction <= 3; // vpiInput, vpiOutput, vpiInout.
 }
 
+inline constexpr bool isVPIClockingObject(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::ClockingBlock) ||
+         kind == uint32_t(VPIObjectKind::ClockingIODecl);
+}
+
 inline constexpr bool vpiAssertionFormalAllowsDefault(uint32_t direction) {
   return direction == 1 || direction == 5; // vpiInput or vpiNoDirection
 }

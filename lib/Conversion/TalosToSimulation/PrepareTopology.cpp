@@ -15,6 +15,7 @@
 #include "Detail.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
@@ -1992,6 +1993,23 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
               constraint.getHasExternalDefinition() ? 2 : 0)));
     if (sourceKind == VPIKind::Constraint)
       addString(2, builder.getStringAttr(getDebugName(source)));
+    // IEEE 1800-2023 14.3 and 37.48. A written delay or edge replaces
+    // the whole default skew for that direction.
+    auto defaultEdge = [](Operation *block, bool input) -> uint16_t {
+      auto edge = block->getAttrOfType<semantic::EdgeKindAttr>(
+          input ? "clocking_default_input_edge"
+                : "clocking_default_output_edge");
+      return edge ? uint16_t(edge.getValue()) : 0;
+    };
+    auto addClockingEdge = [&](uint32_t selector, uint16_t edge) {
+      properties.push_back(sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(selector),
+          builder.getI32IntegerAttr(reflection::vpiClockingEdgeValue(edge))));
+    };
+    if (sourceKind == VPIKind::ClockingBlock) {
+      addClockingEdge(651, defaultEdge(source, true));
+      addClockingEdge(652, defaultEdge(source, false));
+    }
     if (auto io = dyn_cast<semantic::SVClockVarSymbolOp>(source)) {
       uint32_t direction = 0;
       switch (io.getDirection()) {
@@ -2010,6 +2028,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       properties.push_back(sim::VPIPropertyAttr::get(
           builder.getContext(), builder.getI32IntegerAttr(20),
           builder.getI32IntegerAttr(direction)));
+      uint16_t input = uint16_t(io.getInputEdge());
+      uint16_t output = uint16_t(io.getOutputEdge());
+      if (!input && !io.getHasInputDelay())
+        input = defaultEdge(source->getParentOp(), true);
+      if (!output && !io.getHasOutputDelay())
+        output = defaultEdge(source->getParentOp(), false);
+      addClockingEdge(651, (direction & 1) ? input : 0);
+      addClockingEdge(652, (direction & 2) ? output : 0);
     }
     if (sourceKind == VPIKind::GenScope) {
       // IEEE 1800-2023 37.85 detail 2. Loop entries share the source name

@@ -49,6 +49,37 @@ inline constexpr uint32_t decodeAssertionFormalDirection(uint16_t flags) {
   return direction ? direction : 5; // vpiNoDirection
 }
 
+// IEEE 1800-2023 37.48 and Annex M. Each side uses two bits for its
+// edge and one presence bit so old images still report unavailable data.
+inline constexpr uint16_t clockingEdgeMask = 0x3f;
+inline constexpr uint16_t clockingEdgePresent = 4;
+inline constexpr uint32_t vpiClockingEdgeValue(uint16_t edge) {
+  constexpr uint32_t values[] = {0, 0x0d, 0x32, 0x3f};
+  return values[edge & 3];
+}
+inline constexpr bool isVPIClockingEdgeProperty(uint32_t selector) {
+  return selector == 651 || selector == 652;
+}
+inline constexpr bool isVPIClockingEdgeValue(uint64_t edge) {
+  return edge == 0 || edge == 0x0d || edge == 0x32 || edge == 0x3f;
+}
+inline constexpr unsigned clockingEdgeShift(uint32_t selector) {
+  return selector == 651 ? 0 : 3;
+}
+inline constexpr uint16_t encodeClockingEdge(uint32_t selector, uint32_t value) {
+  uint16_t edge = value == 0 ? 0 : value == 0x0d ? 1 : value == 0x32 ? 2 : 3;
+  return (edge | clockingEdgePresent) << clockingEdgeShift(selector);
+}
+inline constexpr uint16_t clockingEdgeField(uint16_t flags, uint32_t selector) {
+  return (flags >> clockingEdgeShift(selector)) & 7;
+}
+inline constexpr bool validClockingEdgeFlags(uint16_t flags) {
+  uint16_t input = clockingEdgeField(flags, 651);
+  uint16_t output = clockingEdgeField(flags, 652);
+  return (!input || (input & clockingEdgePresent)) &&
+         (!output || (output & clockingEdgePresent));
+}
+
 // The upper four compact StaticObject.Flags bits are private to concurrent
 // assertions on concurrent assertion objects. Formal declarations reuse
 // bit 12 for direction. A cleared pair preserves unavailable values in older images.

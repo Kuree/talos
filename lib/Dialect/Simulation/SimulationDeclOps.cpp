@@ -92,6 +92,9 @@ static LogicalResult verifyVPIProperties(Operation *operation,
   bool endLine = false, endColumn = false;
   uint16_t assertionFlags = 0;
   bool hasDeferredProperty = false, hasFinalProperty = false;
+  bool clockingIO =
+      exactKind == uint32_t(reflection::VPIObjectKind::ClockingIODecl);
+  uint32_t clockingDirection = 0, sidesWithClockingEdges = 0;
   for (Attribute attribute : properties.getProperties()) {
     auto property = cast<VPIPropertyAttr>(attribute);
     uint32_t selector =
@@ -145,16 +148,24 @@ static LogicalResult verifyVPIProperties(Operation *operation,
         selector == 2)
       return operation->emitOpError(
           "clocking IO name is supplied by its local identifier");
-    if (exactKind == uint32_t(reflection::VPIObjectKind::ClockingIODecl) &&
-        selector == 20 &&
-        !reflection::isVPIClockingIODirection(
-            cast<IntegerAttr>(property.getValue()).getInt()))
-      return operation->emitOpError(
-          "clocking IO direction must be input, output or inout");
+    if (clockingIO && selector == 20) {
+      int64_t direction = cast<IntegerAttr>(property.getValue()).getInt();
+      if (!reflection::isVPIClockingIODirection(direction))
+        return operation->emitOpError(
+            "clocking IO direction must be input, output or inout");
+      clockingDirection = direction;
+    }
     if (reflection::concurrentAssertionPropertyBits(selector).known &&
         !isa<SimVPIObjectAnchorOp>(operation))
       return operation->emitOpError(
           "concurrent assertion properties require a VPI object anchor");
+    if (reflection::isVPIClockingEdgeProperty(selector)) {
+      int64_t edge = cast<IntegerAttr>(property.getValue()).getInt();
+      if (!reflection::isVPIClockingEdgeValue(edge))
+        return operation->emitOpError("invalid clocking skew edge value");
+      if (edge && clockingIO)
+        sidesWithClockingEdges |= selector == 651 ? 1 : 2;
+    }
     if (uint16_t flag = reflection::statementAssertionFlag(selector)) {
       int64_t value = cast<IntegerAttr>(property.getValue()).getInt();
       if (!isa<SimStatementDeclOp>(operation) || (value != 0 && value != 1))
@@ -166,6 +177,9 @@ static LogicalResult verifyVPIProperties(Operation *operation,
       hasFinalProperty |= flag == reflection::statementAssertionFinal;
     }
   }
+  if (sidesWithClockingEdges & ~clockingDirection)
+    return operation->emitOpError(
+        "clocking skew edge disagrees with IO direction");
   if (endLine && !endColumn)
     return operation->emitOpError("vpiEndLine requires vpiEndColumn");
   if (hasFinalProperty && !hasDeferredProperty)

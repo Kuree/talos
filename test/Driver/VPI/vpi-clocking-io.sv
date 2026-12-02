@@ -8,6 +8,7 @@
 
 // CHECK: io_count=6 input=1 output=1 split=1 inout=1 escaped=1 hierarchical=1
 // CHECK-NEXT: computed=1 parent=1 anonymous=1
+// CHECK-NEXT: block_edges=1 inherited=1 explicit_edge=1 delay_overrides_edge=1 output=1
 
 //--- top.sv
 module signals;
@@ -19,9 +20,10 @@ module top;
   logic [3:0] data;
   signals child();
   clocking view @(posedge clk);
+    default input negedge #2 output posedge #3;
     input remote = child.link;
     input selected = data[3:1];
-    input \with.dot = data;
+    input edge \with.dot = data;
     output drive = target;
     input #1 output #2 shared = data;
     inout both = bidirectional;
@@ -85,4 +87,16 @@ void probe(void) {
          part && vpi_get(vpiType, part) == vpiPartSelect && vpi_get(vpiSize, part) == 3,
          part && same(vpi_handle(vpiParent, part), data),
          direction(unnamedData, vpiInput) && same(expr(unnamedData), data) && !vpi_scan(scan));
+  printf("block_edges=%d inherited=%d explicit_edge=%d delay_overrides_edge=%d output=%d\n",
+         block && vpi_get(vpiInputEdge, block) == vpiNegedge &&
+             vpi_get(vpiOutputEdge, block) == vpiPosedge,
+         remote && both && vpi_get(vpiInputEdge, remote) == vpiNegedge &&
+             vpi_get(vpiOutputEdge, remote) == vpiNoEdge &&
+             vpi_get(vpiInputEdge, both) == vpiNegedge &&
+             vpi_get(vpiOutputEdge, both) == vpiPosedge,
+         dotted && vpi_get(vpiInputEdge, dotted) == vpiAnyEdge,
+         split && vpi_get(vpiInputEdge, split) == vpiNoEdge &&
+             vpi_get(vpiOutputEdge, split) == vpiNoEdge,
+         output && vpi_get(vpiOutputEdge, output) == vpiPosedge &&
+             vpi_get(vpiInputEdge, output) == vpiNoEdge);
 }

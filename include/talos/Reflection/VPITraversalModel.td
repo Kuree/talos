@@ -1259,9 +1259,11 @@ def QualifierProperty : VPIProperty<"vpiQualifier", 650, IntegerProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
   FixedImageProperty>;
 def InputEdgeProperty : VPIProperty<"vpiInputEdge", 651, IntegerProperty,
-  ClockingPropertyObjects, "37.48">;
+  ClockingPropertyObjects, "37.48", StaticProperty, DeniedWhenProtected,
+  0, NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def OutputEdgeProperty : VPIProperty<"vpiOutputEdge", 652, IntegerProperty,
-  ClockingPropertyObjects, "37.48">;
+  ClockingPropertyObjects, "37.48", StaticProperty, DeniedWhenProtected,
+  0, NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def GenericProperty : VPIProperty<"vpiGeneric", 653, BooleanProperty,
   ReferenceObjects, "37.15">;
 def CompatibilityModeProperty : VPIProperty<"vpiCompatibilityMode", 654,

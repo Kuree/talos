@@ -958,6 +958,16 @@ SmallVector<uint8_t> serializeDesignDatabase(
                   cast<IntegerAttr>(property.getValue()).getInt());
           }
       }
+      if (compact && isVPIClockingObject(anchor.getVpiKind()))
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            uint32_t selector = property.getSelector().getInt();
+            if (isVPIClockingEdgeProperty(selector))
+              staticFlags |= encodeClockingEdge(
+                  selector, cast<IntegerAttr>(property.getValue()).getInt());
+          }
       if (compact)
         staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
                                  std::move(name), anchor.getVpiKind(),
@@ -1341,10 +1351,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
       uniqueStaticObjects.push_back(std::move(object));
       continue;
     }
+    uint32_t flags = object.flags;
+    if (isVPIClockingObject(object.vpiKind))
+      flags &= ~clockingEdgeMask; // Full records use ordinary fixed properties.
     objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, object.vpiKind,
-                       object.flags, object.id, object.scope,
-                       std::move(object.name), Type{}, 0,
-                       std::move(object.source), true, object.identity});
+                       flags, object.id, object.scope, std::move(object.name),
+                       Type{}, 0, std::move(object.source), true,
+                       object.identity});
   }
   staticObjects = std::move(uniqueStaticObjects);
   llvm::sort(scopes, [](auto left, auto right) {
@@ -6189,6 +6202,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                statementAssertionFlag(selector)) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
                (concurrentAssertionPropertyBits(selector).known ||
+                isVPIClockingEdgeProperty(selector) ||
                 (hasVPILocalDeclarationDirection(exactKind) &&
                  selector == 20))))
             continue;

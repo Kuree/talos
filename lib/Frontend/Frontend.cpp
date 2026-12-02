@@ -5705,6 +5705,17 @@ private:
     } else if constexpr (std::same_as<T, slang::ast::ClockingBlockSymbol>) {
       SET_OP_ATTR(IsDefault, builder.getBoolAttr(node.isDefault));
       SET_OP_ATTR(IsGlobal, builder.getBoolAttr(node.isGlobal));
+      auto retainDefaultEdge = [&](StringRef attr,
+                                   slang::ast::ClockingSkew skew) {
+        auto edge = convertEnum(skew.edge);
+        if (edge != slangir::EdgeKind::None)
+          attrs.set(attr,
+                    slangir::EdgeKindAttr::get(builder.getContext(), edge));
+      };
+      retainDefaultEdge("clocking_default_input_edge",
+                        node.getDefaultInputSkew());
+      retainDefaultEdge("clocking_default_output_edge",
+                        node.getDefaultOutputSkew());
       if (requiresClockingEventMonitor(node)) {
         attrs.set("clocking_event_monitor", builder.getUnitAttr());
         if (node.getEvent().template as_if<slang::ast::EventListControl>())

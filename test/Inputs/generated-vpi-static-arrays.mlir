@@ -686,6 +686,9 @@ module attributes {
 
     simulation.vpi_object.anchor @clocking id 86 type 650 in 1
         parent @top ordinal 23 hierarchy "top.clocking" debug "clocking"
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 651 : i32, value = 50 : i32>,
+          #simulation.vpi_property<selector = 652 : i32, value = 63 : i32>]>}
     simulation.vpi_expression.decl @clocking_control id 36 type 13 in 1
         owned_by <kind = symbol, symbol = @clocking> selector 690 handle ordinal 0
         <{source_only}> loc("clocking.sv":5:17)
@@ -703,7 +706,10 @@ module attributes {
         parent @conditional ordinal 8 hierarchy "top.conditional.cb" debug "cb"
     simulation.vpi_object.anchor @clocking_sample id 89 type 651 in 1
         parent @clocking ordinal 0 hierarchy "" debug "sample.dot"
-        {vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 20 : i32, value = 1 : i32>]>}
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 20 : i32, value = 1 : i32>,
+          #simulation.vpi_property<selector = 651 : i32, value = 13 : i32>,
+          #simulation.vpi_property<selector = 652 : i32, value = 0 : i32>]>}
     simulation.vpi_object.anchor @generated_clocking_sample id 90 type 651 in 1
         parent @generated_clocking ordinal 0 hierarchy "" debug "sample.dot"
         {vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 20 : i32, value = 3 : i32>]>}
