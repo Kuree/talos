@@ -1360,7 +1360,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   if (firstUnit != anchors.end()) {
     uint64_t unitScope = firstUnit->getEnclosingScopeId();
     DenseMap<Operation *, bool> unitDeclarations;
-    DenseMap<uint64_t, sim::SimVPIObjectAnchorOp> unitStorage, unitCodeUnits;
+    DenseSet<uint64_t> unitStorage, unitCodeUnits;
     std::function<bool(Operation *)> belongsToUnit = [&](Operation *op) {
       auto [entry, inserted] = unitDeclarations.try_emplace(op, false);
       if (!inserted)
@@ -1396,11 +1396,22 @@ SmallVector<uint8_t> serializeDesignDatabase(
           anchor.getEnclosingScopeId() != unitScope || !belongsToUnit(anchor))
         continue;
       if (backing.getKind() == sim::VPIObjectBackingKind::Storage)
-        unitStorage.try_emplace(backing.getId().getInt(), anchor);
+        unitStorage.insert(backing.getId().getInt());
       else if (backing.getKind() == sim::VPIObjectBackingKind::CodeUnit)
-        unitCodeUnits.try_emplace(backing.getId().getInt(), anchor);
+        unitCodeUnits.insert(backing.getId().getInt());
     }
     auto qualify = [](std::string &name) {
+      // The importer appends a numeric suffix to disambiguate storage and
+      // code-unit bindings. Exact unit ownership makes that suffix private.
+      constexpr StringLiteral shadow = ".$shadow.";
+      auto position = StringRef(name).rfind(shadow);
+      if (position != StringRef::npos) {
+        StringRef ordinal =
+            StringRef(name).drop_front(position + shadow.size());
+        uint64_t ignored;
+        if (!ordinal.getAsInteger(10, ignored))
+          name.erase(position);
+      }
       if (StringRef(name).starts_with("$unit."))
         name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
       else if (!name.empty() && !isVPICompilationUnitName(name))
@@ -1410,34 +1421,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (!object.identity || object.scope != unitScope ||
           isa<sim::SimVPILexicalClassTypespecDeclOp>(object.identity))
         continue;
-      sim::SimVPIObjectAnchorOp source;
+      bool hasUnitBacking = false;
       if (auto storage = dyn_cast<sim::SimStorageDeclOp>(object.identity)) {
-        source = unitStorage.lookup(storage.getId());
-        if (!source)
+        hasUnitBacking = unitStorage.contains(storage.getId());
+        if (!hasUnitBacking)
           if (auto binding = staticLocalBindings.lookup(storage.getId());
-              binding && unitCodeUnits.contains(binding.getCodeUnitId())) {
-            qualify(object.name);
-            object.indexName = false;
-            continue;
-          }
+              binding && unitCodeUnits.contains(binding.getCodeUnitId()))
+            hasUnitBacking = true;
       } else if (auto codeUnit =
                      dyn_cast<sim::SimCodeUnitDeclOp>(object.identity))
-        source = unitCodeUnits.lookup(codeUnit.getId());
-      else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity);
-               local && unitCodeUnits.contains(local.getCodeUnitId())) {
-        qualify(object.name);
+        hasUnitBacking = unitCodeUnits.contains(codeUnit.getId());
+      else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity))
+        hasUnitBacking = unitCodeUnits.contains(local.getCodeUnitId());
+      if (!hasUnitBacking && !belongsToUnit(object.identity))
         continue;
-      }
-      if (!source && !belongsToUnit(object.identity))
-        continue;
-      if (source && source.getParentAttr() &&
-          StringRef(object.name).contains(".$shadow.")) {
-        // Compiler-internal paths for homonymous storage may have a shadow
-        // suffix. A direct declaration uses its authored local spelling.
-        auto parent = anchorsBySymbol.lookup(source.getParentAttr().getValue());
-        if (parent && parent.getIsCompilationUnitAttr())
-          object.name = source.getDebugName().str();
-      }
       qualify(object.name);
       object.indexName = false;
     }

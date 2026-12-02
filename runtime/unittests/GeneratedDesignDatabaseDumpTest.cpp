@@ -2733,7 +2733,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
 
   vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
   ASSERT_NE(instances, nullptr);
-  std::vector<vpiHandle> units, variables, typespecs;
+  std::vector<vpiHandle> units, variables, typespecs, functions, counters;
   std::vector<int> parameters;
   unsigned included = 0, other = 0;
   while (vpiHandle instance = vpi_scan(instances)) {
@@ -2785,6 +2785,20 @@ static void checkCompilationUnits(bool joined, bool writable) {
     checkOwner(word);
     typespecs.push_back(word);
     EXPECT_EQ(vpi_scan(aliases), nullptr);
+    auto function =
+        talos::test::findVPINamedMember(instance, vpiTaskFunc, "local_fn");
+    ASSERT_NE(function, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, function), "$unit::local_fn");
+    vpiHandle scope = vpi_handle(vpiScope, function);
+    ASSERT_NE(scope, nullptr);
+    EXPECT_EQ(vpi_compare_objects(scope, instance), 1);
+    vpi_release_handle(scope);
+    functions.push_back(function);
+    auto count =
+        talos::test::findVPINamedMember(function, vpiVariables, "count");
+    ASSERT_NE(count, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, count), "$unit::local_fn.count");
+    counters.push_back(count);
   }
   const size_t unitCount = joined ? 1 : 2;
   ASSERT_EQ(units.size(), unitCount);
@@ -2800,6 +2814,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(units[0], units[1]), 0);
     EXPECT_EQ(vpi_compare_objects(variables[0], variables[1]), 0);
     EXPECT_EQ(vpi_compare_objects(typespecs[0], typespecs[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(functions[0], functions[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(counters[0], counters[1]), 0);
   }
   if (writable) {
     for (auto [ordinal, variable] : llvm::enumerate(variables)) {
@@ -2820,9 +2836,6 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_NE(klass, nullptr);
   EXPECT_STREQ(vpi_get_str(vpiFullName, klass), "$unit::LocalClass");
   EXPECT_EQ(lookup("property_value", klass), nullptr);
-  vpiHandle function = talos::test::findVPIUnitMember(vpiTaskFunc, "local_fn");
-  ASSERT_NE(function, nullptr);
-  EXPECT_STREQ(vpi_get_str(vpiFullName, function), "$unit::local_fn");
 }
 
 TEST(GeneratedDesignDatabase, SeparateCompilationUnits) {

@@ -2313,16 +2313,24 @@ private:
       return found->second;
 
     if (std::string path = symbol.getHierarchicalPath(); !path.empty()) {
-      // Slang's display-oriented hierarchical path intentionally omits
-      // lexical block identity. That makes two legal shadowing declarations
-      // look identical and used to collapse their frozen bindings downstream.
-      // Preserve the familiar path for the first declaration and disambiguate
-      // later variables with a stable importer-local suffix. References call
-      // this helper with the declaration symbol and therefore receive exactly
-      // the same identity.
-      if (symbol.kind == slang::ast::SymbolKind::Variable) {
+      // Slang's display paths can omit lexical block and compilation-unit
+      // identity. Bind references to an exact symbol and disambiguate the
+      // corresponding compiler paths when two declarations share a spelling.
+      auto isUnitSubroutine = [](const slang::ast::Symbol &declaration) {
+        const auto *scope = declaration.getParentScope();
+        return declaration.kind == slang::ast::SymbolKind::Subroutine &&
+               scope &&
+               scope->asSymbol().kind ==
+                   slang::ast::SymbolKind::CompilationUnit;
+      };
+      bool needsExactPath = symbol.kind == slang::ast::SymbolKind::Variable ||
+                            isUnitSubroutine(symbol);
+      if (symbol.kind == slang::ast::SymbolKind::FormalArgument)
+        if (const auto *scope = symbol.getParentScope())
+          needsExactPath = isUnitSubroutine(scope->asSymbol());
+      if (needsExactPath) {
         auto [claimed, inserted] =
-            claimedVariablePaths.try_emplace(path, &symbol);
+            claimedDeclarationPaths.try_emplace(path, &symbol);
         if (!inserted && claimed->second != &symbol)
           path += ".$shadow." + std::to_string(nextShadowedSymbolId++);
       }
@@ -9133,7 +9141,7 @@ private:
   llvm::DenseMap<const slang::ast::Type *, ArrayAttr> vpiTypedefLayerCache;
   llvm::DenseMap<const slang::ast::Symbol *, std::string> anonymousSymbolPaths;
   llvm::DenseMap<const slang::ast::Symbol *, std::string> resolvedSymbolPaths;
-  llvm::StringMap<const slang::ast::Symbol *> claimedVariablePaths;
+  llvm::StringMap<const slang::ast::Symbol *> claimedDeclarationPaths;
   llvm::DenseMap<const slang::ast::Symbol *, StringAttr> internalSymbolNames;
   llvm::DenseMap<const slang::ast::Symbol *, SmallVector<std::string, 8>>
       emittedSymbolPaths;
