@@ -4,7 +4,7 @@
 // IEEE 1800-2023 9.4.2, 38.36.2, Table 4-1: at t=9 a cbAfterDelay
 // (Pre-Active) registers a cbReadWriteSynch for the same slot. The observer
 // is pending while go rises in that slot's Active region; the posedge
-// procedure still runs there, before the Pre-NBA callback.
+// procedure still runs there, before the Post-NBA callback.
 static int get(const char *name) {
   s_vpi_value value = {.format = vpiIntVal};
   vpi_get_value(vpi_handle_by_name((PLI_BYTE8 *)name, 0), &value);

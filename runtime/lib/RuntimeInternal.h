@@ -3505,6 +3505,7 @@ enum : uint32_t {
   TALOS_RT_VPI_SYNC_PRE_NBA = 0,
   TALOS_RT_VPI_SYNC_READ_ONLY = 1,
   TALOS_RT_VPI_SYNC_END_TIME = 2,
+  TALOS_RT_VPI_SYNC_POST_NBA = 3,
 };
 /// Whether a synchronization callback of `stage` is due in this time slot.
 bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage);

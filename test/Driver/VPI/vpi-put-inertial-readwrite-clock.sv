@@ -5,8 +5,9 @@
 // RUN: %t/sim | FileCheck %s
 
 // IEEE 1800-2023 38.34: a zero-delay vpiInertialDelay put made from the
-// last cbReadWriteSynch of a time slot lands like a nonblocking assignment,
-// in the NBA region of that slot (4.4.2.4). A read in the same callback
+// last cbReadWriteSynch of a time slot, which runs in Post-NBA (4.4.3.4),
+// lands like a nonblocking assignment, in the NBA region of that slot on its
+// next pass (4.4.2.4, 4.5). A read in the same callback
 // right after the put still sees the old value. The slot then iterates again
 // (4.5): always_ff @(posedge clk) runs at t=5 and its own NBA lands before
 // the slot's cbReadOnlySynch. A zero-delay put from cbAtEndOfSimTime, which

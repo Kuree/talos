@@ -429,7 +429,8 @@ struct VPIValueChangeRoot {
 // handles to the same bits are the same object. Overlapping objects, such as
 // a bit-select and its whole vector, are different objects: their events
 // never remove each other, and each lands at its own time; the events due in
-// one time slot land in the order they were scheduled.
+// one time slot land in the order they were scheduled, in the slot's NBA
+// region (applyScheduledPuts).
 struct VPIPutTarget {
   uint64_t storage = 0;
   uint64_t bitOffset = 0;
@@ -1762,12 +1763,21 @@ talos_rt_status deliverPendingSignals(VPIState *state) {
 #endif
 
 /// IEEE 1800-2023 4.10 Table 4-1: cbNBASynch runs in Pre-NBA, cbReadWriteSynch
-/// in Pre-NBA or Post-NBA (Pre-NBA here), and cbReadOnlySynch in Postponed.
+/// in "Pre-NBA or Post-NBA", cbAtEndOfSimTime in Pre-Postponed and
+/// cbReadOnlySynch in Postponed. 38.36.2 leaves the choice open for
+/// cbReadWriteSynch ("This time may be before or after nonblocking assignment
+/// events have been processed"). It runs in Post-NBA here, "after the events
+/// in the NBA region are evaluated" (4.4.3.4), which 4.5 reaches only once
+/// Active, Inactive, Pre-NBA and NBA are all empty: the design has settled
+/// for this pass, as cocotb's ReadWrite trigger expects ("all HDL will have
+/// executed for the time step"). A ReadWrite callback that writes therefore
+/// wins over the nonblocking assignments the design performed in the pass.
 std::optional<uint32_t> syncCallbackStage(PLI_INT32 reason) {
   switch (reason) {
   case cbNBASynch:
-  case cbReadWriteSynch:
     return TALOS_RT_VPI_SYNC_PRE_NBA;
+  case cbReadWriteSynch:
+    return TALOS_RT_VPI_SYNC_POST_NBA;
   case cbAtEndOfSimTime:
     return TALOS_RT_VPI_SYNC_END_TIME;
   case cbReadOnlySynch:
@@ -8420,20 +8430,20 @@ void eraseScheduledPut(VPIState *state, uint64_t id) {
   state->scheduledPuts.erase(found);
 }
 
-// A pending put lands in the middle of a time slot, where a cbReadWriteSynch
+// A pending put lands in the middle of a time slot, where a cbNBASynch
 // callback runs and may write. While any put is pending, hold the
-// observation demand such a callback holds, so that the put lands in the
-// same execution state as that callback's vpiNoDelay put would. A run with no
-// pending put pays nothing.
+// observation demand a synchronization callback holds, so that the put lands
+// in the same execution state as that callback's vpiNoDelay put would. A run
+// with no pending put pays nothing.
 void updateScheduledPutDemand(VPIState *state) {
   const bool pending = !state->scheduledPuts.empty();
   if (pending == state->scheduledPutDemand)
     return;
   state->scheduledPutDemand = pending;
   if (pending)
-    acquireObservationDemand(state, cbReadWriteSynch);
+    acquireObservationDemand(state, cbNBASynch);
   else
-    releaseObservationDemand(state, cbReadWriteSynch);
+    releaseObservationDemand(state, cbNBASynch);
 }
 
 vpiHandle makeScheduledEventHandle(VPIState *state, uint64_t id) {
@@ -8555,7 +8565,9 @@ void cancelScheduledPut(vpiHandle opaque) {
 // in its time slot are performed lands before them, because the Pre-NBA
 // stage precedes the design's NBA updates: one made in the Active region
 // (from a callback such as cbValueChange, or from an imported task) or in
-// Pre-NBA (from cbNBASynch or cbReadWriteSynch).
+// Pre-NBA (from cbNBASynch). A put from cbReadWriteSynch, which runs in
+// Post-NBA (syncCallbackStage), is made after those updates and lands on the
+// next pass through the NBA region, after them, as 4.6 b orders it.
 //
 // Each lands exactly as the vpiNoDelay put of its value would at this point,
 // made from a callback: the same write, net hold, force masks, publications,
@@ -10224,11 +10236,25 @@ bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage) {
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (!state || state != currentState())
     return false;
-  if (stage == TALOS_RT_VPI_SYNC_PRE_NBA &&
-      scheduledPutDue(state, context->schedulerTime))
+  const uint64_t now = context->schedulerTime;
+  if (stage == TALOS_RT_VPI_SYNC_PRE_NBA && scheduledPutDue(state, now))
     return true;
-  for (const auto &[dueTime, entryStage, id] : state->syncCallbacks) {
-    if (dueTime > context->schedulerTime)
+  const auto &callbacks = state->syncCallbacks;
+  if (callbacks.empty() || std::get<0>(*callbacks.begin()) > now)
+    return false;
+  // Every due callback is normally due now: find its stage directly rather
+  // than walking the earlier stages' callbacks.
+  if (std::get<0>(*callbacks.begin()) == now) {
+    auto stageDue = [&](uint32_t wanted) {
+      auto entry = callbacks.lower_bound({now, wanted, 0});
+      return entry != callbacks.end() && std::get<0>(*entry) == now &&
+             std::get<1>(*entry) == wanted;
+    };
+    return stageDue(stage) || (stage == TALOS_RT_VPI_SYNC_READ_ONLY &&
+                               stageDue(TALOS_RT_VPI_SYNC_END_TIME));
+  }
+  for (const auto &[dueTime, entryStage, id] : callbacks) {
+    if (dueTime > now)
       return false;
     if (entryStage == stage || (stage == TALOS_RT_VPI_SYNC_READ_ONLY &&
                                 entryStage == TALOS_RT_VPI_SYNC_END_TIME))
@@ -10264,12 +10290,14 @@ talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
     setError(state, "could not snapshot VPI callbacks", vpiSystem);
     return TALOS_RT_OUT_OF_MEMORY;
   }
-  // Scheduled puts land where the Pre-NBA callbacks run, in the order they
-  // were scheduled and the callbacks registered: the puts scheduled before
-  // the oldest due callback land now, or else the callbacks registered
-  // before the oldest due put run. Either way the scheduler runs the Active
-  // work they caused before it comes back here (4.5), so a callback that
-  // registers itself again for this time slot cannot starve a put.
+  // Scheduled puts land where the Pre-NBA callbacks (cbNBASynch) run, in
+  // the order they were scheduled and the callbacks registered: the puts
+  // scheduled before the oldest due callback land now, or else the callbacks
+  // registered before the oldest due put run. Either way the scheduler runs
+  // the Active work they caused before it comes back here (4.5), so a
+  // callback that registers itself again for this time slot cannot starve a
+  // put. Post-NBA callbacks (cbReadWriteSynch) run only once Pre-NBA and the
+  // NBA region are empty, so every due put lands before them.
   uint64_t firstPut = std::numeric_limits<uint64_t>::max();
   if (stage == TALOS_RT_VPI_SYNC_PRE_NBA &&
       scheduledPutDue(state, context->schedulerTime)) {

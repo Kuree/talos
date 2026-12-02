@@ -5814,6 +5814,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
     uint32_t barrierRegion = options.completeNBABarrier;
     bool covergroupStrobePending = false;
     bool vpiPreNBASyncPending = false;
+    bool vpiPostNBASyncPending = false;
     bool vpiReadOnlySyncPending = false;
     std::optional<CachedNativeReady> cachedNativeSelection;
     // An explicit completion resumes an NBA barrier already in progress.
@@ -6283,8 +6284,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
       if (context->nextVPISyncCallback &&
           *context->nextVPISyncCallback <= context->schedulerTime &&
           !context->vpiTimeCallbackActive && !context->schedulerRunningFinals) {
-        vpiPreNBASyncPending =
-            talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_PRE_NBA);
+        // IEEE 1800-2023 4.5: once the reactive region set runs, "iteration
+        // over the other regions does not resume until these five regions
+        // are empty", so the Pre-NBA and Post-NBA points wait for it.
+        if (!context->schedulerDrainingReactive) {
+          vpiPreNBASyncPending = talos_rt_vpi_sync_due_unlocked(
+              context, TALOS_RT_VPI_SYNC_PRE_NBA);
+          vpiPostNBASyncPending = talos_rt_vpi_sync_due_unlocked(
+              context, TALOS_RT_VPI_SYNC_POST_NBA);
+        }
         vpiReadOnlySyncPending = talos_rt_vpi_sync_due_unlocked(
             context, TALOS_RT_VPI_SYNC_READ_ONLY);
       }
@@ -6321,6 +6329,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
     // every NBA update; the read-only synchronization point is Postponed.
     const auto vpiPreNBASyncKey =
         std::tuple{uint32_t{TALOS_RT_REGION_NBA}, uint32_t{0}, uint64_t{0}};
+    // 4.4.3.4, 4.5: Post-NBA follows the NBA updates and the Active and
+    // Inactive work they cause ("first nonempty region in [Active ...
+    // Post-Observed]"), and precedes Observed and the reactive region set.
+    // Work below this key runs first: a design task only below it (strictly),
+    // a process or NBA barrier at Observed or later only after it.
+    const auto vpiPostNBASyncKey = std::tuple{
+        uint32_t{TALOS_RT_REGION_OBSERVED}, uint32_t{0}, uint64_t{0}};
     auto limitToKey = [&](bool pending, auto key) {
       if (pending && key < std::tuple{maximumRegion, maximumRank,
                                       maximumInsertionSequence})
@@ -6328,6 +6343,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
     };
     limitToKey(covergroupStrobePending, covergroupStrobeKey);
     limitToKey(vpiPreNBASyncPending, vpiPreNBASyncKey);
+    limitToKey(vpiPostNBASyncPending, vpiPostNBASyncKey);
     limitToKey(vpiReadOnlySyncPending, covergroupStrobeKey);
     bool designProgress = false;
     // Pending generated Active work precedes runtime Inactive work; a
@@ -6433,6 +6449,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
     std::optional<uint32_t> vpiSyncStage;
     if (vpiSyncStageReady(vpiPreNBASyncPending, vpiPreNBASyncKey))
       vpiSyncStage = TALOS_RT_VPI_SYNC_PRE_NBA;
+    else if (vpiSyncStageReady(vpiPostNBASyncPending, vpiPostNBASyncKey))
+      vpiSyncStage = TALOS_RT_VPI_SYNC_POST_NBA;
     else if (vpiSyncStageReady(vpiReadOnlySyncPending, covergroupStrobeKey))
       vpiSyncStage = TALOS_RT_VPI_SYNC_READ_ONLY;
     if (vpiSyncStage) {

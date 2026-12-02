@@ -5,13 +5,13 @@
 // RUN: %t/sim | FileCheck %s
 
 // IEEE 1800-2023 38.34: a zero-delay vpiInertialDelay put lands in the NBA
-// region of the time slot (4.4.2.4), where cbNBASynch and cbReadWriteSynch
-// run here (38.36.2: cbNBASynch "shall occur immediately before the
-// nonblocking assignment events are processed"). A callback that puts and
-// then registers itself again for
-// the same time slot until it reads the new value must not starve the put:
-// the put was scheduled before the second registration, so it lands first,
-// and the second pass reads it. The plugin stops after four passes, so a
+// region of the time slot (4.4.2.4). cbNBASynch runs right before that region
+// (38.36.2: it "shall occur immediately before the nonblocking assignment
+// events are processed") and cbReadWriteSynch right after it, in Post-NBA
+// (4.4.3.4). A callback of either kind that puts and then registers itself
+// again for the same time slot until it reads the new value must not starve
+// the put: the put was scheduled before the second registration, so it lands
+// first, and the second pass reads it. The plugin stops after four passes, so a
 // starved put shows as more passes instead of a hang. Puts and callbacks
 // due in one slot take turns in the order they were scheduled and
 // registered: of two cbNBASynch callbacks registered before and after a

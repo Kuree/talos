@@ -15298,9 +15298,10 @@ PLI_INT32 syncProbeCallback(p_cb_data data) {
 }
 
 TEST(VPI, SynchronizationCallbacksRunOnceInTheirRegion) {
-  // IEEE 1800-2023 4.10 Table 4-1, 38.36.2: cbNBASynch and cbReadWriteSynch
-  // run before the NBA region and cbReadOnlySynch in Postponed of the time
-  // their delay selects, even when no other event is scheduled then.
+  // IEEE 1800-2023 4.10 Table 4-1, 38.36.2: cbNBASynch runs before the NBA
+  // region, cbReadWriteSynch after it (Post-NBA, 4.4.3.4) and cbReadOnlySynch
+  // in Postponed of the time their delay selects, even when no other event is
+  // scheduled then.
   Fixture fixture;
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
