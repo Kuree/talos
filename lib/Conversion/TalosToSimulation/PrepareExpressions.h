@@ -25,6 +25,8 @@ public:
   VPIExpressionResolver(sim::SimDesignOp design,
                         const llvm::StringMap<DescriptorInfo> &descriptors);
   std::optional<VPIExpressionEndpoint> resolve(mlir::Operation *expression);
+  void registerAssertionLocal(mlir::Operation *source,
+                              sim::SimVPIObjectAnchorOp anchor);
 
 private:
   sim::SimDesignOp design;
@@ -34,6 +36,7 @@ private:
   llvm::StringMap<sim::SimVPINetIdentityDeclOp> netIdentities;
   llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
   llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+  llvm::DenseMap<mlir::Operation *, VPIExpressionEndpoint> assertionLocals;
 };
 
 /// Retain an exact expression occurrence in an existing owner's relation slot.
@@ -44,6 +47,8 @@ public:
   VPIExpressionMaterializer(sim::SimDesignOp design,
                             const llvm::StringMap<DescriptorInfo> &descriptors,
                             mlir::OpBuilder &builder);
+  void registerAssertionLocal(mlir::Operation *source,
+                              sim::SimVPIObjectAnchorOp anchor);
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
   resolve(mlir::Operation *expression, sim::VPIObjectRefAttr owner,
           uint32_t ownerKind, uint64_t scope, uint32_t selector,

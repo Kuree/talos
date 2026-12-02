@@ -11,6 +11,47 @@
 
 namespace talos::reflection {
 
+// Private recipe metadata for an occurrence whose first operand is the
+// matched expression and whose other operands are its ordered match items.
+inline constexpr uint32_t expressionMatchProjection = UINT32_C(1) << 4;
+
+inline constexpr bool isVPIMatchAssignment(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::Assignment);
+}
+
+inline constexpr bool isVPIMatchLvalueSelection(uint32_t kind) {
+  return isVPIBitSelection(kind) ||
+         kind == uint32_t(VPIObjectKind::PartSelect) ||
+         kind == uint32_t(VPIObjectKind::IndexedPartSelect);
+}
+
+// IEEE 1800-2023 11.4.1, 16.10 and 37.64.
+inline constexpr uint32_t vpiMatchAssignmentArity(uint32_t code) {
+  switch (code) {
+  case 62:
+  case 63:
+  case 64:
+  case 65: // post/pre increment/decrement
+    return 1;
+  case 11:
+  case 12:
+  case 13: // subtraction, division, modulus
+  case 22:
+  case 23:
+  case 41:
+  case 42: // shifts
+  case 24:
+  case 25: // addition, multiplication
+  case 28:
+  case 29:
+  case 30: // bitwise and/or/xor
+  case 82: // vpiAssignmentOp
+    return 2;
+  default:
+    return 0;
+  }
+}
+
 inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::CaseProperty) ||
          kind == uint32_t(VPIObjectKind::CasePropertyItem) ||
@@ -153,6 +194,11 @@ inline constexpr bool isVPIAssertionValueControlSlot(uint32_t kind,
 
 inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
                                                  uint32_t selector) {
+  if (selector == uint32_t(VPIRelationKind::MatchItemRel))
+    return true;
+  if (isVPIMatchAssignment(kind))
+    return selector == uint32_t(VPIRelationKind::LhsRel) ||
+           selector == uint32_t(VPIRelationKind::RhsRel);
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))

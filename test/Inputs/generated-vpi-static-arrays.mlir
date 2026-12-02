@@ -637,6 +637,39 @@ module attributes {
     simulation.vpi_relation.decl <kind = symbol, symbol = @local_concat>
         selector 97 iterate ordinal 3 to <kind = symbol, symbol = @local_max>
 
+    simulation.vpi_object.anchor @matched_seq id 83 type 661 in 1
+        parent @top ordinal 21 hierarchy "top.matched_seq" debug "matched_seq"
+    simulation.vpi_object.anchor @matched_local id 84 type 612 in 1
+        parent @matched_seq ordinal 0 hierarchy "" debug "sample" <{vpi_type = #index}>
+    simulation.vpi_expression.decl @projected_flags id 31 type 48 in 1
+        owned_by <kind = symbol, symbol = @matched_seq> selector 102 handle ordinal 0
+        <{source_only, matched_subject = #simulation.vpi_ref<kind = storage, id = 0 : i64>}>
+        {simulation.vpi_expression_identifier = "flags"}
+    simulation.vpi_expression.decl @set_item id 32 type 3 in 1
+        owned_by <kind = symbol, symbol = @projected_flags> selector 741 iterate ordinal 0
+        <{op_type = 82 : i32, source_only}>
+    simulation.vpi_expression.decl @increment_item id 33 type 3 in 1
+        owned_by <kind = symbol, symbol = @projected_flags> selector 741 iterate ordinal 1
+        <{op_type = 62 : i32, source_only}>
+    simulation.vpi_expression.decl @match_value id 34 type 7 in 1
+        owned_by <kind = symbol, symbol = @set_item> selector 82 handle ordinal 0
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [42 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @matched_seq>
+        selector 102 handle ordinal 0 to <kind = symbol, symbol = @projected_flags>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @projected_flags>
+        selector 741 iterate ordinal 0 to <kind = symbol, symbol = @set_item>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @projected_flags>
+        selector 741 iterate ordinal 1 to <kind = symbol, symbol = @increment_item>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @set_item>
+        selector 77 handle ordinal 0 to <kind = symbol, symbol = @matched_local>
+        {simulation.vpi_expression_identifier = "sample"}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @set_item>
+        selector 82 handle ordinal 0 to <kind = symbol, symbol = @match_value>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @increment_item>
+        selector 77 handle ordinal 0 to <kind = symbol, symbol = @matched_local>
+        {simulation.vpi_expression_identifier = "sample"}
+
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665
         {vpi_properties = #simulation.vpi_properties<[

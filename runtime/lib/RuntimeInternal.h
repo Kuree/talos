@@ -2113,6 +2113,9 @@ struct VPIExpressionInfo {
 talos_rt_status talos_rt_cached_vpi_expression(const talos_rt_context *,
                                                talos_rt_design_cursor_v1,
                                                VPIExpressionInfo *) noexcept;
+talos_rt_status talos_rt_cached_vpi_matched_subject(
+    const talos_rt_context *, talos_rt_design_cursor_v1,
+    talos_rt_design_cursor_v1 *) noexcept;
 talos_rt_status talos_rt_cached_vpi_expression_operand(
     const talos_rt_context *, talos_rt_design_cursor_v1, uint32_t,
     talos_rt_design_cursor_v1 *, uint32_t *) noexcept;

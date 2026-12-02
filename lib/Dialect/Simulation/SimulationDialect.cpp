@@ -919,8 +919,11 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   if (name == InternalState::getNameStr() && !isa<SimStorageDeclOp>(operation))
     return error() << "belongs on a storage declaration";
   if (name == VpiExpressionIdentifier::getNameStr() &&
-      !isa<SimVPIRelationDeclOp>(operation))
-    return error() << "requires an exact expression leaf relation";
+      !isa<SimVPIRelationDeclOp>(operation)) {
+    auto expression = dyn_cast<SimVPIExpressionDeclOp>(operation);
+    if (!expression || !expression.getMatchedSubjectAttr())
+      return error() << "requires an exact expression leaf or matched subject";
+  }
   auto allOf = [&](auto pred) {
     return llvm::all_of(cast<ArrayAttr>(value), pred);
   };

@@ -3322,7 +3322,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             node.semantic, node.frozen,
             node.code ? builder.getI32IntegerAttr(node.code) : IntegerAttr{},
             IntegerAttr{}, !node.frozen, member.getDefinitionAttr(),
-            IntegerAttr{});
+            IntegerAttr{}, sim::VPIObjectRefAttr{});
       auto relation = sim::SimVPIRelationDeclOp::create(
           builder, getSemanticLocation(node.source), ownerRef, selector, mode,
           node.ordinal,

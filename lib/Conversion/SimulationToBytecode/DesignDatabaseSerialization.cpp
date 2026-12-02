@@ -5636,6 +5636,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
               vpiAssertionOperandRanges(node.getVpiKind(), children.size());
           auto rank = [&](sim::SimVPIRelationDeclOp child) {
             uint32_t selector = child.getSelector();
+            if (node.getMatchedSubjectAttr())
+              return uint64_t(child.getOrdinal());
+            if (isVPIMatchAssignment(node.getVpiKind()))
+              return uint64_t(selector == uint32_t(VPIRelationKind::RhsRel));
             if (assertionSlots[0].count)
               return uint64_t{selector == assertionSlots[0].selector
                                   ? assertionSlots[0].first
@@ -5660,6 +5664,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
             if (child.getSelector() != uint32_t(VPIRelationKind::UseRel))
               if (auto expression = expressionFor(child.getTarget()))
                 work.push_back(expression);
+          if (auto subject = node.getMatchedSubjectAttr())
+            if (auto expression = expressionFor(subject))
+              work.push_back(expression);
         }
         for (auto node : order) {
           auto semantic = node.getSourceOnly()
@@ -5677,33 +5684,49 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                     node.getIndexedDirection().value_or(0)));
           if (auto flags = node.getSourceFlags(); flags && *flags)
             frozen = *flags;
+          auto subject = node.getMatchedSubjectAttr();
+          if (subject) {
+            code = 0;
+            frozen = expressionMatchProjection;
+          }
           if (operands.size() >= expressionCursorLimit ||
-              expressionChildren[node].size() >=
+              expressionChildren[node].size() + bool(subject) >=
                   expressionCursorLimit - operands.size()) {
             node.emitOpError(
                 "expression operands exceed the compact cursor limit");
             return {};
           }
           uint32_t first = static_cast<uint32_t>(operands.size());
-          for (auto child : expressionChildren[node]) {
-            if (child.getSelector() == uint32_t(VPIRelationKind::UseRel))
-              continue;
-            if (auto expression = expressionFor(child.getTarget())) {
+          auto appendOperand = [&](Operation *use,
+                                   sim::VPIObjectRefAttr reference,
+                                   StringAttr identifier) -> LogicalResult {
+            if (auto expression = expressionFor(reference)) {
               operands.push_back(ordinals.lookup(expression));
-              continue;
+              return success();
             }
             ExpressionLeafShapeRecord shape;
-            auto target = leaf(child, child.getTarget(), *context, shape);
-            if (!target || leaves.size() >= (uint32_t{1} << 31)) {
-              child.emitOpError(
+            auto target = leaf(use, reference, *context, shape);
+            if (!target || leaves.size() >= (uint32_t{1} << 31))
+              return use->emitOpError(
                   "expression leaf has no exact compact declaration binding");
-              return {};
-            }
-            shape.identifier =
-                sim::get<sim::metadata::VpiExpressionIdentifier>(child);
+            shape.identifier = identifier;
             operands.push_back((uint32_t{1} << 31) | uint32_t(leaves.size()));
             leaves.push_back(*target);
             shapes.push_back(shape);
+            return success();
+          };
+          if (subject &&
+              failed(appendOperand(
+                  node, subject,
+                  sim::get<sim::metadata::VpiExpressionIdentifier>(node))))
+            return {};
+          for (auto child : expressionChildren[node]) {
+            if (child.getSelector() == uint32_t(VPIRelationKind::UseRel))
+              continue;
+            if (failed(appendOperand(
+                    child, child.getTarget(),
+                    sim::get<sim::metadata::VpiExpressionIdentifier>(child))))
+              return {};
           }
           nodes.push_back({uint16_t(node.getVpiKind()), code, *semantic, first,
                            uint32_t(operands.size() - first), sourceFor(node),

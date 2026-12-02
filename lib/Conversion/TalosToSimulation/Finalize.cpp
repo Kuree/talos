@@ -758,6 +758,13 @@ verifyExecutableSubtree(Operation *root, ModuleOp module,
                 endpoint.getKind() == sim::VPIObjectRefKind::DefinitionMember &&
                 endpoint.getSymbol() == reference;
           }
+        if (auto projection = dyn_cast<sim::SimVPIExpressionDeclOp>(op))
+          if (named.getName() == projection.getMatchedSubjectAttrName())
+            if (auto subject = projection.getMatchedSubjectAttr())
+              contextualMemberReference =
+                  subject.getKind() ==
+                      sim::VPIObjectRefKind::DefinitionMember &&
+                  subject.getSymbol() == reference;
         bool originalDefaultReference = false;
         if (auto endpoint = dyn_cast<sim::VPIObjectRefAttr>(named.getValue());
             endpoint && endpoint.getKind() == sim::VPIObjectRefKind::Symbol &&

@@ -625,7 +625,9 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
     or unbounded Constant retains syntax without an elaborated type or value.
     A temporal operation can also carry source_flags for its syntax and
     strength. Operation and indexed-select
-    classifications are retained explicitly. These records neither allocate
+    classifications are retained explicitly. A matched_subject with public
+    match-item relations retains the occurrence context of an exact sequence
+    expression, including a borrowed variable or net. These records neither allocate
     simulation storage nor execute or schedule the expression. Exactly one
     source context is retained: an instance scope, or a shared definition whose
     original Parameter default owns this occurrence. The latter never captures
@@ -640,7 +642,8 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
       OptionalAttr<SimFrozenConstantAttr>:$immutable_value,
       OptionalAttr<I32Attr>:$op_type, OptionalAttr<I32Attr>:$indexed_direction,
       UnitAttr:$source_only, OptionalAttr<FlatSymbolRefAttr>:$definition,
-      OptionalAttr<I32Attr>:$source_flags);
+      OptionalAttr<I32Attr>:$source_flags,
+      OptionalAttr<SimVPIObjectRefAttr>:$matched_subject);
   let assemblyFormat = [{
     $sym_name `id` $id `type` $vpi_kind (`in` $scope_id^)? `owned_by` $owner
     `selector` $selector $mode `ordinal` $ordinal (`:` $type^)? prop-dict attr-dict

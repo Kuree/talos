@@ -22,6 +22,21 @@
 // CHECK: grouped event_or=1 members=1,1 end=1
 // CHECK: unbounded decl=range_arg default=$ actual=$ end=1
 // CHECK: strength kinds=1,1 strong=1 weak=0
+// CHECK: top.matched_decl subject=1 operation=1
+// CHECK-NEXT: item type=vpiAssignment op=vpiAssignmentOp blocking=1 local=1 rhs=11
+// CHECK-NEXT: item type=vpiAssignment op=vpiAddOp blocking=1 local=1 rhs=b
+// CHECK-NEXT: item type=vpiAssignment op=vpiPostIncOp blocking=1 local=1 rhs=null
+// CHECK-NEXT: match count=3
+// CHECK: top.first_items subject=1 operation=1
+// CHECK-NEXT: item type=vpiAssignment op=vpiAssignmentOp blocking=1 local=1 rhs=12
+// CHECK-NEXT: item type=vpiAssignment op=vpiPreDecOp blocking=1 local=1 rhs=null
+// CHECK-NEXT: match count=2
+// CHECK: top.repeat_items subject=1 operation=1
+// CHECK-NEXT: item type=vpiAssignment op=vpiAssignmentOp blocking=1 local=1 rhs=13
+// CHECK-NEXT: match count=1
+// CHECK: top.parameter_items subject=1 operation=1
+// CHECK-NEXT: item type=vpiAssignment op=vpiAssignmentOp blocking=1 local=1 rhs=14
+// CHECK-NEXT: match count=1
 
 // Details 1 and 3: ## with a range lists both sequences then both bounds; [*3] has one bound as its right bound equals its left.
 module top;
@@ -45,6 +60,23 @@ module top;
   c_range: cover sequence (@(posedge clk) range_arg());
   p_strong: assert property (@(posedge clk) strong(s(a, b)));
   p_weak: assert property (@(posedge clk) weak(s(a, b)));
+  sequence matched_decl;
+    int value;
+    (a, value = 11, value += b, value++);
+  endsequence
+  sequence first_items;
+    int value;
+    first_match(a, value = 12, --value);
+  endsequence
+  sequence repeat_items;
+    int value;
+    (a, value = 13)[*2];
+  endsequence
+  parameter bit sample_enable = 1;
+  sequence parameter_items;
+    int value;
+    (sample_enable, value = 14);
+  endsequence
   import "DPI-C" context function void probe();
   initial begin probe(); $finish; end
 endmodule

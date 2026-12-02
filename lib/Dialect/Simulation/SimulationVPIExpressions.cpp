@@ -361,6 +361,26 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
+  if (getMatchedSubjectAttr()) {
+    if (!sourceOnly || getDefinitionAttr() || getTypeAttr() ||
+        getVpiTypeAttr() || getImmutableValueAttr() || getOpTypeAttr() ||
+        getIndexedDirectionAttr() || getSourceFlagsAttr() ||
+        !reflection::findVPITraversal(getVpiKind(),
+                                      uint32_t(Relation::MatchItemRel),
+                                      reflection::VPITraversalMode::Iterate))
+      return emitOpError("requires an exact source-only match-item projection");
+    return success();
+  }
+  if (reflection::isVPIMatchAssignment(getVpiKind())) {
+    if (!sourceOnly || getDefinitionAttr() || getTypeAttr() ||
+        getVpiTypeAttr() || getImmutableValueAttr() ||
+        getIndexedDirectionAttr() || getSourceFlagsAttr() ||
+        getSelector() != uint32_t(Relation::MatchItemRel) ||
+        getMode() != VPIRelationMode::Iterate ||
+        !reflection::vpiMatchAssignmentArity(getOpType().value_or(0)))
+      return emitOpError("requires an exact source-only match assignment");
+    return success();
+  }
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
   bool assertionStructure =
       reflection::isVPIStructuredAssertionExpression(getVpiKind());
@@ -436,6 +456,10 @@ SimVPIExpressionDeclOp::verifySymbolUses(SymbolTableCollection &symbols) {
   if (getOwner().getKind() == VPIObjectRefKind::Symbol &&
       !symbols.lookupNearestSymbolFrom(*this, getOwner().getSymbol()))
     return emitOpError("references an unknown expression owner");
+  if (auto subject = getMatchedSubjectAttr();
+      subject && subject.getKind() == VPIObjectRefKind::DefinitionMember)
+    return verifyVPIDefinitionMemberRef(
+        *this, (*this)->getParentOfType<SimDesignOp>(), subject, symbols);
   return success();
 }
 
@@ -602,40 +626,46 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
   std::optional<DenseMap<std::pair<Attribute, Attribute>,
                          SimVPIDefinitionMemberSpecializationOp>>
       specializations;
-  for (auto relation : design.getOps<SimVPIRelationDeclOp>()) {
-    for (auto reference : {relation.getSource(), relation.getTarget()}) {
-      if (reference.getKind() != VPIObjectRefKind::DefinitionMember ||
-          endpoints.contains(reference))
-        continue;
-      if (failed(verifyVPIDefinitionMemberRef(relation, design, reference,
-                                              symbols)))
-        return failure();
-      auto member = symbols.lookupSymbolIn<SimVPIDefinitionMemberDeclOp>(
-          design, reference.getSymbol());
-      auto scope = scopes.lookup(reference.getId().getValue().getZExtValue());
-      if (!specializations) {
-        specializations.emplace();
-        for (auto specialization :
-             design.getOps<SimVPIDefinitionMemberSpecializationOp>())
-          specializations->try_emplace({specialization.getSpecializationAttr(),
-                                        specialization.getMemberAttr()},
-                                       specialization);
-      }
-      if (auto specialization = specializations->lookup(
-              {scope.getVpiSpecializationAttr(), reference.getSymbol()}))
-        endpoints[reference] = {
-            member,
-            member.getVpiKind(),
-            scope.getId(),
-            Type{},
-            specialization.getEffectiveType(),
-            specialization->getAttrOfType<FrozenConstantAttr>(
-                "immutable_value")};
-      if (!endpoints.contains(reference))
-        return relation.emitOpError(
-            "expression member requires its exact effective specialization");
+  auto registerMember = [&](Operation *use,
+                            VPIObjectRefAttr reference) -> LogicalResult {
+    if (!reference ||
+        reference.getKind() != VPIObjectRefKind::DefinitionMember ||
+        endpoints.contains(reference))
+      return success();
+    if (failed(verifyVPIDefinitionMemberRef(use, design, reference, symbols)))
+      return failure();
+    auto member = symbols.lookupSymbolIn<SimVPIDefinitionMemberDeclOp>(
+        design, reference.getSymbol());
+    auto scope = scopes.lookup(reference.getId().getValue().getZExtValue());
+    if (!specializations) {
+      specializations.emplace();
+      for (auto specialization :
+           design.getOps<SimVPIDefinitionMemberSpecializationOp>())
+        specializations->try_emplace({specialization.getSpecializationAttr(),
+                                      specialization.getMemberAttr()},
+                                     specialization);
     }
-  }
+    auto specialization = specializations->lookup(
+        {scope.getVpiSpecializationAttr(), reference.getSymbol()});
+    if (!specialization)
+      return use->emitOpError(
+          "expression member requires its exact effective specialization");
+    endpoints[reference] = {
+        member,
+        member.getVpiKind(),
+        scope.getId(),
+        Type{},
+        specialization.getEffectiveType(),
+        specialization->getAttrOfType<FrozenConstantAttr>("immutable_value")};
+    return success();
+  };
+  for (auto relation : design.getOps<SimVPIRelationDeclOp>())
+    if (failed(registerMember(relation, relation.getSource())) ||
+        failed(registerMember(relation, relation.getTarget())))
+      return failure();
+  for (auto expression : expressions)
+    if (failed(registerMember(expression, expression.getMatchedSubjectAttr())))
+      return failure();
   using Slot = std::tuple<const void *, uint32_t, uint32_t, uint64_t>;
   std::map<Slot, SmallVector<SimVPIRelationDeclOp>> relations;
   DenseMap<Attribute, SmallVector<SimVPIRelationDeclOp>> outgoing, incoming;
@@ -778,6 +808,23 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                                          requested.semantic.getIsSigned())
                : std::nullopt;
   };
+  auto lexicalAssertion = [&](Operation *current) -> SimVPIObjectAnchorOp {
+    for (size_t depth = 0; current && depth != endpoints.size(); ++depth) {
+      VPIObjectRefAttr owner;
+      if (auto expression = dyn_cast<SimVPIExpressionDeclOp>(current)) {
+        owner = expression.getOwner();
+      } else if (auto anchor = dyn_cast<SimVPIObjectAnchorOp>(current)) {
+        if (anchor.getVpiKind() == uint32_t(Kind::SequenceDecl) ||
+            anchor.getVpiKind() == uint32_t(Kind::PropertyDecl))
+          return anchor;
+        if (auto parent = anchor.getParentAttr())
+          owner = VPIObjectRefAttr::get(design.getContext(), parent);
+      }
+      auto next = owner ? endpoints.find(owner) : endpoints.end();
+      current = next == endpoints.end() ? nullptr : next->second.operation;
+    }
+    return {};
+  };
   DenseMap<Attribute, Attribute> parents;
   for (auto expression : expressions) {
     auto self = symbolic(expression.getSymNameAttr());
@@ -840,31 +887,81 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (scope != *expression.getScopeId())
       return expression.emitOpError(
           "expression scope disagrees with its source occurrence");
+    bool privateSubject = expression.getSelector() == 0;
     const auto *edge = reflection::findVPITraversal(
         owner->second.kind, expression.getSelector(),
         expression.getMode() == VPIRelationMode::Handle
             ? reflection::VPITraversalMode::Handle
             : reflection::VPITraversalMode::Iterate);
-    if (!edge || edge->statementContainment ||
-        edge->automaticRelation != reflection::VPIAutomaticRelation::None ||
-        !reflection::vpiObjectSetContains(edge->targets,
-                                          expression.getVpiKind()))
+    if (!privateSubject &&
+        (!edge || edge->statementContainment ||
+         edge->automaticRelation != reflection::VPIAutomaticRelation::None ||
+         !reflection::vpiObjectSetContains(edge->targets,
+                                           expression.getVpiKind())))
       return expression.emitOpError(
           "owner relation is not a legal expression slot");
     auto &slot = relations[{
         expression.getOwner().getAsOpaquePointer(), expression.getSelector(),
         uint32_t(expression.getMode()), expression.getOrdinal()}];
-    if (slot.size() != 1 || slot[0].getTarget() != self)
-      return expression.emitOpError(
-          "requires one matching exact owner relation");
+    SimVPIRelationDeclOp exactOwner;
+    if (privateSubject) {
+      auto projection =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
+      if (!projection || projection.getMatchedSubjectAttr() != self ||
+          expression.getMode() != VPIRelationMode::Handle)
+        return expression.emitOpError(
+            "requires the matching private subject owner");
+    } else {
+      if (slot.size() != 1 || slot[0].getTarget() != self)
+        return expression.emitOpError(
+            "requires one matching exact owner relation");
+      exactOwner = slot[0];
+    }
     for (auto relation : incoming[self])
-      if (relation != slot[0] &&
+      if (relation != exactOwner &&
           !(relation.getSelector() == uint32_t(Relation::UseRel) &&
             relation.getMode() == VPIRelationMode::Iterate))
         return expression.emitOpError(
             "computed occurrence cannot have multiple owners");
     parents[self] =
         ownerExpression ? Attribute(expression.getOwner()) : Attribute{};
+
+    if (auto subject = expression.getMatchedSubjectAttr()) {
+      auto target = endpoints.find(subject);
+      if (target == endpoints.end() ||
+          target->second.kind != expression.getVpiKind())
+        return expression.emitOpError(
+            "matched subject must retain the exact operand kind");
+      auto core =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(target->second.operation);
+      if (core ? (core.getMatchedSubjectAttr() || core.getOwner() != self ||
+                  core.getSelector() != 0 ||
+                  get<metadata::VpiExpressionIdentifier>(expression))
+               : !target->second.semantic)
+        return expression.emitOpError("matched subject must retain an owned "
+                                      "expression or typed declaration");
+      if (auto identifier = get<metadata::VpiExpressionIdentifier>(expression))
+        if (identifier.empty() ||
+            llvm::any_of(identifier.getValue(), [](unsigned char byte) {
+              return byte <= 32 || byte == 127;
+            }))
+          return expression.emitOpError(
+              "requires an exact matched subject identifier");
+      if (outgoing[self].empty())
+        return expression.emitOpError(
+            "match-item projection requires at least one item");
+      for (auto relation : outgoing[self]) {
+        auto item = endpoints.find(relation.getTarget());
+        if (relation.getSelector() != uint32_t(Relation::MatchItemRel) ||
+            relation.getMode() != VPIRelationMode::Iterate ||
+            item == endpoints.end() ||
+            !isa_and_nonnull<SimVPIExpressionDeclOp>(item->second.operation) ||
+            !reflection::isVPIMatchAssignment(item->second.kind))
+          return expression.emitOpError(
+              "projection items require exact owned match assignments");
+      }
+      continue;
+    }
 
     DenseMap<uint32_t, SmallVector<Endpoint>> children;
     auto ordered = outgoing[self];
@@ -880,6 +977,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                          expression.getVpiKind() == uint32_t(Kind::Operation) &&
                          !expression.getSourceFlags().value_or(0);
     for (auto relation : ordered) {
+      if (relation.getSelector() == uint32_t(Relation::MatchItemRel))
+        return expression.emitOpError(
+            "match items require a source projection");
       if (!reflection::isVPIComputedChildRelation(expression.getVpiKind(),
                                                   relation.getSelector()))
         continue;
@@ -889,6 +989,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
           cast<SimVPIExpressionDeclOp>(target->second.operation)
               .getSourceOnly();
+      if (reflection::isVPIMatchAssignment(expression.getVpiKind()) &&
+          sourceOnlyChild)
+        return expression.emitOpError(
+            "match assignment operands require typed expressions");
       bool sequenceLeaf = target != endpoints.end() &&
                           reflection::isVPISequenceInstanceLeaf(
                               expression.getVpiKind(), relation.getSelector(),
@@ -949,6 +1053,46 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (expression.getSourceOnly()) {
+      if (reflection::isVPIMatchAssignment(expression.getVpiKind())) {
+        const Endpoint *lhs = one(Relation::LhsRel);
+        bool hasRhs = one(Relation::RhsRel) != nullptr;
+        if (!lhs || hasRhs != (reflection::vpiMatchAssignmentArity(code) == 2))
+          return expression.emitOpError(
+              "match assignment requires exact written operands");
+        for (size_t depth = 0;
+             lhs && reflection::isVPIMatchLvalueSelection(lhs->kind) &&
+             depth != expressions.size();
+             ++depth) {
+          auto select =
+              dyn_cast_if_present<SimVPIExpressionDeclOp>(lhs->operation);
+          lhs = nullptr;
+          if (!select)
+            break;
+          auto edges = outgoing.find(symbolic(select.getSymNameAttr()));
+          if (edges == outgoing.end())
+            break;
+          auto parent = llvm::find_if(edges->second, [](auto relation) {
+            return relation.getSelector() == uint32_t(Relation::ParentRel);
+          });
+          if (parent != edges->second.end()) {
+            auto target = endpoints.find((*parent).getTarget());
+            if (target != endpoints.end())
+              lhs = &target->second;
+          }
+        }
+        auto local =
+            lhs ? dyn_cast_if_present<SimVPIObjectAnchorOp>(lhs->operation)
+                : SimVPIObjectAnchorOp{};
+        if (!isVPIAssertionLocal(local))
+          return expression.emitOpError(
+              "match assignment LHS must name an assertion local");
+        auto declaration = lexicalAssertion(expression);
+        if (!declaration ||
+            local.getParentAttr() != FlatSymbolRefAttr::get(declaration))
+          return expression.emitOpError("match assignment LHS belongs to a "
+                                        "different assertion declaration");
+        continue;
+      }
       if (assertionStructure) {
         uint32_t count = 0;
         for (const auto &group : children)

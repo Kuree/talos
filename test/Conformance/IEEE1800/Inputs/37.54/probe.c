@@ -79,6 +79,39 @@ static void unbounded_argument(void) {
   printf(" actual=%s", str(vpiDecompile, args ? vpi_scan(args) : 0));
   printf(" end=%d\n", args && vpi_scan(args) == 0);
 }
+static void match_assignments(char *name, int operator, char *subject_name) {
+  vpiHandle declaration = vpi_handle_by_name(name, 0);
+  vpiHandle signal = vpi_handle_by_name(subject_name, 0);
+  vpiHandle sequence = declaration ? vpi_handle(vpiExpr, declaration) : 0;
+  vpiHandle variables =
+      declaration ? vpi_iterate(vpiVariables, declaration) : 0;
+  vpiHandle local = variables ? vpi_scan(variables) : 0;
+  vpiHandle subject = sequence;
+  int exact = sequence != 0;
+  if (operator && sequence) {
+    exact = vpi_get(vpiOpType, sequence) == operator &&
+            !vpi_iterate(vpiMatchItem, sequence);
+    vpiHandle args = vpi_iterate(vpiOperand, sequence);
+    subject = args ? vpi_scan(args) : 0;
+  }
+  printf("%s subject=%d operation=%d\n", name, same(subject, signal), exact);
+  vpiHandle items = subject ? vpi_iterate(vpiMatchItem, subject) : 0;
+  int count = 0;
+  for (vpiHandle item; items && (item = vpi_scan(items)); ++count) {
+    printf("item type=%s", str(vpiType, item));
+    printf(" op=%s", str(vpiOpType, item));
+    printf(" blocking=%d local=%d", vpi_get(vpiBlocking, item),
+           same(vpi_handle(vpiLhs, item), local));
+    vpiHandle rhs = vpi_handle(vpiRhs, item);
+    if (rhs && vpi_get(vpiType, rhs) == vpiConstant) {
+      s_vpi_value value = {.format = vpiIntVal};
+      vpi_get_value(rhs, &value);
+      printf(" rhs=%d\n", value.value.integer);
+    } else
+      printf(" rhs=%s\n", str(vpiDecompile, rhs));
+  }
+  printf("match count=%d\n", count);
+}
 void probe(void) {
   vpiHandle e = expr_of("top.c_int");
   printf("top=%s intersect=%d\n", str(vpiType, e), e && vpi_get(vpiOpType, e) == vpiIntersectOp);
@@ -107,4 +140,8 @@ void probe(void) {
            vpi_get(vpiType, strong) == vpiSequenceInst,
            vpi_get(vpiType, weak) == vpiSequenceInst,
            vpi_get(vpiOpStrong, strong), vpi_get(vpiOpStrong, weak));
+  match_assignments("top.matched_decl", 0, "top.a");
+  match_assignments("top.first_items", vpiFirstMatchOp, "top.a");
+  match_assignments("top.repeat_items", vpiConsecutiveRepeatOp, "top.a");
+  match_assignments("top.parameter_items", 0, "top.sample_enable");
 }

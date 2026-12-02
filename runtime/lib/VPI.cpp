@@ -235,6 +235,7 @@ struct __vpiHandle {
   VPIHandleKind kind = VPIHandleKind::Object;
   VPIObjectForm form = VPIObjectForm::Design;
   talos_rt_design_cursor_v1 cursor{};
+  talos_rt_design_cursor_v1 matchOccurrence{};
   talos_rt_design_cursor_v1 semanticCursor{};
   uint32_t semanticEdge = 0;
   int64_t integralValue = 0;
@@ -1324,6 +1325,16 @@ vpiHandle makeHandle(VPIState *state, talos_rt_design_cursor_v1 cursor,
                      uint32_t exactVpiType = 0, bool statement = false,
                      bool classDefinitionOrigin = false,
                      bool inheritedProtection = false) {
+  talos_rt_design_cursor_v1 matchOccurrence{}, subject{};
+  auto matched =
+      talos_rt_cached_vpi_matched_subject(state->context, cursor, &subject);
+  if (matched == TALOS_RT_OK) {
+    matchOccurrence = cursor;
+    cursor = subject;
+  } else if (matched != TALOS_RT_EOF) {
+    setError(state, "invalid VPI sequence match subject", vpiInternal);
+    return nullptr;
+  }
   bool isProtected = false;
   if (!fixedProtectionFor(state, cursor, isProtected))
     return nullptr;
@@ -1332,6 +1343,7 @@ vpiHandle makeHandle(VPIState *state, talos_rt_design_cursor_v1 cursor,
     handle->owner = state;
     handle->kind = VPIHandleKind::Object;
     handle->cursor = cursor;
+    handle->matchOccurrence = matchOccurrence;
     handle->exactVpiType = exactVpiType;
     handle->statement = statement;
     handle->protectedObject = isProtected || inheritedProtection;
@@ -5267,6 +5279,7 @@ vpiHandle makeSemanticRelation(__vpiHandle *handle, PLI_INT32 selector) {
 void copyUseRecipe(__vpiHandle &iterator, const __vpiHandle &source) {
   iterator.hasUse = true;
   iterator.useCursor = source.cursor;
+  iterator.matchOccurrence = source.matchOccurrence;
   iterator.useType = static_cast<uint32_t>(
       vpiTypeForHandle(const_cast<__vpiHandle *>(&source)));
   iterator.useStatement = source.statement;
@@ -5538,6 +5551,7 @@ vpiHandle makeUseHandle(__vpiHandle *iterator) {
         handle->frameActivation = iterator->frameActivation;
         handle->localDeclarationID = iterator->localDeclarationID;
         handle->expressionFrameActivation = iterator->expressionFrameActivation;
+        handle->matchOccurrence = iterator->matchOccurrence;
         handle->allocationScheme = iterator->useAllocationScheme;
       }
     }
@@ -12969,6 +12983,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
         return semantic;
   }
   if (!reference || sourceDesign) {
+    if (reference && type == vpiMatchItem &&
+        referenceHandle->matchOccurrence.offset)
+      parent = referenceHandle->matchOccurrence;
     relationStatus = talos_rt_cached_vpi_relation_range(
         state->context, parent,
         relationElementSelector ? storageSelector : static_cast<uint32_t>(type),
@@ -14947,8 +14964,12 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       item.token = std::move(value);
       return item;
     };
-    std::vector<Pending> pending{
-        {handle->cursor, uint32_t(vpiTypeForHandle(handle)), {}, {}}};
+    std::vector<Pending> pending{{handle->matchOccurrence.offset
+                                      ? handle->matchOccurrence
+                                      : handle->cursor,
+                                  uint32_t(vpiTypeForHandle(handle)),
+                                  {},
+                                  {}}};
     while (!pending.empty()) {
       Pending item = std::move(pending.back());
       pending.pop_back();
@@ -14969,7 +14990,9 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         escaped = true;
         continue;
       }
-      if (item.kind == vpiConstant) {
+      bool matchProjection = expression.sourceFlags ==
+                             talos::reflection::expressionMatchProjection;
+      if (item.kind == vpiConstant && !matchProjection) {
         __vpiHandle literal;
         literal.owner = handle->owner;
         literal.cursor = item.cursor;
@@ -15111,6 +15134,40 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         }
         if (sequenceStrength)
           ordered.push_back(token(")"));
+      } else if (matchProjection) {
+        ordered.push_back(token("("));
+        for (size_t index = 0; index != children.size(); ++index) {
+          if (index)
+            ordered.push_back(token(", "));
+          ordered.push_back(std::move(children[index]));
+        }
+        ordered.push_back(token(")"));
+      } else if (talos::reflection::isVPIMatchAssignment(item.kind)) {
+        if (children.size() == 1) {
+          bool prefix =
+              expression.code == vpiPreIncOp || expression.code == vpiPreDecOp;
+          std::string spelling =
+              expression.code == vpiPreIncOp || expression.code == vpiPostIncOp
+                  ? "++"
+                  : "--";
+          if (prefix)
+            ordered.push_back(token(spelling));
+          ordered.push_back(std::move(children[0]));
+          if (!prefix)
+            ordered.push_back(token(std::move(spelling)));
+        } else {
+          std::string spelling = " = ";
+          if (expression.code != vpiAssignmentOp) {
+            const auto *op =
+                talos::reflection::findVPISourceOperator(expression.code);
+            if (!op)
+              return false;
+            spelling = std::string(" ") + op->token + "= ";
+          }
+          ordered.push_back(std::move(children[0]));
+          ordered.push_back(token(std::move(spelling)));
+          ordered.push_back(std::move(children[1]));
+        }
       } else if (item.kind == vpiCaseProperty) {
         ordered.push_back(token("case ("));
         ordered.push_back(std::move(children[0]));
@@ -15546,6 +15603,9 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
     }
   }
   if (property == vpiDecompile) {
+    if (handle->matchOccurrence.offset)
+      return decompileRetainedExpression(handle, scratch) ? scratch.data()
+                                                          : nullptr;
     VPIExpressionInfo expression{};
     if (handle->form == VPIObjectForm::Design && !handle->statement &&
         talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,

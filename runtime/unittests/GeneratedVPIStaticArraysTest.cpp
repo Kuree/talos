@@ -1951,6 +1951,148 @@ TEST(GeneratedVPIStaticArrays, RejectsHandoffOnFirstClockedSequence) {
   FAIL() << "missing clocked sequence fixture";
 }
 
+TEST(GeneratedVPIStaticArrays, ReadsMatchAssignmentsOnAnExactOperandUse) {
+  VPIContext fixture;
+  fixture.start();
+  char name[] = "top.matched_seq";
+  char signalName[] = "top.generated[-3].flags";
+  vpiHandle declaration = vpi_handle_by_name(name, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(signal, nullptr);
+  vpiHandle subject = vpi_handle(vpiExpr, declaration);
+  ASSERT_NE(subject, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, subject), vpiReg);
+  EXPECT_EQ(vpi_compare_objects(subject, signal), 1);
+  EXPECT_STREQ(vpi_get_str(vpiName, subject), "flags");
+  EXPECT_EQ(integerValue(subject), integerValue(signal));
+  EXPECT_EQ(vpi_iterate(vpiMatchItem, signal), nullptr);
+  EXPECT_EQ(vpi_iterate(vpiOperand, subject), nullptr);
+  vpiHandle variables = vpi_iterate(vpiVariables, declaration);
+  ASSERT_NE(variables, nullptr);
+  vpiHandle local = vpi_scan(variables);
+  ASSERT_NE(local, nullptr);
+  EXPECT_EQ(vpi_scan(variables), nullptr);
+
+  vpiHandle items = vpi_iterate(vpiMatchItem, subject);
+  ASSERT_NE(items, nullptr);
+  vpiHandle use = vpi_handle(vpiUse, items);
+  ASSERT_NE(use, nullptr);
+  vpiHandle repeated = vpi_iterate(vpiMatchItem, use);
+  ASSERT_NE(repeated, nullptr);
+  for (unsigned index = 0; index != 2; ++index) {
+    vpiHandle item = vpi_scan(repeated);
+    ASSERT_NE(item, nullptr);
+    EXPECT_EQ(vpi_release_handle(item), 1);
+  }
+  EXPECT_EQ(vpi_scan(repeated), nullptr);
+  vpiHandle assignment = vpi_scan(items);
+  vpiHandle increment = vpi_scan(items);
+  ASSERT_NE(assignment, nullptr);
+  ASSERT_NE(increment, nullptr);
+  EXPECT_EQ(vpi_scan(items), nullptr);
+  EXPECT_EQ(vpi_get(vpiType, assignment), vpiAssignment);
+  EXPECT_EQ(vpi_get(vpiType, increment), vpiAssignment);
+  EXPECT_EQ(vpi_get(vpiOpType, assignment), vpiAssignmentOp);
+  EXPECT_EQ(vpi_get(vpiOpType, increment), vpiPostIncOp);
+  EXPECT_EQ(vpi_get(vpiBlocking, assignment), 1);
+  vpiHandle assigned = vpi_handle(vpiLhs, assignment);
+  vpiHandle updated = vpi_handle(vpiLhs, increment);
+  vpiHandle written = vpi_handle(vpiRhs, assignment);
+  ASSERT_NE(assigned, nullptr);
+  ASSERT_NE(updated, nullptr);
+  ASSERT_NE(written, nullptr);
+  EXPECT_EQ(vpi_compare_objects(assigned, local), 1);
+  EXPECT_EQ(vpi_compare_objects(updated, local), 1);
+  EXPECT_EQ(integerValue(written), 42);
+  EXPECT_EQ(vpi_handle(vpiRhs, increment), nullptr);
+  const char *text = vpi_get_str(vpiDecompile, subject);
+  ASSERT_NE(text, nullptr);
+  EXPECT_NE(std::string_view(text).find(" = "), std::string_view::npos);
+  EXPECT_NE(std::string_view(text).find("++"), std::string_view::npos);
+  for (vpiHandle handle : {declaration, signal, subject, use, local, assignment,
+                           increment, assigned, updated, written})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsIncorrectMatchAssignmentArity) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+       ++index) {
+    uint8_t *bytes = image.bytes.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+    ExpressionNodeView operation(bytes);
+    if (operation.getKind() != vpiAssignment ||
+        operation.getCode() != vpiPostIncOp)
+      continue;
+    ExpressionNodeWriter(bytes).setCode(vpiAssignmentOp);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    return;
+  }
+  FAIL() << "missing match increment fixture";
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsMatchWritesToAnotherSequenceLocal) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  for (uint64_t index = 0; index != directory.getExpressionRootBindingCount();
+       ++index) {
+    ExpressionRootBindingView root(
+        image.bytes.data() + directory.getExpressionRootBindingOffset() +
+        index * ExpressionRootBindingLayout.size);
+    if (root.getTemplateIndex() >= directory.getExpressionTemplateCount())
+      continue;
+    ExpressionTemplateView recipe(
+        image.bytes.data() + directory.getExpressionTemplateOffset() +
+        root.getTemplateIndex() * ExpressionTemplateLayout.size);
+    for (uint32_t ordinal = 0; ordinal != recipe.getNodeCount(); ++ordinal) {
+      ExpressionNodeView node(
+          image.bytes.data() + directory.getExpressionNodeOffset() +
+          (recipe.getFirstNode() + ordinal) * ExpressionNodeLayout.size);
+      if (node.getKind() != vpiAssignment)
+        continue;
+      ExpressionOperandView lhs(
+          image.bytes.data() + directory.getExpressionOperandOffset() +
+          (recipe.getFirstOperand() + node.getFirstOperand()) *
+              ExpressionOperandLayout.size);
+      constexpr uint32_t leafFlag = UINT32_C(1) << 31;
+      ASSERT_NE(lhs.getTarget() & leafFlag, 0u);
+      uint8_t *leaf = image.bytes.data() + directory.getExpressionLeafOffset() +
+                      (root.getFirstLeaf() + (lhs.getTarget() & ~leafFlag)) *
+                          ExpressionLeafLayout.size;
+      uint32_t target = ExpressionLeafView(leaf).getTarget();
+      constexpr uint32_t staticTag = UINT32_C(3) << 30;
+      ASSERT_EQ(target & staticTag, staticTag);
+      for (uint32_t local = 0; local != directory.getStaticObjectCount(); ++local) {
+        StaticObjectView candidate(
+            image.bytes.data() + directory.getStaticObjectOffset() +
+            local * StaticObjectLayout.size);
+        uint32_t other = staticTag | local;
+        if (other == target || candidate.getVPIKind() != vpiIntVar ||
+            !(candidate.getFlags() & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
+          continue;
+        // All assertion-local int leaves in this fixture share the exact
+        // semantic type. The alternate target only changes lexical ownership.
+        ExpressionLeafWriter(leaf).setTarget(other);
+        image.seal();
+        EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+                  TALOS_RT_INVALID_DESIGN);
+        return;
+      }
+    }
+  }
+  FAIL() << "missing foreign assertion local fixture";
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsSequenceDirectionOnPropertyFormal) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;

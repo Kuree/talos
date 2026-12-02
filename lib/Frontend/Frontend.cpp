@@ -5831,6 +5831,11 @@ private:
         setSymbolReference(attrs, *node.formalPort,
                            Op::getFormalPortSymbolAttrName(operationName),
                            Op::getFormalPortPathAttrName(operationName));
+      else if (auto source = assertionLocalSources.lookup(
+                   {node.getParentScope(), node.getSyntax()});
+               source && source != &node)
+        currentPendingReferences.push_back(
+            {source, builder.getStringAttr("assertion_local_source")});
     } else if constexpr (std::same_as<T, slang::ast::GenericClassDefSymbol>) {
       SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
       SET_OP_ATTR(SpecializationCount,
@@ -8407,6 +8412,7 @@ private:
             if (type.isError() ||
                 (!type.isValidForSequence() && !type.isBitstreamType()))
               continue;
+            assertionLocalSources.try_emplace({&node, declarator}, local);
             importNode<slangir::LocalAssertionVarSymbolOp>(*local, true);
           }
         }
@@ -8943,6 +8949,10 @@ private:
   };
   llvm::DenseMap<const slang::syntax::SyntaxNode *, OptionalDirectiveState>
       optionalDirectives;
+  llvm::DenseMap<
+      std::pair<const slang::ast::Scope *, const slang::syntax::SyntaxNode *>,
+      const slang::ast::LocalAssertionVarSymbol *>
+      assertionLocalSources;
 
   OpBuilder builder;
   const slang::SourceManager &sourceManager;

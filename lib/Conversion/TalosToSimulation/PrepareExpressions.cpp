@@ -44,6 +44,18 @@ VPIExpressionResolver::resolve(Operation *expression) {
       reference && module ? symbols.lookupSymbolIn(module, reference) : nullptr;
   if (!source)
     return std::nullopt;
+  if (isa<semantic::SVLocalAssertionVarSymbolOp>(source)) {
+    auto lexical =
+        source->getAttrOfType<SymbolRefAttr>("assertion_local_source");
+    Operation *declaration =
+        lexical && module ? symbols.lookupSymbolIn(module, lexical) : source;
+    auto found = assertionLocals.find(declaration);
+    if (found != assertionLocals.end() &&
+        declaration->getAttr("semantic_type") ==
+            source->getAttr("semantic_type"))
+      return found->second;
+    return std::nullopt;
+  }
   // Ref declarations are expressions through their RefObj, even if later
   // preparation attaches an owned-local or anchor identity to the source.
   if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(source);
@@ -133,6 +145,20 @@ VPIExpressionResolver::resolve(Operation *expression) {
   return std::nullopt;
 }
 
+void VPIExpressionResolver::registerAssertionLocal(
+    Operation *source, sim::SimVPIObjectAnchorOp anchor) {
+  assertionLocals.try_emplace(
+      source, VPIExpressionEndpoint{
+                  sim::VPIObjectRefAttr::get(source->getContext(),
+                                             FlatSymbolRefAttr::get(anchor)),
+                  anchor.getVpiKind()});
+}
+
+void VPIExpressionMaterializer::registerAssertionLocal(
+    Operation *source, sim::SimVPIObjectAnchorOp anchor) {
+  declarations.registerAssertionLocal(source, anchor);
+}
+
 VPIExpressionMaterializer::VPIExpressionMaterializer(
     sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors,
     OpBuilder &builder)
@@ -194,6 +220,7 @@ struct TemporalOperands {
   SmallVector<Operation *, 3> expressions;
   SmallVector<std::optional<int64_t>, 2> bounds;
   unsigned leftSequenceCount = 0;
+  SmallVector<Operation *> firstOperandMatchItems;
 };
 
 static uint32_t temporalBinaryCode(semantic::SVAssertionBinaryOperator op) {
@@ -311,10 +338,30 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
       result.bounds.push_back(maximum ? std::optional(maximum.getInt())
                                       : std::nullopt);
     return result;
-  } else if (auto first =
-                 dyn_cast<semantic::SVFirstMatchAssertionExprOp>(source);
-             first && first.getMatchItemCount() == 0) {
-    result.code = 56;
+  } else if (isa<semantic::SVFirstMatchAssertionExprOp,
+                 semantic::SVSequenceWithMatchExprOp>(source)) {
+    auto children = getChildren(source);
+    if (auto firstMatch =
+            dyn_cast<semantic::SVFirstMatchAssertionExprOp>(source)) {
+      if (children.size() != firstMatch.getMatchItemCount() + 1)
+        return std::nullopt;
+      result.code = 56; // vpiFirstMatchOp
+    } else {
+      auto matched = cast<semantic::SVSequenceWithMatchExprOp>(source);
+      if (!matched.getHasRepetition() ||
+          children.size() != matched.getMatchItemCount() + 1)
+        return std::nullopt;
+      result.code = 60; // vpiConsecutiveRepeatOp
+      int64_t lower = matched.getRepetitionMin().value_or(0);
+      auto upper = matched.getRepetitionMax();
+      result.bounds.push_back(lower);
+      if (upper != lower)
+        result.bounds.push_back(upper);
+    }
+    result.expressions.push_back(children.front());
+    llvm::append_range(result.firstOperandMatchItems,
+                       ArrayRef(children).drop_front());
+    return result;
   } else {
     return std::nullopt;
   }
@@ -587,8 +634,12 @@ VPIExpressionMaterializer::resolveImpl(
     Operation *sequenceClock = nullptr;
     size_t parent = SIZE_MAX;
     std::optional<bool> sequenceStrength{};
+    size_t matchedSubject = SIZE_MAX;
+    bool matchItem = false;
   };
   SmallVector<Planned> plan;
+  DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
+  DenseMap<size_t, SmallVector<unsigned>> retainedMatchItems;
   plan.push_back({expression, {}});
   plan.front().clockEvent = selector == uint32_t(Rel::ClockingEventRel);
   plan.front().sequenceOnly = sequenceOnly;
@@ -605,8 +656,10 @@ VPIExpressionMaterializer::resolveImpl(
         plan[parent].sequenceOnly || plan[parent].sequenceStrength.has_value();
     if (!child.sequenceClock && !child.clockEvent)
       child.sequenceClock = plan[parent].sequenceClock;
+    bool matchItem = child.matchItem;
     plan.push_back(std::move(child));
-    plan[parent].children.push_back(index);
+    (matchItem ? retainedMatchItems[parent] : plan[parent].children)
+        .push_back(index);
     return index;
   };
   auto appendTemporalBound =
@@ -763,9 +816,16 @@ VPIExpressionMaterializer::resolveImpl(
         continue;
       }
       auto children = getChildren(source);
-      if (auto strength =
-              dyn_cast<semantic::SVStrongWeakAssertionExprOp>(source);
-          strength && children.size() == 1) {
+      if (auto matched = dyn_cast<semantic::SVSequenceWithMatchExprOp>(source);
+          matched && !matched.getHasRepetition() &&
+          children.size() == matched.getMatchItemCount() + 1) {
+        // An inner parenthesized list runs before any enclosing list.
+        auto &items = pendingMatchItems[index];
+        items.insert(items.begin(), children.begin() + 1, children.end());
+        source = children.front();
+      } else if (auto strength =
+                     dyn_cast<semantic::SVStrongWeakAssertionExprOp>(source);
+                 strength && children.size() == 1) {
         plan[index].sequenceStrength =
             strength.getStrength() == semantic::SVAssertionStrength::Strong;
         source = children.front();
@@ -800,6 +860,16 @@ VPIExpressionMaterializer::resolveImpl(
         source = children.front();
       } else
         break;
+    }
+    if (auto pending = pendingMatchItems.find(index);
+        pending != pendingMatchItems.end()) {
+      for (Operation *item : pending->second) {
+        Planned match{item, {}};
+        match.matchItem = true;
+        if (failed(appendChild(index, std::move(match))))
+          return failure();
+      }
+      pendingMatchItems.erase(pending);
     }
     if (partitioned)
       continue;
@@ -933,7 +1003,67 @@ VPIExpressionMaterializer::resolveImpl(
     if (plan[index].sequenceStrength &&
         (!temporal || !reflection::vpiTemporalSequenceOperator(temporal->code)))
       return unsupported();
-    if (temporal) {
+    if (plan[index].matchItem) {
+      kind = uint32_t(Kind::Assignment);
+      sourceOnly = true;
+      children = getChildren(source);
+      if (auto assignment =
+              dyn_cast<semantic::SVAssignmentExpressionOp>(source)) {
+        if (children.size() != 2 || assignment.getHasTimingControl() ||
+            assignment.getAssignmentKind() !=
+                semantic::SVAssignmentKind::Blocking)
+          return unsupported();
+        code = 82; // vpiAssignmentOp
+        if (auto binary = assignment.getOperatorKind()) {
+          auto name = semantic::stringifySVBinaryOperator(*binary);
+          auto *operation = reflection::findVPISourceOperator(
+              std::string_view(name.data(), name.size()), 2);
+          auto skipImplicitConversions = [](Operation *expression) {
+            while (isa<semantic::SVConversionExpressionOp>(expression)) {
+              auto implicit =
+                  expression->getAttrOfType<BoolAttr>("is_implicit");
+              auto operands = getChildren(expression);
+              if (!implicit || !implicit.getValue() || operands.size() != 1)
+                break;
+              expression = operands.front();
+            }
+            return expression;
+          };
+          auto rhs = dyn_cast<semantic::SVBinaryExpressionOp>(
+              skipImplicitConversions(children.back()));
+          if (!operation || !rhs || rhs.getOperatorKind() != *binary)
+            return unsupported();
+          auto parts = getChildren(rhs);
+          if (parts.size() != 2 ||
+              !isa<semantic::SVLValueReferenceExpressionOp>(
+                  skipImplicitConversions(parts.front())))
+            return unsupported();
+          children.back() = parts.back();
+          code = operation->value;
+        }
+      } else if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(source)) {
+        using Unary = semantic::SVUnaryOperator;
+        switch (unary.getOperatorKind()) {
+        case Unary::Postincrement:
+          code = 62;
+          break;
+        case Unary::Preincrement:
+          code = 63;
+          break;
+        case Unary::Postdecrement:
+          code = 64;
+          break;
+        case Unary::Predecrement:
+          code = 65;
+          break;
+        default:
+          return unsupported();
+        }
+      } else
+        return unsupported();
+      if (reflection::vpiMatchAssignmentArity(code) != children.size())
+        return unsupported();
+    } else if (temporal) {
       kind = uint32_t(Kind::Operation);
       code = temporal->code;
       sourceOnly = true;
@@ -1133,8 +1263,12 @@ VPIExpressionMaterializer::resolveImpl(
           temporal && ((code >= 53 && code <= 61) ||
                        (ordinal == 0 && (code == 51 || code == 52 ||
                                          code == 87 || code == 88)));
-      if (failed(appendChild(index, std::move(operand))))
+      auto appended = appendChild(index, std::move(operand));
+      if (failed(appended))
         return failure();
+      if (temporal && ordinal == 0 && !temporal->firstOperandMatchItems.empty())
+        pendingMatchItems[*appended] =
+            std::move(temporal->firstOperandMatchItems);
     }
     if (temporal)
       for (auto bound : temporal->bounds) {
@@ -1144,6 +1278,28 @@ VPIExpressionMaterializer::resolveImpl(
           return failure();
       }
   }
+  // Keep ordinary expression nodes and declaration identities intact. The
+  // projection's private subject edge adds context only for the item list.
+  SmallVector<size_t> projections(plan.size(), SIZE_MAX);
+  for (size_t index = 0; index != projections.size(); ++index) {
+    auto matches = retainedMatchItems.find(index);
+    if (matches == retainedMatchItems.end())
+      continue;
+    Planned projection{plan[index].source, {}};
+    projection.kind = plan[index].kind;
+    projection.sourceOnly = true;
+    projection.matchedSubject = index;
+    projection.children = std::move(matches->second);
+    projections[index] = plan.size();
+    plan.push_back(std::move(projection));
+  }
+  auto projected = [&](size_t index) {
+    return projections[index] == SIZE_MAX ? index : projections[index];
+  };
+  for (auto &node : plan)
+    for (auto &child : node.children)
+      child = projected(child);
+  size_t rootIndex = projected(0);
   auto legal = [](uint32_t sourceKind, uint32_t selector,
                   sim::VPIRelationMode mode, uint32_t targetKind) {
     const auto *edge = reflection::findVPITraversal(
@@ -1173,6 +1329,12 @@ VPIExpressionMaterializer::resolveImpl(
     uint64_t ordinal;
   };
   auto childSlot = [&](const Planned &node, unsigned child) -> ChildSlot {
+    if (node.matchedSubject != SIZE_MAX)
+      return {uint32_t(Rel::MatchItemRel), sim::VPIRelationMode::Iterate,
+              child};
+    if (reflection::isVPIMatchAssignment(node.kind))
+      return {uint32_t(child ? Rel::RhsRel : Rel::LhsRel),
+              sim::VPIRelationMode::Handle, 0};
     if (reflection::isVPIStructuredAssertionExpression(node.kind)) {
       for (auto range : reflection::vpiAssertionOperandRanges(
                node.kind, node.children.size()))
@@ -1189,7 +1351,7 @@ VPIExpressionMaterializer::resolveImpl(
                       : sim::VPIRelationMode::Handle,
             operation ? child : 0};
   };
-  if (!legal(ownerKind, selector, mode, plan.front().kind))
+  if (!legal(ownerKind, selector, mode, plan[rootIndex].kind))
     return unsupported();
   auto shape = [&](const Planned &node)
       -> std::optional<reflection::VPIIntegralExpressionShape> {
@@ -1304,7 +1466,7 @@ VPIExpressionMaterializer::resolveImpl(
   }
   if (!materialize)
     return std::optional<VPIExpressionEndpoint>(
-        VPIExpressionEndpoint{{}, plan.front().kind});
+        VPIExpressionEndpoint{{}, plan[rootIndex].kind});
   uint64_t computed =
       llvm::count_if(plan, [](const Planned &node) { return !node.endpoint; });
   if (nextID > uint64_t(INT64_MAX) || computed > uint64_t(INT64_MAX) - nextID)
@@ -1341,7 +1503,11 @@ VPIExpressionMaterializer::resolveImpl(
     uint64_t ordinal;
   };
   SmallVector<Incoming> incoming(plan.size());
-  incoming[0] = {owner, selector, mode, ordinal};
+  incoming[rootIndex] = {owner, selector, mode, ordinal};
+  for (const auto &node : plan)
+    if (node.matchedSubject != SIZE_MAX)
+      incoming[node.matchedSubject] = {node.endpoint->reference, 0,
+                                       sim::VPIRelationMode::Handle, 0};
   for (const auto &node : plan)
     for (auto [index, child] : llvm::enumerate(node.children)) {
       auto slot = childSlot(node, index);
@@ -1354,13 +1520,15 @@ VPIExpressionMaterializer::resolveImpl(
     if (!node.type && !node.sourceOnly)
       continue;
     auto slot = incoming[index];
-    sim::SimVPIExpressionDeclOp::create(
+    auto occurrence = sim::SimVPIExpressionDeclOp::create(
         builder, getSemanticLocation(node.source),
         node.endpoint->reference.getSymbol().getValue(), ids[index], node.kind,
         builder.getI64IntegerAttr(scope), slot.owner, slot.selector, slot.mode,
         slot.ordinal, node.type ? TypeAttr::get(node.type) : TypeAttr{},
         node.semantic, node.frozen,
-        node.kind == uint32_t(Kind::Operation)
+        node.matchedSubject == SIZE_MAX &&
+                (node.kind == uint32_t(Kind::Operation) ||
+                 reflection::isVPIMatchAssignment(node.kind))
             ? builder.getI32IntegerAttr(node.code)
             : IntegerAttr{},
         node.kind == uint32_t(Kind::IndexedPartSelect)
@@ -1368,7 +1536,14 @@ VPIExpressionMaterializer::resolveImpl(
             : IntegerAttr{},
         node.sourceOnly, FlatSymbolRefAttr{},
         node.sourceFlags ? builder.getI32IntegerAttr(node.sourceFlags)
-                         : IntegerAttr{});
+                         : IntegerAttr{},
+        node.matchedSubject != SIZE_MAX
+            ? plan[node.matchedSubject].endpoint->reference
+            : sim::VPIObjectRefAttr{});
+    if (node.matchedSubject != SIZE_MAX)
+      if (auto identifier = plan[node.matchedSubject].identifier)
+        sim::set<sim::metadata::VpiExpressionIdentifier>(occurrence,
+                                                         identifier);
     for (unsigned child : node.children) {
       auto edge = incoming[child];
       auto relation = sim::SimVPIRelationDeclOp::create(
@@ -1380,7 +1555,7 @@ VPIExpressionMaterializer::resolveImpl(
             relation, plan[child].identifier);
     }
   }
-  return plan.front().endpoint;
+  return plan[rootIndex].endpoint;
 }
 
 /// The number of children of a concurrent assertion ahead of its property.
@@ -1673,30 +1848,38 @@ static LogicalResult materializeAssertionExpressions(
       auto declaration = create(child, static_cast<Kind>(kind), anchor,
                                 ordinal++, getDebugName(child));
       setDeclarationType(child, declaration);
+      materializer.registerAssertionLocal(child, declaration);
     }
   };
   auto noFormalBody = [&](auto source) -> Operation * {
     if (!source.getHasDefaultInstance() || source.getPortCount() != 0)
       return nullptr;
-    auto children = getChildren(source);
     auto module = source->template getParentOfType<ModuleOp>();
-    if (auto borrowed =
-            dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(
-                children.empty() ? nullptr : children.back());
-        borrowed && borrowed.getArgumentCount() == 0 && module &&
-        symbols.lookupSymbolIn(module, borrowed.getReferencedSymbolAttr()) ==
-            source.getOperation())
-      return boundAssertionBody(borrowed);
-    return nullptr;
+    if (!module)
+      return nullptr;
+    Operation *body = nullptr;
+    for (Operation *child : getChildren(source)) {
+      auto instance =
+          dyn_cast<semantic::SVAssertionInstanceExpressionOp>(child);
+      if (!instance || instance.getArgumentCount() != 0 ||
+          symbols.lookupSymbolIn(module, instance.getReferencedSymbolAttr()) !=
+              source.getOperation())
+        continue;
+      if (body)
+        return nullptr;
+      body = boundAssertionBody(instance);
+    }
+    return body;
   };
   for (auto [source, anchor] : assertions.sequenceDeclarations) {
     // IEEE 1800-2023 37.53 ties vpiExpr to the declaration. Only the
     // default instance of this exact zero-port sequence has no substitution.
-    if (failed(emitFormals(source, anchor, Kind::SeqFormalDecl, 0)) ||
-        failed(emitExpression(anchor, uint32_t(Rel::ExprRel),
-                              noFormalBody(source), true)))
+    if (failed(emitFormals(source, anchor, Kind::SeqFormalDecl, 0)))
       return failure();
     emitLocals(source, anchor, source.getPortCount());
+    if (failed(emitExpression(anchor, uint32_t(Rel::ExprRel),
+                              noFormalBody(source), true)))
+      return failure();
   }
   for (auto [source, anchor] : assertions.propertyDeclarations) {
     // Anchor ordinal zero belongs to the specification.
