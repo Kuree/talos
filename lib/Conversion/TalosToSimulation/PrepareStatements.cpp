@@ -212,34 +212,26 @@ statementShape(Operation *source,
     // Each source weight/body pair owns a case item; there is no controlling
     // condition expression and the weight remains unavailable until imported.
     shape.kind = Kind::Case;
-    if (children.size() != 2 * statement.getItemCount())
+    auto layout = statement.getLayout();
+    if (!layout)
       return std::nullopt;
     Builder builder(source->getContext());
     shape.properties.push_back(sim::VPIPropertyAttr::get(
         builder.getContext(), builder.getI32IntegerAttr(650),
         builder.getI32IntegerAttr(8))); // vpiQualifier = vpiRandQualifier.
-    // The semantic importer visits all weights before the corresponding bodies.
-    for (size_t i = statement.getItemCount(); i < children.size(); ++i) {
-      Operation *body = children[i];
+    for (Operation *body : layout->bodies())
       shape.children.push_back(
           {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
-    }
     return shape;
   }
   if (auto statement = dyn_cast<semantic::SVCaseStatementOp>(source)) {
     shape.kind = Kind::Case;
     addCaseProperties(shape, source, statement.getConditionKind(),
                       statement.getCheckKind());
-    // The importer emits the selector, then every item's labels in item
-    // order, then every item body followed by the default body.
-    size_t labels = 0;
-    for (int64_t count : statement.getItemLabelCounts())
-      labels += count;
-    size_t bodies = statement.getItemLabelCounts().size() +
-                    (statement.getHasDefault() ? 1 : 0);
-    if (children.size() != 1 + labels + bodies)
+    auto layout = statement.getLayout();
+    if (!layout)
       return std::nullopt;
-    for (Operation *body : ArrayRef(children).drop_front(1 + labels))
+    for (Operation *body : layout->statements())
       shape.children.push_back(
           {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
     return shape;
@@ -248,16 +240,10 @@ statementShape(Operation *source,
     shape.kind = Kind::Case;
     addCaseProperties(shape, source, statement.getConditionKind(),
                       statement.getCheckKind(), true);
-    // The importer emits the selector, then every item's pattern and optional
-    // filter in item order, then every item body followed by the default body.
-    size_t expressions = 1;
-    for (int64_t hasFilter : statement.getItemFilterFlags())
-      expressions += 1 + hasFilter;
-    size_t bodies = statement.getItemFilterFlags().size() +
-                    (statement.getHasDefault() ? 1 : 0);
-    if (children.size() != expressions + bodies)
+    auto layout = statement.getLayout();
+    if (!layout)
       return std::nullopt;
-    for (Operation *body : ArrayRef(children).drop_front(expressions))
+    for (Operation *body : layout->statements())
       shape.children.push_back(
           {body, static_cast<Relation>(Kind::CaseItem), Kind::CaseItem, body});
     return shape;

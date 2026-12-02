@@ -813,15 +813,11 @@ LogicalResult materializeProceduralExpressionRelations(
       };
       auto children = getChildren(source);
       if (auto caseStatement = dyn_cast<semantic::SVCaseStatementOp>(source)) {
-        // Labels follow the selector in item order; the bodies come after
-        // every label.
-        size_t next = 1;
-        for (auto [itemOrdinal, count] :
-             llvm::enumerate(caseStatement.getItemLabelCounts())) {
+        auto layout = caseStatement.getLayout();
+        for (uint64_t itemOrdinal = 0, e = caseStatement.getItemCount();
+             itemOrdinal != e; ++itemOrdinal) {
           auto found = caseItems.find({id, itemOrdinal});
-          if (found == caseItems.end() || count < 0 ||
-              next >= children.size() ||
-              static_cast<uint64_t>(count) >= children.size() - next) {
+          if (found == caseItems.end() || !layout) {
             invalid = true;
             source->emitError(
                 "case expression group has no exact retained item");
@@ -831,7 +827,7 @@ LogicalResult materializeProceduralExpressionRelations(
           auto owner = sim::VPIObjectRefAttr::get(
               builder.getContext(), sim::VPIObjectRefKind::Statement,
               builder.getI64IntegerAttr(found->second));
-          auto labels = ArrayRef(children).slice(next, count);
+          ArrayRef<Operation *> labels = layout->labels(itemOrdinal);
           auto group = materializer.resolveGroup(
               labels, owner, item.getVpiKind(), item.getScopeId(),
               static_cast<uint32_t>(Relation::ExprRel));
@@ -859,7 +855,6 @@ LogicalResult materializeProceduralExpressionRelations(
                   sim::VPIRelationMode::Iterate, targets.size(), sourceRef);
               targets.push_back(sourceRef);
             }
-          next += count;
         }
       }
       if (statement.getVpiKind() ==
@@ -894,8 +889,17 @@ LogicalResult materializeProceduralExpressionRelations(
                      semantic::SVRepeatLoopStatementOp,
                      semantic::SVWaitStatementOp,
                      semantic::SVReturnStatementOp>(source)) {
-        if (!children.empty())
+        if (auto caseStatement =
+                dyn_cast<semantic::SVCaseStatementOp>(source)) {
+          if (auto layout = caseStatement.getLayout())
+            emit(Relation::ConditionRel, layout->selector());
+        } else if (auto patternCase =
+                       dyn_cast<semantic::SVPatternCaseStatementOp>(source)) {
+          if (auto layout = patternCase.getLayout())
+            emit(Relation::ConditionRel, layout->selector());
+        } else if (!children.empty()) {
           emit(Relation::ConditionRel, children.front());
+        }
       } else if (isa<semantic::SVDoWhileLoopStatementOp>(source)) {
         if (children.size() == 2)
           emit(Relation::ConditionRel, children.front());

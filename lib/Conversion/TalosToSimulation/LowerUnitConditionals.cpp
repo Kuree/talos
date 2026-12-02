@@ -1445,54 +1445,26 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
 
 LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   Location location = getSemanticLocation(op);
-  SmallVector<Operation *> children = getChildren(op);
-  if (children.empty()) {
-    emitError(location) << "case statement has no selector";
-    return failure();
-  }
   size_t itemCount = op.getItemCount();
   bool hasDefault = op.getHasDefault();
-  ArrayRef<int64_t> labelCounts = op.getItemLabelCounts();
-  if (labelCounts.size() != itemCount) {
-    unsupported(op) << " (missing case item boundaries)";
-    return failure();
-  }
-
-  // The importer emits the selector, then every item's label expressions in
-  // item order, then every item body followed by the default body. Split the
-  // inventory by those counts rather than by inspecting each child's kind.
-  int64_t totalLabels = 0;
-  for (int64_t count : labelCounts) {
-    if (count <= 0) {
-      unsupported(op) << " (invalid case item boundaries)";
-      return failure();
-    }
-    totalLabels += count;
-  }
-  size_t statementCount = itemCount + (hasDefault ? 1 : 0);
-  if (children.size() !=
-      1 + static_cast<size_t>(totalLabels) + statementCount) {
+  auto layout = op.getLayout();
+  if (!layout) {
     unsupported(op) << " (malformed case item inventory)";
     return failure();
   }
-  ArrayRef<Operation *> labels =
-      ArrayRef<Operation *>(children).slice(1, totalLabels);
-  ArrayRef<Operation *> statements =
-      ArrayRef<Operation *>(children).take_back(statementCount);
+  Operation *selectorNode = layout->selector();
+  // The item bodies followed by the default body.
+  ArrayRef<Operation *> statements = layout->statements();
   // IEEE 1800-2017 6.23: a type reference shall only be compared with another
   // type reference, and such comparisons are constant expressions. A case over
   // one is therefore settled here: 12.5 runs the first item a label of which
   // names a matching type (6.22.1), and the default otherwise.
   if (std::optional<int64_t> selectorIdentity =
-          getTypeReferenceIdentity(children.front())) {
+          getTypeReferenceIdentity(selectorNode)) {
     Operation *chosen = hasDefault ? statements.back() : nullptr;
-    size_t nextLabel = 0;
     bool matched = false;
     for (size_t item = 0; item < itemCount; ++item) {
-      ArrayRef<Operation *> itemLabels =
-          labels.slice(nextLabel, static_cast<size_t>(labelCounts[item]));
-      nextLabel += static_cast<size_t>(labelCounts[item]);
-      for (Operation *label : itemLabels) {
+      for (Operation *label : layout->labels(item)) {
         std::optional<int64_t> labelIdentity = getTypeReferenceIdentity(label);
         if (!labelIdentity) {
           unsupported(op) << " (type reference case label)";
@@ -1507,8 +1479,7 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
     return chosen ? lowerStatement(chosen) : success();
   }
 
-  FailureOr<Value> selector =
-      lowerContextDeterminedExpression(children.front());
+  FailureOr<Value> selector = lowerContextDeterminedExpression(selectorNode);
   if (failed(selector))
     return failure();
   // IEEE 1800-2017 12.5 compares the case expression against each item with
@@ -1549,10 +1520,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   // unreachable; a unique qualifier never authorizes assuming it cannot fail.
   auto selectorWidth = sim::getPackedWidth((*selector).getType());
   DenseMap<std::pair<APInt, APInt>, size_t> constantItems;
-  size_t nextConstant = 0;
   for (size_t item = 0; disjointConstants && item < itemCount; ++item)
-    for (int64_t index = 0; index < labelCounts[item]; ++index) {
-      Operation *label = labels[nextConstant++];
+    for (Operation *label : layout->labels(item)) {
       auto labelType = getNormalizedSemanticType(label);
       auto spelling = getConstantSpelling(label);
       if (failed(labelType) || !spelling || !selectorWidth ||
@@ -1579,16 +1548,13 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
     }
   inspectAll &= !disjointConstants;
   if (!inspectAll) {
-    size_t nextLabel = 0;
     for (size_t item = 0; item < itemCount; ++item) {
-      size_t labelCount = static_cast<size_t>(labelCounts[item]);
-      ArrayRef<Operation *> itemLabels = labels.slice(nextLabel, labelCount);
-      nextLabel += labelCount;
+      ArrayRef<Operation *> itemLabels = layout->labels(item);
       Block *itemBlock = addBlock();
       Block *nextItemBlock = addBlock();
       for (auto [labelIndex, label] : llvm::enumerate(itemLabels)) {
         FailureOr<Value> matched =
-            lowerCaseLabel(*selector, (*selector).getType(), children.front(),
+            lowerCaseLabel(*selector, (*selector).getType(), selectorNode,
                            label, op.getConditionKind());
         if (failed(matched))
           return failure();
@@ -1628,11 +1594,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
                                                builder.getI32IntegerAttr(0));
   Value selected = arith::ConstantOp::create(builder, location, i32,
                                              builder.getI32IntegerAttr(-1));
-  size_t nextLabel = 0;
   for (size_t item = 0; item < itemCount; ++item) {
-    size_t labelCount = static_cast<size_t>(labelCounts[item]);
-    ArrayRef<Operation *> itemLabels = labels.slice(nextLabel, labelCount);
-    nextLabel += labelCount;
+    ArrayRef<Operation *> itemLabels = layout->labels(item);
     Block *groupDone = addBlock();
     groupDone->addArgument(builder.getI1Type(), location);
     Value trueValue = arith::ConstantOp::create(
@@ -1641,8 +1604,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
         builder, location, builder.getI1Type(), builder.getBoolAttr(false));
     for (auto [labelIndex, label] : llvm::enumerate(itemLabels)) {
       FailureOr<Value> matched =
-          lowerCaseLabel(*selector, (*selector).getType(), children.front(),
-                         label, op.getConditionKind());
+          lowerCaseLabel(*selector, (*selector).getType(), selectorNode, label,
+                         op.getConditionKind());
       if (failed(matched))
         return failure();
       if (labelIndex + 1 == itemLabels.size()) {
@@ -1801,18 +1764,14 @@ Value UnitLowering::emitRandomBounded(Value bound, Location location) {
 
 LogicalResult UnitLowering::lowerRandCase(semantic::SVRandCaseStatementOp op) {
   Location location = getSemanticLocation(op);
-  SmallVector<Operation *> children = getChildren(op);
   size_t itemCount = op.getItemCount();
-  // The importer emits every item's weight expression in item order, then
-  // every item body. The verifier already pairs the two halves.
-  if (itemCount == 0 || children.size() != 2 * itemCount) {
+  auto layout = op.getLayout();
+  if (itemCount == 0 || !layout) {
     emitError(location) << "malformed randcase item inventory";
     return failure();
   }
-  ArrayRef<Operation *> weights =
-      ArrayRef<Operation *>(children).take_front(itemCount);
-  ArrayRef<Operation *> statements =
-      ArrayRef<Operation *>(children).take_back(itemCount);
+  ArrayRef<Operation *> weights = layout->weights();
+  ArrayRef<Operation *> statements = layout->bodies();
 
   unsigned sumWidth = 0;
   for (Operation *node : weights) {
@@ -3589,40 +3548,22 @@ LogicalResult UnitLowering::lowerRandSequenceNode(Operation *node) {
 LogicalResult
 UnitLowering::lowerPatternCase(semantic::SVPatternCaseStatementOp op) {
   Location location = getSemanticLocation(op);
-  SmallVector<Operation *> children = getChildren(op);
   size_t itemCount = op.getItemCount();
-  ArrayRef<int64_t> filterFlags = op.getItemFilterFlags();
-  if (filterFlags.size() != itemCount || children.empty()) {
-    emitError(location) << "malformed pattern case inventory";
-    return failure();
-  }
-  size_t filterCount = 0;
-  for (int64_t flag : filterFlags) {
-    if (flag != 0 && flag != 1) {
-      emitError(location) << "invalid pattern case filter inventory";
-      return failure();
-    }
-    filterCount += static_cast<size_t>(flag);
-  }
-  size_t expressionCount = 1 + itemCount + filterCount;
-  size_t statementCount = itemCount + op.getHasDefault();
-  if (children.size() != expressionCount + statementCount) {
+  auto layout = op.getLayout();
+  if (!layout) {
     emitError(location) << "malformed pattern case item inventory";
     return failure();
   }
-  FailureOr<Value> selector = lowerExpression(children.front());
+  FailureOr<Value> selector = lowerExpression(layout->selector());
   if (failed(selector))
     return failure();
   SmallVector<Operation *> patterns;
-  SmallVector<Operation *> filters(itemCount, nullptr);
-  size_t next = 1;
+  SmallVector<Operation *> filters;
   for (size_t item = 0; item < itemCount; ++item) {
-    patterns.push_back(children[next++]);
-    if (filterFlags[item])
-      filters[item] = children[next++];
+    patterns.push_back(layout->pattern(item));
+    filters.push_back(layout->filter(item));
   }
-  ArrayRef<Operation *> statements =
-      ArrayRef<Operation *>(children).take_back(statementCount);
+  ArrayRef<Operation *> statements = layout->statements();
   Block *mergeBlock = addBlock();
   bool inspectAll =
       op.getCheckKind() == semantic::SVUniquePriorityCheck::Unique ||

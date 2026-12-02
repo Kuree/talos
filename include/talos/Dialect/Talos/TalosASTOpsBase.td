@@ -788,6 +788,19 @@ class TalosCaseStatementASTNodeOp<string mnemonic>
         DenseI64ArrayAttr:$item_label_counts,
         BoolAttr:$has_default
       )> {
+  let description = [{
+    A `case` statement. The body is one flat list of children in this order:
+    the selector expression; every item's label expressions in item order
+    (item `i` owns `item_label_counts[i]` consecutive labels); every item's
+    body statement in item order; and the default body statement when
+    `has_default` is set. Besides the verifier, code reads this layout only
+    through `getLayout()`.
+  }];
+  let extraClassDeclaration = [{
+    /// Decodes the children once; std::nullopt when the body does not match
+    /// the item metadata.
+    std::optional<::talos::ir::CaseLayout> getLayout();
+  }];
   let hasVerifier = 1;
 }
 
@@ -799,11 +812,35 @@ class TalosPatternCaseStatementASTNodeOp<string mnemonic>
         DenseI64ArrayAttr:$item_filter_flags,
         BoolAttr:$has_default
       )> {
+  let description = [{
+    A pattern `case` statement. The body is one flat list of children in this
+    order: the selector expression; for each item in order, its pattern
+    expression followed by its filter expression when `item_filter_flags[i]`
+    is 1; every item's body statement in item order; and the default body
+    statement when `has_default` is set. Besides the verifier, code reads this
+    layout only through `getLayout()`.
+  }];
+  let extraClassDeclaration = [{
+    /// Decodes the children once; std::nullopt when the body does not match
+    /// the item metadata.
+    std::optional<::talos::ir::PatternCaseLayout> getLayout();
+  }];
   let hasVerifier = 1;
 }
 
 class TalosRandCaseStatementASTNodeOp<string mnemonic>
     : TalosASTNodeOp<mnemonic, [], (ins I64Attr:$item_count)> {
+  let description = [{
+    A `randcase` statement. The body is one flat list of children: every
+    item's weight expression in item order, then every item's body statement
+    in item order. Besides the verifier, code reads this layout only through
+    `getLayout()`.
+  }];
+  let extraClassDeclaration = [{
+    /// Decodes the children once; std::nullopt when the body does not hold
+    /// one weight and one body per item.
+    std::optional<::talos::ir::RandCaseLayout> getLayout();
+  }];
   let hasVerifier = 1;
 }
 

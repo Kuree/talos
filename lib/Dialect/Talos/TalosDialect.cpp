@@ -546,6 +546,65 @@ LogicalResult SVForeachLoopStatementOp::verify() {
                                   [&] { return emitOpError(); });
 }
 
+// Children of the case family are one flat list; see the op descriptions for
+// the layout.
+static SmallVector<Operation *> astChildren(Operation *operation) {
+  SmallVector<Operation *> children;
+  if (operation->getNumRegions() == 1 && !operation->getRegion(0).empty())
+    for (Operation &child : operation->getRegion(0).front())
+      children.push_back(&child);
+  return children;
+}
+
+std::optional<CaseLayout> SVCaseStatementOp::getLayout() {
+  if (getItemLabelCounts().size() != getItemCount())
+    return std::nullopt;
+  CaseLayout layout;
+  layout.hasDefault = getHasDefault();
+  uint64_t next = 1;
+  layout.labelStarts.push_back(next);
+  for (int64_t count : getItemLabelCounts()) {
+    if (count <= 0 || static_cast<uint64_t>(count) >
+                          std::numeric_limits<uint64_t>::max() - next)
+      return std::nullopt;
+    next += static_cast<uint64_t>(count);
+    layout.labelStarts.push_back(next);
+  }
+  uint64_t statements = getItemCount() + (getHasDefault() ? 1 : 0);
+  if (statements > std::numeric_limits<uint64_t>::max() - next ||
+      astBodySize(*this) != next + statements)
+    return std::nullopt;
+  layout.children = astChildren(*this);
+  return layout;
+}
+
+std::optional<PatternCaseLayout> SVPatternCaseStatementOp::getLayout() {
+  if (getItemFilterFlags().size() != getItemCount())
+    return std::nullopt;
+  PatternCaseLayout layout;
+  layout.hasDefault = getHasDefault();
+  uint64_t next = 1;
+  for (int64_t flag : getItemFilterFlags()) {
+    if (flag != 0 && flag != 1)
+      return std::nullopt;
+    layout.patternIndices.push_back(next);
+    next += 1 + static_cast<uint64_t>(flag);
+  }
+  layout.patternIndices.push_back(next);
+  if (astBodySize(*this) != next + getItemCount() + (getHasDefault() ? 1 : 0))
+    return std::nullopt;
+  layout.children = astChildren(*this);
+  return layout;
+}
+
+std::optional<RandCaseLayout> SVRandCaseStatementOp::getLayout() {
+  if (astBodySize(*this) != 2 * getItemCount())
+    return std::nullopt;
+  RandCaseLayout layout;
+  layout.children = astChildren(*this);
+  return layout;
+}
+
 LogicalResult SVCaseStatementOp::verify() {
   if (getItemLabelCounts().size() != getItemCount())
     return emitOpError(

@@ -2196,25 +2196,15 @@ private:
         return failure();
       bool inside =
           caseStatement.getConditionKind() == semantic::SVCaseCondition::Inside;
-      auto children = getChildren(statement);
-      auto labelCounts = caseStatement.getItemLabelCounts();
-      uint64_t itemCount = caseStatement.getItemCount();
-      uint64_t statementCount =
-          itemCount + static_cast<unsigned>(caseStatement.getHasDefault());
-      if (children.empty() || itemCount != labelCounts.size() ||
-          statementCount > children.size() - 1)
+      auto layout = caseStatement.getLayout();
+      if (!layout)
         return failure();
-      uint64_t totalLabels = 0;
-      for (int64_t count : labelCounts) {
-        if (count <= 0 ||
-            static_cast<uint64_t>(count) > children.size() - totalLabels)
-          return failure();
-        totalLabels += count;
-      }
-      if (children.size() - 1 - statementCount != totalLabels)
-        return failure();
-      auto comparisons = ArrayRef(children).take_front(1 + totalLabels);
-      auto bodies = ArrayRef(children).take_back(statementCount);
+      uint64_t itemCount = layout->itemCount();
+      // The selector followed by every item's labels in item order.
+      SmallVector<Operation *> comparisons = {layout->selector()};
+      for (uint64_t item = 0; item < itemCount; ++item)
+        llvm::append_range(comparisons, layout->labels(item));
+      ArrayRef<Operation *> bodies = layout->statements();
       SmallVector<Operation *> comparisonOperands;
       for (Operation *operand : comparisons) {
         if (auto range =
@@ -2326,7 +2316,7 @@ private:
       if (failed(selector))
         return failure();
       SmallVector<Operation *> labels;
-      for (Operation *label : comparisons.drop_front()) {
+      for (Operation *label : ArrayRef(comparisons).drop_front()) {
         if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(label)) {
           auto bounds = getChildren(label);
           SmallVector<Operation *> endpoints;
@@ -2382,7 +2372,7 @@ private:
       if (failed(unmatched))
         return failure();
       Operation *selection = *unmatched;
-      uint64_t labelIndex = totalLabels;
+      uint64_t labelIndex = labels.size();
       for (uint64_t item = itemCount; item != 0;) {
         --item;
         Environment values = environment;
@@ -2392,7 +2382,7 @@ private:
           return failure();
         // Nested conditionals preserve label short-circuiting, including
         // evaluation errors in labels after an earlier match.
-        for (int64_t count = labelCounts[item]; count != 0; --count) {
+        for (size_t count = layout->labels(item).size(); count != 0; --count) {
           --labelIndex;
           Operation *matches =
               inside

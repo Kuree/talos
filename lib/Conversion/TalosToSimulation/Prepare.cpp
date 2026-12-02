@@ -584,9 +584,6 @@ static void checkConstructorConstAssignments(
   // The last assignment to each constant in source order is the one that can
   // be the second.
   llvm::StringMap<Operation *> lastAssignment;
-  auto isStatement = [](Operation *op) {
-    return op->getName().getStringRef().contains(".statement.");
-  };
   auto assignedConstant = [&](Operation *assignment) -> StringRef {
     SmallVector<Operation *> children = getChildren(assignment);
     if (children.empty())
@@ -646,11 +643,19 @@ static void checkConstructorConstAssignments(
       add(result, branches, 1);
       return result;
     }
-    if (isa<semantic::SVCaseStatementOp>(op)) {
+    if (auto caseStatement = dyn_cast<semantic::SVCaseStatementOp>(op)) {
+      auto layout = caseStatement.getLayout();
+      if (!layout) {
+        undecided = true;
+        return result;
+      }
+      // The selector and labels run before any item body; the bodies exclude
+      // each other.
+      size_t firstBody = children.size() - layout->statements().size();
       ConstAssignmentCounts branches;
-      for (Operation *child : children) {
+      for (auto [index, child] : llvm::enumerate(children)) {
         ConstAssignmentCounts inner = count(child);
-        if (!isStatement(child)) {
+        if (index < firstBody) {
           add(result, inner, 1);
           continue;
         }
