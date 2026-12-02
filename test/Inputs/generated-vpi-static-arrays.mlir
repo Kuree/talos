@@ -693,6 +693,14 @@ module attributes {
         selector 690 handle ordinal 0 to <kind = symbol, symbol = @clocking_control>
     simulation.vpi_relation.decl <kind = symbol, symbol = @clocking_control>
         selector 71 handle ordinal 0 to <kind = symbol, symbol = @event>
+    simulation.vpi_object.anchor @global_clocking id 87 type 650 in 1
+        parent @top ordinal 24 hierarchy "top.global_clocking" debug "global_clocking"
+    simulation.vpi_relation.decl <kind = symbol, symbol = @top>
+        selector 708 handle ordinal 0 to <kind = symbol, symbol = @global_clocking>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @top>
+        selector 709 handle ordinal 0 to <kind = symbol, symbol = @clocking>
+    simulation.vpi_object.anchor @generated_clocking id 88 type 650 in 1
+        parent @conditional ordinal 8 hierarchy "top.conditional.cb" debug "cb"
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.statement.decl 2 in 1 scope 1 type 665

@@ -1074,10 +1074,11 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   } else if (getHierarchicalName().empty()) {
     // IEEE 1800-2023 28.3 and 37.35. A scalar primitive can be discovered
     // by its owner even when the source supplies no name.
+    // IEEE 1800-2023 14.3 and 37.48 allow unnamed clocking declarations.
     const bool assertion = reflection::vpiObjectSetContains(
         reflection::VPIObjectSetID::ConcurrentAssertionObjects, getVpiKind());
-    if ((!primitive && !assertion) || !getDebugName().empty() ||
-        !getParentAttr() || getMemberIndicesAttr())
+    if ((!primitive && !assertion && anchorKind != Kind::ClockingBlock) ||
+        !getDebugName().empty() || !getParentAttr() || getMemberIndicesAttr())
       return emitOpError("requires a nonempty source hierarchy name");
   }
   if (anchorKind == Kind::Parameter || anchorKind == Kind::Task ||
@@ -1581,7 +1582,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       legal = isDeclarationScope(parentKind);
       break;
     case Kind::ClockingBlock:
-      legal = isDesignScope(parentKind);
+      legal = isDesignScope(parentKind) || parentKind == Kind::GenScope;
       break;
     // IEEE 1800-2023 39.3.1: a named concurrent assertion belongs to the
     // module, interface, program or generate scope that declares it.
@@ -6266,6 +6267,19 @@ LogicalResult SimDesignOp::verifyRegions() {
           "model");
 
     using Kind = reflection::VPIObjectKind;
+    if (relation.getSelector() ==
+        uint32_t(reflection::VPIRelationKind::GlobalClockingRel)) {
+      auto owner = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getSource()));
+      auto clock = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getTarget()));
+      if (!owner || !owner.getBackingAttr() ||
+          owner.getBackingAttr().getKind() != VPIObjectBackingKind::Scope ||
+          !clock || clock.getParentAttr() != FlatSymbolRefAttr::get(owner) ||
+          clock.getEnclosingScopeId() != owner.getEnclosingScopeId())
+        return relation.emitOpError("global clocking requires a block declared "
+                                    "directly in the instance");
+    }
     if (*sourceKind == uint32_t(Kind::ClockingBlock) &&
         relation.getSelector() ==
             uint32_t(reflection::VPIRelationKind::ClockingEventRel) &&

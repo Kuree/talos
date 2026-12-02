@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2200,6 +2201,72 @@ TEST(GeneratedVPIStaticArrays, RejectsClockingEventControlWithoutCondition) {
   FAIL() << "missing declarative event control fixture";
 }
 
+TEST(GeneratedVPIStaticArrays,
+     ResolvesClockingSelectionsWithOneLocalGlobalRow) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  unsigned globals = 0;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    RelationView row(image.bytes.data() + header.getRelationOffset() +
+                     index * RelationLayout.size);
+    globals += row.getSelector() == vpiGlobalClocking;
+  }
+  EXPECT_EQ(globals, 1u);
+
+  VPIContext fixture;
+  fixture.start();
+  char topName[] = "top", childName[] = "top.m[1][-1]";
+  char defaultName[] = "top.clocking", globalName[] = "top.global_clocking";
+  auto top = vpi_handle_by_name(topName, nullptr);
+  auto child = vpi_handle_by_name(childName, nullptr);
+  auto expectedDefault = vpi_handle_by_name(defaultName, nullptr);
+  auto expectedGlobal = vpi_handle_by_name(globalName, nullptr);
+  ASSERT_NE(top, nullptr);
+  ASSERT_NE(child, nullptr);
+  ASSERT_NE(expectedDefault, nullptr);
+  ASSERT_NE(expectedGlobal, nullptr);
+  auto selected = vpi_handle(vpiDefaultClocking, top);
+  auto local = vpi_handle(vpiGlobalClocking, top);
+  auto inherited = vpi_handle(vpiGlobalClocking, child);
+  ASSERT_NE(selected, nullptr);
+  ASSERT_NE(local, nullptr);
+  ASSERT_NE(inherited, nullptr);
+  EXPECT_EQ(vpi_compare_objects(selected, expectedDefault), 1);
+  EXPECT_EQ(vpi_compare_objects(local, expectedGlobal), 1);
+  EXPECT_EQ(vpi_compare_objects(inherited, expectedGlobal), 1);
+  EXPECT_EQ(vpi_handle(vpiDefaultClocking, child), nullptr);
+  for (vpiHandle handle : {top, child, expectedDefault, expectedGlobal,
+                           selected, local, inherited})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsGlobalClockingFromGenerateScope) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint8_t *global = nullptr;
+  std::optional<uint32_t> generatedClock;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + header.getRelationOffset() +
+                     index * RelationLayout.size;
+    RelationView row(bytes);
+    if (row.getSelector() == vpiGlobalClocking)
+      global = bytes;
+    if (row.getSelector() == vpiClockingBlock &&
+        unpackRelationSourceKind(row.getSourceKindAndTable()) == vpiGenScope)
+      generatedClock = row.getTargetIndexAndTable();
+  }
+  ASSERT_NE(global, nullptr);
+  ASSERT_TRUE(generatedClock);
+  RelationWriter(global).setTargetIndexAndTable(*generatedClock);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsMatchWritesToAnotherSequenceLocal) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;
@@ -2861,8 +2928,11 @@ TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {
     std::string childName = std::string(name) + ".child";
     std::vector<std::string> expected{childName};
     if (std::strcmp(name, "top.conditional") == 0) {
+      expected.insert(expected.begin(), "top.conditional.cb");
       expected.emplace_back("top.conditional.ifc");
       expected.emplace_back("top.conditional.prog");
+      EXPECT_EQ(scanNames(vpi_iterate(vpiClockingBlock, generated)),
+                (std::vector<std::string>{"top.conditional.cb"}));
       EXPECT_EQ(scanNames(vpi_iterate(vpiInterface, generated)),
                 (std::vector<std::string>{"top.conditional.ifc"}));
       EXPECT_EQ(scanNames(vpi_iterate(vpiProgram, generated)),

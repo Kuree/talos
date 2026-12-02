@@ -1624,6 +1624,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
 
   SmallVector<Operation *> anchorSources;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
+  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SymbolRefAttr>>
+      defaultClocks;
+  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, sim::SimVPIObjectAnchorOp>>
+      globalClocks;
   llvm::DenseMap<Operation *, VPIKind> anchorKinds;
   module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
     if (isa<semantic::SVSignalEventControlOp,
@@ -2198,11 +2202,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     // Slang's path for such a primitive is the enclosing scope's path.
     const bool unnamedAssertion =
         isa<semantic::SVConcurrentAssertionStatementOp>(source);
-    if (unnamedPrimitive || unnamedAssertion)
+    const bool unnamedClocking =
+        sourceKind == VPIKind::ClockingBlock && debugName.empty();
+    if (unnamedPrimitive || unnamedAssertion || unnamedClocking)
       hierarchy = {};
     else if (hierarchy.empty() && parent)
       hierarchy = getHierarchyName(parent);
-    if (hierarchy.empty() && !unnamedPrimitive && !unnamedAssertion) {
+    if (hierarchy.empty() && !unnamedPrimitive && !unnamedAssertion &&
+        !unnamedClocking) {
       emitError(getSemanticLocation(source))
           << "VPI source object is missing a hierarchy name";
       invalid = true;
@@ -2292,6 +2299,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             source))
       addParameterView(source, anchor);
     anchorDeclarations[source] = anchor;
+    if (preserveVPIMethodBindings)
+      if (auto clock = sim::get<sim::metadata::VpiDefaultClocking>(source))
+        defaultClocks.push_back({anchor, clock});
     if (anchorVPIType)
       if (auto identity =
               source->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
@@ -2317,14 +2327,19 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       assertions.propertyDeclarations.emplace_back(property, anchor);
     if (auto sequence = dyn_cast<semantic::SVSequenceSymbolOp>(source))
       assertions.sequenceDeclarations.emplace_back(sequence, anchor);
-    if (preserveVPIMethodBindings &&
-        isa<semantic::SVClockingBlockSymbolOp>(source))
+    if (auto block = dyn_cast<semantic::SVClockingBlockSymbolOp>(source);
+        preserveVPIMethodBindings && block) {
+      if (block.getIsGlobal() &&
+          isa<semantic::SVInstanceBodySymbolOp>(block->getParentOp()))
+        if (auto owner = anchorDeclarations.lookup(block->getParentOp()))
+          globalClocks.push_back({owner, anchor});
       for (Operation *child : getChildren(source))
         if (isa<semantic::SVSignalEventControlOp,
                 semantic::SVEventListControlOp>(child)) {
           clockingEvents.push_back({child, anchor});
           break;
         }
+    }
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
       if (assertion.getHasPassAction() || assertion.getHasFailAction())
@@ -6341,6 +6356,30 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       sim::set<sim::metadata::VpiDeclaredType>(conversion, *converted);
   });
   VPIExpressionMaterializer expressions(design, descriptors, builder);
+  auto connectClockingBlock = [&](sim::SimVPIObjectAnchorOp owner,
+                                  sim::SimVPIObjectAnchorOp clock,
+                                  reflection::VPIRelationKind selector) {
+    if (!clock || clock.getVpiKind() != uint32_t(VPIKind::ClockingBlock) ||
+        !reflection::findVPITraversal(owner.getVpiKind(), uint32_t(selector),
+                                      reflection::VPITraversalMode::Handle))
+      return;
+    sim::SimVPIRelationDeclOp::create(
+        builder, clock.getLoc(),
+        sim::VPIObjectRefAttr::get(builder.getContext(),
+                                   FlatSymbolRefAttr::get(owner)),
+        uint32_t(selector), sim::VPIRelationMode::Handle, 0,
+        sim::VPIObjectRefAttr::get(builder.getContext(),
+                                   FlatSymbolRefAttr::get(clock)));
+  };
+  SymbolTableCollection clockingSymbols;
+  for (auto [owner, clock] : defaultClocks)
+    connectClockingBlock(owner,
+                         anchorDeclarations.lookup(
+                             clockingSymbols.lookupSymbolIn(module, clock)),
+                         reflection::VPIRelationKind::DefaultClockingRel);
+  for (auto [owner, clock] : globalClocks)
+    connectClockingBlock(owner, clock,
+                         reflection::VPIRelationKind::GlobalClockingRel);
   for (auto [event, anchor] : clockingEvents) {
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
                                             FlatSymbolRefAttr::get(anchor));

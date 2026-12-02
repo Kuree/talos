@@ -5037,7 +5037,9 @@ bool validateDatabaseImpl(const Database &database) {
         (sourceExpression || primitiveTerminal
              ? !name.empty()
              : name.empty() && !unnamedTypespec && !unnamedInheritance &&
-                   !primitive && !unnamedAssertion))
+                   !primitive && !unnamedAssertion &&
+                   !(kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
+                     intrinsicKind == uint32_t(VPIKind::ClockingBlock))))
       return false;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE) {
       const bool generated = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
@@ -9230,6 +9232,27 @@ bool validateDatabaseImpl(const Database &database) {
     bool targetExpression = sourceExpressionObjects.count(packedTarget) != 0;
     using Kind = talos::reflection::VPIObjectKind;
     using Relation = talos::reflection::VPIRelationKind;
+    if (selector == uint32_t(Relation::GlobalClockingRel)) {
+      uint16_t clocking = uint16_t(Kind::ClockingBlock);
+      if (sourceTable != talos::reflection::TableKind::Scope ||
+          recordedScopeOffset(database, targetTable, target) !=
+              uint64_t(sourceRecord - database.data))
+        return false;
+      uint64_t first = lowerBoundRelation(database, sourceTable, sourceIndex,
+                                          clocking, true);
+      bool local = false;
+      for (; first != database.relationCount; ++first) {
+        auto member = relationAt(database, first);
+        if (!relationMatches(member, sourceTable, sourceIndex, clocking, true))
+          break;
+        if (member.getTargetIndexAndTable() == packedTarget) {
+          local = true;
+          break;
+        }
+      }
+      if (!local)
+        return false;
+    }
     if (selector == uint32_t(Relation::MatchItemRel))
       return false; // Match items use checked compact expression slots.
     if (sourceKind == uint32_t(Kind::ClockingBlock) &&
@@ -12424,6 +12447,29 @@ talos_rt_status designVPIRelationRange(const Database &database,
         database.data + database.scopes + uint64_t{sourceIndex} * kScopeSize));
     const auto *edge =
         talos::reflection::findVPITraversal(sourceType, compactSelector, mode);
+    if (!iterate &&
+        compactSelector ==
+            uint16_t(talos::reflection::VPIRelationKind::GlobalClockingRel)) {
+      if (!edge)
+        return TALOS_RT_EOF;
+      // IEEE 1800-2023 14.14, 37.5 and 37.6. Only local declarations
+      // occupy rows. Look for the nearest in the elaborated hierarchy.
+      for (uint64_t offset =
+               database.scopes + uint64_t{sourceIndex} * kScopeSize;
+           offset != database.root && isScopeOffset(database, offset);
+           offset = read64(database.data + offset + 16)) {
+        uint32_t index = (offset - database.scopes) / kScopeSize;
+        uint64_t first =
+            lowerBoundRelation(database, table, index, compactSelector, false);
+        if (first != database.relationCount &&
+            relationMatches(relationAt(database, first), table, index,
+                            compactSelector, false)) {
+          *outRange = {first, 1};
+          return TALOS_RT_OK;
+        }
+      }
+      return TALOS_RT_EOF;
+    }
     if (edge && isDefinitionMemberInventory(*edge)) {
       uint32_t definitionIndex = 0;
       uint32_t specializationIndex = 0;

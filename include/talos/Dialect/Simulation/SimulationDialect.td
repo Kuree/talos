@@ -642,6 +642,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::FloatAttr":$default_decay_time,
     "::mlir::IntegerAttr":$default_trireg_strength,
     "::mlir::StringAttr":$vpi_definition_name,
+    // The bound default clocking block of an elaborated instance body.
+    "::mlir::SymbolRefAttr":$vpi_default_clocking,
     // FlatSymbolRefAttr naming the immutable relation-backed anchor that owns
     // the public VPI identity of executable named-event-array storage. The
     // storage remains in the execution layout but is omitted from the VPI

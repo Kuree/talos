@@ -5179,6 +5179,22 @@ private:
                       builder.getArrayAttr(restrictions));
         }
       }
+    } else if constexpr (std::same_as<T, slang::ast::InstanceBodySymbol>) {
+      // IEEE 1800-2023 14.12. Separate default clocking directives do not
+      // mark the selected block. Inheritance follows the lexical definition
+      // parents of modules and interfaces.
+      const auto *clocking = compilation.getDefaultClocking(node);
+      if (!clocking && node.getDefinition().definitionKind !=
+                           slang::ast::DefinitionKind::Program)
+        for (const slang::ast::Scope *parent = node.getParentScope(); parent;
+             parent = parent->asSymbol().getParentScope())
+          if (parent->asSymbol().kind == slang::ast::SymbolKind::InstanceBody)
+            if ((clocking = compilation.getDefaultClocking(*parent)))
+              break;
+      if (clocking)
+        currentPendingReferences.push_back(
+            {clocking, builder.getStringAttr(
+                           sim::metadata::VpiDefaultClocking::getNameStr())});
     } else if constexpr (std::same_as<T, slang::ast::GenerateBlockSymbol>) {
       attrs.set("is_uninstantiated",
                 builder.getBoolAttr(node.isUninstantiated));
