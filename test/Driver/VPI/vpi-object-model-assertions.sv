@@ -83,20 +83,20 @@ endmodule
 // CHECK-NEXT: vpiNamedBegin objects=5 properties=7/7 relations=2/21 answers=45
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=3 properties=5/6 relations=1/3 answers=18
-// CHECK-NEXT: vpiOperation objects=2 properties=7/11 relations=4/7 answers=22
+// CHECK-NEXT: vpiOperation objects=3 properties=7/11 relations=4/7 answers=33
 // CHECK-NEXT: vpiPort objects=4 properties=12/14 relations=5/7 answers=68
 // CHECK-NEXT: vpiReg objects=6 properties=21/24 relations=8/24 answers=169
 // CHECK-NEXT: vpiSysTaskCall objects=1 properties=7/9 relations=1/6 answers=8
 // CHECK-NEXT: vpiTimeQueue objects=3 properties=3/3 relations=0/1 answers=9
 // CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
-// CHECK-NEXT: vpiLogicTypespec objects=19 properties=6/7 relations=1/6 answers=129
+// CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
-// CHECK-NEXT: vpiImmediateAssert objects=1 properties=10/12 relations=2/8 answers=12
+// CHECK-NEXT: vpiImmediateAssert objects=1 properties=10/12 relations=3/8 answers=13
 // CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=1/8 answers=36
 // CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=1/7 answers=12
 // CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=1/7 answers=12
-// CHECK-NEXT: vpiImmediateAssume objects=1 properties=10/12 relations=2/8 answers=12
-// CHECK-NEXT: vpiImmediateCover objects=1 properties=10/12 relations=2/7 answers=12
+// CHECK-NEXT: vpiImmediateAssume objects=1 properties=10/12 relations=3/8 answers=13
+// CHECK-NEXT: vpiImmediateCover objects=1 properties=10/12 relations=3/7 answers=13
 // CHECK-NEXT: audit end

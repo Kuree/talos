@@ -343,6 +343,8 @@ module attributes {
           #simulation.vpi_property<selector = 664 : i32, value = 27 : i32>]>}
         loc("assertions.sv":41:5)
     simulation.vpi_statement_relation.decl code_unit 1 type 24 selector 104 ordinal 0 modes 1 to 2
+    simulation.vpi_relation.decl <kind = statement, id = 2 : i64>
+        selector 102 handle ordinal 0 to <kind = storage, id = 0 : i64>
     simulation.func @static_arrays_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {

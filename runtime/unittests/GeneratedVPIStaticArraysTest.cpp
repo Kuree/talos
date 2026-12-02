@@ -1158,6 +1158,12 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   ASSERT_NE(named, nullptr);
   ASSERT_NE(unnamed, nullptr);
   ASSERT_NE(immediate, nullptr);
+  vpiHandle expression = vpi_handle(vpiExpr, immediate);
+  ASSERT_NE(expression, nullptr);
+  char flags[] = "top.generated[-3].flags";
+  EXPECT_EQ(vpi_compare_objects(expression, vpi_handle_by_name(flags, nullptr)),
+            1);
+  EXPECT_EQ(integerValue(expression), 0);
   EXPECT_STREQ(vpi_get_str(vpiName, named), "check");
   EXPECT_EQ(vpi_get_str(vpiName, unnamed), nullptr);
   char label[] = "top.check";

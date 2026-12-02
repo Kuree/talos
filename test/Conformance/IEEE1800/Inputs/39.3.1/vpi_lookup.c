@@ -28,8 +28,16 @@ int c37_find(const char *name) {
     for (vpiHandle item; (item = vpi_scan(iterator));) {
       const char *label = vpi_get_str(vpiName, item);
       if (label && strcmp(label, "immediate_site") == 0 &&
-          vpi_get(vpiType, item) == vpiImmediateAssert)
+          vpi_get(vpiType, item) == vpiImmediateAssert) {
+        vpiHandle condition = vpi_handle(vpiExpr, item);
+        if (!condition || vpi_get(vpiType, condition) != vpiOperation)
+          return 0;
+        s_vpi_value value = {.format = vpiIntVal};
+        vpi_get_value(condition, &value);
+        if (value.value.integer != 1)
+          return 0;
         ++named_immediate;
+      }
     }
   int matches;
   return named_immediate == 1 && count(0, named, &matches) == 8 &&

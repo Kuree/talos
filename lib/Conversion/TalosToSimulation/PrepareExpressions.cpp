@@ -772,7 +772,14 @@ LogicalResult materializeProceduralExpressionRelations(
         return WalkResult::advance();
       uint64_t id = identity.getValue().getZExtValue();
       auto statement = statements.lookup(id);
-      if (!statement || !visited.insert(id).second)
+      // A statement label aliases its assertion. Walk through the wrapper
+      // before claiming the occurrence so we retain the assertion operand.
+      if (!statement ||
+          (isa<semantic::SVBlockStatementOp>(source) &&
+           reflection::vpiObjectSetContains(
+               reflection::VPIObjectSetID::ImmediateAssertionObjects,
+               statement.getVpiKind())) ||
+          !visited.insert(id).second)
         return WalkResult::advance();
       auto sourceRef = sim::VPIObjectRefAttr::get(
           builder.getContext(), sim::VPIObjectRefKind::Statement, identity);
@@ -883,6 +890,11 @@ LogicalResult materializeProceduralExpressionRelations(
         if (conditional.getConditionCount() == 1 &&
             conditional.getConditionPatternFlags().front() == 0)
           emit(Relation::ConditionRel, children.front());
+      } else if (isa<semantic::SVImmediateAssertionStatementOp>(source)) {
+        // IEEE 1800-2023 37.55. The assertion's first operand is its
+        // source condition, before its optional action statements.
+        if (!children.empty())
+          emit(Relation::ExprRel, children.front());
       } else if (isa<semantic::SVCaseStatementOp,
                      semantic::SVPatternCaseStatementOp,
                      semantic::SVWhileLoopStatementOp,

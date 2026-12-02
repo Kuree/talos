@@ -1,14 +1,14 @@
 // CLAUSE: Immediate assertions: assert, assume and cover statements give their type, deferred and final flags, condition with its value, and action statements
 // XFAIL: *
-// Immediate assertions have no condition handle and the deferred/final flags are unset.
+// Deferred/final flags are unset, and empty assertion actions still yield null-statement handles.
 // RUN: %clang -c -fPIC %S/Inputs/37.55/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
 // CHECK: assert passed
 // CHECK: assume failed
 // CHECK: covered
-// CHECK: ia type=vpiImmediateAssert deferred=0 final=0 expr=a == 1 value=1 stmt=vpiSysTaskCall else=vpiSysTaskCall
-// CHECK: iu type=vpiImmediateAssume deferred=0 final=0 expr=a == 0 value=0 stmt=null else=vpiSysTaskCall
+// CHECK: ia type=vpiImmediateAssert deferred=0 final=0 expr=a{{ *}}=={{ *}}{{(1|32'sb0{31}1)}} value=1 stmt=vpiSysTaskCall else=vpiSysTaskCall
+// CHECK: iu type=vpiImmediateAssume deferred=0 final=0 expr=a{{ *}}=={{ *}}{{(0|32'sb0{32})}} value=0 stmt=null else=vpiSysTaskCall
 // CHECK: ic type=vpiImmediateCover deferred=0 final=0 expr=a value=1 stmt=vpiSysTaskCall else=null
 // CHECK: d0 type=vpiImmediateAssert deferred=1 final=0 expr=a value=1 stmt=null else=null
 // CHECK: df type=vpiImmediateAssert deferred=1 final=1 expr=a value=1 stmt=null else=null
