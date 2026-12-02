@@ -4794,6 +4794,15 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t selector = read16(record + 4);
     uint16_t kindAndFlags = read16(record + 6);
     uint64_t payload = read64(record + 8);
+    if ((selector == 663 || selector == 664) &&
+        (payload == 0 || payload > INT32_MAX))
+      return false;
+    if (selector == 663) {
+      const uint8_t *next = record + kFixedPropertySize;
+      if (index + 1 == database.fixedPropertyCount ||
+          read32(next) != packedSource || read16(next + 4) != 664)
+        return false;
+    }
     if (!talos::reflection::isValidTableKind(table) ||
         (havePreviousFixedProperty &&
          std::tie(packedSource, selector) <=

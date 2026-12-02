@@ -14389,6 +14389,26 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
                ? static_cast<PLI_INT32>(shape == VPIValueShape::Scalar)
                : static_cast<PLI_INT32>(shape == VPIValueShape::Vector);
   }
+  if (property == vpiStartLine || property == vpiColumn ||
+      property == vpiEndLine) {
+    // IEEE 1800-2023 37.49. Assertion start coordinates share the existing
+    // provenance. An end-column row alone denotes an endpoint on that line.
+    VPIFixedPropertyValue endpoint{};
+    if (property == vpiEndLine && talos_rt_cached_vpi_fixed_property(
+                                      handle->owner->context, handle->cursor,
+                                      vpiEndColumn, &endpoint) != TALOS_RT_OK)
+      return vpiUndefined;
+    const uint8_t *file = nullptr;
+    uint64_t fileSize = 0;
+    uint32_t line = 0, column = 0;
+    if (talos_rt_cached_design_source(handle->owner->context, handle->cursor,
+                                      &file, &fileSize, &line,
+                                      &column) != TALOS_RT_OK ||
+        !fileSize)
+      return vpiUndefined;
+    uint32_t coordinate = property == vpiColumn ? column : line;
+    return static_cast<PLI_INT32>(std::min<uint32_t>(coordinate, INT32_MAX));
+  }
   if (property == vpiLineNo) {
     // IEEE 1800-2023 37.16 detail 9. An implicit net has a source file
     // from its first reference, but no declaration line.

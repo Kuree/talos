@@ -1278,9 +1278,13 @@ def StartLineProperty : VPIProperty<"vpiStartLine", 661, IntegerProperty,
 def ColumnProperty : VPIProperty<"vpiColumn", 662, IntegerProperty,
   AssertionLocationPropertyObjects, "37.49">;
 def EndLineProperty : VPIProperty<"vpiEndLine", 663, IntegerProperty,
-  AssertionLocationPropertyObjects, "37.49">;
+  AssertionLocationPropertyObjects, "37.49", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  OptionalImageProperty>;
 def EndColumnProperty : VPIProperty<"vpiEndColumn", 664, IntegerProperty,
-  AssertionLocationPropertyObjects, "37.49">;
+  AssertionLocationPropertyObjects, "37.49", StaticProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  OptionalImageProperty>;
 def DPIPureProperty : VPIProperty<"vpiDPIPure", 665, BooleanProperty,
   TaskFunctionDeclObjects, "37.41", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;

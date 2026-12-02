@@ -2339,6 +2339,8 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiConstantVariable ||
         descriptor.property == vpiVirtual ||
         descriptor.property == vpiAccessType ||
+        descriptor.property == vpiEndLine ||
+        descriptor.property == vpiEndColumn ||
         descriptor.property == vpiDPICStr ||
         descriptor.property == vpiDPICIdentifier)
       expected = PropertyRealization::OptionalImage;

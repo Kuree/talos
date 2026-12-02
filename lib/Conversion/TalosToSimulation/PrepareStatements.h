@@ -7,6 +7,9 @@
 #include "PrepareUnits.h"
 
 namespace talos::simlowering {
+/// Append the source range endpoint to an assertion's immutable properties.
+void appendAssertionEndLocation(mlir::Operation *source,
+                                llvm::SmallVectorImpl<mlir::Attribute> &properties);
 /// Freeze source statement occurrences before executable outlining/rewriting.
 /// Unknown source forms remain unbound rather than acquiring a guessed origin.
 mlir::LogicalResult materializeProceduralStatements(

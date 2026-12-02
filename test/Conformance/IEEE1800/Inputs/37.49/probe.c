@@ -12,7 +12,12 @@ void probe(void) {
     while ((a = vpi_scan(it))) {
       printf("assertion type=%s", str(vpiType, a));
       printf(" name=%s line=%d", str(vpiName, a), vpi_get(vpiStartLine, a));
-      printf(" file=%d\n", strstr(str(vpiFile, a), ".sv") != 0);
+      int column = vpi_get(vpiColumn, a);
+      int end_line = vpi_get(vpiEndLine, a),
+          end_column = vpi_get(vpiEndColumn, a);
+      const char *file = str(vpiFile, a);
+      printf(" file=%d column=%d end=%d:%d source=%s\n",
+             strstr(file, ".sv") != 0, column, end_line, end_column, file);
       n++;
     }
   printf("instance count=%d\n", n);

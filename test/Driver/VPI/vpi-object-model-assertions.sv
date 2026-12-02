@@ -93,10 +93,10 @@ endmodule
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
-// CHECK-NEXT: vpiImmediateAssert objects=1 properties=6/12 relations=2/8 answers=8
-// CHECK-NEXT: vpiAssert objects=3 properties=7/12 relations=1/8 answers=24
-// CHECK-NEXT: vpiAssume objects=1 properties=7/12 relations=1/7 answers=8
-// CHECK-NEXT: vpiCover objects=1 properties=7/13 relations=1/7 answers=8
-// CHECK-NEXT: vpiImmediateAssume objects=1 properties=6/12 relations=2/8 answers=8
-// CHECK-NEXT: vpiImmediateCover objects=1 properties=6/12 relations=2/7 answers=8
+// CHECK-NEXT: vpiImmediateAssert objects=1 properties=10/12 relations=2/8 answers=12
+// CHECK-NEXT: vpiAssert objects=3 properties=11/12 relations=1/8 answers=36
+// CHECK-NEXT: vpiAssume objects=1 properties=11/12 relations=1/7 answers=12
+// CHECK-NEXT: vpiCover objects=1 properties=11/13 relations=1/7 answers=12
+// CHECK-NEXT: vpiImmediateAssume objects=1 properties=10/12 relations=2/8 answers=12
+// CHECK-NEXT: vpiImmediateCover objects=1 properties=10/12 relations=2/7 answers=12
 // CHECK-NEXT: audit end

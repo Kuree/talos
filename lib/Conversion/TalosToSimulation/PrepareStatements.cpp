@@ -497,6 +497,28 @@ struct Owner {
 };
 } // namespace
 
+void appendAssertionEndLocation(Operation *source,
+                                SmallVectorImpl<Attribute> &properties) {
+  auto provenance = source->getAttrOfType<TypeAttr>("source_range");
+  auto range = provenance
+                   ? dyn_cast<semantic::SourceRangeType>(provenance.getValue())
+                   : semantic::SourceRangeType{};
+  if (!range)
+    return;
+
+  Builder builder(source->getContext());
+  auto append = [&](int32_t selector, uint32_t coordinate) {
+    properties.push_back(sim::VPIPropertyAttr::get(
+        builder.getContext(), builder.getI32IntegerAttr(selector),
+        builder.getI32IntegerAttr(std::min<uint32_t>(coordinate, INT32_MAX))));
+  };
+  // IEEE 1800-2023 37.49. A retained end column with no end-line row
+  // shares the existing start line, which is typical for short assertions.
+  if (range.getEndLine() != range.getStartLine())
+    append(663, range.getEndLine());
+  append(664, range.getEndColumn());
+}
+
 LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<Operation *> &semanticSymbols, OpBuilder &builder) {
@@ -610,7 +632,8 @@ LogicalResult materializeProceduralStatements(
       // scope. Keep the exact lexical anchor for the assertion inventory.
       if (reflection::vpiObjectSetContains(
               reflection::VPIObjectSetID::ImmediateAssertionObjects,
-              targetKind))
+              targetKind)) {
+        appendAssertionEndLocation(work.source, shape->properties);
         for (Operation *parent = work.source->getParentOp(); parent;
              parent = parent->getParentOp()) {
           if (isa<semantic::SVInstanceBodySymbolOp>(parent))
@@ -623,6 +646,7 @@ LogicalResult materializeProceduralStatements(
             sim::set<sim::metadata::VpiAnchor>(declaration, owner);
           break;
         }
+      }
       if (!shape->properties.empty())
         declaration->setAttr(
             "vpi_properties",

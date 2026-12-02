@@ -87,6 +87,7 @@ static LogicalResult verifyVPIProperties(Operation *operation,
                                          VPIPropertySetAttr properties) {
   if (!properties)
     return success();
+  bool endLine = false, endColumn = false;
   for (Attribute attribute : properties.getProperties()) {
     auto property = cast<VPIPropertyAttr>(attribute);
     uint32_t selector =
@@ -121,7 +122,18 @@ static LogicalResult verifyVPIProperties(Operation *operation,
                               operation->hasAttr("is_protected"))
       return operation->emitOpError(
           "explicit vpiIsProtected value conflicts with is_protected");
+    if (selector == 663 || selector == 664) {
+      if (!cast<IntegerAttr>(property.getValue())
+               .getValue()
+               .isStrictlyPositive())
+        return operation->emitOpError(
+            "assertion end coordinates must be positive");
+      endLine |= selector == 663;
+      endColumn |= selector == 664;
+    }
   }
+  if (endLine && !endColumn)
+    return operation->emitOpError("vpiEndLine requires vpiEndColumn");
   return success();
 }
 

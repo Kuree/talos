@@ -1162,6 +1162,24 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   EXPECT_EQ(vpi_get_str(vpiName, unnamed), nullptr);
   char label[] = "top.check";
   EXPECT_EQ(vpi_compare_objects(named, vpi_handle_by_name(label, nullptr)), 1);
+  const struct {
+    vpiHandle assertion;
+    PLI_INT32 line, column, endLine, endColumn;
+  } ranges[] = {{named, 20, 3, 22, 19},
+                {unnamed, 30, 4, 30, 31},
+                {immediate, 41, 5, 41, 27}};
+  for (const auto &range : ranges) {
+    EXPECT_STREQ(vpi_get_str(vpiFile, range.assertion), "assertions.sv");
+    EXPECT_EQ(vpi_get(vpiStartLine, range.assertion), range.line);
+    EXPECT_EQ(vpi_get(vpiColumn, range.assertion), range.column);
+    EXPECT_EQ(vpi_get(vpiEndLine, range.assertion), range.endLine);
+    EXPECT_EQ(vpi_get(vpiEndColumn, range.assertion), range.endColumn);
+  }
+  char absentLabel[] = "standalone.check";
+  vpiHandle absent = vpi_handle_by_name(absentLabel, nullptr);
+  ASSERT_NE(absent, nullptr);
+  for (PLI_INT32 property : {vpiStartLine, vpiColumn, vpiEndLine, vpiEndColumn})
+    EXPECT_EQ(vpi_get(property, absent), vpiUndefined);
 
   char scopeName[] = "top.conditional";
   vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
@@ -1184,6 +1202,38 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
     EXPECT_NE(vpi_get(vpiType, assertion), vpiAssume);
   }
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsAssertionEndLineWithoutColumn) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  const uint64_t count = directory.getFixedPropertyCount();
+  const uint64_t base = directory.getFixedPropertyOffset();
+  bool removed = false;
+  for (uint64_t index = 0; index + 1 < count; ++index) {
+    uint64_t row = base + index * FixedPropertyLayout.size;
+    FixedPropertyView line(image.bytes.data() + row);
+    if (line.getSelector() != vpiEndLine)
+      continue;
+    uint64_t next = row + FixedPropertyLayout.size;
+    FixedPropertyView column(image.bytes.data() + next);
+    ASSERT_EQ(column.getSelector(), vpiEndColumn);
+    ASSERT_EQ(column.getSourceIndexAndTable(), line.getSourceIndexAndTable());
+    std::move(image.bytes.begin() + next + FixedPropertyLayout.size,
+              image.bytes.begin() + base + count * FixedPropertyLayout.size,
+              image.bytes.begin() + next);
+    SemanticDirectoryWriter(image.bytes.data() + header.getReserved())
+        .setFixedPropertyCount(count - 1);
+    removed = true;
+    break;
+  }
+  ASSERT_TRUE(removed);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsDuplicateDesignAssertion) {

@@ -8,6 +8,7 @@
 #include "PrepareTopology.h"
 #include "PrepareExpressions.h"
 #include "PrepareRandomFunctions.h"
+#include "PrepareStatements.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
@@ -1971,6 +1972,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       addBoolean(26,
                  sim::has<sim::metadata::VpiImplicitGenerate>(namingSource));
     }
+    if (reflection::vpiObjectSetContains(
+            reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+            uint32_t(sourceKind)))
+      appendAssertionEndLocation(source, properties);
     addBoolean(600, top); // vpiTop
     addBoolean(602, isa<semantic::SVCompilationUnitSymbolOp>(source));
 
