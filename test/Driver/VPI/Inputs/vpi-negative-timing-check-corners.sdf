@@ -1,0 +1,7 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "top")
+    (INSTANCE)
+    (TIMINGCHECK (RECREM (posedge r) q (-1:1:3) (4:1:-1)))))

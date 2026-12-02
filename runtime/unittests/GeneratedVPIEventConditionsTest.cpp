@@ -701,6 +701,95 @@ TEST(GeneratedDesignDatabase, TimingCheckSDFOrder) {
   vpi_release_handle(instance);
 }
 
+TEST(GeneratedDesignDatabase, NegativeTimingCheckCorners) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *corner = std::getenv("TALOS_TEST_CORNER");
+  ASSERT_NE(corner, nullptr);
+  unsigned selected = std::string_view(corner) == "min"   ? 0
+                      : std::string_view(corner) == "typ" ? 1
+                                                          : 2;
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, selected == 0 ? "read" : "full"));
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  char topName[] = "top";
+  auto top = vpi_handle_by_name(topName, nullptr);
+  ASSERT_NE(top, nullptr);
+  auto checks = vpi_iterate(vpiTchk, top);
+  ASSERT_NE(checks, nullptr);
+
+  struct Check {
+    int type;
+    std::string_view terminal;
+    int count;
+    std::array<int64_t, 6> banks;
+    bool available = true;
+  };
+  const Check expected[] = {
+      {vpiSetupHold, "a", 2, {0, 1, -2, 5, 5, 5}},
+      {vpiSetupHold, "b", 2, {-2, 1, 5, 5, 5, -2}},
+      {vpiRecrem, "r", 2, {-1, 1, 3, 4, 1, -1}},
+      {vpiSkew, "a", 1, {2, 2, 2}},
+      {vpiSetupHold, "x", 2, {0, 1, 0, 0, 5, 0}, false},
+      {vpiPeriod, "x", 1, {0, 10, 0}, false},
+      {vpiSetupHold, "uncertain", 2, {0, 1, 0, 0, 5, 0}, false},
+      {vpiPeriod, "uncertain", 1, {0, 11, 0}, false},
+  };
+  auto ticks = [](const s_vpi_time &time) {
+    return static_cast<int64_t>((uint64_t{time.high} << 32) | time.low);
+  };
+  unsigned count = 0;
+  while (auto check = vpi_scan(checks)) {
+    ++count;
+    auto ref = vpi_handle(vpiTchkRefTerm, check);
+    ASSERT_NE(ref, nullptr);
+    auto signal = vpi_handle(vpiExpr, ref);
+    ASSERT_NE(signal, nullptr);
+    const char *name = vpi_get_str(vpiName, signal);
+    ASSERT_NE(name, nullptr);
+    int type = vpi_get(vpiTchkType, check);
+    const auto *match = std::find_if(
+        std::begin(expected), std::end(expected), [&](const Check &entry) {
+          return entry.type == type && entry.terminal == name;
+        });
+    ASSERT_NE(match, std::end(expected));
+    SCOPED_TRACE(name);
+    std::array<s_vpi_time, 6> data{};
+    s_vpi_delay query{};
+    query.da = data.data();
+    query.no_of_delays = match->count;
+    query.time_type = vpiSimTime;
+    vpi_get_delays(check, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (int limit = 0; limit != match->count; ++limit)
+      EXPECT_EQ(ticks(data[limit]), match->banks[limit * 3 + selected]);
+    for (auto &slot : data)
+      slot.type = -1;
+    query.mtm_flag = true;
+    vpi_get_delays(check, &query);
+    if (match->available) {
+      ASSERT_EQ(vpi_chk_error(nullptr), 0);
+      for (int index = 0; index != match->count * 3; ++index)
+        EXPECT_EQ(ticks(data[index]), match->banks[index]);
+    } else {
+      ASSERT_EQ(vpi_chk_error(nullptr), vpiNotice);
+      for (auto &slot : data)
+        EXPECT_EQ(slot.type, -1);
+    }
+    for (auto handle : {signal, ref, check})
+      vpi_release_handle(handle);
+  }
+  EXPECT_EQ(count, selected == 1 ? 8u : 4u);
+  vpi_release_handle(top);
+}
+
 TEST(GeneratedDesignDatabase, ModulePathRelations) {
   using namespace talos;
   using namespace talos::reflection;

@@ -39,6 +39,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -4471,17 +4472,23 @@ void TalosSimPreparePass::runOnOperation() {
   constexpr size_t maxNegativeTimingTerminals = 65536;
   constexpr uint64_t maxNegativeTimingRelaxations = 16 * 1024 * 1024;
 
-  auto timingEventPath = [&](semantic::SVSystemTimingCheckSymbolOp check,
-                             unsigned argument) -> std::optional<StringRef> {
+  auto timingEvent = [](semantic::SVSystemTimingCheckSymbolOp check,
+                        unsigned argument) -> Operation * {
     auto children = check->getAttrOfType<DenseI64ArrayAttr>(
         "timing_check_arg_expression_children");
     SmallVector<Operation *> roots = getChildren(check);
     if (!children || argument >= children.size())
-      return std::nullopt;
+      return nullptr;
     int64_t child = children[argument];
     if (child < 0 || static_cast<size_t>(child) >= roots.size())
+      return nullptr;
+    return roots[child];
+  };
+  auto timingEventPath = [&](semantic::SVSystemTimingCheckSymbolOp check,
+                             unsigned argument) -> std::optional<StringRef> {
+    Operation *expression = timingEvent(check, argument);
+    if (!expression)
       return std::nullopt;
-    Operation *expression = roots[child];
     while (isa<semantic::SVConversionExpressionOp>(expression)) {
       SmallVector<Operation *> nested = getChildren(expression);
       if (nested.size() != 1)
@@ -4495,17 +4502,39 @@ void TalosSimPreparePass::runOnOperation() {
       return hierarchical.getReferencedPath();
     return std::nullopt;
   };
+  auto terminalKey = [&](StringRef path) -> std::optional<NegativeTerminalKey> {
+    auto descriptor = descriptors.find(path);
+    if (descriptor == descriptors.end())
+      return std::nullopt;
+    return NegativeTerminalKey{static_cast<unsigned>(descriptor->second.kind),
+                               descriptor->second.id};
+  };
+  auto isWholeTimingTerminal = [&](StringRef path) {
+    auto descriptor = descriptors.find(path);
+    return descriptor != descriptors.end() &&
+           (descriptor->second.kind == DescriptorInfo::Kind::Storage ||
+            descriptor->second.kind == DescriptorInfo::Kind::Net) &&
+           descriptor->second.viewIndices.empty() &&
+           descriptor->second.viewOffset == 0 &&
+           descriptor->second.packedViewOffset == 0 &&
+           (!descriptor->second.rootType ||
+            descriptor->second.rootType == descriptor->second.type);
+  };
+  // Slang's semantic timing-check kind order is shared with actor lowering.
+  auto timingKind = [](semantic::SVSystemTimingCheckSymbolOp check) {
+    auto kind = check->getAttrOfType<IntegerAttr>("timing_check_kind");
+    return kind && kind.getType().isSignlessInteger(32)
+               ? static_cast<int32_t>(kind.getInt())
+               : 0;
+  };
+  auto isSkewCheck = [&](semantic::SVSystemTimingCheckSymbolOp check) {
+    int32_t kind = timingKind(check);
+    return kind >= 7 && kind <= 9;
+  };
   auto terminalIndex = [&](StringRef path,
                            Location location) -> std::optional<unsigned> {
     auto descriptor = descriptors.find(path);
-    if (descriptor == descriptors.end() ||
-        (descriptor->second.kind != DescriptorInfo::Kind::Storage &&
-         descriptor->second.kind != DescriptorInfo::Kind::Net) ||
-        !descriptor->second.viewIndices.empty() ||
-        descriptor->second.viewOffset != 0 ||
-        descriptor->second.packedViewOffset != 0 ||
-        (descriptor->second.rootType &&
-         descriptor->second.rootType != descriptor->second.type)) {
+    if (!isWholeTimingTerminal(path)) {
       emitError(location)
           << "negative timing-check event must name one whole direct packed "
              "storage or net terminal";
@@ -4541,12 +4570,8 @@ void TalosSimPreparePass::runOnOperation() {
     return index;
   };
   auto affectedTerminal = [&](StringRef path) {
-    auto descriptor = descriptors.find(path);
-    if (descriptor == descriptors.end())
-      return false;
-    NegativeTerminalKey key{static_cast<unsigned>(descriptor->second.kind),
-                            descriptor->second.id};
-    return negativeTerminalIndices.contains(key);
+    auto key = terminalKey(path);
+    return key && negativeTerminalIndices.contains(*key);
   };
 
   semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
@@ -4562,13 +4587,13 @@ void TalosSimPreparePass::runOnOperation() {
       invalid = true;
       return;
     }
-    auto kind = check->getAttrOfType<IntegerAttr>("timing_check_kind");
+    int32_t kind = timingKind(check);
     auto times =
         check->getAttrOfType<DenseI64ArrayAttr>("timing_check_arg_time_fs");
     std::optional<StringRef> referencePath = timingEventPath(check, 0);
     std::optional<StringRef> dataPath = timingEventPath(check, 1);
-    if (!kind || (kind.getInt() != 3 && kind.getInt() != 6) || !times ||
-        times.size() <= 3 || !referencePath || !dataPath ||
+    if ((kind != 3 && kind != 6) || !times || times.size() <= 3 ||
+        !referencePath || !dataPath ||
         designPrecisionFs > static_cast<uint64_t>(INT64_MAX) ||
         times[2] % static_cast<int64_t>(designPrecisionFs) != 0 ||
         times[3] % static_cast<int64_t>(designPrecisionFs) != 0) {
@@ -4585,7 +4610,7 @@ void TalosSimPreparePass::runOnOperation() {
     if (!reference || !data)
       return;
     negativeChecks.push_back(
-        {check, static_cast<int32_t>(kind.getInt()), *reference, *data,
+        {check, kind, *reference, *data,
          times[2] / static_cast<int64_t>(designPrecisionFs),
          times[3] / static_cast<int64_t>(designPrecisionFs)});
   });
@@ -4599,7 +4624,7 @@ void TalosSimPreparePass::runOnOperation() {
     // such a component rather than running the existing actor on an undelayed
     // approximation.
     semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
-      if (negativeDeclarations.contains(check))
+      if (negativeDeclarations.contains(check) || isSkewCheck(check))
         return;
       for (unsigned argument : {0u, 1u}) {
         std::optional<StringRef> path = timingEventPath(check, argument);
@@ -4625,35 +4650,41 @@ void TalosSimPreparePass::runOnOperation() {
           }
   }
 
-  if (!negativeChecks.empty() && !invalid) {
+  // Run the same 31.9.1 repair for execution and for cold VPI corner data.
+  auto solveNegativeWindows =
+      [&](MutableArrayRef<NegativeTimingCheckPlan> checks,
+          MutableArrayRef<int64_t> delays, uint64_t &relaxationWork,
+          bool report) -> LogicalResult {
+    auto diagnose = [&](Location location, const Twine &message) {
+      if (report)
+        emitError(location) << message;
+    };
     struct ConstraintEdge {
       unsigned from;
       unsigned to;
       int64_t weight;
     };
-    SmallVector<int64_t> delays(negativeTimingTerminals.size());
     SmallVector<SmallVector<unsigned>> incidentChecks(delays.size());
-    for (auto [checkIndex, check] : llvm::enumerate(negativeChecks)) {
+    for (auto [checkIndex, check] : llvm::enumerate(checks)) {
       incidentChecks[check.reference].push_back(checkIndex);
       if (check.data != check.reference)
         incidentChecks[check.data].push_back(checkIndex);
     }
-    uint64_t relaxationWork = 0;
     while (true) {
       SmallVector<ConstraintEdge> constraints;
-      constraints.reserve(negativeChecks.size() * 2);
+      constraints.reserve(checks.size() * 2);
       bool arithmeticInvalid = false;
       auto checkedI64 = [&](const __int128 value, Location location,
                             StringRef purpose) -> std::optional<int64_t> {
         if (value < INT64_MIN || value > INT64_MAX) {
-          emitError(location) << "negative timing-check " << purpose
-                              << " exceeds the signed tick range";
+          diagnose(location, Twine("negative timing-check ") + purpose +
+                                 " exceeds the signed tick range");
           arithmeticInvalid = true;
           return std::nullopt;
         }
         return static_cast<int64_t>(value);
       };
-      for (const NegativeTimingCheckPlan &check : negativeChecks) {
+      for (const NegativeTimingCheckPlan &check : checks) {
         if (check.limit0 >= 0 && check.limit1 >= 0)
           continue;
         // IEEE 1800-2017 31.9.1 makes both original window endpoints open.
@@ -4678,30 +4709,26 @@ void TalosSimPreparePass::runOnOperation() {
         constraints.push_back({check.data, check.reference, *lowerTick});
         constraints.push_back({check.reference, check.data, *reverseTick});
       }
-      if (arithmeticInvalid) {
-        invalid = true;
-        break;
-      }
+      if (arithmeticInvalid)
+        return failure();
       llvm::fill(delays, int64_t{0});
       std::optional<unsigned> infeasibleTerminal;
       for (size_t iteration = 0; iteration < delays.size(); ++iteration) {
         bool changed = false;
         for (const ConstraintEdge &edge : constraints) {
           if (++relaxationWork > maxNegativeTimingRelaxations) {
-            emitError(getSemanticLocation(negativeChecks.front().check))
-                << "negative timing-check constraint solving exceeds the "
-                   "static planning work limit";
-            invalid = true;
-            break;
+            diagnose(getSemanticLocation(checks.front().check),
+                     "negative timing-check constraint solving exceeds the "
+                     "static planning work limit");
+            return failure();
           }
           __int128 candidate =
               static_cast<__int128>(delays[edge.from]) + edge.weight;
           if (candidate > INT64_MAX) {
-            emitError(getSemanticLocation(negativeChecks.front().check))
-                << "negative timing-check delayed signal exceeds the "
-                   "supported simulation-time range";
-            invalid = true;
-            break;
+            diagnose(getSemanticLocation(checks.front().check),
+                     "negative timing-check delayed signal exceeds the "
+                     "supported simulation-time range");
+            return failure();
           }
           if (candidate > delays[edge.to]) {
             delays[edge.to] = static_cast<int64_t>(candidate);
@@ -4710,28 +4737,27 @@ void TalosSimPreparePass::runOnOperation() {
               infeasibleTerminal = edge.to;
           }
         }
-        if (invalid || !changed)
+        if (!changed)
           break;
       }
-      if (invalid || !infeasibleTerminal)
-        break;
+      if (!infeasibleTerminal)
+        return success();
 
       llvm::SmallDenseSet<unsigned> inconsistentTerminals;
       inconsistentTerminals.insert(*infeasibleTerminal);
       SmallVector<unsigned> pending{*infeasibleTerminal};
-      while (!pending.empty() && !invalid) {
+      while (!pending.empty()) {
         unsigned terminal = pending.pop_back_val();
         for (unsigned checkIndex : incidentChecks[terminal]) {
           // Component discovery is part of the same statically bounded solve,
           // not an uncharged all-edge rescan for every newly reached terminal.
           if (++relaxationWork > maxNegativeTimingRelaxations) {
-            emitError(getSemanticLocation(negativeChecks.front().check))
-                << "negative timing-check constraint solving exceeds the "
-                   "static planning work limit";
-            invalid = true;
-            break;
+            diagnose(getSemanticLocation(checks.front().check),
+                     "negative timing-check constraint solving exceeds the "
+                     "static planning work limit");
+            return failure();
           }
-          const NegativeTimingCheckPlan &check = negativeChecks[checkIndex];
+          const NegativeTimingCheckPlan &check = checks[checkIndex];
           if (check.limit0 >= 0 && check.limit1 >= 0)
             continue;
           if (inconsistentTerminals.insert(check.reference).second)
@@ -4740,12 +4766,10 @@ void TalosSimPreparePass::runOnOperation() {
             pending.push_back(check.data);
         }
       }
-      if (invalid)
-        break;
       NegativeTimingCheckPlan *repair = nullptr;
       bool repairFirst = false;
       int64_t smallest = 0;
-      for (NegativeTimingCheckPlan &check : negativeChecks) {
+      for (NegativeTimingCheckPlan &check : checks) {
         if (!inconsistentTerminals.contains(check.reference) &&
             !inconsistentTerminals.contains(check.data))
           continue;
@@ -4759,41 +4783,37 @@ void TalosSimPreparePass::runOnOperation() {
         }
       }
       if (!repair) {
-        emitError(getSemanticLocation(negativeChecks.front().check))
-            << "negative timing-check constraints are inconsistent after "
-               "all negative limits were repaired";
-        invalid = true;
-        break;
+        diagnose(getSemanticLocation(checks.front().check),
+                 "negative timing-check constraints are inconsistent after "
+                 "all negative limits were repaired");
+        return failure();
       }
-      emitWarning(getSemanticLocation(repair->check))
-          << "IEEE 1800-2017 31.9.1 mutually inconsistent delayed-signal "
-             "constraints; changing smallest negative limit "
-          << smallest << " ticks to 0 and recalculating";
+      if (report)
+        emitWarning(getSemanticLocation(repair->check))
+            << "IEEE 1800-2017 31.9.1 mutually inconsistent delayed-signal "
+               "constraints; changing smallest negative limit "
+            << smallest << " ticks to 0 and recalculating";
       (repairFirst ? repair->limit0 : repair->limit1) = 0;
-      if (repair->check->hasAttr("vpi_timing_check_conditions")) {
-        auto authored = repair->check->getAttrOfType<DenseI64ArrayAttr>(
-            "timing_check_arg_time_fs");
-        SmallVector<int64_t> effective(authored.asArrayRef());
-        effective[repairFirst ? 2 : 3] = 0;
-        repair->check->setAttr("timing_check_arg_time_fs",
-                               builder.getDenseI64ArrayAttr(effective));
-        repair->check->removeAttr("vpi_timing_check_limit_corners_fs");
-      }
     }
+  };
 
+  auto adjustedNegativeLimits = [](const NegativeTimingCheckPlan &check,
+                                   ArrayRef<int64_t> delays) {
+    __int128 shift =
+        static_cast<__int128>(delays[check.reference]) - delays[check.data];
+    if (check.kind != 3)
+      shift = -shift;
+    return std::array<__int128, 2>{check.limit0 + shift, check.limit1 - shift};
+  };
+  if (!negativeChecks.empty() && !invalid) {
+    SmallVector<int64_t> delays(negativeTimingTerminals.size());
+    uint64_t work = 0;
+    invalid = failed(solveNegativeWindows(negativeChecks, delays, work, true));
     if (!invalid) {
       for (auto [index, delay] : llvm::enumerate(delays))
         negativeTimingTerminals[index].delayTicks = delay;
       for (NegativeTimingCheckPlan &check : negativeChecks) {
-        int64_t referenceDelay = delays[check.reference];
-        int64_t dataDelay = delays[check.data];
-        __int128 difference = static_cast<__int128>(referenceDelay) - dataDelay;
-        __int128 adjusted0 =
-            check.kind == 3 ? static_cast<__int128>(check.limit0) + difference
-                            : static_cast<__int128>(check.limit0) - difference;
-        __int128 adjusted1 =
-            check.kind == 3 ? static_cast<__int128>(check.limit1) - difference
-                            : static_cast<__int128>(check.limit1) + difference;
+        auto [adjusted0, adjusted1] = adjustedNegativeLimits(check, delays);
         if (adjusted0 > INT64_MAX || adjusted1 > INT64_MAX) {
           emitError(getSemanticLocation(check.check))
               << "negative timing-check adjusted limit exceeds the signed "
@@ -4808,6 +4828,25 @@ void TalosSimPreparePass::runOnOperation() {
           adjusted0 = std::max<__int128>(adjusted0, 0);
           adjusted1 = std::max<__int128>(adjusted1, 0);
         }
+        if (check.check->hasAttr("vpi_timing_check_conditions")) {
+          auto original = check.check->getAttrOfType<DenseI64ArrayAttr>(
+              "timing_check_arg_time_fs");
+          SmallVector<int64_t> effective(original.asArrayRef());
+          effective[2] = check.limit0 * static_cast<int64_t>(designPrecisionFs);
+          effective[3] = check.limit1 * static_cast<int64_t>(designPrecisionFs);
+          check.check->setAttr("timing_check_arg_time_fs",
+                               builder.getDenseI64ArrayAttr(effective));
+          if (auto corners = check.check->getAttrOfType<DenseI64ArrayAttr>(
+                  "vpi_timing_check_limit_corners_fs");
+              corners && corners.size() == 7 && corners[0] >= 0 &&
+              corners[0] < 3) {
+            SmallVector<int64_t, 7> banks(corners.asArrayRef());
+            auto active = MutableArrayRef(banks).slice(1 + banks[0] * 2, 2);
+            llvm::copy(ArrayRef(effective).slice(2, 2), active.begin());
+            check.check->setAttr("vpi_timing_check_limit_corners_fs",
+                                 builder.getDenseI64ArrayAttr(banks));
+          }
+        }
         sim::set<sim::metadata::TimingAdjustedTicks>(
             check.check,
             builder.getDenseI64ArrayAttr({static_cast<int64_t>(adjusted0),
@@ -4817,6 +4856,209 @@ void TalosSimPreparePass::runOnOperation() {
             check.check,
             builder.getDenseI64ArrayAttr({static_cast<int64_t>(check.reference),
                                           static_cast<int64_t>(check.data)}));
+      }
+    }
+  }
+
+  llvm::DenseSet<Operation *> solvedNegativeCorners;
+  if (!invalid && rareFeatures.timingChecks && negativeChecksEnabled &&
+      preserveVPIMethodBindings) {
+    using Check = semantic::SVSystemTimingCheckSymbolOp;
+    auto visitEventPaths = [&](Check check,
+                               llvm::function_ref<void(StringRef)> visit) {
+      int32_t kind = timingKind(check);
+      unsigned count = (kind == 10 || kind == 11) ? 1 : 2;
+      for (unsigned slot = 0; slot != count; ++slot)
+        if (Operation *event = timingEvent(check, slot))
+          event->walk([&](Operation *expression) {
+            if (auto named =
+                    dyn_cast<semantic::SVNamedValueExpressionOp>(expression))
+              visit(named.getReferencedPath());
+            else if (auto hierarchical =
+                         dyn_cast<semantic::SVHierarchicalValueExpressionOp>(
+                             expression))
+              visit(hierarchical.getReferencedPath());
+          });
+    };
+    auto blockEventPaths = [&](Check check,
+                               llvm::DenseSet<NegativeTerminalKey> &terminals) {
+      visitEventPaths(check, [&](StringRef path) {
+        if (auto key = terminalKey(path))
+          terminals.insert(*key);
+      });
+    };
+    llvm::DenseSet<NegativeTerminalKey> unknownTerminals;
+    SmallVector<Check> inventory;
+    bool hasSignedCorners = false;
+    semanticRoot->walk([&](Check check) {
+      if (isSkewCheck(check))
+        return; // Clause 31.9.1 uses the original signals for skew checks.
+      inventory.push_back(check);
+      int32_t kind = timingKind(check);
+      auto banks = check->getAttrOfType<DenseI64ArrayAttr>(
+          "vpi_timing_check_limit_corners_fs");
+      if (kind != 3 && kind != 6)
+        return;
+      if (banks && banks.size() == 7) {
+        hasSignedCorners |=
+            llvm::any_of(banks.asArrayRef().drop_front(),
+                         [](int64_t limit) { return limit < 0; });
+      } else {
+        // An unproven combined window may require delayed signals in an
+        // inactive corner, even when its selected limits are positive.
+        blockEventPaths(check, unknownTerminals);
+      }
+    });
+    if (hasSignedCorners || !unknownTerminals.empty()) {
+      llvm::DenseSet<Operation *> unavailable;
+      llvm::DenseMap<Operation *, unsigned> solved;
+      const auto quantum = static_cast<int64_t>(designPrecisionFs);
+      for (unsigned corner = 0; corner != 3; ++corner) {
+        auto uncertain = unknownTerminals;
+        llvm::DenseMap<NegativeTerminalKey, unsigned> vertices;
+        llvm::EquivalenceClasses<unsigned> components;
+        SmallVector<NegativeTimingCheckPlan> pending;
+        llvm::DenseSet<Operation *> candidates;
+        auto vertex = [&](NegativeTerminalKey key) {
+          return vertices.try_emplace(key, vertices.size()).first->second;
+        };
+        for (Check check : inventory) {
+          int32_t kind = timingKind(check);
+          auto banks = check->getAttrOfType<DenseI64ArrayAttr>(
+              "vpi_timing_check_limit_corners_fs");
+          if ((kind != 3 && kind != 6) || !banks || banks.size() != 7 ||
+              banks[0] == corner)
+            continue;
+          auto limits = banks.asArrayRef().slice(1 + 2 * corner, 2);
+          if (limits[0] >= 0 && limits[1] >= 0)
+            continue;
+          auto precision = getUnsigned64(
+              check->getAttrOfType<IntegerAttr>("time_precision_fs"));
+          auto reference = timingEventPath(check, 0);
+          auto data = timingEventPath(check, 1);
+          if (!check->hasAttr("talos.basic_timing_check") || !precision ||
+              *precision == 0 ||
+              static_cast<__int128>(limits[0]) + limits[1] <= *precision ||
+              limits[0] % quantum || limits[1] % quantum || !reference ||
+              !data || !isWholeTimingTerminal(*reference) ||
+              !isWholeTimingTerminal(*data)) {
+            unavailable.insert(check);
+            blockEventPaths(check, uncertain);
+            continue;
+          }
+          if (pending.size() == maxNegativeTimingChecks ||
+              vertices.size() > maxNegativeTimingTerminals - 2) {
+            for (const auto &entry : pending)
+              unavailable.insert(entry.check);
+            unavailable.insert(check);
+            pending.clear();
+            break;
+          }
+          const unsigned refIndex = vertex(*terminalKey(*reference));
+          const unsigned dataIndex = vertex(*terminalKey(*data));
+          components.unionSets(refIndex, dataIndex);
+          pending.push_back({check, kind, refIndex, dataIndex,
+                             limits[0] / quantum, limits[1] / quantum});
+          candidates.insert(check);
+        }
+        if (pending.empty() && uncertain.empty())
+          continue;
+
+        // Older/exotic declarations can lack an exact alternate window,
+        // and other non-skew checks and paths would need rebinding. Leave
+        // only the affected components unavailable, including their neighbors.
+        llvm::DenseSet<unsigned> blocked;
+        auto block = [&](StringRef path) {
+          auto key = terminalKey(path);
+          if (!key)
+            return false;
+          auto found = vertices.find(*key);
+          if (found != vertices.end()) {
+            blocked.insert(components.getLeaderValue(found->second));
+            return true;
+          }
+          return uncertain.contains(*key);
+        };
+        for (Check check : inventory)
+          if (!candidates.contains(check))
+            visitEventPaths(check, [&](StringRef path) {
+              if (block(path))
+                unavailable.insert(check);
+            });
+        for (const auto &entry : simpleTimingPaths)
+          for (const auto &path : entry.second)
+            for (const auto &input : path.inputs)
+              block(input.path);
+
+        llvm::DenseMap<unsigned, SmallVector<NegativeTimingCheckPlan>> groups;
+        for (const auto &check : pending) {
+          unsigned leader = components.getLeaderValue(check.reference);
+          if (blocked.contains(leader))
+            unavailable.insert(check.check);
+          else
+            groups[leader].push_back(check);
+        }
+        uint64_t work = 0;
+        for (auto &entry : groups) {
+          auto &group = entry.second;
+          llvm::DenseMap<unsigned, unsigned> local;
+          for (auto &check : group) {
+            check.reference =
+                local.try_emplace(check.reference, local.size()).first->second;
+            check.data =
+                local.try_emplace(check.data, local.size()).first->second;
+          }
+          SmallVector<int64_t> delays(local.size());
+          bool exact =
+              succeeded(solveNegativeWindows(group, delays, work, false));
+          if (exact)
+            exact = llvm::all_of(group, [&](const auto &check) {
+              auto [first, second] = adjustedNegativeLimits(check, delays);
+              return first <= INT64_MAX && second <= INT64_MAX;
+            });
+          for (const auto &check : group) {
+            if (!exact) {
+              unavailable.insert(check.check);
+              continue;
+            }
+            solved[check.check] |= 1u << corner;
+            auto banks = check.check->getAttrOfType<DenseI64ArrayAttr>(
+                "vpi_timing_check_limit_corners_fs");
+            int64_t first = check.limit0 * quantum;
+            int64_t second = check.limit1 * quantum;
+            if (banks[1 + 2 * corner] != first ||
+                banks[2 + 2 * corner] != second) {
+              SmallVector<int64_t, 7> repaired(banks.asArrayRef());
+              repaired[1 + 2 * corner] = first;
+              repaired[2 + 2 * corner] = second;
+              check.check->setAttr("vpi_timing_check_limit_corners_fs",
+                                   builder.getDenseI64ArrayAttr(repaired));
+            }
+          }
+        }
+      }
+      for (Check check : inventory) {
+        if (unavailable.contains(check)) {
+          check->removeAttr("vpi_timing_check_limit_corners_fs");
+          continue;
+        }
+        auto attr = check->getAttrOfType<DenseI64ArrayAttr>(
+            "vpi_timing_check_limit_corners_fs");
+        int32_t kind = timingKind(check);
+        if (!attr || attr.size() != 7 || (kind != 3 && kind != 6))
+          continue;
+        unsigned proof = solved.lookup(check);
+        if (sim::has<sim::metadata::NegativeTimingAdjusted>(check))
+          if (attr[0] >= 0 && attr[0] < 3)
+            proof |= 1u << attr[0];
+        bool exact = true;
+        for (unsigned corner = 0; corner != 3; ++corner)
+          if ((attr[1 + 2 * corner] < 0 || attr[2 + 2 * corner] < 0) &&
+              !(proof & (1u << corner)))
+            exact = false;
+        if (!exact)
+          continue;
+        solvedNegativeCorners.insert(check);
       }
     }
   }
@@ -10644,8 +10886,8 @@ void TalosSimPreparePass::runOnOperation() {
     return abort();
   if (preserveVPIMethodBindings &&
       (failed(materializeVPISpecify(design, semanticRoot, descriptors, builder,
-                                    designPrecisionFs,
-                                    negativeChecksEnabled)) ||
+                                    designPrecisionFs, negativeChecksEnabled,
+                                    solvedNegativeCorners)) ||
        failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
                                        descriptors, builder))))
     return abort();

@@ -2331,11 +2331,11 @@ static LogicalResult materializeAssertionExpressions(
 }
 } // namespace
 
-LogicalResult
-materializeVPISpecify(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
-                      const llvm::StringMap<DescriptorInfo> &descriptors,
-                      OpBuilder &builder, uint64_t designPrecisionFs,
-                      bool negativeChecksEnabled) {
+LogicalResult materializeVPISpecify(
+    sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
+    const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder,
+    uint64_t designPrecisionFs, bool negativeChecksEnabled,
+    const llvm::DenseSet<Operation *> &solvedNegativeCorners) {
   using Kind = reflection::VPIObjectKind;
   using Relation = reflection::VPIRelationKind;
   using Mode = sim::VPIRelationMode;
@@ -2678,8 +2678,9 @@ materializeVPISpecify(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
         // Signed $nochange offsets are valid at every corner. Elsewhere,
         // negative limits require separate validity or window analysis.
         bool validCorners =
-            type == 7 || llvm::all_of(ArrayRef(corners).drop_front(),
-                                      [](int64_t tick) { return tick >= 0; });
+            type == 7 || solvedNegativeCorners.contains(check) ||
+            llvm::all_of(ArrayRef(corners).drop_front(),
+                         [](int64_t tick) { return tick >= 0; });
         if (validCorners &&
             ArrayRef(corners).slice(1 + fields[0] * limitCount, limitCount) ==
                 ArrayRef(active))
