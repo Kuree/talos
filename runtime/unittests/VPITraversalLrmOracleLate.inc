@@ -3536,8 +3536,13 @@ add("37.59", S({vpiIndexedPartSelect}), vpiWidthExpr, Mode::Handle,
        vpiPackedArrayNet,
        vpiLetExpr}),
     Order::None);
-add("37.85", S({vpiGenScope}), vpiGenScopeArray, Mode::Iterate,
+add("37.85", S({vpiGenScope, vpiModule, vpiInterface, vpiProgram}),
+    vpiGenScopeArray, Mode::Iterate,
     S({vpiGenScopeArray}), Order::None);
+add("37.85", S({vpiGenScopeArray}), vpiModule, Mode::Handle, S({vpiModule}),
+    Order::None);
+add("37.85", S({vpiGenScopeArray}), vpiInstance, Mode::Handle,
+    S({vpiModule, vpiInterface, vpiProgram}), Order::None);
 add("37.85", S({vpiGenScopeArray}), vpiGenScope, Mode::Iterate,
     S({vpiGenScope}), Order::Index);
 add("37.85", S({vpiGenScope}), vpiInterface, Mode::Iterate, S({vpiInterface}),

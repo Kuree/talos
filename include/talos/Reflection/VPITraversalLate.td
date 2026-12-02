@@ -237,6 +237,10 @@ def LateGeneratedSource : VPIObjectSet<"LateGeneratedSource",
 def LateGenScopeSource : VPIObjectSet<"LateGenScopeSource", [GenScope]>;
 def LateGenScopeArraySource : VPIObjectSet<"LateGenScopeArraySource",
   [GenScopeArray]>;
+def LateGenScopeArrayInstances : VPIObjectSet<"LateGenScopeArrayInstances",
+  [Module, Interface, Program]>;
+def LateGenScopeArrayOwners : VPIObjectSet<"LateGenScopeArrayOwners",
+  [GenScope, Module, Interface, Program]>;
 
 // 37.51 Property declaration.
 def LatePropertyInstDecl : VPITraversalEdge<LatePropertyInstSource,
@@ -527,6 +531,11 @@ def LateIteratorUse : VPITraversalEdge<LateIteratorSource, UseRel, HandleMode,
 // 37.85 Generate scopes.
 def LateGeneratedInstance : VPITraversalEdge<LateGeneratedSource, InstanceRel,
   HandleMode, ModuleTarget, NoOrder, "37.85", 0, AutomaticParentScope>;
+def LateGenScopeArrayModule : VPITraversalEdge<LateGenScopeArraySource, Module,
+  HandleMode, ModuleTarget, NoOrder, "37.85", 0, AutomaticEnclosingInstance>;
+def LateGenScopeArrayInstance : VPITraversalEdge<LateGenScopeArraySource,
+  InstanceRel, HandleMode, LateGenScopeArrayInstances, NoOrder, "37.85", 0,
+  AutomaticEnclosingInstance>;
 def LateGenScopeArrayElements : VPITraversalEdge<LateGenScopeArraySource,
   GenScope, IterateMode, GenScopeObjects, IndexOrder, "37.85">;
 def LateGenScopeIndex : VPITraversalEdge<LateGenScopeSource, IndexRel,
@@ -551,7 +560,7 @@ def LateGenScopePrimitiveArrays : VPITraversalEdge<LateGenScopeSource,
   AutomaticDirectChild>;
 def LateGenScopeDefParams : VPITraversalEdge<LateGenScopeSource, DefParam,
   IterateMode, DefParamObjects, NoOrder, "37.85">;
-def LateGenScopeArrays : VPITraversalEdge<LateGenScopeSource, GenScopeArray,
+def LateGenScopeArrays : VPITraversalEdge<LateGenScopeArrayOwners, GenScopeArray,
   IterateMode, GenScopeArrayObjects, NoOrder, "37.85">;
 def LateGenScopePrograms : VPITraversalEdge<LateGenScopeSource, Program,
   IterateMode, ProgramObjects, NoOrder, "37.85">;

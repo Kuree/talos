@@ -92,7 +92,7 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=18
 // CHECK-NEXT: vpiIntegerVar objects=1 properties=21/24 relations=4/19 answers=25
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=13/51 answers=56
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=13/52 answers=56
 // CHECK-NEXT: vpiParameter objects=2 properties=15/15 relations=4/12 answers=38
 // CHECK-NEXT: vpiRealVar objects=3 properties=21/24 relations=5/19 answers=76
 // CHECK-NEXT: vpiReg objects=15 properties=21/24 relations=12/24 answers=452

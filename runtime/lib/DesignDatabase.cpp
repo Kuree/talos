@@ -8774,6 +8774,20 @@ bool validateDatabaseImpl(const Database &database) {
 
     uint64_t sourceOffset = static_cast<uint64_t>(sourceRecord - database.data);
     uint64_t targetOffset = static_cast<uint64_t>(target - database.data);
+    if (iterate &&
+        selector == uint32_t(talos::reflection::VPIObjectKind::GenScopeArray)) {
+      // IEEE 1800-2023 37.85. Discover the array through its lexical owner,
+      // and recover its instance through the same physical scope chain.
+      using Table = talos::reflection::TableKind;
+      uint64_t scope = sourceOffset;
+      if (sourceTable == Table::StaticObject)
+        scope =
+            database.scopes + uint64_t{read32(sourceRecord + 8)} * kScopeSize;
+      else if (sourceTable == Table::Object)
+        scope = read64(sourceRecord + 16);
+      if (targetTable != Table::Object || read64(target + 16) != scope)
+        return false;
+    }
     if (!sameGroup) {
       if (!automaticGroupComplete())
         return false;

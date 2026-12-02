@@ -180,6 +180,26 @@ module attributes {
         ordinal 0 hierarchy "top.conditional.child" debug "child" <{
       backing = #simulation.vpi_backing<kind = scope, id = 9 : i64>
     }>
+    simulation.vpi_object.anchor @nested_generated id 32 type 133 in 1 parent @generated_n3
+        ordinal 1 hierarchy "top.generated[-3].nested" debug "nested" <{
+      sparse_indices = array<i64>
+    }>
+    simulation.vpi_object.anchor @interface_generated id 33 type 133 in 6 parent @i_2
+        ordinal 0 hierarchy "top.i[2].generated" debug "generated" <{
+      sparse_indices = array<i64>
+    }>
+    simulation.vpi_object.anchor @standalone id 34 type 602 in 10 ordinal 1
+        hierarchy "standalone" debug "standalone" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 10 : i64>
+    }>
+    simulation.vpi_object.anchor @program_generated id 35 type 133 in 10 parent @standalone
+        ordinal 0 hierarchy "standalone.generated" debug "generated" <{
+      sparse_indices = array<i64>
+    }>
+    simulation.vpi_object.anchor @conditional_generated id 36 type 133 in 1 parent @conditional
+        ordinal 1 hierarchy "top.conditional.generated" debug "generated" <{
+      sparse_indices = array<i64>
+    }>
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
     simulation.func @static_arrays_process(

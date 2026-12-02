@@ -78,7 +78,7 @@ endmodule
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
 // CHECK-NEXT: vpiFunction objects=9 properties=18/19 relations=5/26 answers=149
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
-// CHECK-NEXT: vpiModule objects=1 properties=21/27 relations=5/51 answers=26
+// CHECK-NEXT: vpiModule objects=1 properties=21/27 relations=5/52 answers=26
 // CHECK-NEXT: vpiParamAssign objects=1 properties=6/6 relations=3/6 answers=9
 // CHECK-NEXT: vpiParameter objects=2 properties=15/15 relations=4/12 answers=34
 // CHECK-NEXT: vpiRegBit objects=16 properties=21/24 relations=5/20 answers=408

@@ -9,6 +9,7 @@
 #include "vpi_user.h"
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -724,6 +725,56 @@ TEST(GeneratedVPIStaticArrays, TraversesSparseAndEmptyGenerateArrays) {
   EXPECT_EQ(vpi_release_handle(empty), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, DiscoversGenerateArraysThroughTheirOwners) {
+  VPIContext fixture;
+  fixture.start();
+
+  struct Query {
+    const char *owner;
+    const char *instance;
+    const char *module;
+    std::vector<std::string> arrays;
+  };
+  // IEEE 1800-2023 37.85 shows a separate vpiGenScopeArray iteration.
+  const Query queries[] = {
+      {"top", "top", "top", {"top.empty_generated", "top.generated"}},
+      {"top.generated[-3]", "top", "top", {"top.generated[-3].nested"}},
+      {"top.conditional", "top", "top", {"top.conditional.generated"}},
+      {"top.i[2]", "top.i[2]", "top", {"top.i[2].generated"}},
+      {"standalone", "standalone", nullptr, {"standalone.generated"}},
+  };
+  for (const auto &query : queries) {
+    SCOPED_TRACE(query.owner);
+    vpiHandle owner =
+        vpi_handle_by_name(const_cast<char *>(query.owner), nullptr);
+    ASSERT_NE(owner, nullptr);
+    vpiHandle arrays = vpi_iterate(vpiGenScopeArray, owner);
+    ASSERT_NE(arrays, nullptr);
+    std::vector<std::string> names;
+    while (vpiHandle array = vpi_scan(arrays)) {
+      EXPECT_EQ(vpi_get(vpiType, array), vpiGenScopeArray);
+      const char *name = vpi_get_str(vpiFullName, array);
+      ASSERT_NE(name, nullptr);
+      names.emplace_back(name);
+      vpiHandle byName = vpi_handle_by_name(names.back().data(), nullptr);
+      ASSERT_NE(byName, nullptr);
+      EXPECT_EQ(vpi_compare_objects(byName, array), 1);
+      vpiHandle instance = vpi_handle(vpiInstance, array);
+      ASSERT_NE(instance, nullptr);
+      EXPECT_STREQ(vpi_get_str(vpiFullName, instance), query.instance);
+      vpiHandle module = vpi_handle(vpiModule, array);
+      if (query.module) {
+        ASSERT_NE(module, nullptr);
+        EXPECT_STREQ(vpi_get_str(vpiFullName, module), query.module);
+      } else {
+        EXPECT_EQ(module, nullptr);
+      }
+    }
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, query.arrays);
+  }
+}
+
 TEST(GeneratedVPIStaticArrays, NetOwnershipFollowsTheDeclaration) {
   VPIContext fixture;
   fixture.start();
@@ -819,6 +870,33 @@ TEST(GeneratedVPIStaticArrays, RejectsGeneratedChildInAnotherEnclosingScope) {
     EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
               TALOS_RT_INVALID_DESIGN);
   }
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsGenerateArrayInAnotherEnclosingScope) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  size_t relations = get64(image.bytes, 160);
+  size_t count = get64(image.bytes, 168);
+  size_t moduleRelation = 0;
+  uint32_t interfaceArray = 0;
+  for (size_t index = 0; index != count; ++index) {
+    size_t relation = relations + index * RelationLayout.size;
+    if (get16(image.bytes, relation + 12) != vpiGenScopeArray)
+      continue;
+    uint16_t source = get16(image.bytes, relation + 14);
+    if (unpackRelationSourceKind(source) == vpiModule)
+      moduleRelation = relation;
+    if (unpackRelationSourceKind(source) == vpiInterface)
+      interfaceArray = get32(image.bytes, relation + 4);
+  }
+  ASSERT_NE(moduleRelation, 0u);
+  ASSERT_NE(interfaceArray, 0u);
+  // This is a valid array identity, but it belongs to the interface.
+  put32(image.bytes, moduleRelation + 4, interfaceArray);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
 }
 
 TEST(GeneratedVPIStaticArrays, RejectsCorruptRelationIndexImage) {

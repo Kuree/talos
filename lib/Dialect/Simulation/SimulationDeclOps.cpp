@@ -1484,6 +1484,13 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       legal = isDesignScope(parentKind) || parentKind == Kind::GenScope ||
               parentKind == Kind::GenScopeArray;
       break;
+    case Kind::GenScopeArray:
+      // IEEE 1800-2023 37.85. The lexical owner and the enclosing scope
+      // jointly represent the array's forward and reverse relations.
+      legal = isDesignScope(parentKind) || parentKind == Kind::GenScope;
+      if (legal && getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
+        return emitOpError("generate array scope must match its lexical owner");
+      break;
     case Kind::PrimTerm:
       legal = parentKind == Kind::Gate || parentKind == Kind::Switch ||
               parentKind == Kind::Udp;
@@ -1512,7 +1519,6 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     case Kind::SwitchArray:
     case Kind::UdpArray:
     case Kind::NamedEventArray:
-    case Kind::GenScopeArray:
       legal = isDeclarationScope(parentKind);
       break;
     case Kind::InterconnectArray:
