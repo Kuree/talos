@@ -1409,12 +1409,12 @@ public:
                    const slang::analysis::AnalysisManager &analysisManager,
                    const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
                    ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
-                   bool collectVPIPathDelayCorners)
+                   bool collectVPIReflection)
       : builder(module.getContext()), sourceManager(sourceManager),
         compilation(compilation), analysisManager(analysisManager),
         sdfAnnotations(sdfAnnotations), twoState(twoState),
         compilerBuffers(compilerBuffers), enableUPF(enableUPF),
-        collectVPIPathDelayCorners(collectVPIPathDelayCorners),
+        collectVPIReflection(collectVPIReflection),
         typeConverter(
             module.getContext(),
             [this](const slang::ast::Symbol &symbol) {
@@ -1628,7 +1628,45 @@ public:
     }
   }
 
+  void collectCompilationUnitImports() {
+    using namespace slang::ast;
+    for (const CompilationUnitSymbol *unit :
+         compilation.getRootNoFinalize().compilationUnits) {
+      auto operation = emittedSymbolOperations.lookup(unit);
+      if (!operation)
+        continue;
+      llvm::SmallPtrSet<const Symbol *, 8> imported;
+      for (const ExplicitImportSymbol &item :
+           unit->membersOfType<ExplicitImportSymbol>()) {
+        const auto *syntax = item.getSyntax();
+        if (!syntax)
+          continue;
+        auto [read, written] = compilation.isReferenced(*syntax);
+        if (read || written)
+          if (const Symbol *target = item.importedSymbol())
+            imported.insert(target);
+      }
+      // Slang records activated wildcard bindings on the declaring scope,
+      // even when a reference in a nested scope caused the import (26.3).
+      if (const auto *bindings = unit->getWildcardImportData())
+        for (auto [name, target] : bindings->importedSymbols)
+          imported.insert(target);
+      if (imported.empty())
+        continue;
+      SmallVector<const Symbol *, 4> targets(imported.begin(), imported.end());
+      llvm::sort(targets, [](const Symbol *lhs, const Symbol *rhs) {
+        return lhs->name < rhs->name;
+      });
+      llvm::append_range(semanticDependencies, targets);
+      pendingReferenceArrays.push_back(
+          {operation, std::move(targets),
+           builder.getStringAttr("talos.vpi_unit_imports")});
+    }
+  }
+
   LogicalResult finalizeReferences() {
+    if (collectVPIReflection)
+      collectCompilationUnitImports();
     // ASTVisitor follows ownership edges, while elaborated expressions can
     // reference semantic dependencies outside those roots (for example an
     // anonymous enum's members or declarations in the built-in std package).
@@ -4107,7 +4145,7 @@ private:
       attrs.set("path_pulse_output",
                 builder.getStringAttr(getSymbolPath(*terminals->destination)));
     }
-    if (!collectVPIPathDelayCorners)
+    if (!collectVPIReflection)
       return;
 
     const LabeledSpecparams original;
@@ -4635,7 +4673,7 @@ private:
       if (staticDelays && (disabled || (literalDelays && !hasDelayUpdates)))
         attrs.set("timing_delay_invariant", builder.getUnitAttr());
 
-      if (staticDelays && !disabled && collectVPIPathDelayCorners &&
+      if (staticDelays && !disabled && collectVPIReflection &&
           (plan || hasDelayUpdates || !literalDelays || authoredPulse)) {
         std::array<SmallVector<int64_t, 12>, 3> banks;
         std::array<ArrayAttr, 3> candidates;
@@ -10088,7 +10126,7 @@ private:
   // actual source buffers so a user's file name can never trigger exclusion.
   ArrayRef<slang::BufferID> compilerBuffers;
   bool enableUPF;
-  bool collectVPIPathDelayCorners;
+  bool collectVPIReflection;
   SlangTypeConverter typeConverter;
   // Type conversion caches source type pointers; keep projected types alive
   // throughout import, including repeated references to one declared type.
@@ -10647,7 +10685,7 @@ endpackage
   std::unique_ptr<SDFAnnotationDatabase> sdfAnnotations =
       buildSDFAnnotationDatabase(*compilation, driver.sourceManager,
                                  options.sdfLimits,
-                                 options.collectVPIPathDelayCorners);
+                                 options.collectVPIReflection);
   if (!sdfAnnotations)
     return failure();
 
@@ -10686,7 +10724,7 @@ endpackage
   SlangASTImporter importer(*module, driver.sourceManager, *compilation,
                             *analysisManager, *sdfAnnotations, options.twoState,
                             compilerBuffers, options.enableUPF,
-                            options.collectVPIPathDelayCorners);
+                            options.collectVPIReflection);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

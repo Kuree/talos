@@ -9432,6 +9432,8 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_set<uint64_t> multipleTypedefOwners;
   std::unordered_map<uint32_t, uint32_t> frozenEnumOwners;
   std::unordered_map<uint32_t, uint32_t> frozenEnumInventories;
+  std::unordered_set<uint32_t> importTargets, importedEnumConstants,
+      currentImports;
   std::unordered_map<uint32_t, uint64_t> unresolvedParameterParents;
   std::unordered_map<uint32_t, uint32_t> foreachNullOwners;
   std::unordered_map<uint32_t, uint32_t> foreachCollections, foreachSlotCounts;
@@ -9630,6 +9632,16 @@ bool validateDatabaseImpl(const Database &database) {
         ordinal != expectedOrdinal || (!iterate && ordinal != 0))
       return false;
     ++expectedOrdinal;
+    if (selector == uint32_t(talos::reflection::VPIRelationKind::ImportRel)) {
+      if (ordinal == 0)
+        currentImports.clear();
+      if (!currentImports.insert(packedTarget).second)
+        return false;
+      if (targetKind == uint32_t(talos::reflection::VPIObjectKind::EnumConst))
+        importedEnumConstants.insert(packedTarget);
+      else
+        importTargets.insert(packedTarget);
+    }
     {
       using namespace talos::reflection;
       using Kind = VPIObjectKind;
@@ -10777,6 +10789,85 @@ bool validateDatabaseImpl(const Database &database) {
   if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
                   [](const auto &unit) { return !unit.second; }))
     return false;
+  if (!importTargets.empty() || !importedEnumConstants.empty()) {
+    using namespace talos::reflection;
+    using Kind = VPIObjectKind;
+    using Rel = VPIRelationKind;
+    constexpr uint16_t instance = uint16_t(Rel::InstanceRel);
+    std::unordered_set<uint32_t> enumPackages;
+    for (uint32_t target : importedEnumConstants) {
+      auto owner = frozenEnumOwners.find(target);
+      if (owner == frozenEnumOwners.end())
+        return false;
+      auto table = unpackTableIndexKind(owner->second);
+      uint32_t index = unpackTableIndex(owner->second);
+      uint64_t row =
+          lowerBoundRelation(database, table, index, instance, false);
+      if (row == database.relationCount)
+        return false;
+      auto entry = relationAt(database, row);
+      if (!relationMatches(entry, table, index, instance, false))
+        return false;
+      enumPackages.insert(entry.getTargetIndexAndTable());
+    }
+    uint32_t rootIndex = (database.root - database.scopes) / kScopeSize;
+    uint64_t rootFirst = lowerBoundRelation(database, TableKind::Scope,
+                                            rootIndex, instance, true);
+    for (uint64_t row = rootFirst; row != database.relationCount; ++row) {
+      auto relation = relationAt(database, row);
+      if (!relationMatches(relation, TableKind::Scope, rootIndex, instance,
+                           true))
+        break;
+      uint32_t package = relation.getTargetIndexAndTable();
+      uint64_t offset;
+      if (compilationUnits.count(package) ||
+          !packedObjectReferenceOffset(database, package, offset) ||
+          objectReferenceVPIKind(database, offset) != uint32_t(Kind::Package))
+        continue;
+      enumPackages.erase(package);
+      if (importTargets.empty()) {
+        if (enumPackages.empty())
+          break;
+        continue;
+      }
+      auto table = unpackTableIndexKind(package);
+      uint32_t index = unpackTableIndex(package);
+      uint64_t first = lowerBoundRelation(database, table, index, 0, false);
+      for (uint64_t member = first; member != database.relationCount;
+           ++member) {
+        auto entry = relationAt(database, member);
+        uint16_t source = entry.getSourceKindAndTable();
+        if (entry.getSourceIndex() != index ||
+            unpackRelationSourceTable(source) != table)
+          break;
+        if (!relationSourceIsIterate(source))
+          continue;
+        uint32_t target = entry.getTargetIndexAndTable();
+        switch (entry.getSelector()) {
+        case uint16_t(Rel::TypedefRel):
+        case uint16_t(Rel::TaskFuncRel):
+        case uint16_t(Rel::VariablesRel):
+        case uint16_t(Rel::NetTypedefRel):
+        case uint16_t(Kind::Net):
+        case uint16_t(Kind::NetArray):
+        case uint16_t(Kind::NamedEvent):
+        case uint16_t(Kind::NamedEventArray):
+        case uint16_t(Kind::Parameter):
+        case uint16_t(Kind::TypeParameter):
+        case uint16_t(Kind::ClassDefn):
+        case uint16_t(Kind::PropertyDecl):
+        case uint16_t(Kind::SequenceDecl):
+        case uint16_t(Kind::LetDecl):
+          importTargets.erase(target);
+          break;
+        }
+      }
+      if (importTargets.empty() && enumPackages.empty())
+        break;
+    }
+    if (!importTargets.empty() || !enumPackages.empty())
+      return false;
+  }
   if (std::any_of(specparams.begin(), specparams.end(),
                   [](const auto &parameter) { return parameter.second != 3; }))
     return false;

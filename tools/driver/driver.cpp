@@ -1495,7 +1495,7 @@ static int executeCompilation(const InputArgList &args,
 
   frontendOptions.enableUPF = args.hasArg(OPT_upf);
   // Source IR can be lowered later with a different VPI profile.
-  frontendOptions.collectVPIPathDelayCorners =
+  frontendOptions.collectVPIReflection =
       vpiMode != "off" || emitSlang || args.hasArg(OPT_emit_talos);
   const bool specializeRead = vpiMode == "read" && !action &&
                               targetName == "native" && optLevel &&

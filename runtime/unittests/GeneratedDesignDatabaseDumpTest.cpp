@@ -3050,6 +3050,169 @@ TEST(GeneratedDesignDatabase, JoinedCompilationUnit) {
   checkCompilationUnits(true, true);
 }
 
+static void checkCompilationUnitImports(bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+
+  HeaderView header(encoded.designDatabase.data());
+  std::optional<uint64_t> firstImport, duplicateImport;
+  std::optional<uint32_t> unitVariable;
+  unsigned importCount = 0;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    uint64_t offset = header.getRelationOffset() + index * RelationLayout.size;
+    RelationView row(encoded.designDatabase.data() + offset);
+    if (unpackRelationSourceKind(row.getSourceKindAndTable()) != vpiPackage)
+      continue;
+    if (row.getSelector() == vpiImport) {
+      ++importCount;
+      if (row.getOrdinal() == 0 && !firstImport)
+        firstImport = offset;
+      if (row.getOrdinal() == 1 && firstImport && !duplicateImport)
+        duplicateImport = offset;
+    }
+  }
+  EXPECT_EQ(importCount, 9u);
+  ASSERT_TRUE(firstImport && duplicateImport);
+  auto replaceImport = [&](uint64_t offset, uint32_t replacement) {
+    std::vector<uint8_t> image(encoded.designDatabase.begin(),
+                               encoded.designDatabase.end());
+    RelationWriter(image.data() + offset).setTargetIndexAndTable(replacement);
+    HeaderWriter(image.data()).setChecksum(imageChecksum(image));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  };
+  RelationView first(encoded.designDatabase.data() + *firstImport);
+  replaceImport(*duplicateImport, first.getTargetIndexAndTable());
+  // The replacement below is from a package-shaped scope but belongs to a
+  // compilation unit. Select one from an actual unit relation.
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    RelationView row(encoded.designDatabase.data() +
+                     header.getRelationOffset() + index * RelationLayout.size);
+    if (row.getSourceKindAndTable() == first.getSourceKindAndTable() &&
+        row.getSourceIndex() == first.getSourceIndex() &&
+        row.getSelector() == vpiVariables) {
+      unitVariable = row.getTargetIndexAndTable();
+      break;
+    }
+  }
+  ASSERT_TRUE(unitVariable);
+  replaceImport(*firstImport, *unitVariable);
+
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto lookup = [](const char *name, vpiHandle scope = nullptr) {
+    return vpi_handle_by_name(const_cast<char *>(name), scope);
+  };
+  vpiHandle origin = lookup("import_origin::");
+  vpiHandle facade = lookup("import_facade::");
+  ASSERT_NE(origin, nullptr);
+  ASSERT_NE(facade, nullptr);
+  vpiHandle statusType =
+      talos::test::findVPINamedMember(origin, vpiTypedef, "status_t");
+  ASSERT_NE(statusType, nullptr);
+  llvm::StringMap<vpiHandle> expected{
+      {"OTHER", talos::test::findVPINamedMember(facade, vpiParameter, "OTHER")},
+      {"READY",
+       talos::test::findVPINamedMember(statusType, vpiEnumConst, "READY")},
+      {"from_origin",
+       talos::test::findVPINamedMember(origin, vpiTaskFunc, "from_origin")},
+      {"payload_t",
+       talos::test::findVPINamedMember(
+           origin, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
+           "payload_t")},
+      {"shared", lookup("import_origin::shared")},
+      {"status_t", statusType},
+      {"wire_value", lookup("import_origin::wire_value")}};
+  for (auto &entry : expected)
+    ASSERT_NE(entry.second, nullptr) << entry.first().str();
+  EXPECT_EQ(lookup("import_facade::from_origin"), nullptr);
+  EXPECT_EQ(lookup("shared"), nullptr);
+
+  unsigned unitCount = 0;
+  vpiHandle roots = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(roots, nullptr);
+  while (vpiHandle unit = vpi_scan(roots)) {
+    if (!vpi_get(vpiUnit, unit)) {
+      EXPECT_EQ(vpi_iterate(vpiImport, unit), nullptr);
+      vpi_release_handle(unit);
+      continue;
+    }
+    ++unitCount;
+    auto local =
+        talos::test::findVPINamedMember(unit, vpiVariables, "local_global");
+    bool isMain = local != nullptr;
+    if (local)
+      vpi_release_handle(local);
+    vpiHandle imports = vpi_iterate(vpiImport, unit);
+    ASSERT_NE(imports, nullptr);
+    std::vector<std::string> names;
+    while (vpiHandle imported = vpi_scan(imports)) {
+      const char *name = vpi_get_str(vpiName, imported);
+      ASSERT_NE(name, nullptr);
+      names.emplace_back(name);
+      EXPECT_EQ(lookup(names.back().c_str(), unit), nullptr);
+      if (names.back() == "ANON_READY") {
+        EXPECT_EQ(vpi_get(vpiType, imported), vpiEnumConst);
+        vpiHandle type = vpi_handle(vpiEnumTypespec, imported);
+        ASSERT_NE(type, nullptr);
+        vpiHandle instance = vpi_handle(vpiInstance, type);
+        ASSERT_NE(instance, nullptr);
+        EXPECT_EQ(vpi_compare_objects(instance, origin), 1);
+        s_vpi_value value{};
+        value.format = vpiIntVal;
+        vpi_get_value(imported, &value);
+        EXPECT_EQ(value.value.integer, 21);
+        vpi_release_handle(instance);
+        vpi_release_handle(type);
+        vpi_release_handle(imported);
+        continue;
+      }
+      auto original = expected.find(names.back());
+      ASSERT_NE(original, expected.end()) << names.back();
+      EXPECT_EQ(vpi_compare_objects(imported, original->second), 1);
+      if (names.back() == "shared" && writable) {
+        s_vpi_value value{};
+        value.format = vpiIntVal;
+        value.value.integer = 42;
+        vpi_put_value(imported, &value, nullptr, vpiNoDelay);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+        vpi_get_value(original->second, &value);
+        EXPECT_EQ(value.value.integer, 42);
+      }
+      vpi_release_handle(imported);
+    }
+    llvm::sort(names);
+    EXPECT_EQ(
+        names,
+        isMain ? (std::vector<std::string>{"ANON_READY", "READY", "payload_t",
+                                           "shared", "status_t", "wire_value"})
+               : (std::vector<std::string>{"OTHER", "from_origin", "shared"}));
+    vpi_release_handle(unit);
+  }
+  EXPECT_EQ(unitCount, 2u);
+  for (auto &entry : expected)
+    vpi_release_handle(entry.second);
+  vpi_release_handle(origin);
+  vpi_release_handle(facade);
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitImportsRead) {
+  checkCompilationUnitImports(false);
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitImportsWritable) {
+  checkCompilationUnitImports(true);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};

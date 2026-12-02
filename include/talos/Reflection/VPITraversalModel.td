@@ -200,8 +200,13 @@ class VPIIndexedTypeResult<VPIIndexedAccessKind accessKind_,
 // Abstract target classes.  Expansion always discards aliases and
 // non-concrete selector spellings.
 def ScopeObjects : VPIObjectSet<"ScopeObjects", [ClassObj], [ScopeFamily]>;
-def DeclarationObjects : VPIObjectSet<"DeclarationObjects", [],
-  [DeclarationFamily]>;
+// 37.12 uses the instance items of 37.10. Package imports can also
+// reference the package's enum literals and assertion declarations (26.2).
+def ImportedDeclarationObjects : VPIObjectSet<"ImportedDeclarationObjects",
+  [Task, Function, EnumConst, ClassDefn, NettypeDecl, PropertyDecl,
+   SequenceDecl, LetDecl],
+  [VariableFamily, NetFamily, TypespecFamily],
+  [RegBit, NetBit, TypespecMember]>;
 // The LRM's "stmt" node excludes helper/container objects such as case item,
 // continuous assignment, continuous-assignment bit, and alias statement.
 def StatementObjects : VPIObjectSet<"StatementObjects",
@@ -1665,7 +1670,7 @@ def ScopeInternalScopes : VPITraversalEdge<ScopeWithoutModuleObjects,
   IterateMode, ScopeObjects, NoOrder, "37.12; 37.85", 0,
   AutomaticDirectChild>;
 def ScopeImports : VPITraversalEdge<ScopeSource, ImportRel, IterateMode,
-  DeclarationObjects, NoOrder, "37.12">;
+  ImportedDeclarationObjects, NoOrder, "37.12">;
 def ScopeTypedefs : VPITraversalEdge<NonInstanceScopeObjects, TypedefRel,
   IterateMode, TypedefTargetObjects, NoOrder, "37.12; 37.85">;
 def ScopeLets : VPITraversalEdge<ScopeSource, LetDecl, IterateMode,

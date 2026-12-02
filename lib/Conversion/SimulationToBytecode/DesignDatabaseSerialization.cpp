@@ -466,6 +466,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseMap<Operation *, sim::SimVPIObjectAnchorOp> eventArrayStorage;
   DenseMap<Operation *, sim::VPITypeSemanticsAttr> eventArraySemantics;
   SmallVector<sim::SimVPIEnumConstDeclOp> enumConstants;
+  DenseMap<uint64_t, sim::SimVPIEnumConstDeclOp> enumConstantsById;
   SmallVector<sim::SimVPIDefinitionBindingOp> primitiveDefinitionBindings;
   SmallVector<sim::SimVPIDefinitionDeclOp> definitionDeclarations;
   SmallVector<sim::SimVPIDefinitionMemberDeclOp> definitionMemberDeclarations;
@@ -678,8 +679,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       }
     } else if (auto enumConstant =
                    dyn_cast<sim::SimVPIEnumConstDeclOp>(operation)) {
-      if (includeStatements)
+      if (includeStatements) {
         enumConstants.push_back(enumConstant);
+        enumConstantsById[enumConstant.getId()] = enumConstant;
+      }
     } else if (auto identity =
                    dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
       netIdentitySources[identity.getId()] = {identity.getHierarchicalName(),
@@ -2443,6 +2446,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       }
       case sim::VPIObjectRefKind::Statement:
       case sim::VPIObjectRefKind::CodeUnit:
+      case sim::VPIObjectRefKind::EnumConstant:
       case sim::VPIObjectRefKind::Port:
       case sim::VPIObjectRefKind::Symbol:
       case sim::VPIObjectRefKind::DefinitionMember:
@@ -4423,6 +4427,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto found = netIdentityRefs.find(id);
       if (found != netIdentityRefs.end())
         resolved = found->second;
+      break;
+    }
+    case sim::VPIObjectRefKind::EnumConstant: {
+      auto found = enumConstantsById.find(id);
+      if (found != enumConstantsById.end())
+        resolved = ImageObjectRef{TableKind::Object,
+                                  objectIndices.lookup(found->second),
+                                  uint32_t(VPIObjectKind::EnumConst)};
       break;
     }
     case sim::VPIObjectRefKind::Port: {

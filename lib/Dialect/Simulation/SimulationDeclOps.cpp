@@ -4366,6 +4366,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   DenseSet<uint64_t> boxTypeIDs;
   SmallVector<SimVPIClassMemberDeclOp> classMembers;
   SmallVector<SimVPIEnumConstDeclOp> enumConstants;
+  DenseMap<uint64_t, SimVPIEnumConstDeclOp> enumConstantsById;
   SmallVector<SimStorageDeclOp> storages;
   llvm::DenseMap<uint64_t, Type> storageTypes, netTypes, driverTypes;
   llvm::DenseMap<uint64_t, SimNetDeclOp> nets;
@@ -4508,6 +4509,7 @@ LogicalResult SimDesignOp::verifyRegions() {
                        "VPI enum constant")))
         return failure();
       enumConstants.push_back(enumConstant);
+      enumConstantsById[enumConstant.getId()] = enumConstant;
     } else if (auto storage = dyn_cast<SimStorageDeclOp>(op)) {
       if (failed(addId(storage.getIdAttr(), storageIds, "storage")))
         return failure();
@@ -4758,6 +4760,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     }
     case VPIObjectRefKind::Statement:
     case VPIObjectRefKind::CodeUnit:
+    case VPIObjectRefKind::EnumConstant:
     case VPIObjectRefKind::Port:
     case VPIObjectRefKind::Symbol:
     case VPIObjectRefKind::DefinitionMember:
@@ -6265,6 +6268,14 @@ LogicalResult SimDesignOp::verifyRegions() {
         if (found == vpiNetIdentitiesById.end())
           return missing();
         kind = vpiKindForNet(found->second.getVpiTypeAttr());
+        declaration = found->second;
+        break;
+      }
+      case VPIObjectRefKind::EnumConstant: {
+        auto found = enumConstantsById.find(id);
+        if (found == enumConstantsById.end())
+          return missing();
+        kind = uint32_t(reflection::VPIObjectKind::EnumConst);
         declaration = found->second;
         break;
       }

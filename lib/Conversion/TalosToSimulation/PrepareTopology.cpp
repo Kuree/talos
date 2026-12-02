@@ -4995,6 +4995,40 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     enumTypespecsByIdentity[identity] = symbol;
   }
 
+  // Resolve imports by semantic symbol identity. Package declarations and
+  // compilation-unit declarations share the physical design root.
+  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SmallVector<Operation *>>>
+      unitImports;
+  llvm::DenseMap<Operation *, IntegerAttr> importedEnumConstants;
+  if (preserveVPIMethodBindings) {
+    SymbolTableCollection importSymbols;
+    for (auto unit : semanticRoot.getBody()
+                         .front()
+                         .getOps<semantic::SVCompilationUnitSymbolOp>()) {
+      auto references =
+          unit->getAttrOfType<ArrayAttr>("talos.vpi_unit_imports");
+      if (!references)
+        continue;
+      SmallVector<Operation *> targets;
+      for (Attribute attribute : references) {
+        auto reference = dyn_cast<SymbolRefAttr>(attribute);
+        Operation *target =
+            reference ? importSymbols.lookupSymbolIn(module, reference)
+                      : nullptr;
+        if (!target ||
+            !target->getParentOfType<semantic::SVPackageSymbolOp>()) {
+          unit.emitOpError("VPI import must reference a package declaration");
+          return failure();
+        }
+        targets.push_back(target);
+        if (isa<semantic::SVEnumValueSymbolOp>(target))
+          importedEnumConstants.try_emplace(target);
+      }
+      unitImports.emplace_back(anchorDeclarations.lookup(unit),
+                               std::move(targets));
+    }
+  }
+
   uint64_t nextEnumConstId = 0;
   llvm::DenseMap<Attribute, uint64_t> nextEnumOrdinal;
   for (const EnumValueInventory &inventory : enumValues) {
@@ -5018,10 +5052,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           {enumValue, nextEnumConstId++, nextEnumOrdinal[inventory.identity]++,
            typespec, name.str(), inventory.constant.getValue().str(), *frozen});
     } else {
-      sim::SimVPIEnumConstDeclOp::create(
+      auto declaration = sim::SimVPIEnumConstDeclOp::create(
           builder, getSemanticLocation(enumValue), nextEnumConstId++,
           nextEnumOrdinal[inventory.identity]++, typespec.getValue(), name,
           inventory.constant.getValue(), *frozen);
+      if (auto imported = importedEnumConstants.find(enumValue);
+          imported != importedEnumConstants.end())
+        imported->second = declaration.getIdAttr();
     }
   }
 
@@ -6664,6 +6701,58 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       return std::nullopt;
     return directEndpointForPath(view->path);
   };
+
+  // IEEE 1800-2023 37.12 detail 4. Each import exposes the original package
+  // declaration, including its ownership and any live storage.
+  SymbolTableCollection importTargets;
+  constexpr uint32_t importSelector =
+      static_cast<uint32_t>(reflection::VPIRelationKind::ImportRel);
+  const auto *importEdge =
+      reflection::findVPITraversal(uint32_t(VPIKind::Package), importSelector,
+                                   reflection::VPITraversalMode::Iterate);
+  for (const auto &[unit, targets] : unitImports) {
+    auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                            FlatSymbolRefAttr::get(unit));
+    llvm::SmallDenseSet<Attribute> seen;
+    uint32_t ordinal = 0;
+    for (Operation *target : targets) {
+      sim::VPIObjectRefAttr reference;
+      uint32_t kind = 0;
+      FlatSymbolRefAttr symbol;
+      if (auto anchor = anchorDeclarations.lookup(target)) {
+        symbol = FlatSymbolRefAttr::get(anchor);
+        kind = anchor.getVpiKind();
+      } else if (auto alias = aliasSymbols.lookup(target)) {
+        if (auto type = importTargets.lookupSymbolIn<sim::SimVPITypespecDeclOp>(
+                design, alias)) {
+          symbol = alias;
+          kind = sim::vpiKindForTypespec(type.getTargetType()).value_or(0);
+        }
+      } else if (auto nettype = nettypeSymbols.lookup(target)) {
+        symbol = nettype;
+        kind = uint32_t(VPIKind::NettypeDecl);
+      } else if (auto literal = importedEnumConstants.lookup(target)) {
+        reference = sim::VPIObjectRefAttr::get(
+            builder.getContext(), sim::VPIObjectRefKind::EnumConstant, literal);
+        kind = uint32_t(VPIKind::EnumConst);
+      } else if (isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(
+                     target)) {
+        if (auto endpoint = directEndpointForPath(getHierarchyName(target))) {
+          reference = endpoint->reference;
+          kind = endpoint->vpiKind;
+        }
+      }
+      if (symbol)
+        reference = sim::VPIObjectRefAttr::get(builder.getContext(), symbol);
+      if (!reference ||
+          !reflection::vpiObjectSetContains(importEdge->targets, kind) ||
+          !seen.insert(reference).second)
+        continue;
+      sim::SimVPIRelationDeclOp::create(
+          builder, unit->getLoc(), owner, importSelector,
+          sim::VPIRelationMode::Iterate, ordinal++, reference);
+    }
+  }
 
   // Emit only exact whole formal objects here. Ref/interface selections use
   // the dedicated compact view/ref-object layer added in the following
