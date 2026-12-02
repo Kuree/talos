@@ -101,9 +101,21 @@ static void checkEventConditions(unsigned expectedDirect) {
     EXPECT_EQ(vpi_get(vpiType, control), vpiEventControl);
     if (statementKind == vpiAssignment)
       ++assignmentCount;
-    else if (statementKind == vpiRepeatControl)
+    else if (statementKind == vpiRepeatControl) {
       ++repeatedCount;
-    else
+      auto count = keep(vpi_handle(vpiExpr, statement));
+      ASSERT_NE(count, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, count),
+                expectedDirect == 3 ? vpiConstant : vpiOperation);
+      if (expectedDirect != 3)
+        EXPECT_EQ(vpi_get(vpiOpType, count), vpiAddOp);
+      EXPECT_EQ(vpi_compare_objects(count, control), 0);
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(count, &value);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(value.value.integer, 2);
+    } else
       EXPECT_EQ(statementKind, vpiEventControl);
     for (auto previous : controls)
       EXPECT_EQ(vpi_compare_objects(control, previous), 0);

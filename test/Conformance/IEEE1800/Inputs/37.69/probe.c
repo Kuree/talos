@@ -17,9 +17,11 @@ void probe(long long now) {
   printf("control=%s", control ? vpi_get_str(vpiType, control) : "null");
   if (control) {
     vpiHandle count = vpi_handle(vpiExpr, control), event = vpi_handle(vpiEventControl, control);
-    if (count)
-      printf(" count=%d", value(count));
-    else
+    if (count) {
+      vpiHandle declaration = vpi_handle_by_name("top.cycles", 0);
+      printf(" count=%d declaration=%d", value(count),
+             declaration && vpi_compare_objects(count, declaration));
+    } else
       printf(" count=null");
     printf(" event=%s", event ? vpi_get_str(vpiType, event) : "null");
     if (event) {

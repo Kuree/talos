@@ -2429,12 +2429,22 @@ LogicalResult materializeProceduralExpressionRelations(
             }
         }
       }
-      if (statement.getVpiKind() ==
-          static_cast<uint32_t>(reflection::VPIObjectKind::EventControl)) {
+      using Kind = reflection::VPIObjectKind;
+      uint32_t statementKind = statement.getVpiKind();
+      if (statementKind == uint32_t(Kind::EventControl) ||
+          statementKind == uint32_t(Kind::RepeatControl)) {
         Operation *control = source;
         if (isa<semantic::SVTimedStatementOp>(source) && children.size() == 2)
           control = children.front();
-        emit(Relation::ConditionRel, control);
+        if (statementKind == uint32_t(Kind::EventControl)) {
+          emit(Relation::ConditionRel, control);
+        } else if (isa<semantic::SVRepeatedEventControlOp>(control)) {
+          // IEEE 1800-2023 37.69. The authored count is independent of the
+          // nested event control and the scheduler's repeat counter.
+          auto operands = getChildren(control);
+          if (operands.size() == 2)
+            emit(Relation::ExprRel, operands.front());
+        }
         return WalkResult::advance();
       }
       if (isa<semantic::SVExpressionStatementOp>(source) &&

@@ -69,7 +69,10 @@ talos.sv.expression.named_value <{referenced_path = "top.d", referenced_symbol =
 talos.sv.symbol.procedural_block @repeat_event <{hierarchical_name = "top", procedure_kind = 0 : i32, node_id = 45 : i64}> attributes {time_unit_fs = 1 : i64, time_precision_fs = 1 : i64} {
 talos.sv.statement.timed <{node_id = 44 : i64}> {
 talos.sv.timing.repeated_event <{node_id = 42 : i64}> {
-talos.sv.expression.integer_literal <{constant_value = "2", semantic_type = !word, node_id = 39 : i64}> attributes {is_signed = true} {}
+talos.sv.expression.binary_op <{operator_kind = 0 : i32, semantic_type = !word, node_id = 39 : i64}> attributes {is_signed = true} {
+talos.sv.expression.integer_literal <{constant_value = "1", semantic_type = !word, node_id = 50 : i64}> attributes {is_signed = true} {}
+talos.sv.expression.integer_literal <{constant_value = "1", semantic_type = !word, node_id = 51 : i64}> attributes {is_signed = true} {}
+}
 talos.sv.timing.signal_event <{edge_kind = 1 : i32, has_iff = false, node_id = 41 : i64}> {
 talos.sv.expression.named_value <{referenced_path = "top.clk", referenced_symbol = @root::@top::@body::@clk, semantic_type = !logic, node_id = 40 : i64}> attributes {is_signed = false} {}
 }
