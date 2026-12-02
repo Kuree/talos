@@ -5828,6 +5828,61 @@ bool fixedArrayShape(__vpiHandle *source, VPIFixedArrayShape &shape) {
   }
 }
 
+bool flatIteratorShape(__vpiHandle *source, PLI_INT32 selector,
+                       VPIFixedArrayShape &shape) {
+  if (!fixedArrayShape(source, shape))
+    return false;
+  if (selector != vpiNet ||
+      std::any_of(
+          source->selectionSteps.begin(), source->selectionSteps.end(),
+          [](const VPISelectionStep &step) { return step.memberSelection; }))
+    return true;
+
+  // IEEE 1800-2023 6.6.7. A user-defined nettype's array value is one net.
+  // The declaration's dimensions precede the nettype's dimensions in the
+  // semantic shape. Its existing vpiTypespec relation identifies the suffix.
+  const auto *context = source->owner->context;
+  VPIRelationRange range{};
+  auto status = talos_rt_cached_vpi_relation_range(context, source->cursor,
+                                                   vpiTypespec, false, &range);
+  if (status == TALOS_RT_EOF)
+    return true;
+  talos_rt_design_cursor_v1 nettype{};
+  uint32_t kind = 0;
+  bool statement = false;
+  if (status != TALOS_RT_OK ||
+      talos_rt_cached_vpi_relation_target(context, range.first, &nettype, &kind,
+                                          &statement) != TALOS_RT_OK)
+    return false;
+  if (kind != vpiNettypeDecl)
+    return true;
+
+  talos_rt_design_cursor_v1 semantic{};
+  if (talos_rt_cached_design_semantic_root(context, nettype, &semantic) !=
+      TALOS_RT_OK)
+    return false;
+  size_t dimensions = 0;
+  for (;;) {
+    talos_rt_design_semantic_type_info_v1 info{};
+    if (!semanticTypeInfo(source, semantic, info))
+      return false;
+    if (info.kind != TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY)
+      break;
+    if (++dimensions > shape.dimensions.size() ||
+        !semanticElement(source, semantic, semantic))
+      return false;
+  }
+  for (; dimensions != 0; --dimensions) {
+    auto [left, right] = shape.dimensions.back();
+    uint64_t ordinal = 0, extent = 0;
+    if (!sourceIndexOrdinal(left, right, left, ordinal, extent))
+      return false;
+    shape.count /= extent;
+    shape.dimensions.pop_back();
+  }
+  return true;
+}
+
 vpiHandle makeFlatArrayElement(__vpiHandle *source, uint64_t ordinal,
                                const VPIFixedArrayShape &shape) {
   if (shape.dimensions.empty() || ordinal >= shape.count ||
@@ -5876,8 +5931,9 @@ vpiHandle makeSemanticIterator(__vpiHandle *source, PLI_INT32 selector) {
     return nullptr;
   // 36.12.1 Table 36-10 details 2 and 6: vpiMemoryWord iterates an array's
   // elements exactly as vpiReg does.
-  const bool elementIteration = selector == vpiReg || selector == vpiMemoryWord;
-  if (elementIteration && sourceType == vpiRegArray &&
+  const bool variableElements = selector == vpiReg || selector == vpiMemoryWord;
+  const bool netElements = sourceType == vpiNetArray && selector == vpiNet;
+  if (variableElements && sourceType == vpiRegArray &&
       isVirtualInterfaceSequence(source, semantic)) {
     TALOS_RT_TRY {
       auto iterator = std::make_unique<__vpiHandle>();
@@ -5900,7 +5956,7 @@ vpiHandle makeSemanticIterator(__vpiHandle *source, PLI_INT32 selector) {
       return nullptr;
     }
   }
-  if ((elementIteration || selector == vpiVarSelect) &&
+  if ((variableElements || selector == vpiVarSelect) &&
       isManagedArrayKind(info.kind)) {
     noticeManagedElementsUnavailable(source->owner);
     return nullptr;
@@ -5921,20 +5977,17 @@ vpiHandle makeSemanticIterator(__vpiHandle *source, PLI_INT32 selector) {
                                           relationSelector) &&
       fixedArrayShape(source, shape) && !shape.dimensions.empty())
     kind = VPISemanticIteratorKind::FlatElements;
-  else if (elementIteration &&
+  else if ((variableElements || netElements) &&
            info.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY) {
-    // IEEE 1800-2023 37.17: vpiReg iterates the variables of an array var.
-    // Detail 9 makes vpiSize the number of those variables, which Talos
-    // counts as every leaf element, and detail 26 makes the array their
-    // prefix object. The iteration walks the same leaves in the model's
-    // index order, leftmost dimension outermost.
-    if (hasManagedArrayDimensionBelow(source, semantic)) {
+    // IEEE 1800-2023 37.16 detail 32 and 37.17 details 9 and 26. Walk
+    // across all unpacked dimensions, keeping each packed leaf intact.
+    if (variableElements && hasManagedArrayDimensionBelow(source, semantic)) {
       // The leaves of int fa[2][] are inside the dynamic arrays.
       noticeManagedElementsUnavailable(source->owner);
       return nullptr;
     }
     shape = {};
-    if (!fixedArrayShape(source, shape) || shape.dimensions.empty())
+    if (!flatIteratorShape(source, selector, shape) || shape.dimensions.empty())
       return nullptr;
     // 38.23: an iteration with no objects is NULL, not an empty iterator, so
     // the first element must be selectable before the iterator exists.
@@ -13223,7 +13276,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_scan(vpiHandle opaque) {
       __vpiHandle *source = findHandle(use);
       VPIFixedArrayShape shape;
       vpiHandle result =
-          source && fixedArrayShape(source, shape)
+          source && flatIteratorShape(source, iterator->iteratorType, shape)
               ? makeFlatArrayElement(source, iterator->next++, shape)
               : nullptr;
       state->handles.erase(reinterpret_cast<uintptr_t>(use));

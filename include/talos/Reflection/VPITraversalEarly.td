@@ -412,6 +412,10 @@ def VPIEarlyNetInstance : VPITraversalEdge<NetObjects, InstanceRel,
   AutomaticEnclosingInstance>;
 def VPIEarlyArrayNetRanges : VPITraversalEdge<NetArrayObjects, Range,
   IterateMode, RangeObjects, IndexOrder, "37.16; 37.24">;
+def VPIEarlyArrayNetElements : VPITraversalEdge<
+  VPIObjectSet<"EarlyUnpackedArrayNets", [NetArray]>, Net, IterateMode,
+  VPIObjectSet<"EarlyUnpackedArrayNetElements", [], [NetFamily],
+    [InterconnectArray, NetBit]>, NoOrder, "37.16">;
 def VPIEarlyOrdinaryNetParentSources : VPIObjectSet<
   "EarlyOrdinaryNetParentSources", [], [NetFamily],
   [InterconnectArray, InterconnectNet]>;

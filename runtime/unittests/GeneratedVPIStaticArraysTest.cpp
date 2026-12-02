@@ -838,6 +838,82 @@ TEST(GeneratedVPIStaticArrays, NetOwnershipFollowsTheDeclaration) {
   EXPECT_EQ(vpi_handle(vpiModule, net), nullptr);
 }
 
+TEST(GeneratedVPIStaticArrays, IteratesUnpackedNetArrayLeaves) {
+  VPIContext fixture;
+  fixture.start();
+
+  // IEEE 1800-2023 37.16 details 31 and 32. vpiNet spans all unpacked
+  // dimensions. Each result is a whole net with the largest array parent.
+  char gridName[] = "top.i[2].grid";
+  vpiHandle grid = vpi_handle_by_name(gridName, nullptr);
+  ASSERT_NE(grid, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, grid), vpiNetArray);
+  EXPECT_EQ(vpi_iterate(vpiBit, grid), nullptr);
+  vpiHandle leaves = vpi_iterate(vpiNet, grid);
+  ASSERT_NE(leaves, nullptr);
+  vpiHandle use = vpi_handle(vpiUse, leaves);
+  ASSERT_NE(use, nullptr);
+  EXPECT_EQ(vpi_compare_objects(use, grid), 1);
+  std::vector<std::string> names;
+  while (vpiHandle leaf = vpi_scan(leaves)) {
+    EXPECT_EQ(vpi_get(vpiType, leaf), vpiNet);
+    EXPECT_EQ(vpi_get(vpiSize, leaf), 4);
+    EXPECT_EQ(vpi_get(vpiArrayMember, leaf), 1);
+    const char *name = vpi_get_str(vpiFullName, leaf);
+    ASSERT_NE(name, nullptr);
+    names.emplace_back(name);
+    vpiHandle indexed = vpi_handle_by_name(names.back().data(), nullptr);
+    ASSERT_NE(indexed, nullptr);
+    EXPECT_EQ(vpi_compare_objects(leaf, indexed), 1);
+    vpiHandle parent = vpi_handle(vpiParent, leaf);
+    ASSERT_NE(parent, nullptr);
+    EXPECT_EQ(vpi_compare_objects(parent, grid), 1);
+  }
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{
+                       "top.i[2].grid[-1][3]", "top.i[2].grid[-1][4]",
+                       "top.i[2].grid[0][3]", "top.i[2].grid[0][4]"}));
+
+  vpiHandle row = vpi_handle_by_index(grid, -1);
+  ASSERT_NE(row, nullptr);
+  vpiHandle rowLeaves = vpi_iterate(vpiNet, row);
+  ASSERT_NE(rowLeaves, nullptr);
+  auto rowNames = scanNames(rowLeaves);
+  std::sort(rowNames.begin(), rowNames.end());
+  EXPECT_EQ(rowNames, (std::vector<std::string>{"top.i[2].grid[-1][3]",
+                                                "top.i[2].grid[-1][4]"}));
+}
+
+TEST(GeneratedVPIStaticArrays, KeepsArrayValuedNetsAtomic) {
+  VPIContext fixture;
+  fixture.start();
+
+  // IEEE 1800-2023 6.6.7. A nettype whose value is an unpacked array still
+  // denotes one net. Only the declaration's outer dimensions form an array
+  // of separate nets.
+  char singleName[] = "top.atomic_net";
+  vpiHandle single = vpi_handle_by_name(singleName, nullptr);
+  ASSERT_NE(single, nullptr);
+  EXPECT_EQ(vpi_iterate(vpiNet, single), nullptr);
+
+  char arrayName[] = "top.atomic_nets";
+  vpiHandle array = vpi_handle_by_name(arrayName, nullptr);
+  ASSERT_NE(array, nullptr);
+  vpiHandle leaves = vpi_iterate(vpiNet, array);
+  ASSERT_NE(leaves, nullptr);
+  std::vector<std::string> names;
+  while (vpiHandle leaf = vpi_scan(leaves)) {
+    EXPECT_EQ(vpi_get(vpiType, leaf), vpiNetArray);
+    EXPECT_EQ(vpi_iterate(vpiNet, leaf), nullptr);
+    const char *name = vpi_get_str(vpiFullName, leaf);
+    ASSERT_NE(name, nullptr);
+    names.emplace_back(name);
+  }
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{"top.atomic_nets[2]",
+                                             "top.atomic_nets[3]"}));
+}
+
 TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {
   VPIContext fixture;
   fixture.start();

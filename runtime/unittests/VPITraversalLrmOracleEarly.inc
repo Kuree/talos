@@ -131,6 +131,11 @@ const auto netKinds =
 add("37.16", netKinds, vpiModule, Mode::Handle, S({vpiModule}), Order::None);
 add("37.10", netKinds, vpiInstance, Mode::Handle,
     S({vpiPackage, vpiModule, vpiInterface, vpiProgram}), Order::None);
+add("37.16", S({vpiNetArray}), vpiNet, Mode::Iterate,
+    S({vpiNet, vpiNetArray, vpiUnionNet, vpiShortRealNet, vpiRealNet, vpiByteNet,
+       vpiShortIntNet, vpiIntNet, vpiLongIntNet, vpiBitNet,
+       vpiInterconnectNet, vpiEnumNet, vpiIntegerNet, vpiTimeNet,
+       vpiStructNet, vpiPackedArrayNet}), Order::None);
 add("37.45", S({vpiDelayDevice}), vpiModule, Mode::Handle, S({vpiModule}),
     Order::None);
 add("37.5", S({0, vpiModule}), vpiModule, Mode::Iterate, S({vpiModule}),

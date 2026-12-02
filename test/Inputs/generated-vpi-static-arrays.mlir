@@ -4,6 +4,18 @@
     isFourState = true, range = [3, 0], children = [], childNames = []>
 #words = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
     isFourState = true, range = [1, 0], children = [#vector], childNames = []>
+#row = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = true, range = [4, 3], children = [#vector], childNames = []>
+#grid = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = true, range = [-1, 0], children = [#row], childNames = []>
+#real = #simulation.vpi_type<kind = real, isSigned = false,
+    isFourState = false, range = [], children = [], childNames = []>
+#datum = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = false, range = [0, 2], children = [#real], childNames = []>
+#nettype_array = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = false, range = [3, 2], children = [#datum], childNames = []>
+#nettype_net = #simulation.vpi_properties<[
+  #simulation.vpi_property<selector = 22 : i32, value = 14 : i32>]>
 #index = #simulation.vpi_type<kind = int, isSigned = true,
     isFourState = false, range = [31, 0], children = [], childNames = []>
 
@@ -30,6 +42,18 @@ module attributes {
         hierarchy "top.i[2].words" <{vpi_type = #words}>
     simulation.net.decl 2 in 10 : !simulation.logic<1> design
         hierarchy "standalone.net" <{vpi_type = #logic}>
+    simulation.net.decl 3 in 6
+        : !simulation.unpacked_array<-1 : 0 x !simulation.unpacked_array<4 : 3 x !simulation.logic<4>>> design
+        hierarchy "top.i[2].grid" <{vpi_type = #grid}>
+    simulation.vpi_nettype.decl @atomic_type id 0 in 1 owner @top
+        hierarchy "top.atomic_type" debug "atomic_type" <{target_type = #datum}>
+    simulation.net.decl 4 in 1 : !simulation.unpacked_array<0 : 2 x f64> design
+        hierarchy "top.atomic_net" <{nettype = @atomic_type, vpi_type = #datum}>
+        {vpi_properties = #nettype_net}
+    simulation.net.decl 5 in 1
+        : !simulation.unpacked_array<3 : 2 x !simulation.unpacked_array<0 : 2 x f64>> design
+        hierarchy "top.atomic_nets" <{nettype = @atomic_type, vpi_type = #nettype_array}>
+        {vpi_properties = #nettype_net}
 
     simulation.statement.decl 1 scope 1 type 8
     simulation.vpi_statement_relation.decl scope 1 type 32 selector 8 ordinal 0 modes 2 to 1
