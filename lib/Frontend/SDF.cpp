@@ -1115,13 +1115,18 @@ static std::string freezePulsePercent(const ExactDecimal &value) {
   return (Twine(value.significand) + "e" + Twine(value.exponent10)).str();
 }
 
-static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
-                                    ArrayRef<ParsedIOPath::DelayValue> values,
-                                    SDFMTMSelection active, uint64_t scale,
-                                    uint64_t precision) {
-  if (llvm::none_of(values, [](const auto &value) {
-        return value.form == sdf::DelayValueForm::Triple;
-      }))
+static void retainInactiveSDFFields(
+    SDFAnnotationDatabase::DelayFields &update, size_t fieldCount,
+    llvm::function_ref<const ParsedIOPath::DelayValue *(size_t)> sourceField,
+    SDFMTMSelection active, uint64_t scale, uint64_t precision) {
+  bool hasTriple = false;
+  for (size_t slot = 0; slot != fieldCount; ++slot)
+    if (const auto *value = sourceField(slot);
+        value && value->form == sdf::DelayValueForm::Triple) {
+      hasTriple = true;
+      break;
+    }
+  if (!hasTriple)
     return;
   std::array<std::optional<SDFAnnotationDatabase::DelayVector>, 2> rounded;
   bool distinct = false;
@@ -1130,10 +1135,11 @@ static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
       continue;
     auto &bank = rounded[corner - unsigned(corner > unsigned(active))];
     bank.emplace();
-    for (const auto &value : values) {
+    for (size_t slot = 0; slot != fieldCount; ++slot) {
+      const auto *value = sourceField(slot);
       std::optional<int64_t> field;
-      if (!selectDelayValue(value, SDFMTMSelection(corner), scale, precision,
-                            field)) {
+      if (value && !selectDelayValue(*value, SDFMTMSelection(corner), scale,
+                                     precision, field)) {
         bank.reset();
         break;
       }
@@ -1153,6 +1159,15 @@ static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
     else
       update.inactive->banks[index].emplace(bank->begin(), bank->end());
   }
+}
+
+static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
+                                    ArrayRef<ParsedIOPath::DelayValue> values,
+                                    SDFMTMSelection active, uint64_t scale,
+                                    uint64_t precision) {
+  retainInactiveSDFFields(
+      update, values.size(), [&](size_t slot) { return &values[slot]; }, active,
+      scale, precision);
 }
 
 /// IEEE 1800-2023 Table 32-2: the SystemVerilog check kind, the argument slot
@@ -3042,27 +3057,42 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
                 !conditionMatches(*check, slotExpression(6),
                                   annotation.timecheckCondition))
               continue;
+            std::array<const ParsedIOPath::DelayValue *, 4> limits{};
+            unsigned fieldCount = 0;
+            for (const TimingCheckTarget &entry : targetsForKind)
+              if (entry.kind == check->timingCheckKind &&
+                  entry.limit < annotation.limits.size()) {
+                limits[entry.slot] = &annotation.limits[entry.limit];
+                fieldCount = std::max(fieldCount, entry.slot + 1);
+              }
+            if (!fieldCount)
+              continue;
+            matched = true;
+
             SDFAnnotationDatabase::DelayAnnotation update;
-            update.kind = SDFAnnotationDatabase::DelayAnnotation::Kind::Absolute;
             update.filename = annotationFilename;
             update.line = annotation.line;
             update.column = annotation.column;
-            update.delays.assign(4, std::nullopt);
-            bool any = false;
-            for (const TimingCheckTarget &entry : targetsForKind) {
-              if (entry.kind != check->timingCheckKind ||
-                  entry.limit >= annotation.limits.size())
-                continue;
-              std::optional<int64_t> rounded;
-              if (!roundValue(annotation.limits[entry.limit], annotation.line,
-                              annotation.column, rounded))
+            update.fileOrder = fileOrder;
+            update.delays.resize(fieldCount);
+            bool representable = true;
+            for (auto [slot, limit] :
+                 llvm::enumerate(ArrayRef(limits).take_front(fieldCount)))
+              if (limit &&
+                  !roundValue(*limit, annotation.line, annotation.column,
+                              update.delays[slot])) {
+                representable = false;
                 break;
-              if (!rounded)
-                continue;
-              update.delays[entry.slot] = rounded;
-              any = true;
-            }
-            if (!any)
+              }
+            if (!representable)
+              continue;
+            if (followsTool && collectTimingCorners)
+              retainInactiveSDFFields(
+                  update, fieldCount, [&](size_t slot) { return limits[slot]; },
+                  *mtm, sdf->timeScaleFs, precisionFs);
+            if (!update.inactive &&
+                llvm::none_of(update.delays,
+                              [](auto value) { return value.has_value(); }))
               continue;
             if (matchedDelayUpdates == maxMatchedDelayUpdates) {
               errs() << *filename << ':' << annotation.line << ':'
@@ -3072,7 +3102,6 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
-            matched = true;
             result->timingCheckAnnotations[check].push_back(std::move(update));
           }
           if (!matched)

@@ -1,0 +1,14 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "order_cell")
+    (INSTANCE dut)
+    (LABEL (INCREMENT (B (1:2:3))))
+    (TIMINGCHECK
+      (HOLD d2 (posedge c2) (6.2:7:8))
+      (PERIOD (posedge pclk) (8.0006:9:10))))
+  (CELL
+    (CELLTYPE "overridden_cell")
+    (INSTANCE param_case)
+    (LABEL (ABSOLUTE (A (10:20:30))))))

@@ -346,7 +346,7 @@ TEST(GeneratedDesignDatabase, TimingCheckRelations) {
   }
   EXPECT_EQ(checks, repair ? 9u : 8u);
   EXPECT_EQ(terms, repair ? 15u : 13u);
-  EXPECT_EQ(distinctBanks, annotated ? 1u : 2u);
+  EXPECT_EQ(distinctBanks, 2u);
   for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
     uint64_t offset = header.getRelationOffset() + i * RelationLayout.size;
     RelationView relation(image.data() + offset);
@@ -509,7 +509,7 @@ TEST(GeneratedDesignDatabase, TimingCheckRelations) {
         EXPECT_EQ(vpi_get(vpiOpType, limit), vpiMinTypMaxOp);
         if (annotated) {
           read(check, vpiSimTime, 1, false, {10000});
-          unavailableCorners(check);
+          read(check, vpiSimTime, 1, true, {9000, 10000, 11000});
         } else {
           read(check, vpiSimTime, 1, true, {2000, 3000, 4000});
           read(check, vpiSimTime, 1, false, {maximum ? 4000 : 3000});
@@ -564,6 +564,141 @@ TEST(GeneratedDesignDatabase, TimingCheckRelations) {
         vpi_release_handle(object);
   }
   vpi_release_handle(module);
+}
+
+TEST(GeneratedDesignDatabase, TimingCheckSDFOrder) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *corner = std::getenv("TALOS_TEST_CORNER");
+  ASSERT_NE(corner, nullptr);
+  unsigned selected = std::string_view(corner) == "min"   ? 0
+                      : std::string_view(corner) == "typ" ? 1
+                                                          : 2;
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+      encoded, execution, selected == 0 ? "read" : "full"));
+
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  unsigned invariant = 0, distinct = 0;
+  for (uint64_t index = 0; index != directory.getFrozenValueCount(); ++index) {
+    FrozenValueView record(image.data() + directory.getFrozenValueOffset() +
+                           index * FrozenValueLayout.size);
+    uint32_t flags = record.getKindAndFlags();
+    if (!isVPITimingCheckLimits(flags))
+      continue;
+    if (flags & timingCheckLimitsInvariant) {
+      ++invariant;
+      EXPECT_EQ(record.getPayloadSize(), 8u);
+    }
+    if (flags & timingCheckActiveMask) {
+      ++distinct;
+      EXPECT_EQ(record.getPayloadSize(), 3 * record.getBitWidth() / 8);
+    }
+  }
+  EXPECT_EQ(invariant, 1u);
+  EXPECT_EQ(distinct, 3u);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  char dutName[] = "top.dut";
+  auto dut = vpi_handle_by_name(dutName, nullptr);
+  ASSERT_NE(dut, nullptr);
+  auto iterator = vpi_iterate(vpiTchk, dut);
+  ASSERT_NE(iterator, nullptr);
+  struct Check {
+    std::string_view reference;
+    int count;
+    std::array<uint32_t, 6> corners;
+  };
+  const Check expected[] = {
+      {"c1", 2, {5000, 7000, 9000, 100000, 80000, 300000}},
+      {"c2", 2, {21000, 4000, 23001, 6200, 6200, 6200}},
+      {"wave", 1, {9000, 11000, 13000}},
+      {"pclk", 1, {8001, 8001, 8001}},
+  };
+  unsigned count = 0;
+  while (auto check = vpi_scan(iterator)) {
+    ++count;
+    auto term = vpi_handle(vpiTchkRefTerm, check);
+    ASSERT_NE(term, nullptr);
+    auto signal = vpi_handle(vpiExpr, term);
+    ASSERT_NE(signal, nullptr);
+    const char *name = vpi_get_str(vpiName, signal);
+    ASSERT_NE(name, nullptr);
+    const auto *match = std::find_if(
+        std::begin(expected), std::end(expected),
+        [&](const Check &entry) { return entry.reference == name; });
+    ASSERT_NE(match, std::end(expected)) << name;
+    SCOPED_TRACE(match->reference);
+    std::array<s_vpi_time, 6> times{};
+    s_vpi_delay query{};
+    query.da = times.data();
+    query.no_of_delays = match->count;
+    query.time_type = vpiSimTime;
+    query.mtm_flag = true;
+    vpi_get_delays(check, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (int index = 0; index != match->count * 3; ++index) {
+      EXPECT_EQ(times[index].high, 0u);
+      EXPECT_EQ(times[index].low, match->corners[index]);
+    }
+    query.mtm_flag = false;
+    vpi_get_delays(check, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (int limit = 0; limit != match->count; ++limit)
+      EXPECT_EQ(times[limit].low, match->corners[limit * 3 + selected]);
+    if (match->reference == "wave") {
+      auto arguments = vpi_iterate(vpiExpr, check);
+      ASSERT_NE(arguments, nullptr);
+      auto event = vpi_scan(arguments);
+      auto limit = vpi_scan(arguments);
+      auto threshold = vpi_scan(arguments);
+      ASSERT_NE(threshold, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, threshold), vpiSpecParam);
+      EXPECT_STREQ(vpi_get_str(vpiName, threshold), "G");
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(threshold, &value);
+      EXPECT_EQ(value.value.integer, 2 + selected);
+      auto notifier = vpi_scan(arguments);
+      EXPECT_EQ(vpi_scan(arguments), nullptr);
+      for (auto argument : {event, limit, threshold, notifier})
+        if (argument)
+          vpi_release_handle(argument);
+    }
+    for (auto object : {signal, term, check})
+      vpi_release_handle(object);
+  }
+  EXPECT_EQ(count, std::size(expected));
+  vpi_release_handle(dut);
+
+  char parameterInstance[] = "top.param_case";
+  auto instance = vpi_handle_by_name(parameterInstance, nullptr);
+  ASSERT_NE(instance, nullptr);
+  auto checks = vpi_iterate(vpiTchk, instance);
+  ASSERT_NE(checks, nullptr);
+  auto check = vpi_scan(checks);
+  ASSERT_NE(check, nullptr);
+  EXPECT_EQ(vpi_scan(checks), nullptr);
+  s_vpi_time time{};
+  s_vpi_delay query{};
+  query.da = &time;
+  query.no_of_delays = 1;
+  query.time_type = vpiSimTime;
+  vpi_get_delays(check, &query);
+  EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  EXPECT_EQ(time.low, 18000u);
+  vpi_release_handle(check);
+  vpi_release_handle(instance);
 }
 
 TEST(GeneratedDesignDatabase, ModulePathRelations) {

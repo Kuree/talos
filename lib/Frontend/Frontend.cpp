@@ -3658,6 +3658,10 @@ private:
           return specparam->getValue();
         declaration = specparam;
       } else if (auto *parameter = symbol.as_if<ParameterSymbol>()) {
+        // Ordinary parameters cannot depend on specparams (6.20.5). Keep
+        // the elaborated value, including an instance override, in this phase.
+        if (corner == minTypMaxPhase())
+          return parameter->getValue();
         if (parameter->isOverridden() || parameter->isFromGenvar())
           return {};
         declaration = parameter;
@@ -3749,6 +3753,17 @@ private:
       return slang::shortreal_t(-float(value.shortReal()));
     }
     default:
+      // Slang already bound this syntax in the selected phase. Its original
+      // evaluation remains exact for subexpressions with no applied LABEL.
+      if (corner == minTypMaxPhase()) {
+        if (state.labels.reevaluated.empty())
+          return expression.eval(context);
+        auto dependencies = collectLabelDependencies({&expression}, corner);
+        if (llvm::none_of(dependencies.updates, [&](const auto &update) {
+              return state.labels.reevaluated.contains(update.parameter);
+            }))
+          return expression.eval(context);
+      }
       return {};
     }
   }
@@ -4808,7 +4823,6 @@ private:
       SmallVector<int32_t> effectiveEdges;
       SmallVector<int32_t> conditionPredicates;
       SmallVector<int64_t> isTime;
-      SmallVector<int64_t> timeFs;
       hasExpression.reserve(arguments.size());
       hasCondition.reserve(arguments.size());
       expressionChildren.reserve(arguments.size());
@@ -4818,7 +4832,6 @@ private:
       effectiveEdges.reserve(arguments.size());
       conditionPredicates.reserve(arguments.size());
       isTime.reserve(arguments.size());
-      timeFs.reserve(arguments.size());
       slang::TimeScale scale;
       if (const slang::ast::Scope *scope = node.getParentScope())
         scale = scope->getTimeScale().value_or(slang::TimeScale{});
@@ -4826,8 +4839,15 @@ private:
       uint64_t precisionFs = getFemtoseconds(scale.precision);
       slang::ast::EvalContext evalContext(node);
       int64_t nextChild = 0;
-      bool staticTimes = unitFs != 0 && precisionFs != 0 &&
-                         unitFs >= precisionFs && unitFs % precisionFs == 0;
+      const bool knownScale = unitFs != 0 && precisionFs != 0 &&
+                              unitFs >= precisionFs &&
+                              unitFs % precisionFs == 0;
+      // Only the first four syntax slots can carry times. Keep each value
+      // independently, so a known SDF replacement can cover an unavailable
+      // authored value without discarding other slots.
+      using TimeFields = std::array<std::optional<int64_t>, 4>;
+      TimeFields selectedTimes{};
+      std::array<const slang::ast::Expression *, 4> timeExpressions{};
       auto isTimeSlot = [&](size_t index) {
         using Kind = slang::ast::SystemTimingCheckKind;
         switch (node.timingCheckKind) {
@@ -4987,70 +5007,106 @@ private:
         conditionPredicates.push_back(classifyCondition(argument.condition));
         bool time = isTimeSlot(index);
         isTime.push_back(time);
-        bool omittedThreshold =
-            node.timingCheckKind == CheckKind::Width && index == 2 &&
-            !argument.expr &&
-            (node.getArguments().size() <= 3 || !node.getArguments()[3].expr);
-        std::optional<int64_t> frozen = 0;
-        if (time && !omittedThreshold)
-          frozen = argument.expr && staticTimes
-                       ? roundLimit(
-                             evalFrozenDelay(*argument.expr, evalContext, node))
-                       : std::nullopt;
-        if (!frozen)
-          staticTimes = false;
-        timeFs.push_back(frozen.value_or(0));
+        if (!time)
+          continue;
+        timeExpressions[index] = argument.expr;
+        bool omittedThreshold = node.timingCheckKind == CheckKind::Width &&
+                                index == 2 && !argument.expr &&
+                                (arguments.size() <= 3 || !arguments[3].expr);
+        if (omittedThreshold)
+          selectedTimes[index] = 0;
+        else if (argument.expr && knownScale)
+          selectedTimes[index] = roundLimit(argument.expr->eval(evalContext));
       }
+
+      const unsigned active = minTypMaxPhase();
       const auto *annotations = sdfAnnotations.getTimingCheckAnnotations(node);
-      if (annotations) {
-        // IEEE 1800-2023 32.4.2 replaces the matching limit with the SDF
-        // value; a limit the SDF check does not carry keeps its source value.
-        if (!staticTimes) {
-          emitError(sourceLocation(node.location))
-              << "SDF annotation of a timing check requires constant limits";
-          sawInvalidNode = true;
-        } else {
-          for (const auto &annotation : *annotations)
-            for (auto [slot, value] : llvm::enumerate(annotation.delays))
-              if (value && slot < timeFs.size())
-                timeFs[slot] = *value;
+      ArrayRef<PathAnnotation> timingUpdates =
+          annotations ? ArrayRef(*annotations) : ArrayRef<PathAnnotation>();
+      bool activeLabel = false;
+      auto replay = [&](unsigned corner, TimeFields &times) {
+        auto labels = collectLabelDependencies(timeExpressions, corner);
+        if (corner == active)
+          activeLabel = !labels.updates.empty();
+        LabeledSpecparams values;
+        auto timing = timingUpdates.begin();
+        auto label = labels.updates.begin();
+        // Clause 32.5 orders constructs even when their kinds differ. A
+        // LABEL changes just the expressions that depend on it. An empty
+        // TIMINGCHECK field leaves the value established by earlier updates.
+        while (timing != timingUpdates.end() || label != labels.updates.end()) {
+          if (label != labels.updates.end() &&
+              (timing == timingUpdates.end() ||
+               label->annotation->precedes(*timing))) {
+            uint16_t affected =
+                applyOrderedLabel(*label++, labels, corner, values);
+            for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+              if (affected & (1u << slot))
+                times[slot] = roundLimit(
+                    evaluateOrderedTiming(*expression, node, corner, values,
+                                          /*selfDetermined=*/true));
+          } else {
+            auto fields = timing++->fieldsForCorner(corner, active);
+            if (!fields)
+              return false; // A present field could not be rounded.
+            for (auto [slot, value] : llvm::enumerate(*fields))
+              if (value)
+                times[slot] = value;
+          }
         }
+        return true;
+      };
+      auto completeTimes = [&](const TimeFields &times) {
+        for (size_t slot = 0; slot != std::min(arguments.size(), times.size());
+             ++slot)
+          if (isTime[slot] && !times[slot])
+            return false;
+        return true;
+      };
+      bool staticTimes = knownScale && replay(active, selectedTimes) &&
+                         completeTimes(selectedTimes);
+      if (!staticTimes && (annotations || activeLabel)) {
+        emitError(sourceLocation(node.location))
+            << "SDF annotation of a timing check requires constant effective "
+               "limits";
+        sawInvalidNode = true;
       }
+      SmallVector<int64_t> timeFs(arguments.size(), 0);
+      for (size_t slot = 0;
+           slot != std::min(timeFs.size(), selectedTimes.size()); ++slot)
+        timeFs[slot] = selectedTimes[slot].value_or(0);
+
       if (collectVPIReflection) {
         // Role-based conditions can change the executable event ABI below.
         // VPI represents each authored &&& expression on its original term.
         attrs.set("vpi_timing_check_conditions",
                   builder.getDenseI64ArrayAttr(conditionChildren));
-        if (staticTimes && !annotations) {
-          unsigned active = minTypMaxPhase();
+        if (staticTimes) {
+          const LabeledSpecparams original;
           SmallVector<int64_t, 7> corners{static_cast<int64_t>(active)};
           bool exact = true;
-          for (unsigned phase = 0; phase != 3 && exact; ++phase)
-            for (auto [slot, argument] : llvm::enumerate(arguments)) {
-              if (!isTime[slot] || !argument.expr ||
-                  (node.timingCheckKind == CheckKind::Width && slot == 2))
-                continue;
-              if (phase == active) {
-                corners.push_back(timeFs[slot]);
-                continue;
-              }
-              // TIMINGCHECK and LABEL overrides also need exact per-phase
-              // provenance before a reflected alternate can be published.
-              if (!collectLabelDependencies({argument.expr}, phase)
-                       .updates.empty()) {
+          for (unsigned corner = 0; corner != 3 && exact; ++corner) {
+            TimeFields values = selectedTimes;
+            if (corner != active) {
+              for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+                if (expression)
+                  values[slot] = roundLimit(
+                      evaluateOrderedTiming(*expression, node, corner, original,
+                                            /*selfDetermined=*/true));
+              exact = replay(corner, values) && completeTimes(values);
+              // A width threshold is an authored argument rather than a VPI
+              // limit. A negative threshold still invalidates this corner.
+              if (node.timingCheckKind == CheckKind::Width && values[2] &&
+                  *values[2] < 0)
                 exact = false;
-                break;
-              }
-              const LabeledSpecparams original;
-              auto value = roundLimit(
-                  evaluateOrderedTiming(*argument.expr, node, phase, original,
-                                        /*selfDetermined=*/true));
-              if (!value) {
-                exact = false;
-                break;
-              }
-              corners.push_back(*value);
             }
+            if (!exact)
+              break;
+            for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+              if (expression &&
+                  (node.timingCheckKind != CheckKind::Width || slot != 2))
+                corners.push_back(*values[slot]);
+          }
           if (exact)
             attrs.set("vpi_timing_check_limit_corners_fs",
                       builder.getDenseI64ArrayAttr(corners));
