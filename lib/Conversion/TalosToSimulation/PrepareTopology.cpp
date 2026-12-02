@@ -2312,6 +2312,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       anchor->setAttr("vpi_properties", properties);
     // Keep the exact assertion behind a label. The same anchor owns the
     // clock expression and action statements.
+    if (auto property = dyn_cast<semantic::SVPropertySymbolOp>(source))
+      assertions.propertyDeclarations.emplace_back(property, anchor);
     if (assertion) {
       auto id = sim::get<sim::metadata::VpiAssertionClock>(assertion);
       if (assertion.getHasPassAction() || assertion.getHasFailAction())

@@ -2,6 +2,7 @@
 //------===//
 
 #include "PrepareExpressions.h"
+#include "PrepareStatements.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/VPIObjectModel.h"
@@ -699,6 +700,227 @@ VPIExpressionMaterializer::resolveImpl(Operation *expression,
   return plan.front().endpoint;
 }
 
+/// The number of children of a concurrent assertion ahead of its property.
+static size_t
+assertionPropertyIndex(semantic::SVConcurrentAssertionStatementOp assertion) {
+  return static_cast<size_t>(assertion.getHasDefaultDisable()) +
+         static_cast<size_t>(
+             assertion.getHasContextualClock().value_or(false)) +
+         static_cast<size_t>(
+             static_cast<bool>(assertion.getDefaultClockingSymbolAttr()));
+}
+
+namespace {
+struct PropertySpecParts {
+  Operation *body;
+  Operation *clock = nullptr;
+  Operation *disable = nullptr;
+};
+
+static PropertySpecParts splitPropertySpec(Operation *property) {
+  PropertySpecParts spec{property};
+  if (isa_and_nonnull<semantic::SVClockingAssertionExprOp>(spec.body)) {
+    auto children = getChildren(spec.body);
+    if (children.size() == 2) {
+      spec.clock = children.front();
+      spec.body = children.back();
+    }
+  }
+  if (isa_and_nonnull<semantic::SVDisableIffAssertionExprOp>(spec.body)) {
+    auto children = getChildren(spec.body);
+    if (children.size() == 2) {
+      spec.disable = children.front();
+      spec.body = children.back();
+    }
+  }
+  return spec;
+}
+
+static Operation *simplePropertyOperand(Operation *operation) {
+  if (auto simple =
+          dyn_cast_or_null<semantic::SVSimpleAssertionExprOp>(operation);
+      simple && !simple.getHasRepetition()) {
+    auto children = getChildren(simple);
+    if (children.size() == 1)
+      return children.front();
+  }
+  return operation;
+}
+
+static Operation *
+boundPropertyBody(semantic::SVAssertionInstanceExpressionOp instance) {
+  if (instance.getIsRecursiveProperty() || !instance.getHasExpandedBody())
+    return nullptr;
+  auto children = getChildren(instance);
+  return children.empty() ? nullptr : children.front();
+}
+
+// §16.15. Explicit disable can be supplied by the assertion or by its bound
+// property. Only the outer source spec and transparent invocation contribute.
+static Operation *propertyDisable(Operation *property) {
+  while (property) {
+    auto parts = splitPropertySpec(property);
+    if (parts.disable)
+      return parts.disable;
+    if (parts.body != property) {
+      property = parts.body;
+    } else if (auto instance =
+                   dyn_cast<semantic::SVAssertionInstanceExpressionOp>(
+                       simplePropertyOperand(property))) {
+      property = boundPropertyBody(instance);
+    } else {
+      break;
+    }
+  }
+  return nullptr;
+}
+
+static LogicalResult materializeAssertionProperties(
+    sim::SimDesignOp design, const PreparedConcurrentAssertions &assertions,
+    VPIExpressionMaterializer &materializer, OpBuilder &builder) {
+  using Kind = reflection::VPIObjectKind;
+  using Rel = reflection::VPIRelationKind;
+  if (assertions.entries.empty() && assertions.propertyDeclarations.empty())
+    return success();
+
+  SymbolTableCollection symbols;
+  llvm::DenseMap<Operation *, sim::SimVPIObjectAnchorOp> declarations;
+  for (auto [source, anchor] : assertions.propertyDeclarations)
+    declarations[source] = anchor;
+
+  uint64_t nextID = 0;
+  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
+    nextID = std::max(nextID, uint64_t(anchor.getInventoryId()) + 1);
+  auto reference = [&](sim::SimVPIObjectAnchorOp anchor) {
+    return sim::VPIObjectRefAttr::get(builder.getContext(),
+                                      FlatSymbolRefAttr::get(anchor));
+  };
+  auto create = [&](Operation *source, Kind kind,
+                    sim::SimVPIObjectAnchorOp owner) {
+    std::string symbol;
+    do {
+      symbol = (Twine("__talos_vpi_anchor_") + Twine(nextID++)).str();
+    } while (symbols.lookupSymbolIn(design, builder.getStringAttr(symbol)));
+    return sim::SimVPIObjectAnchorOp::create(
+        builder, getSemanticLocation(source), symbol, nextID - 1,
+        uint32_t(kind), owner.getEnclosingScopeId(),
+        FlatSymbolRefAttr::get(owner), 0, "", "", UnitAttr{},
+        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{},
+        sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{}, UnitAttr{},
+        FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
+  };
+  auto emitExpression = [&](sim::SimVPIObjectAnchorOp owner, uint32_t selector,
+                            Operation *expression) -> LogicalResult {
+    if (!expression)
+      return success();
+    auto source = reference(owner);
+    auto target = materializer.resolve(expression, source, owner.getVpiKind(),
+                                       owner.getEnclosingScopeId(), selector);
+    if (failed(target))
+      return failure();
+    if (*target)
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(expression), source, selector,
+          sim::VPIRelationMode::Handle, 0, (*target)->reference);
+    return success();
+  };
+  auto declarationFor = [&](Operation *expression) {
+    auto instance =
+        dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(expression);
+    if (!instance)
+      return sim::SimVPIObjectAnchorOp{};
+    auto module = instance->getParentOfType<ModuleOp>();
+    return module ? declarations.lookup(symbols.lookupSymbolIn(
+                        module, instance.getReferencedSymbolAttr()))
+                  : sim::SimVPIObjectAnchorOp{};
+  };
+  auto emitInstance = [&](Operation *expression,
+                          sim::SimVPIObjectAnchorOp owner,
+                          sim::SimVPIObjectAnchorOp declaration,
+                          Operation *disable) -> LogicalResult {
+    auto instance = create(expression, Kind::PropertyInst, owner);
+    SmallVector<Attribute> properties;
+    appendAssertionEndLocation(expression, properties);
+    if (!properties.empty())
+      instance->setAttr(
+          "vpi_properties",
+          sim::VPIPropertySetAttr::get(builder.getContext(),
+                                       builder.getArrayAttr(properties)));
+    sim::SimVPIRelationDeclOp::create(
+        builder, getSemanticLocation(expression), reference(instance),
+        uint32_t(Kind::PropertyDecl), sim::VPIRelationMode::Handle, 0,
+        reference(declaration));
+    return emitExpression(instance, uint32_t(Rel::DisableConditionRel),
+                          disable);
+  };
+  auto emitSpec = [&](Operation *source, sim::SimVPIObjectAnchorOp owner,
+                      PropertySpecParts parts,
+                      Operation *disable) -> LogicalResult {
+    auto spec = create(source, Kind::PropertySpec, owner);
+    if (failed(emitExpression(spec, uint32_t(Rel::ClockingEventRel),
+                              parts.clock)) ||
+        failed(
+            emitExpression(spec, uint32_t(Rel::DisableConditionRel), disable)))
+      return failure();
+    Operation *expression = simplePropertyOperand(parts.body);
+    if (auto declaration = declarationFor(expression))
+      return emitInstance(expression, spec, declaration,
+                          propertyDisable(expression));
+    return emitExpression(spec, uint32_t(Kind::PropertyExpr), expression);
+  };
+
+  for (auto [source, anchor] : assertions.propertyDeclarations) {
+    Operation *body = nullptr;
+    if (source.getHasDefaultInstance() && source.getPortCount() == 0) {
+      auto children = getChildren(source);
+      if (auto borrowed =
+              dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(
+                  children.empty() ? nullptr : children.back()))
+        body = boundPropertyBody(borrowed);
+    }
+    // The imported default instance substitutes actuals. It represents the
+    // lexical declaration only when there are no formals to substitute.
+    auto parts = splitPropertySpec(body);
+    if (!parts.clock)
+      if (auto block =
+              source->getParentOfType<semantic::SVClockingBlockSymbolOp>())
+        for (Operation *member : getChildren(block))
+          if (isa<semantic::SVSignalEventControlOp,
+                  semantic::SVEventListControlOp>(member)) {
+            parts.clock = member;
+            break;
+          }
+    if (failed(emitSpec(body ? body : source.getOperation(), anchor, parts,
+                        parts.disable)))
+      return failure();
+  }
+
+  for (const auto &occurrence : assertions.entries) {
+    auto assertion = occurrence.source;
+    auto children = getChildren(assertion);
+    size_t index = assertionPropertyIndex(assertion);
+    if (index >= children.size())
+      return assertion.emitError("missing concurrent property body");
+    Operation *property = children[index];
+    auto parts = splitPropertySpec(property);
+    Operation *disable = propertyDisable(property);
+    if (!disable && assertion.getHasDefaultDisable())
+      disable = children.front();
+    Operation *expression = simplePropertyOperand(parts.body);
+    auto declaration = declarationFor(expression);
+    if (declaration && !parts.clock && !parts.disable) {
+      if (failed(
+              emitInstance(expression, occurrence.owner, declaration, disable)))
+        return failure();
+    } else if (failed(emitSpec(property, occurrence.owner, parts, disable))) {
+      return failure();
+    }
+  }
+  return success();
+}
+} // namespace
+
 LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
@@ -714,7 +936,8 @@ LogicalResult materializeProceduralExpressionRelations(
   llvm::StringMap<sim::SimVPICallDeclOp> calls;
   for (auto call : design.getOps<sim::SimVPICallDeclOp>())
     calls[call.getSymName()] = call;
-  if (statements.empty() && calls.empty() && assertions.entries.empty())
+  if (statements.empty() && calls.empty() && assertions.entries.empty() &&
+      assertions.propertyDeclarations.empty())
     return success();
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint64_t> caseItems;
   for (auto relation : design.getOps<sim::SimVPIStatementRelationDeclOp>())
@@ -732,6 +955,9 @@ LogicalResult materializeProceduralExpressionRelations(
       uses[relation.getSource()].push_back(relation.getTarget());
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
+  if (failed(materializeAssertionProperties(design, assertions, materializer,
+                                            builder)))
+    return failure();
   for (const auto &occurrence : assertions.entries) {
     Operation *clock = occurrence.clock;
     if (!clock)
@@ -1104,16 +1330,6 @@ static bool sameClockEvent(Operation *left, Operation *right) {
     if (!sameClockEvent(leftChild, rightChild))
       return false;
   return true;
-}
-
-/// The number of children of a concurrent assertion ahead of its property.
-static size_t
-assertionPropertyIndex(semantic::SVConcurrentAssertionStatementOp assertion) {
-  return static_cast<size_t>(assertion.getHasDefaultDisable()) +
-         static_cast<size_t>(
-             assertion.getHasContextualClock().value_or(false)) +
-         static_cast<size_t>(
-             static_cast<bool>(assertion.getDefaultClockingSymbolAttr()));
 }
 
 /// The event expression a procedure infers as the clock of its assertions

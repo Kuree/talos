@@ -1167,9 +1167,10 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
       programAssertion = assertion;
   }
   std::sort(kinds.begin(), kinds.end());
-  EXPECT_EQ(kinds, (std::vector<PLI_INT32>{
-                       vpiImmediateAssert, vpiAssert, vpiAssume, vpiCover,
-                       vpiImmediateAssume, vpiImmediateCover}));
+  EXPECT_EQ(kinds,
+            (std::vector<PLI_INT32>{
+                vpiPropertyInst, vpiPropertyInst, vpiImmediateAssert, vpiAssert,
+                vpiAssume, vpiCover, vpiImmediateAssume, vpiImmediateCover}));
   ASSERT_NE(named, nullptr);
   ASSERT_NE(unnamed, nullptr);
   ASSERT_NE(immediate, nullptr);
@@ -1212,8 +1213,14 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
   ASSERT_NE(scope, nullptr);
   vpiHandle local = vpi_iterate(vpiAssertion, scope);
   ASSERT_NE(local, nullptr);
-  EXPECT_EQ(vpi_compare_objects(vpi_scan(local), unnamed), 1);
-  EXPECT_EQ(vpi_scan(local), nullptr);
+  unsigned covers = 0, propertyCalls = 0;
+  while (vpiHandle item = vpi_scan(local)) {
+    covers += vpi_compare_objects(item, unnamed);
+    propertyCalls += vpi_get(vpiType, item) == vpiPropertyInst;
+    EXPECT_EQ(vpi_release_handle(item), 1);
+  }
+  EXPECT_EQ(covers, 1u);
+  EXPECT_EQ(propertyCalls, 1u);
 
   char moduleName[] = "top";
   vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
@@ -1244,6 +1251,140 @@ TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
     EXPECT_NE(vpi_get(vpiType, assertion), vpiAssume);
   }
   EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
+}
+
+TEST(GeneratedVPIStaticArrays, TraversesAssertionPropertiesAndDisables) {
+  VPIContext fixture;
+  fixture.start();
+
+  char assertionName[] = "top.check";
+  char declarationName[] = "top.prop_decl";
+  char generateName[] = "top.conditional";
+  char signalName[] = "top.generated[-3].flags";
+  char topName[] = "top";
+  vpiHandle assertion = vpi_handle_by_name(assertionName, nullptr);
+  vpiHandle declaration = vpi_handle_by_name(declarationName, nullptr);
+  vpiHandle generate = vpi_handle_by_name(generateName, nullptr);
+  vpiHandle signal = vpi_handle_by_name(signalName, nullptr);
+  vpiHandle top = vpi_handle_by_name(topName, nullptr);
+  ASSERT_NE(assertion, nullptr);
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(generate, nullptr);
+  ASSERT_NE(signal, nullptr);
+  ASSERT_NE(top, nullptr);
+  vpiHandle spec = vpi_handle(vpiProperty, assertion);
+  ASSERT_NE(spec, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, spec), vpiPropertySpec);
+  vpiHandle disable = vpi_handle(vpiDisableCondition, spec);
+  ASSERT_NE(disable, nullptr);
+  EXPECT_EQ(vpi_compare_objects(disable, signal), 1);
+  EXPECT_EQ(vpi_handle(vpiDisableCondition, assertion), nullptr);
+  vpiHandle nested = vpi_handle(vpiPropertyExpr, spec);
+  ASSERT_NE(nested, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, nested), vpiPropertyInst);
+
+  vpiHandle inventory = vpi_iterate(vpiAssertion, generate);
+  ASSERT_NE(inventory, nullptr);
+  vpiHandle cover = nullptr, scopedCall = nullptr;
+  while (vpiHandle item = vpi_scan(inventory)) {
+    if (vpi_get(vpiType, item) == vpiCover)
+      cover = item;
+    else if (vpi_get(vpiType, item) == vpiPropertyInst)
+      scopedCall = item;
+    else
+      ADD_FAILURE() << "unexpected generated assertion kind";
+  }
+  ASSERT_NE(cover, nullptr);
+  ASSERT_NE(scopedCall, nullptr);
+  vpiHandle instance = vpi_handle(vpiProperty, cover);
+  ASSERT_NE(instance, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, instance), vpiPropertyInst);
+  EXPECT_EQ(vpi_compare_objects(instance, nested), 0);
+  EXPECT_EQ(vpi_compare_objects(instance, scopedCall), 1);
+  vpiHandle zero = vpi_handle(vpiDisableCondition, instance);
+  ASSERT_NE(zero, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, zero), vpiConstant);
+  EXPECT_EQ(integerValue(zero), 0);
+
+  vpiHandle definitionSpec = vpi_handle(vpiPropertySpec, declaration);
+  ASSERT_NE(definitionSpec, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, definitionSpec), vpiPropertySpec);
+  EXPECT_EQ(vpi_compare_objects(definitionSpec, spec), 0);
+  EXPECT_EQ(vpi_handle(vpiDisableCondition, definitionSpec), nullptr);
+  vpiHandle definitionExpr = vpi_handle(vpiPropertyExpr, definitionSpec);
+  ASSERT_NE(definitionExpr, nullptr);
+  EXPECT_EQ(vpi_compare_objects(definitionExpr, signal), 1);
+  for (vpiHandle call : {instance, nested}) {
+    vpiHandle sharedDeclaration = vpi_handle(vpiPropertyDecl, call);
+    vpiHandle enclosingInstance = vpi_handle(vpiInstance, call);
+    ASSERT_NE(sharedDeclaration, nullptr);
+    ASSERT_NE(enclosingInstance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(sharedDeclaration, declaration), 1);
+    EXPECT_EQ(vpi_compare_objects(enclosingInstance, top), 1);
+    EXPECT_EQ(vpi_release_handle(sharedDeclaration), 1);
+    EXPECT_EQ(vpi_release_handle(enclosingInstance), 1);
+  }
+  for (vpiHandle handle :
+       {assertion, declaration, generate, signal, top, spec, disable, nested,
+        cover, scopedCall, instance, zero, definitionSpec, definitionExpr})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsPropertySpecWithTwoSourceOwners) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint32_t definitionSpec = UINT32_MAX;
+  uint8_t *assertionProperty = nullptr;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + header.getRelationOffset() +
+                     index * RelationLayout.size;
+    RelationView relation(bytes);
+    uint16_t kind = unpackRelationSourceKind(relation.getSourceKindAndTable());
+    if (kind == vpiPropertyDecl && relation.getSelector() == vpiPropertySpec)
+      definitionSpec = relation.getTargetIndexAndTable();
+    if (kind == vpiAssert && relation.getSelector() == vpiProperty)
+      assertionProperty = bytes;
+  }
+  ASSERT_NE(definitionSpec, UINT32_MAX);
+  ASSERT_NE(assertionProperty, nullptr);
+  RelationWriter(assertionProperty).setTargetIndexAndTable(definitionSpec);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsUnlinkedPropertyInstances) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint32_t top = 0;
+  ASSERT_TRUE(tryPackTableIndex(TableKind::Scope, 1, top));
+  unsigned mutated = 0;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    uint8_t *bytes = image.bytes.data() + header.getRelationOffset() +
+                     index * RelationLayout.size;
+    RelationView relation(bytes);
+    uint16_t kind = unpackRelationSourceKind(relation.getSourceKindAndTable());
+    uint16_t selector = relation.getSelector();
+    if ((kind != vpiCover || selector != vpiProperty) &&
+        (kind != vpiPropertyInst || selector != vpiPropertyDecl))
+      continue;
+    // The replacement is a legal, same-instance relation independent of
+    // property ownership. Root inventory still reaches every property call.
+    uint32_t target = relation.getTargetIndexAndTable();
+    RelationWriter(bytes).setSelector(vpiInstance);
+    RelationWriter(bytes).setTargetIndexAndTable(top);
+    image.seal();
+    EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+              TALOS_RT_INVALID_DESIGN);
+    RelationWriter(bytes).setSelector(selector);
+    RelationWriter(bytes).setTargetIndexAndTable(target);
+    ++mutated;
+  }
+  EXPECT_EQ(mutated, 3u);
 }
 
 TEST(GeneratedVPIStaticArrays, ReadsConcurrentAssertionClockExpression) {
@@ -1533,13 +1674,16 @@ TEST(GeneratedVPIStaticArrays, ValidatesPackedConcurrentAssertionProperties) {
   ASSERT_NE(scope, nullptr);
   vpiHandle assertions = vpi_iterate(vpiAssertion, scope);
   ASSERT_NE(assertions, nullptr);
-  vpiHandle handle = vpi_scan(assertions);
-  ASSERT_NE(handle, nullptr);
-  EXPECT_EQ(vpi_get(vpiType, handle), vpiCover);
-  EXPECT_EQ(vpi_get(vpiIsClockInferred, handle), vpiUndefined);
-  EXPECT_EQ(vpi_get(vpiIsCoverSequence, handle), vpiUndefined);
-  EXPECT_EQ(vpi_scan(assertions), nullptr);
-  EXPECT_EQ(vpi_release_handle(handle), 1);
+  unsigned checked = 0;
+  while (vpiHandle handle = vpi_scan(assertions)) {
+    if (vpi_get(vpiType, handle) == vpiCover) {
+      EXPECT_EQ(vpi_get(vpiIsClockInferred, handle), vpiUndefined);
+      EXPECT_EQ(vpi_get(vpiIsCoverSequence, handle), vpiUndefined);
+      ++checked;
+    }
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+  }
+  EXPECT_EQ(checked, 1u);
   EXPECT_EQ(vpi_release_handle(scope), 1);
 }
 

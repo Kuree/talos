@@ -120,5 +120,7 @@ endmodule
 
 // §37.50: each retained assertion has a root event expression whose source
 // clock survived the checker instantiation rewrite.
-// VPICLOCK-COUNT-2: simulation.vpi_expression.decl {{.*}}type 39{{.*}}selector 690 handle ordinal 0
-// VPICLOCK-NOT: simulation.vpi_expression.decl {{.*}}selector 690 handle ordinal 0
+// VPICLOCK-DAG: simulation.vpi_object.anchor [[FIRST:@[^ ]+]] {{.*}}type 686{{.*}}hierarchy "top.first.a"
+// VPICLOCK-DAG: simulation.vpi_object.anchor [[SECOND:@[^ ]+]] {{.*}}type 686{{.*}}hierarchy "top.second.a"
+// VPICLOCK-DAG: simulation.vpi_expression.decl {{.*}}type 39{{.*}}symbol = [[FIRST]]> selector 690 handle ordinal 0
+// VPICLOCK-DAG: simulation.vpi_expression.decl {{.*}}type 39{{.*}}symbol = [[SECOND]]> selector 690 handle ordinal 0

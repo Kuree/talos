@@ -750,11 +750,19 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             reflection::VPIObjectSetID::ConcurrentAssertionObjects,
             owner->second.kind) &&
         expression.getSelector() == uint32_t(Relation::ClockingEventRel);
+    bool propertyExpression =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        ((owner->second.kind == uint32_t(Kind::PropertySpec) &&
+          (expression.getSelector() == uint32_t(Relation::ClockingEventRel) ||
+           expression.getSelector() == uint32_t(Kind::PropertyExpr))) ||
+         ((owner->second.kind == uint32_t(Kind::PropertySpec) ||
+           owner->second.kind == uint32_t(Kind::PropertyInst)) &&
+          expression.getSelector() == uint32_t(Relation::DisableConditionRel)));
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
-        !callArgument && !assertionClock)
+        !callArgument && !assertionClock && !propertyExpression)
       return expression.emitOpError("owner must be an expression, statement, "
-                                    "port, terminal, ordinary call, or "
-                                    "concurrent assertion clock");
+                                    "port, terminal, ordinary call, "
+                                    "assertion clock, or property");
     uint64_t scope = owner->second.scope;
     if (ownerPort &&
         expression.getSelector() == uint32_t(Relation::HighConnRel)) {

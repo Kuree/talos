@@ -3514,8 +3514,9 @@ bool physicalAssertionInstance(const Database &database,
     if (!vpiObjectSetContains(VPIObjectSetID::ImmediateAssertionObjects, kind))
       return false;
   } else if ((table != TableKind::Object && table != TableKind::StaticObject) ||
-             !vpiObjectSetContains(VPIObjectSetID::EarlyConcurrentAssertions,
-                                   kind)) {
+             (!vpiObjectSetContains(VPIObjectSetID::EarlyConcurrentAssertions,
+                                    kind) &&
+              kind != uint32_t(VPIObjectKind::PropertyInst))) {
     return false;
   }
   offset = recordedScopeOffset(database, table, source);
@@ -4268,11 +4269,18 @@ bool validateExpressions(const Database &database,
         talos::reflection::vpiObjectSetContains(
             talos::reflection::VPIObjectSetID::ConcurrentAssertionObjects,
             ownerKind);
+    uint16_t selector = read16(root + 12);
+    bool propertyExpression = (ownerKind == uint32_t(Kind::PropertySpec) &&
+                               (selector == uint16_t(Rel::ClockingEventRel) ||
+                                selector == uint16_t(Kind::PropertyExpr))) ||
+                              ((ownerKind == uint32_t(Kind::PropertySpec) ||
+                                ownerKind == uint32_t(Kind::PropertyInst)) &&
+                               selector == uint16_t(Rel::DisableConditionRel));
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
         ownerKind != uint32_t(Kind::PrimTerm) && !callArgument &&
-        !assertionClock)
+        !assertionClock && !propertyExpression)
       return false;
     uint32_t ownerIndex = talos::reflection::unpackTableIndex(read32(root));
     uint64_t physical = lowerBoundRelation(database, table, ownerIndex,
@@ -4586,6 +4594,7 @@ bool validateDatabaseImpl(const Database &database) {
   // validated record ordinals directly, with no allocation per declaration.
   std::vector<bool> reached(database.scopeCount + database.objectCount);
   uint64_t reachedCount = 0;
+  uint64_t propertyOccurrenceCount = 0, propertyInstanceCount = 0;
   bool hasGeneratedInstanceScopes = false;
   std::vector<uint64_t> pending{database.root};
   while (!pending.empty()) {
@@ -4608,6 +4617,10 @@ bool validateDatabaseImpl(const Database &database) {
     uint32_t intrinsicKind = recordVPIKind(record);
     bool internal = (caps & TALOS_RT_DESIGN_CAP_INTERNAL) != 0;
     using VPIKind = talos::reflection::VPIObjectKind;
+    bool isPropertyInstance = intrinsicKind == uint32_t(VPIKind::PropertyInst);
+    propertyInstanceCount += isPropertyInstance;
+    propertyOccurrenceCount +=
+        isPropertyInstance || intrinsicKind == uint32_t(VPIKind::PropertySpec);
     bool lexicalAnchor = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0 &&
                          (kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
                           kind == TALOS_RT_DESIGN_RECORD_FUNCTION ||
@@ -7402,6 +7415,10 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t flags = read16(object + 30);
     uint16_t supportedFlags = parameterSourceFlags;
     using namespace talos::reflection;
+    bool isPropertyInstance = vpiKind == uint32_t(VPIObjectKind::PropertyInst);
+    propertyInstanceCount += isPropertyInstance;
+    propertyOccurrenceCount +=
+        isPropertyInstance || vpiKind == uint32_t(VPIObjectKind::PropertySpec);
     if (flags & concurrentAssertionPropertyMask) {
       if (!vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
                                 vpiKind) ||
@@ -8209,6 +8226,8 @@ bool validateDatabaseImpl(const Database &database) {
     std::optional<uint32_t> reverse;
   };
   std::unordered_map<uint32_t, PackageAssertionOwner> packageAssertionOwners;
+  std::vector<bool> compactPropertyOwners, objectPropertyOwners;
+  uint64_t ownedProperties = 0, propertyDeclarationLinks = 0;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   std::unordered_set<uint64_t> staticLexicalChildren;
@@ -8914,6 +8933,35 @@ bool validateDatabaseImpl(const Database &database) {
     uint64_t sourceOffset = static_cast<uint64_t>(sourceRecord - database.data);
     uint64_t targetOffset = static_cast<uint64_t>(target - database.data);
     using Table = talos::reflection::TableKind;
+    bool ownsSpec = !iterate && targetKind == uint32_t(Kind::PropertySpec) &&
+                    (selector == uint32_t(Relation::PropertyRel) ||
+                     selector == uint32_t(Kind::PropertySpec));
+    bool ownsInstance = targetKind == uint32_t(Kind::PropertyInst) &&
+                        (selector == uint32_t(Relation::PropertyRel) ||
+                         selector == uint32_t(Kind::PropertyExpr) ||
+                         selector == uint32_t(Relation::OperandRel) ||
+                         selector == uint32_t(Relation::ArgumentRel) ||
+                         selector == uint32_t(Relation::ExprRel));
+    if (!iterate && sourceKind == uint32_t(Kind::PropertyInst) &&
+        selector == uint32_t(Kind::PropertyDecl))
+      ++propertyDeclarationLinks;
+    if (ownsSpec || ownsInstance) {
+      if ((targetTable != Table::StaticObject &&
+           targetTable != Table::Object) ||
+          recordedScopeOffset(database, sourceTable, sourceRecord) !=
+              recordedScopeOffset(database, targetTable, target))
+        return false;
+      auto &owners = targetTable == Table::StaticObject ? compactPropertyOwners
+                                                        : objectPropertyOwners;
+      if (owners.empty())
+        owners.resize(targetTable == Table::StaticObject
+                          ? database.staticObjectCount
+                          : database.objectCount);
+      if (owners[targetIndex])
+        return false;
+      owners[targetIndex] = true;
+      ++ownedProperties;
+    }
     const bool generateInventory =
         iterate && sourceKind == uint32_t(Kind::GenScope);
     const uint64_t generateScope =
@@ -9208,7 +9256,9 @@ bool validateDatabaseImpl(const Database &database) {
     }
     }
   }
-  if (!automaticGroupComplete() || callScopes.size() != callOwners.size())
+  if (!automaticGroupComplete() || callScopes.size() != callOwners.size() ||
+      ownedProperties != propertyOccurrenceCount ||
+      propertyDeclarationLinks != propertyInstanceCount)
     return false;
   // Older images can carry only one direction. When both exist they must
   // identify the same package, even if both packages share the physical root.

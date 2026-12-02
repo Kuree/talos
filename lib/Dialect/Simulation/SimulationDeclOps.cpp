@@ -1043,11 +1043,16 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
                          anchorKind == Kind::Switch || anchorKind == Kind::Udp;
   const bool sourceExpression =
       anchorKind == Kind::Constant || anchorKind == Kind::Operation;
-  if (sourceExpression || anchorKind == Kind::PrimTerm) {
+  bool propertyOccurrence =
+      anchorKind == Kind::PropertySpec || anchorKind == Kind::PropertyInst;
+  if (sourceExpression || anchorKind == Kind::PrimTerm || propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
         !getParentAttr() || getBackingAttr())
-      return emitOpError("source expression or primitive terminal requires "
-                         "unnamed immutable ownership");
+      return emitOpError(
+          propertyOccurrence
+              ? "property requires unnamed immutable ownership"
+              : "source expression or primitive terminal requires "
+                "unnamed immutable ownership");
   } else if (getHierarchicalName().empty()) {
     // IEEE 1800-2023 28.3 and 37.35. A scalar primitive can be discovered
     // by its owner even when the source supplies no name.
@@ -1099,6 +1104,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::ClockingBlock:
   case Kind::GenScope:
   case Kind::PropertyDecl:
+  case Kind::PropertySpec:
+  case Kind::PropertyInst:
   case Kind::SequenceDecl:
   case Kind::ModuleArray:
   case Kind::InterfaceArray:
@@ -1410,7 +1417,8 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     Kind childKind = static_cast<Kind>(getVpiKind());
     Kind parentKind = static_cast<Kind>(getVPILexicalOwnerKind(owner));
     if ((childKind == Kind::Constant || childKind == Kind::Operation ||
-         childKind == Kind::PrimTerm) &&
+         childKind == Kind::PrimTerm || childKind == Kind::PropertySpec ||
+         childKind == Kind::PropertyInst) &&
         getEnclosingScopeId() != getVPILexicalOwnerScope(owner))
       return emitOpError("source expression scope must match its exact owner");
     if (getUnresolvedValueParameterAttr() && parentKind != Kind::ClassDefn)
@@ -1502,6 +1510,20 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     case Kind::Constraint:
       legal =
           parentKind == Kind::ClassDefn || parentKind == Kind::ClassTypespec;
+      break;
+    case Kind::PropertySpec:
+    case Kind::PropertyInst:
+      legal = isa<SimVPIObjectAnchorOp>(owner) &&
+              (reflection::vpiObjectSetContains(
+                   reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+                   uint32_t(parentKind)) ||
+               (childKind == Kind::PropertySpec &&
+                parentKind == Kind::PropertyDecl) ||
+               (childKind == Kind::PropertyInst &&
+                parentKind == Kind::PropertySpec));
+      if (getOwnerOrdinal() != 0)
+        return emitOpError("property occurrence requires the owner's singular "
+                           "property slot");
       break;
     case Kind::PropertyDecl:
     case Kind::SequenceDecl:

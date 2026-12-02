@@ -345,6 +345,31 @@ module attributes {
     simulation.vpi_object.anchor @other_package id 52 type 600 in 0
         ordinal 3 hierarchy "other::" debug "other"
 
+    simulation.vpi_object.anchor @property_decl id 53 type 655 in 1
+        parent @top ordinal 15 hierarchy "top.prop_decl" debug "prop_decl"
+    simulation.vpi_object.anchor @decl_spec id 54 type 656 in 1
+        parent @property_decl ordinal 0 hierarchy "" debug ""
+    simulation.vpi_object.anchor @inline_spec id 55 type 656 in 1
+        parent @named_assertion ordinal 0 hierarchy "" debug ""
+    simulation.vpi_object.anchor @cover_property id 56 type 660 in 1
+        parent @unnamed_assertion ordinal 0 hierarchy "" debug ""
+    simulation.vpi_object.anchor @nested_property id 57 type 660 in 1
+        parent @inline_spec ordinal 0 hierarchy "" debug ""
+    simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
+        selector 655 handle ordinal 0 to <kind = symbol, symbol = @property_decl>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @nested_property>
+        selector 655 handle ordinal 0 to <kind = symbol, symbol = @property_decl>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @decl_spec>
+        selector 657 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @inline_spec>
+        selector 689 handle ordinal 0 to <kind = storage, id = 0 : i64>
+    simulation.vpi_expression.decl @cover_disable id 3 type 7 in 1
+        owned_by <kind = symbol, symbol = @cover_property> selector 689 handle ordinal 0
+        : !simulation.logic<1> <{vpi_type = #logic,
+          immutable_value = #simulation.frozen_constant<value = [0 : i1, 0 : i1], isSigned = false> : !simulation.logic<1>}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @cover_property>
+        selector 689 handle ordinal 0 to <kind = symbol, symbol = @cover_disable>
+
     simulation.vpi_expression.decl @assertion_clock id 2 type 39 in 1
         owned_by <kind = symbol, symbol = @named_assertion> selector 690 handle ordinal 0
         <{op_type = 39 : i32, source_only}>

@@ -2798,8 +2798,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
     for (sim::SimVPIObjectAnchorOp anchor : anchors) {
       auto parentSymbol = anchor.getParentAttr();
       ImageObjectRef target = anchorRefs.lookup(anchor);
-      const bool assertion = vpiObjectSetContains(
-          VPIObjectSetID::AssertionTargetObjects, target.vpiKind);
+      const bool propertyInstance =
+          target.vpiKind == uint32_t(VPIObjectKind::PropertyInst);
+      const bool assertion =
+          !propertyInstance &&
+          vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects,
+                               target.vpiKind);
       if (assertion)
         rootAssertions.emplace_back(anchor, target);
       // A named package is a root vpiInstance (37.10). Its compilation
@@ -2831,6 +2835,54 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       }
       ImageObjectRef source = lexicalOwnerRef(parent);
+      if (target.vpiKind == uint32_t(VPIObjectKind::PropertySpec) ||
+          propertyInstance) {
+        uint32_t selector = uint32_t(VPIRelationKind::PropertyRel);
+        if (source.vpiKind == uint32_t(VPIObjectKind::PropertyDecl))
+          selector = uint32_t(VPIObjectKind::PropertySpec);
+        else if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec))
+          selector = uint32_t(VPIObjectKind::PropertyExpr);
+        if (failed(addRelation(anchor, source.table, source.index,
+                               source.vpiKind, selector,
+                               VPITraversalMode::Handle, target.table,
+                               target.index, target.vpiKind)))
+          return {};
+        if (propertyInstance) {
+          auto directive = cast<sim::SimVPIObjectAnchorOp>(parent);
+          if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec)) {
+            auto owner = directive.getParentAttr();
+            directive = owner ? anchorsBySymbol.lookup(owner.getValue())
+                              : sim::SimVPIObjectAnchorOp{};
+          }
+          if (directive &&
+              vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
+                                   directive.getVpiKind())) {
+            rootAssertions.emplace_back(anchor, target);
+            uint32_t instance =
+                scopeIndices.lookup(anchor.getEnclosingScopeId());
+            if (failed(addAutomaticRelation(
+                    TableKind::Scope, instance,
+                    sim::vpiKindForScope(scopes[instance]), target.table,
+                    target.index, target.vpiKind,
+                    VPIAutomaticRelation::DirectChild, assertionSelector)))
+              return {};
+            auto owner = directive.getParentAttr();
+            auto generate = owner ? anchorsBySymbol.lookup(owner.getValue())
+                                  : sim::SimVPIObjectAnchorOp{};
+            if (generate &&
+                generate.getVpiKind() == uint32_t(VPIObjectKind::GenScope)) {
+              auto ref = anchorRefs.lookup(generate);
+              if (failed(addRelation(
+                      anchor, ref.table, ref.index, ref.vpiKind,
+                      assertionSelector, VPITraversalMode::Iterate,
+                      target.table, target.index, target.vpiKind,
+                      lexicalOrdinals[{generate, assertionSelector}]++)))
+                return {};
+            }
+          }
+        }
+        continue;
+      }
       if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::PrimTerm)) {
         if (failed(addRelation(
                 anchor, target.table, target.index, target.vpiKind,
