@@ -4116,6 +4116,9 @@ add("37.15", S({vpiRefObj}), vpiTaskFunc, Mode::Handle,
     S({vpiFunction, vpiTask}), Order::None);
 add("37.10", S({vpiModule, vpiPackage, vpiInterface, vpiProgram}), vpiTaskFunc,
     Mode::Iterate, S({vpiFunction, vpiTask}), Order::None);
+add("37.10", S({vpiFunction, vpiTask, vpiNettypeDecl}), vpiInstance,
+    Mode::Handle, S({vpiModule, vpiPackage, vpiInterface, vpiProgram}),
+    Order::None);
 add("37.10", S({vpiModule, vpiPackage, vpiInterface, vpiProgram}),
     vpiNamedEventArray, Mode::Iterate, S({vpiNamedEventArray}),
     Order::None);

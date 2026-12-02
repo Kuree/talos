@@ -11,7 +11,21 @@ status_t local_status = READY;
 payload_t unused_net;
 int local_global;
 
+interface owner_intf;
+  nettype int LocalNet;
+  task local_subroutine(); endtask
+endinterface
+
+program owner_prog;
+  nettype int LocalNet;
+  task local_subroutine(); endtask
+endprogram
+
 module top;
+  nettype int LocalNet;
+  task local_subroutine(); endtask
+  owner_intf io();
+  owner_prog pr();
   wire [1:0] from_package = wire_value;
   initial begin
     local_global = shared + ANON_READY + import_origin::qualified_only;

@@ -9417,6 +9417,11 @@ bool validateDatabaseImpl(const Database &database) {
     bool interconnect = false;
   };
   std::unordered_map<uint32_t, PackageNetOwner> packageNetOwners;
+  struct PackageNettypeOwner {
+    uint32_t inventory = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+  };
+  std::unordered_map<uint32_t, PackageNettypeOwner> packageNettypeOwners;
   // The two low bits record the typed inventory and internal-scope edges.
   // Array members use the same proof slot once their index entry is checked.
   constexpr uint8_t instanceInventory = 1, internalScope = 2;
@@ -9646,6 +9651,23 @@ bool validateDatabaseImpl(const Database &database) {
       using namespace talos::reflection;
       using Kind = VPIObjectKind;
       using Rel = VPIRelationKind;
+      if (selector == uint32_t(Rel::InstanceRel) &&
+          vpiObjectSetContains(VPIObjectSetID::TaskFunctionDeclObjects,
+                               sourceKind))
+        return false; // Derived from the subroutine's lexical scope.
+      if (selector == uint32_t(Rel::NetTypedefRel)) {
+        if (targetTable != TableKind::Object ||
+            recordKind(target) != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+            recordedScopeOffset(database, sourceTable, sourceRecord) !=
+                recordedScopeOffset(database, targetTable, target))
+          return false;
+        if (sourceKind == uint32_t(Kind::Package)) {
+          auto &owner = packageNettypeOwners[packedTarget];
+          if (owner.inventory != UINT32_MAX)
+            return false;
+          owner.inventory = relationEndpoint(sourceTable, sourceIndex);
+        }
+      }
       if (targetKind == uint32_t(Kind::SpecParam) &&
           selector == uint32_t(Kind::SpecParam)) {
         auto found = specparams.find(targetIndex);
@@ -10648,14 +10670,21 @@ bool validateDatabaseImpl(const Database &database) {
       // appear in the per-instance general relation table.
       return false;
     case talos::reflection::VPIAutomaticRelation::EnclosingInstance:
-      // A net in a package or $unit is physically stored under the design
-      // root. Only this exception needs an explicit enclosing instance.
+      // A declaration in a package or $unit is physically stored under
+      // the design root. Only this case needs an explicit reverse relation.
       if (iterate || selector != uint32_t(Relation::InstanceRel) ||
           sourceTable != Table::Object ||
-          (recordKind(sourceRecord) != TALOS_RT_DESIGN_RECORD_NET &&
-           sourceKind != uint32_t(Kind::InterconnectArray)) ||
           read64(sourceRecord + 16) != database.root ||
           targetKind != uint32_t(Kind::Package))
+        return false;
+      if (sourceKind == uint32_t(Kind::NettypeDecl)) {
+        if (recordKind(sourceRecord) != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
+          return false;
+        packageNettypeOwners[sourceReference].reverse = packedTarget;
+        break;
+      }
+      if (recordKind(sourceRecord) != TALOS_RT_DESIGN_RECORD_NET &&
+          sourceKind != uint32_t(Kind::InterconnectArray))
         return false;
       packageNetOwners[sourceIndex].reverse = packedTarget;
       break;
@@ -10789,6 +10818,10 @@ bool validateDatabaseImpl(const Database &database) {
   if (std::any_of(compilationUnits.begin(), compilationUnits.end(),
                   [](const auto &unit) { return !unit.second; }))
     return false;
+  // Older images can carry only the forward declaration inventory.
+  for (const auto &[declaration, owner] : packageNettypeOwners)
+    if (owner.reverse != UINT32_MAX && owner.reverse != owner.inventory)
+      return false;
   if (!importTargets.empty() || !importedEnumConstants.empty()) {
     using namespace talos::reflection;
     using Kind = VPIObjectKind;
@@ -15896,27 +15929,44 @@ talos_rt_status talos_rt_cached_vpi_relation_target(
                   : TALOS_RT_INVALID_HANDLE;
 }
 
-talos_rt_status talos_rt_cached_vpi_class_defn_instance(
-    const talos_rt_context *context, talos_rt_design_cursor_v1 definition,
+talos_rt_status talos_rt_cached_vpi_lexical_instance(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 declaration,
     talos_rt_design_cursor_v1 &instance, uint32_t &kind) noexcept {
   using namespace talos::reflection;
   const Database *database = cachedDatabase(context);
   if (!database)
     return TALOS_RT_INVALID_HANDLE;
-  // 37.31. The lexical scope chain already describes the owners of nested
-  // classes. Follow it without duplicating each containing instance in the
-  // image. The checkpoint detects a malformed cycle without allocating.
-  talos_rt_design_cursor_v1 owner = definition;
+  // IEEE 1800-2023 37.10 and 37.31. Reuse exact lexical ownership for
+  // subroutines and classes. The checkpoint detects cycles without storage.
+  talos_rt_design_cursor_v1 owner = declaration;
   uint64_t checkpoint = owner.offset, checkpointDistance = 1, traversed = 0;
   for (;;) {
     VPIRelationRange range{};
-    if (designVPIRelationRange(*database, owner,
-                               uint32_t(VPIRelationKind::ScopeRel), false,
-                               &range) != TALOS_RT_OK ||
-        range.count != 1)
+    auto status = designVPIRelationRange(
+        *database, owner, uint32_t(VPIRelationKind::ScopeRel), false, &range);
+    if (status == TALOS_RT_EOF) {
+      // Older images can omit the lexical row for a physical code unit.
+      const uint8_t *record = nullptr;
+      uint32_t recordType = 0;
+      if (owner.offset != declaration.offset ||
+          !getRecord(*database, owner.offset, record, recordType) ||
+          (recordType != TALOS_RT_DESIGN_RECORD_PROCESS &&
+           recordType != TALOS_RT_DESIGN_RECORD_FUNCTION) ||
+          !vpiObjectSetContains(VPIObjectSetID::TaskFunctionDeclObjects,
+                                recordVPIKind(record)))
+        return TALOS_RT_EOF;
+      while (designParent(*database, owner, &owner) == TALOS_RT_OK) {
+        kind = objectReferenceVPIKind(*database, owner.offset);
+        if (vpiObjectSetContains(VPIObjectSetID::InstanceObjects, kind)) {
+          instance = owner;
+          return TALOS_RT_OK;
+        }
+      }
       return TALOS_RT_EOF;
+    }
     bool statement = false;
-    if (designVPIRelationTarget(*database, range.first, &owner, &kind,
+    if (status != TALOS_RT_OK || range.count != 1 ||
+        designVPIRelationTarget(*database, range.first, &owner, &kind,
                                 &statement) != TALOS_RT_OK)
       return TALOS_RT_INVALID_DESIGN;
     if (!statement &&

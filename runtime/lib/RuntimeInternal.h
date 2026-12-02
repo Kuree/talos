@@ -4966,8 +4966,8 @@ talos_rt_cached_vpi_scope(const talos_rt_context *context, uint64_t scopeID,
                           talos_rt_design_cursor_v1 *outCursor) noexcept;
 std::optional<int32_t> talos_rt_cached_vpi_module_time_precision(
     const talos_rt_context *context) noexcept;
-talos_rt_status talos_rt_cached_vpi_class_defn_instance(
-    const talos_rt_context *context, talos_rt_design_cursor_v1 definition,
+talos_rt_status talos_rt_cached_vpi_lexical_instance(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 declaration,
     talos_rt_design_cursor_v1 &instance, uint32_t &kind) noexcept;
 // A named-event array leaf selects a private storage cell without creating
 // another public VPI identity. The offset is in bits relative to storage.

@@ -26,6 +26,7 @@ class LocalClass;
   class Nested;
   endclass
 endclass
+task local_task(); endtask
 function int local_fn(input int base, output int observed);
   static int count = 1;
   observed = count++;

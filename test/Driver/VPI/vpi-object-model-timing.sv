@@ -62,7 +62,7 @@ endmodule
 // CHECK-NEXT: vpiDelayControl objects=2 properties=5/6 relations=3/5 answers=16
 // CHECK-NEXT: vpiEventControl objects=1 properties=5/6 relations=3/5 answers=8
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
-// CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
+// CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=8 properties=11/11 relations=4/10 answers=120
 // CHECK-NEXT: vpiModPath objects=3 properties=9/9 relations=7/8 answers=44

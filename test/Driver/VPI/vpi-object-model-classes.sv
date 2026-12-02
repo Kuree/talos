@@ -76,13 +76,13 @@ endmodule
 // CHECK-NEXT: vpiConstant objects=26 properties=9/10 relations=3/5 answers=196
 // CHECK-NEXT: vpiDelayControl objects=1 properties=5/6 relations=3/5 answers=8
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
-// CHECK-NEXT: vpiFunction objects=9 properties=18/19 relations=5/26 answers=149
+// CHECK-NEXT: vpiFunction objects=9 properties=18/19 relations=6/27 answers=158
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiModule objects=1 properties=21/27 relations=5/52 answers=26
 // CHECK-NEXT: vpiParamAssign objects=1 properties=6/6 relations=3/6 answers=9
 // CHECK-NEXT: vpiParameter objects=2 properties=15/15 relations=4/12 answers=34
 // CHECK-NEXT: vpiRegBit objects=16 properties=21/24 relations=5/20 answers=408
-// CHECK-NEXT: vpiTask objects=2 properties=13/16 relations=2/22 answers=30
+// CHECK-NEXT: vpiTask objects=2 properties=13/16 relations=3/23 answers=32
 // CHECK-NEXT: vpiTimeQueue objects=1 properties=3/3 relations=0/1 answers=3
 // CHECK-NEXT: vpiRange objects=2 properties=6/6 relations=2/2 answers=16
 // CHECK-NEXT: vpiRegArray objects=2 properties=25/26 relations=7/25 answers=63

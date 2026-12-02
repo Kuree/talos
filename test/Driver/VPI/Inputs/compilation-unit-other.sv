@@ -21,8 +21,10 @@ endpackage
   wire [1:0] unit_net;
   parameter int WHICH = 22;
   typedef enum int {THERE = 2} Word;
+  nettype p::net_payload UnitNetType;
   class OtherClass;
   endclass
+  task local_task(); endtask
   function int local_fn(input int base, output int observed);
     static int count = 20;
     observed = count++;

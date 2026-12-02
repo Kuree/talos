@@ -12581,8 +12581,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
         return makeHandle(handle->owner, owner, ownerType);
     }
     if (type == vpiInstance) {
-      // A package net has no physical instance ancestor. Its lexical
-      // instance is recorded on the declaration, including for selections.
+      // Package declarations have no physical instance ancestor. The
+      // declaration records its lexical instance, including for selections.
       VPIRelationRange range{};
       uint32_t ownerType = 0;
       bool ownerIsStatement = false;
@@ -12650,8 +12650,12 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       handle->form == VPIObjectForm::Indexed && edge &&
       edge->automaticRelation ==
           talos::reflection::VPIAutomaticRelation::ParentScope;
+  const bool subroutineInstance =
+      type == vpiInstance && edge &&
+      (sourceType == vpiTask || sourceType == vpiFunction);
   talos_rt_status relationStatus =
-      (handle->form == VPIObjectForm::Design || indexedSimNet || indexedScope)
+      !subroutineInstance && (handle->form == VPIObjectForm::Design ||
+                              indexedSimNet || indexedScope)
           ? talos_rt_cached_vpi_relation_range(
                 handle->owner->context, handle->cursor,
                 static_cast<uint32_t>(type), false, &range)
@@ -12679,14 +12683,14 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   if (relationStatus != TALOS_RT_EOF)
     return nullptr;
-  if (type == vpiInstance && sourceType == vpiClassDefn &&
-      handle->form == VPIObjectForm::Design) {
+  if (type == vpiInstance && edge && handle->form == VPIObjectForm::Design &&
+      (sourceType == vpiClassDefn || subroutineInstance)) {
     talos_rt_design_cursor_v1 instance{};
     uint32_t instanceType = 0;
-    if (talos_rt_cached_vpi_class_defn_instance(
-            handle->owner->context, handle->cursor, instance, instanceType) ==
-        TALOS_RT_OK)
-      return makeRelatedHandle(handle, instance, instanceType);
+    if (talos_rt_cached_vpi_lexical_instance(handle->owner->context,
+                                             handle->cursor, instance,
+                                             instanceType) == TALOS_RT_OK)
+      return makeHandle(handle->owner, instance, instanceType);
     return nullptr;
   }
   if (type == vpiSimNet &&

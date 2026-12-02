@@ -110,7 +110,7 @@ endmodule
 // CHECK-NEXT: vpiForever objects=1 properties=5/6 relations=2/4 answers=7
 // CHECK-NEXT: vpiFork objects=1 properties=5/8 relations=2/21 answers=7
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
-// CHECK-NEXT: vpiFunction objects=2 properties=18/19 relations=5/26 answers=39
+// CHECK-NEXT: vpiFunction objects=2 properties=18/19 relations=6/27 answers=41
 // CHECK-NEXT: vpiIf objects=1 properties=6/7 relations=3/5 answers=9
 // CHECK-NEXT: vpiIfElse objects=1 properties=6/7 relations=2/6 answers=8
 // CHECK-NEXT: vpiInitial objects=3 properties=5/5 relations=4/5 answers=27
@@ -128,7 +128,7 @@ endmodule
 // CHECK-NEXT: vpiRepeat objects=2 properties=5/6 relations=3/5 answers=15
 // CHECK-NEXT: vpiRepeatControl objects=1 properties=5/5 relations=3/5 answers=8
 // CHECK-NEXT: vpiSysTaskCall objects=2 properties=7/9 relations=1/6 answers=16
-// CHECK-NEXT: vpiTask objects=1 properties=13/16 relations=4/22 answers=17
+// CHECK-NEXT: vpiTask objects=1 properties=13/16 relations=5/23 answers=18
 // CHECK-NEXT: vpiTaskCall objects=1 properties=7/8 relations=2/6 answers=9
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
 // CHECK-NEXT: vpiWait objects=2 properties=5/6 relations=3/5 answers=16

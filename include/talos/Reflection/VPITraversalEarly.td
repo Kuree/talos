@@ -268,6 +268,11 @@ def VPIEarlyInstanceProgramArrays : VPITraversalEdge<InstanceObjects,
   ProgramArray, IterateMode, ProgramArrayObjects, NoOrder, "37.10">;
 def VPIEarlyInstanceNettypeDecls : VPITraversalEdge<InstanceObjects,
   NetTypedefRel, IterateMode, VPIEarlyNettypeDecls, NoOrder, "37.10">;
+def VPIEarlyNettypeInstance : VPITraversalEdge<VPIEarlyNettypeDecls,
+  InstanceRel, HandleMode, InstanceObjects, NoOrder, "37.10", 0,
+  AutomaticEnclosingInstance>;
+def VPIEarlyTaskFunctionInstance : VPITraversalEdge<TaskFunctionDeclObjects,
+  InstanceRel, HandleMode, InstanceObjects, NoOrder, "37.10">;
 
 // 37.11 Instance arrays.
 def VPIEarlyInstanceArrayExpr : VPITraversalEdge<InstanceArrayObjects,

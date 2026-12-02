@@ -80,7 +80,7 @@ endmodule
 // CHECK-NEXT: vpiContAssign objects=7 properties=8/8 relations=4/6 answers=81
 // CHECK-NEXT: vpiDelayControl objects=2 properties=5/6 relations=3/5 answers=16
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
-// CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=2/26 answers=19
+// CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiGate objects=1 properties=14/14 relations=2/6 answers=16
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=17
 // CHECK-NEXT: vpiIODecl objects=9 properties=11/11 relations=7/10 answers=135

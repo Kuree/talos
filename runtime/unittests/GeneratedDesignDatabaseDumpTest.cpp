@@ -2739,6 +2739,25 @@ static void checkCompilationUnits(bool joined, bool writable) {
     ASSERT_TRUE(retargetedNet);
     HeaderWriter(duplicate.data()).setChecksum(imageChecksum(duplicate));
     EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+    llvm::copy(encoded.designDatabase, duplicate.begin());
+    bool retargetedNettype = false;
+    for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+      uint8_t *row = duplicate.data() + header.getRelationOffset() +
+                     i * RelationLayout.size;
+      RelationView relation(row);
+      if (unpackRelationSourceKind(relation.getSourceKindAndTable()) ==
+              uint32_t(VPIObjectKind::NettypeDecl) &&
+          relation.getSelector() == vpiInstance &&
+          relation.getTargetIndexAndTable() == compactUnits.back()) {
+        RelationWriter(row).setTargetIndexAndTable(compactUnits.front());
+        retargetedNettype = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(retargetedNettype);
+    HeaderWriter(duplicate.data()).setChecksum(imageChecksum(duplicate));
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
   }
 
   talos_rt_context *runtime = nullptr;
@@ -2785,7 +2804,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_NE(instances, nullptr);
   std::vector<vpiHandle> units, variables, typespecs, functions, counters,
       classes;
-  std::vector<vpiHandle> unitNets;
+  std::vector<vpiHandle> unitNets, unitNettypes;
   vpiHandle receiverNet = nullptr;
   std::vector<int> parameters;
   unsigned included = 0, other = 0, localClasses = 0, nestedClasses = 0;
@@ -2895,15 +2914,16 @@ static void checkCompilationUnits(bool joined, bool writable) {
                 (std::vector<std::string>{"outer_array", "unit_array",
                                           "unit_interconnect"}));
       EXPECT_EQ(lookup("unit_array[2]", instance), nullptr);
-      auto type = talos::test::findVPINamedMember(
-          instance, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
-          "UnitNetType");
-      ASSERT_NE(type, nullptr);
-      EXPECT_STREQ(vpi_get_str(vpiFullName, type), "$unit::UnitNetType");
-      vpi_release_handle(type);
     } else {
       EXPECT_EQ(arrays, nullptr);
     }
+    auto nettype = talos::test::findVPINamedMember(
+        instance, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
+        "UnitNetType");
+    ASSERT_NE(nettype, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, nettype), "$unit::UnitNetType");
+    checkOwner(nettype);
+    unitNettypes.push_back(nettype);
     vpiHandle members = vpi_iterate(vpiVariables, instance);
     ASSERT_NE(members, nullptr);
     while (vpiHandle member = vpi_scan(members)) {
@@ -2941,11 +2961,18 @@ static void checkCompilationUnits(bool joined, bool writable) {
         talos::test::findVPINamedMember(instance, vpiTaskFunc, "local_fn");
     ASSERT_NE(function, nullptr);
     EXPECT_STREQ(vpi_get_str(vpiFullName, function), "$unit::local_fn");
+    checkOwner(function);
     vpiHandle scope = vpi_handle(vpiScope, function);
     ASSERT_NE(scope, nullptr);
     EXPECT_EQ(vpi_compare_objects(scope, instance), 1);
     vpi_release_handle(scope);
     functions.push_back(function);
+    auto task =
+        talos::test::findVPINamedMember(instance, vpiTaskFunc, "local_task");
+    ASSERT_NE(task, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, task), vpiTask);
+    checkOwner(task);
+    vpi_release_handle(task);
     auto count =
         talos::test::findVPINamedMember(function, vpiVariables, "count");
     ASSERT_NE(count, nullptr);
@@ -2957,6 +2984,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_EQ(variables.size(), unitCount);
   ASSERT_EQ(typespecs.size(), unitCount);
   ASSERT_EQ(unitNets.size(), unitCount);
+  ASSERT_EQ(unitNettypes.size(), unitCount);
   ASSERT_NE(receiverNet, nullptr);
   EXPECT_EQ(included, 1u);
   EXPECT_EQ(other, joined ? 1u : 0u);
@@ -2974,6 +3002,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(counters[0], counters[1]), 0);
     EXPECT_EQ(vpi_compare_objects(classes[0], classes[1]), 0);
     EXPECT_EQ(vpi_compare_objects(unitNets[0], unitNets[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(unitNettypes[0], unitNettypes[1]), 0);
   }
   if (writable) {
     for (auto [ordinal, variable] : llvm::enumerate(variables)) {
@@ -3028,6 +3057,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
     vpi_release_handle(handle);
   for (vpiHandle net : unitNets)
     vpi_release_handle(net);
+  for (vpiHandle nettype : unitNettypes)
+    vpi_release_handle(nettype);
   vpiHandle packageClass =
       talos::test::findVPINamedMember(package, vpiClassDefn, "LocalClass");
   ASSERT_NE(packageClass, nullptr);
@@ -3059,11 +3090,18 @@ static void checkCompilationUnitImports(bool writable) {
   HeaderView header(encoded.designDatabase.data());
   std::optional<uint64_t> firstImport, duplicateImport;
   std::optional<uint32_t> unitVariable;
-  unsigned importCount = 0;
+  unsigned importCount = 0, nettypeInstanceRows = 0;
   for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
     uint64_t offset = header.getRelationOffset() + index * RelationLayout.size;
     RelationView row(encoded.designDatabase.data() + offset);
-    if (unpackRelationSourceKind(row.getSourceKindAndTable()) != vpiPackage)
+    uint32_t kind = unpackRelationSourceKind(row.getSourceKindAndTable());
+    if (row.getSelector() == vpiInstance &&
+        !relationSourceIsIterate(row.getSourceKindAndTable())) {
+      nettypeInstanceRows += kind == uint32_t(VPIObjectKind::NettypeDecl);
+      EXPECT_NE(kind, vpiTask);
+      EXPECT_NE(kind, vpiFunction);
+    }
+    if (kind != vpiPackage)
       continue;
     if (row.getSelector() == vpiImport) {
       ++importCount;
@@ -3074,6 +3112,7 @@ static void checkCompilationUnitImports(bool writable) {
     }
   }
   EXPECT_EQ(importCount, 9u);
+  EXPECT_EQ(nettypeInstanceRows, 1u);
   ASSERT_TRUE(firstImport && duplicateImport);
   auto replaceImport = [&](uint64_t offset, uint32_t replacement) {
     std::vector<uint8_t> image(encoded.designDatabase.begin(),
@@ -3136,6 +3175,23 @@ static void checkCompilationUnitImports(bool writable) {
     ASSERT_NE(entry.second, nullptr) << entry.first().str();
   EXPECT_EQ(lookup("import_facade::from_origin"), nullptr);
   EXPECT_EQ(lookup("shared"), nullptr);
+  for (const char *name : {"top", "top.io", "top.pr"}) {
+    vpiHandle instance = lookup(name);
+    ASSERT_NE(instance, nullptr) << name;
+    for (auto [selector, memberName] :
+         {std::pair<int, const char *>{vpiTaskFunc, "local_subroutine"},
+          {static_cast<int>(VPIRelationKind::NetTypedefRel), "LocalNet"}}) {
+      auto member =
+          talos::test::findVPINamedMember(instance, selector, memberName);
+      ASSERT_NE(member, nullptr) << name << "." << memberName;
+      vpiHandle owner = vpi_handle(vpiInstance, member);
+      ASSERT_NE(owner, nullptr);
+      EXPECT_EQ(vpi_compare_objects(owner, instance), 1);
+      vpi_release_handle(owner);
+      vpi_release_handle(member);
+    }
+    vpi_release_handle(instance);
+  }
 
   unsigned unitCount = 0;
   vpiHandle roots = vpi_iterate(vpiInstance, nullptr);
@@ -3179,6 +3235,12 @@ static void checkCompilationUnitImports(bool writable) {
       auto original = expected.find(names.back());
       ASSERT_NE(original, expected.end()) << names.back();
       EXPECT_EQ(vpi_compare_objects(imported, original->second), 1);
+      if (names.back() == "from_origin" || names.back() == "payload_t") {
+        vpiHandle owner = vpi_handle(vpiInstance, imported);
+        ASSERT_NE(owner, nullptr);
+        EXPECT_EQ(vpi_compare_objects(owner, origin), 1);
+        vpi_release_handle(owner);
+      }
       if (names.back() == "shared" && writable) {
         s_vpi_value value{};
         value.format = vpiIntVal;
@@ -3257,6 +3319,10 @@ TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
     auto method = talos::test::findVPINamedMember(item, vpiMethods, "run");
     ASSERT_NE(method, nullptr);
     EXPECT_STREQ(vpi_get_str(vpiFullName, method), "$unit::Item::run");
+    vpiHandle instance = vpi_handle(vpiInstance, method);
+    ASSERT_NE(instance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(instance, unit), 1);
+    vpi_release_handle(instance);
     methods.push_back(method);
     if (auto constructor =
             talos::test::findVPINamedMember(item, vpiMethods, "new")) {
@@ -3328,6 +3394,10 @@ TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
         ASSERT_NE(method, nullptr);
         EXPECT_STREQ(vpi_get_str(vpiFullName, method),
                      "shared::Wrapper#(Item)::run");
+        vpiHandle instance = vpi_handle(vpiInstance, method);
+        ASSERT_NE(instance, nullptr);
+        EXPECT_EQ(vpi_compare_objects(instance, package), 1);
+        vpi_release_handle(instance);
         vpi_release_handle(method);
       }
       auto definition = vpi_handle(vpiClassDefn, specialization);
@@ -4065,12 +4135,22 @@ TEST(GeneratedDesignDatabase, InheritedClassMembers) {
   ASSERT_EQ(methods.size(), 3u);
   ASSERT_EQ(typeMethods.size(), 3u);
   ASSERT_EQ(baseMethods.size(), 3u);
+  char topName[] = "top";
+  vpiHandle top = vpi_handle_by_name(topName, nullptr);
+  ASSERT_NE(top, nullptr);
   for (const char *name : {"visit", "other.visit", "ping"}) {
     ASSERT_EQ(methods.count(name), 1u);
     ASSERT_EQ(typeMethods.count(name), 1u);
     ASSERT_EQ(baseMethods.count(name), 1u);
     EXPECT_EQ(vpi_get(vpiType, methods.at(name)), vpiFunction);
+    for (auto *inventory : {&methods, &typeMethods, &baseMethods}) {
+      vpiHandle instance = vpi_handle(vpiInstance, inventory->at(name));
+      ASSERT_NE(instance, nullptr) << name;
+      EXPECT_EQ(vpi_compare_objects(instance, top), 1);
+      vpi_release_handle(instance);
+    }
   }
+  vpi_release_handle(top);
   EXPECT_STREQ(vpi_get_str(vpiFullName, typeMethods.at("visit")),
                "top.Derived.visit");
   EXPECT_EQ(

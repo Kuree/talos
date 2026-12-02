@@ -3350,6 +3350,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
               VPITraversalMode::Iterate, nettypeRef.table, nettypeRef.index,
               nettypeRef.vpiKind, nettypeOrdinals[owner]++)))
         return {};
+      // Named packages and compilation units share the physical design root.
+      // Only those owners need an explicit reverse relation.
+      if (ownerRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          failed(addRelation(
+              nettype, nettypeRef.table, nettypeRef.index, nettypeRef.vpiKind,
+              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
+              ownerRef.table, ownerRef.index, ownerRef.vpiKind)))
+        return {};
       if (FlatSymbolRefAttr alias = nettype.getDirectAliasAttr()) {
         auto target = nettypesBySymbol.find(alias.getValue());
         if (target == nettypesBySymbol.end()) {

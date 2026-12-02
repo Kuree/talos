@@ -6363,6 +6363,12 @@ LogicalResult SimDesignOp::verifyRegions() {
         resolveKind(relation.getTarget(), "target", targetIdentity);
     if (failed(targetKind))
       return failure();
+    if (relation.getSelector() ==
+            uint32_t(reflection::VPIRelationKind::InstanceRel) &&
+        reflection::vpiObjectSetContains(
+            reflection::VPIObjectSetID::TaskFunctionDeclObjects, *sourceKind))
+      return relation.emitOpError(
+          "task/function instance is derived from its lexical scope");
     auto mode = static_cast<reflection::VPITraversalMode>(
         static_cast<uint32_t>(relation.getMode()));
     auto symbolDeclaration = [&](VPIObjectRefAttr reference) -> Operation * {
