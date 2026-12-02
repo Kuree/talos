@@ -39,7 +39,7 @@ module attributes {
     simulation.scope.decl 10 parent 0 hierarchy "standalone" {vpi_kind = 602 : i32}
 
     simulation.net.decl 0 in 6 : !simulation.logic<4> design
-        hierarchy "top.i[2].bus" <{vpi_type = #vector}>
+        hierarchy "top.i[2].bus" <{vpi_type = #vector}> loc("netref.sv":21:5)
     simulation.net.decl 1 in 6 : !simulation.unpacked_array<1 : 0 x !simulation.logic<4>> design
         hierarchy "top.i[2].words" <{vpi_type = #words}>
     simulation.net.decl 2 in 10 : !simulation.logic<1> design
@@ -60,6 +60,11 @@ module attributes {
         : !simulation.unpacked_array<-1 : 0 x !simulation.unpacked_array<3 : 2 x !simulation.unpacked_array<0 : 2 x f64>>> design
         hierarchy "top.atomic_grid" <{nettype = @atomic_type, vpi_type = #nettype_grid}>
         {vpi_properties = #nettype_net}
+    simulation.net.decl 7 in 1 : !simulation.logic<1> design
+        hierarchy "top.implicit" <{vpi_type = #logic}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 26 : i32, value = true>]>}
+        loc("netref.sv":37:9)
 
     simulation.statement.decl 1 scope 1 type 8
     simulation.vpi_statement_relation.decl scope 1 type 32 selector 8 ordinal 0 modes 2 to 1

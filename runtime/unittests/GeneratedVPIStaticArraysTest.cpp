@@ -923,6 +923,25 @@ TEST(GeneratedVPIStaticArrays, NetOwnershipFollowsTheDeclaration) {
   EXPECT_EQ(vpi_handle(vpiModule, net), nullptr);
 }
 
+TEST(GeneratedVPIStaticArrays, ImplicitNetHasFirstReferenceFileAndZeroLine) {
+  VPIContext fixture;
+  fixture.start();
+
+  char implicitName[] = "top.implicit";
+  vpiHandle implicit = vpi_handle_by_name(implicitName, nullptr);
+  ASSERT_NE(implicit, nullptr);
+  EXPECT_EQ(vpi_get(vpiImplicitDecl, implicit), 1);
+  EXPECT_EQ(vpi_get(vpiLineNo, implicit), 0);
+  EXPECT_STREQ(vpi_get_str(vpiFile, implicit), "netref.sv");
+
+  char explicitName[] = "top.i[2].bus";
+  vpiHandle declared = vpi_handle_by_name(explicitName, nullptr);
+  ASSERT_NE(declared, nullptr);
+  EXPECT_EQ(vpi_get(vpiImplicitDecl, declared), 0);
+  EXPECT_EQ(vpi_get(vpiLineNo, declared), 21);
+  EXPECT_STREQ(vpi_get_str(vpiFile, declared), "netref.sv");
+}
+
 TEST(GeneratedVPIStaticArrays, IteratesUnpackedNetArrayLeaves) {
   VPIContext fixture;
   fixture.start();

@@ -14390,6 +14390,17 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
                : static_cast<PLI_INT32>(shape == VPIValueShape::Vector);
   }
   if (property == vpiLineNo) {
+    // IEEE 1800-2023 37.16 detail 9. An implicit net has a source file
+    // from its first reference, but no declaration line.
+    VPIFixedPropertyValue implicit{};
+    if (talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::NetPropertyObjects,
+            propertyDescriptor->sourceType) &&
+        talos_rt_cached_vpi_fixed_property(handle->owner->context,
+                                           handle->cursor, vpiImplicitDecl,
+                                           &implicit) == TALOS_RT_OK &&
+        implicit.payload != 0)
+      return 0;
     if (handle->originalTypeDefault) {
       VPITypeDefaultInfo original{};
       if (talos_rt_cached_vpi_type_default(

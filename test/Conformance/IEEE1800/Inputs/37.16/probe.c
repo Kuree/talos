@@ -36,6 +36,9 @@ void second(void) {
   printf(" member=%d %s value=%d\n", vpi_get(vpiArrayMember, member), vpi_get_str(vpiFullName, member), value(member));
   // Detail 9: an implicit net reports line 0.
   vpiHandle made = vpi_handle_by_name("top.made_up", 0);
-  printf("implicit type=%s implicit=%d line=%d value=%d\n", vpi_get_str(vpiType, made), vpi_get(vpiImplicitDecl, made),
+  printf("implicit type=%s implicit=%d line=%d value=%d",
+         vpi_get_str(vpiType, made), vpi_get(vpiImplicitDecl, made),
          vpi_get(vpiLineNo, made), value(made));
+  const char *file = vpi_get_str(vpiFile, made);
+  printf(" file=%s\n", file ? file : "<none>");
 }
