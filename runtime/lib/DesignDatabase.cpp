@@ -8890,8 +8890,9 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::DefinitionMemberExpr:
     case talos::reflection::VPIAutomaticRelation::
         DefinitionMemberInstanceRelation:
-      // These edges are reconstructed from the compact definition tables and
-      // must not also appear in the per-instance general relation table.
+    case talos::reflection::VPIAutomaticRelation::EnclosingInstance:
+      // These edges are reconstructed from the image and must not also
+      // appear in the per-instance general relation table.
       return false;
     }
 

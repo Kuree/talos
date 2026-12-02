@@ -123,8 +123,14 @@ add("37.17; 37.20",
     vpiModule, Mode::Handle, S({vpiModule}), Order::None);
 add("37.27", S({vpiNamedEvent, vpiNamedEventArray}), vpiModule, Mode::Handle,
     S({vpiModule}), Order::None);
-add("37.16", S({vpiNetArray, vpiInterconnectArray}), vpiModule, Mode::Handle,
-    S({vpiModule}), Order::None);
+const auto netKinds =
+    S({vpiNet, vpiNetBit, vpiNetArray, vpiUnionNet, vpiShortRealNet, vpiRealNet,
+       vpiByteNet, vpiShortIntNet, vpiIntNet, vpiLongIntNet, vpiBitNet,
+       vpiInterconnectNet, vpiInterconnectArray, vpiEnumNet, vpiIntegerNet,
+       vpiTimeNet, vpiStructNet, vpiPackedArrayNet});
+add("37.16", netKinds, vpiModule, Mode::Handle, S({vpiModule}), Order::None);
+add("37.10", netKinds, vpiInstance, Mode::Handle,
+    S({vpiPackage, vpiModule, vpiInterface, vpiProgram}), Order::None);
 add("37.45", S({vpiDelayDevice}), vpiModule, Mode::Handle, S({vpiModule}),
     Order::None);
 add("37.5", S({0, vpiModule}), vpiModule, Mode::Iterate, S({vpiModule}),

@@ -117,8 +117,8 @@ endmodule
 // CHECK-NEXT: vpiNamedBegin objects=1 properties=7/7 relations=4/21 answers=11
 // CHECK-NEXT: vpiNamedEvent objects=4 properties=12/12 relations=6/10 answers=68
 // CHECK-NEXT: vpiNamedFork objects=1 properties=7/8 relations=2/21 answers=9
-// CHECK-NEXT: vpiNet objects=1 properties=25/28 relations=6/22 answers=31
-// CHECK-NEXT: vpiNetBit objects=4 properties=25/28 relations=5/19 answers=120
+// CHECK-NEXT: vpiNet objects=1 properties=25/28 relations=8/24 answers=33
+// CHECK-NEXT: vpiNetBit objects=4 properties=25/28 relations=7/21 answers=128
 // CHECK-NEXT: vpiNullStmt objects=4 properties=5/6 relations=1/3 answers=24
 // CHECK-NEXT: vpiOperation objects=6 properties=7/11 relations=4/7 answers=65
 // CHECK-NEXT: vpiReg objects=2 properties=21/24 relations=9/24 answers=60

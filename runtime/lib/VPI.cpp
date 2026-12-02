@@ -12211,6 +12211,36 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       return nullptr;
     }
   };
+  const auto *edge = talos::reflection::findVPITraversal(
+      sourceType, static_cast<uint32_t>(type),
+      talos::reflection::VPITraversalMode::Handle);
+  if (edge && edge->automaticRelation ==
+                  talos::reflection::VPIAutomaticRelation::EnclosingInstance) {
+    // IEEE 1800-2023 37.10 details 2 and 3. Indexed handles start at
+    // their declaration. Source selects reach it through their operands,
+    // even when they are written in a different instance.
+    const auto *context = handle->owner->context;
+    talos_rt_design_cursor_v1 owner = handle->cursor;
+    if (handle->form == VPIObjectForm::Design) {
+      VPIExpressionInfo expression{};
+      while (talos_rt_cached_vpi_expression(context, owner, &expression) ==
+             TALOS_RT_OK) {
+        uint32_t operandType = 0;
+        if (talos_rt_cached_vpi_expression_operand(context, owner, 0, &owner,
+                                                   &operandType) != TALOS_RT_OK)
+          return nullptr;
+      }
+    }
+    while (talos_rt_cached_design_parent(context, owner, &owner) ==
+           TALOS_RT_OK) {
+      uint32_t ownerType = 0;
+      if (talos_rt_cached_vpi_type(context, owner, &ownerType) != TALOS_RT_OK)
+        return nullptr;
+      if (talos::reflection::vpiObjectSetContains(edge->targets, ownerType))
+        return makeHandle(handle->owner, owner, ownerType);
+    }
+    return nullptr;
+  }
   VPIRelationRange range{};
   bool indexedSimNet =
       handle->form == VPIObjectForm::Indexed && type == vpiSimNet;
@@ -12295,9 +12325,6 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   if (vpiHandle semantic = makeSemanticRelation(handle, type))
     return semantic;
-  const auto *edge = talos::reflection::findVPITraversal(
-      sourceType, static_cast<uint32_t>(type),
-      talos::reflection::VPITraversalMode::Handle);
   if (edge && edge->automaticRelation ==
                   talos::reflection::VPIAutomaticRelation::ParentScope) {
     // Static declarations and anchored code units carry lexical ownership in

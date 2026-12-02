@@ -1,3 +1,12 @@
+#logic = #simulation.vpi_type<kind = logic, isSigned = false,
+    isFourState = true, range = [0, 0], children = [], childNames = []>
+#vector = #simulation.vpi_type<kind = logic, isSigned = false,
+    isFourState = true, range = [3, 0], children = [], childNames = []>
+#words = #simulation.vpi_type<kind = unpacked_array, isSigned = false,
+    isFourState = true, range = [1, 0], children = [#vector], childNames = []>
+#index = #simulation.vpi_type<kind = int, isSigned = true,
+    isFourState = false, range = [31, 0], children = [], childNames = []>
+
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",
   llvm.target_triple = "x86_64-unknown-linux-gnu"
@@ -13,6 +22,30 @@ module attributes {
     simulation.scope.decl 7 parent 1 hierarchy "top.p[-2]" {vpi_kind = 602 : i32}
     simulation.scope.decl 8 parent 1 hierarchy "top.generated[-3].child" {vpi_kind = 32 : i32}
     simulation.scope.decl 9 parent 1 hierarchy "top.conditional.child" {vpi_kind = 32 : i32}
+    simulation.scope.decl 10 parent 0 hierarchy "standalone" {vpi_kind = 602 : i32}
+
+    simulation.net.decl 0 in 6 : !simulation.logic<4> design
+        hierarchy "top.i[2].bus" <{vpi_type = #vector}>
+    simulation.net.decl 1 in 6 : !simulation.unpacked_array<1 : 0 x !simulation.logic<4>> design
+        hierarchy "top.i[2].words" <{vpi_type = #words}>
+    simulation.net.decl 2 in 10 : !simulation.logic<1> design
+        hierarchy "standalone.net" <{vpi_type = #logic}>
+
+    simulation.statement.decl 1 scope 1 type 8
+    simulation.vpi_statement_relation.decl scope 1 type 32 selector 8 ordinal 0 modes 2 to 1
+    simulation.vpi_expression.decl @bus_bit id 0 type 37 in 1
+        owned_by <kind = statement, id = 1 : i64> selector 82 handle ordinal 0
+        : !simulation.logic<1> <{vpi_type = #logic}>
+    simulation.vpi_expression.decl @bit_index id 1 type 7 in 1
+        owned_by <kind = symbol, symbol = @bus_bit> selector 78 handle ordinal 0
+        : i32 <{vpi_type = #index,
+          immutable_value = #simulation.frozen_constant<value = [2 : i32, 0 : i32], isSigned = true> : i32}>
+    simulation.vpi_relation.decl <kind = statement, id = 1 : i64>
+        selector 82 handle ordinal 0 to <kind = symbol, symbol = @bus_bit>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @bus_bit>
+        selector 81 handle ordinal 0 to <kind = net, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @bus_bit>
+        selector 78 handle ordinal 0 to <kind = symbol, symbol = @bit_index>
 
     simulation.vpi_object.anchor @top id 0 type 32 in 1 ordinal 0
         hierarchy "top" debug "top" <{

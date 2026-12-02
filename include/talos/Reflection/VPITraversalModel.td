@@ -113,6 +113,9 @@ def AutomaticDefinitionMemberExpr :
 // share downstream connectivity accidentally.
 def AutomaticDefinitionMemberInstanceRelation :
     VPIAutomaticRelation<"DefinitionMemberInstanceRelation", 8>;
+// Resolve the containing instance from the existing owner chain, without
+// storing a relation for each declaration or selection.
+def AutomaticEnclosingInstance : VPIAutomaticRelation<"EnclosingInstance", 9>;
 
 // statementContainment marks forward structural ownership of Statement-family
 // targets. Sources may be scopes, code units/processes, assertions, or other

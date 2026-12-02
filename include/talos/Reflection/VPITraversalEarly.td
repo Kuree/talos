@@ -403,8 +403,13 @@ def VPIEarlyNetBitIndex : VPITraversalEdge<
   VPIEarlyOrdinaryExpressions, NoOrder, "37.16">;
 def VPIEarlyNetIndices : VPITraversalEdge<VPIEarlyNets, IndexRel, IterateMode,
   VPIEarlyOrdinaryExpressions, IndexOrder, "37.16">;
-def VPIEarlyArrayNetModule : VPITraversalEdge<NetArrayObjects, Module,
-  HandleMode, ModuleTarget, NoOrder, "37.16">;
+def VPIEarlyNetModule : VPITraversalEdge<NetObjects, Module,
+  HandleMode, ModuleTarget, NoOrder, "37.16", 0, AutomaticEnclosingInstance>;
+// Net bits and interconnect array views retain the instance of their net
+// declaration (IEEE 1800-2023 37.10 detail 3).
+def VPIEarlyNetInstance : VPITraversalEdge<NetObjects, InstanceRel,
+  HandleMode, VPIEarlyInstances, NoOrder, "37.10", 0,
+  AutomaticEnclosingInstance>;
 def VPIEarlyArrayNetRanges : VPITraversalEdge<NetArrayObjects, Range,
   IterateMode, RangeObjects, IndexOrder, "37.16; 37.24">;
 def VPIEarlyOrdinaryNetParentSources : VPIObjectSet<

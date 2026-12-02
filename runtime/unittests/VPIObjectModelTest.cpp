@@ -76,7 +76,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
   EXPECT_FALSE(hasRefObjectTypespecActual(vpiParameter));
 }
 
-constexpr size_t kExpectedTraversalCount = 1914;
+constexpr size_t kExpectedTraversalCount = 1948;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
 constexpr size_t kExpectedPropertyCount = 2341;
@@ -937,6 +937,10 @@ TEST(VPIObjectModel, AutomaticRelationsAreExplicitStructuralEdges) {
       requireTraversal(vpiIODecl, vpiExpr, Mode::Handle).targets, vpiRefObj));
   EXPECT_EQ(requireTraversal(vpiReg, vpiModule, Mode::Handle).automaticRelation,
             Automatic::ParentScope);
+  for (uint32_t net : {vpiNet, vpiNetBit, vpiNetArray, vpiInterconnectNet})
+    for (uint32_t selector : {vpiModule, vpiInstance})
+      EXPECT_EQ(requireTraversal(net, selector, Mode::Handle).automaticRelation,
+                Automatic::EnclosingInstance);
   EXPECT_EQ(
       requireTraversal(vpiAliasStmt, vpiModule, Mode::Handle).automaticRelation,
       Automatic::ParentScope);

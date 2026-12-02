@@ -724,6 +724,49 @@ TEST(GeneratedVPIStaticArrays, TraversesSparseAndEmptyGenerateArrays) {
   EXPECT_EQ(vpi_release_handle(empty), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, NetOwnershipFollowsTheDeclaration) {
+  VPIContext fixture;
+  fixture.start();
+
+  // IEEE 1800-2023 37.10 details 2 and 3, including a bit select written
+  // in the enclosing module that names a net in the interface.
+  char topName[] = "top";
+  vpiHandle top = vpi_handle_by_name(topName, nullptr);
+  ASSERT_NE(top, nullptr);
+  vpiHandle assignments = vpi_iterate(vpiContAssign, top);
+  ASSERT_NE(assignments, nullptr);
+  vpiHandle assignment = vpi_scan(assignments);
+  ASSERT_NE(assignment, nullptr);
+  vpiHandle sourceSelect = vpi_handle(vpiRhs, assignment);
+  ASSERT_NE(sourceSelect, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, sourceSelect), vpiNetBit);
+  EXPECT_EQ(vpi_scan(assignments), nullptr);
+
+  char interfaceName[] = "top.i[2]";
+  vpiHandle interface = vpi_handle_by_name(interfaceName, nullptr);
+  ASSERT_NE(interface, nullptr);
+  for (const char *name : {"top.i[2].bus", "top.i[2].bus[2]", "top.i[2].words",
+                           "top.i[2].words[0]", "top.i[2].words[0][2]"}) {
+    SCOPED_TRACE(name);
+    vpiHandle net = vpi_handle_by_name(const_cast<char *>(name), nullptr);
+    ASSERT_NE(net, nullptr);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiInstance, net), interface), 1);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, net), top), 1);
+  }
+  EXPECT_EQ(
+      vpi_compare_objects(vpi_handle(vpiInstance, sourceSelect), interface), 1);
+  EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, sourceSelect), top), 1);
+
+  char standaloneName[] = "standalone";
+  char netName[] = "standalone.net";
+  vpiHandle standalone = vpi_handle_by_name(standaloneName, nullptr);
+  vpiHandle net = vpi_handle_by_name(netName, nullptr);
+  ASSERT_NE(standalone, nullptr);
+  ASSERT_NE(net, nullptr);
+  EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiInstance, net), standalone), 1);
+  EXPECT_EQ(vpi_handle(vpiModule, net), nullptr);
+}
+
 TEST(GeneratedVPIStaticArrays, TraversesInstancesInsideGenerateScopes) {
   VPIContext fixture;
   fixture.start();

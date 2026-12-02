@@ -930,7 +930,8 @@ bool validateVPIObjectModel(const RecordKeeper &records) {
       {"DefinitionMember", 5},
       {"DefinitionMemberParent", 6},
       {"DefinitionMemberExpr", 7},
-      {"DefinitionMemberInstanceRelation", 8}};
+      {"DefinitionMemberInstanceRelation", 8},
+      {"EnclosingInstance", 9}};
   const std::pair<StringRef, uint32_t> supportedIndexedAccessKinds[] = {
       {"PortElement", 0},
       {"NetElement", 1},
@@ -1688,6 +1689,15 @@ bool validateVPIObjectModel(const RecordKeeper &records) {
         if (!acceptsScope) {
           PrintError(edge->getLoc(),
                      "automatic parent-scope edge cannot target a scope");
+          return false;
+        }
+      }
+      if (automaticName == "EnclosingInstance") {
+        StringRef name = selector->getValueAsString("apiName");
+        if (name != "vpiModule" && name != "vpiInstance") {
+          PrintError(edge->getLoc(),
+                     "automatic enclosing-instance selector is not "
+                     "vpiModule or vpiInstance");
           return false;
         }
       }
@@ -3747,7 +3757,7 @@ inline constexpr bool validateVPIObjectModelImageStructure(const uint8_t *data,
         !descriptor || descriptor->inverseSelector != inverseSelector ||
         !automaticTargetsValid ||
         automaticRelation > static_cast<uint8_t>(
-            VPIAutomaticRelation::DefinitionMemberInstanceRelation) ||
+            VPIAutomaticRelation::EnclosingInstance) ||
         (automaticRelation !=
              static_cast<uint8_t>(VPIAutomaticRelation::None) &&
          ((flagsAndOrder & vpiObjectModelImageStatementContainment) != 0 ||
