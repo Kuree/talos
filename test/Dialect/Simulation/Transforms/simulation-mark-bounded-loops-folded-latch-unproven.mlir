@@ -5,9 +5,9 @@
 // Marking restores a latch for every conditional backedge, then removes each
 // one whose loop it does not prove. In these functions no loop is proven, so
 // every branch keeps its original successor and operands, including a case
-// arm's operand segment, and no block is added. A four-state inner loop that
-// starts at the invariant `i + 1` is not proven, so the four-state triangular
-// nest also stays unmarked.
+// arm's operand segment, and no block is added. A four-state inner loop whose
+// bound has an unknown bit is not proven, so the four-state triangular nest,
+// whose outer latch is folded into the inner exit edge, also stays unmarked.
 module {
   simulation.design @loops {
     simulation.scope.decl 0
@@ -95,6 +95,7 @@ module {
       %zero = simulation.logic.constant 0 : i8, 0 : i8 : !simulation.logic<8>
       %one = simulation.logic.constant 1 : i8, 0 : i8 : !simulation.logic<8>
       %limit = simulation.logic.constant 3 : i8, 0 : i8 : !simulation.logic<8>
+      %unknown_limit = simulation.logic.constant 3 : i8, 4 : i8 : !simulation.logic<8>
       cf.br ^outer(%zero : !simulation.logic<8>)
     ^outer(%i: !simulation.logic<8>):
       %more = simulation.logic.compare slt %i, %limit : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<1>
@@ -104,7 +105,7 @@ module {
       %next = simulation.logic.binary add %i, %one : !simulation.logic<8>
       cf.br ^inner(%next : !simulation.logic<8>)
     ^inner(%j: !simulation.logic<8>):
-      %again = simulation.logic.compare slt %j, %limit : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<1>
+      %again = simulation.logic.compare slt %j, %unknown_limit : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<1>
       %stay = simulation.logic.is_true %again : !simulation.logic<1>
       cf.cond_br %stay, ^body, ^outer(%next : !simulation.logic<8>)
     ^body:

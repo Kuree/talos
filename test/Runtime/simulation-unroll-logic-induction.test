@@ -7,10 +7,11 @@
 // RUN: opt %t.unrolled.ll -passes='coro-early,coro-split<reuse-storage>,coro-cleanup,default<O3>' -S -o %t.unrolled.o3.ll
 // RUN: %target_cxx -O3 %t.unrolled.o3.ll %runtime_link_flags -o %t.o3.exe && %t.o3.exe | diff -u %t.loop.out -
 
-// Exact observer order, signed induction, zero-trip effects and unsigned
-// high-bit values. Packed writes retain both X/Z bits, observe earlier
-// iterations through aliased source/destination references, and preserve
-// the untouched adjacent 79-bit element (LRM 4.6, 11.6.1, 12.7.1).
+// Exact observer order, signed induction, zero-trip effects, unsigned
+// high-bit values, and nests whose inner starts are `i + 1` and `3 - i`.
+// Packed writes retain both X/Z bits, observe earlier iterations through
+// aliased source/destination references, and preserve the untouched adjacent
+// 79-bit element (LRM 4.6, 11.6.1, 12.7.1).
 // CHECK: visit 01
 // CHECK-NEXT: visit ff
 // CHECK-NEXT: visit fd
@@ -20,6 +21,12 @@
 // CHECK-NEXT: visit fa
 // CHECK-NEXT: visit fb
 // CHECK-NEXT: visit fc
+// CHECK-NEXT: visit 01
+// CHECK-NEXT: visit 02
+// CHECK-NEXT: visit 02
+// CHECK-NEXT: visit 03
+// CHECK-NEXT: visit 02
+// CHECK-NEXT: visit 02
 // CHECK-NEXT: packed 1
 // CHECK-NEXT: packed 1
 // CHECK-NEXT: packed 1

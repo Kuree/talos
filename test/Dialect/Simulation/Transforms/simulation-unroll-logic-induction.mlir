@@ -24,6 +24,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 6 in 0 function hierarchy "observe_element"
     simulation.code_unit.decl 7 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 8 in 0 function hierarchy "unsigned_direct"
+    simulation.code_unit.decl 9 in 0 function hierarchy "triangular"
+    simulation.code_unit.decl 10 in 0 function hierarchy "dependent_descending"
 
     // MARK-LABEL: simulation.func @descending
     // MARK: schedule.bounded_loop_header
@@ -197,6 +199,94 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.return
     }
 
+    // `for (integer j = i + 1; ...)` inside a loop over `i`: the inner start is
+    // a sum of a known induction and a known constant, so it is known (IEEE
+    // 1800-2023 11.4.3) and bounded by the outer range. The outer latch is the
+    // inner exit edge, as after CSE merges both `i + 1`.
+    // MARK-LABEL: simulation.func @triangular
+    // MARK-COUNT-2: schedule.bounded_loop_header
+    // CHECK-LABEL: simulation.func @triangular
+    // CHECK-DAG: %[[ONE:.*]] = simulation.logic.constant 1 : i8, 0 : i8
+    // CHECK-DAG: %[[TWO:.*]] = simulation.logic.constant 2 : i8, 0 : i8
+    // CHECK-NOT: cf.cond_br
+    // CHECK: simulation.ref.store %[[ONE]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.ref.store %[[TWO]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.ref.store %[[TWO]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.return
+    simulation.func @triangular(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 9 : i64}> {
+      %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !counter
+      %limit = simulation.logic.constant 3 : i8, 0 : i8 : !counter
+      cf.br ^outer(%zero : !counter)
+    ^outer(%i: !counter):
+      %outer_comparison = simulation.logic.compare slt %i, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %outer_test = simulation.logic.is_true %outer_comparison : !simulation.logic<1>
+      cf.cond_br %outer_test, ^enter, ^exit
+    ^enter:
+      %next_i = simulation.logic.binary add %i, %one : !counter
+      cf.br ^inner(%next_i : !counter)
+    ^inner(%j: !counter):
+      %inner_comparison = simulation.logic.compare slt %j, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %inner_test = simulation.logic.is_true %inner_comparison : !simulation.logic<1>
+      cf.cond_br %inner_test, ^body, ^outer(%next_i : !counter)
+    ^body:
+      simulation.ref.store %j to %out : !counter, !simulation.ref<!counter>
+      simulation.call @observe_counter(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
+      %next_j = simulation.logic.binary add %j, %one : !counter
+      cf.br ^inner(%next_j : !counter)
+    ^exit:
+      simulation.return
+    }
+
+    // `for (int j = 3 - i; j > 1; --j)` with `j` wider than `i`: zero
+    // extension and subtraction keep the start known (11.6.1, 11.4.3), and it
+    // lies in [2, 3] for `i` in [0, 1].
+    // MARK-LABEL: simulation.func @dependent_descending
+    // MARK-COUNT-2: schedule.bounded_loop_header
+    // CHECK-LABEL: simulation.func @dependent_descending
+    // CHECK-DAG: %[[TWO:.*]] = simulation.logic.constant 2 : i8, 0 : i8
+    // CHECK-DAG: %[[THREE:.*]] = simulation.logic.constant 3 : i8, 0 : i8
+    // CHECK-NOT: cf.cond_br
+    // CHECK: simulation.ref.store %[[THREE]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.ref.store %[[TWO]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.ref.store %[[TWO]]
+    // CHECK-NEXT: simulation.call @observe_counter
+    // CHECK-NEXT: simulation.return
+    simulation.func @dependent_descending(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 10 : i64}> {
+      %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !counter
+      %two = simulation.logic.constant 2 : i8, 0 : i8 : !counter
+      %wide_one = simulation.logic.constant 1 : i16, 0 : i16 : !simulation.logic<16>
+      %wide_three = simulation.logic.constant 3 : i16, 0 : i16 : !simulation.logic<16>
+      cf.br ^outer(%zero : !counter)
+    ^outer(%i: !counter):
+      %outer_comparison = simulation.logic.compare slt %i, %two : (!counter, !counter) -> !simulation.logic<1>
+      %outer_test = simulation.logic.is_true %outer_comparison : !simulation.logic<1>
+      cf.cond_br %outer_test, ^enter, ^exit
+    ^enter:
+      %wide_i = simulation.logic.resize %i signed = false : !counter -> !simulation.logic<16>
+      %start = simulation.logic.binary sub %wide_three, %wide_i : !simulation.logic<16>
+      %next_i = simulation.logic.binary add %i, %one : !counter
+      cf.br ^inner(%start : !simulation.logic<16>)
+    ^inner(%j: !simulation.logic<16>):
+      %inner_comparison = simulation.logic.compare sgt %j, %wide_one : (!simulation.logic<16>, !simulation.logic<16>) -> !simulation.logic<1>
+      %inner_test = simulation.logic.is_true %inner_comparison : !simulation.logic<1>
+      cf.cond_br %inner_test, ^body, ^outer(%next_i : !counter)
+    ^body:
+      %narrow = simulation.logic.resize %j signed = false : !simulation.logic<16> -> !counter
+      simulation.ref.store %narrow to %out : !counter, !simulation.ref<!counter>
+      simulation.call @observe_counter(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
+      %next_j = simulation.logic.binary sub %j, %wide_one : !simulation.logic<16>
+      cf.br ^inner(%next_j : !simulation.logic<16>)
+    ^exit:
+      simulation.return
+    }
+
     simulation.func @observe_counter(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
       %value = simulation.ref.load %out : !simulation.ref<!counter> -> !counter
       %format = simulation.bytes.constant "visit %h"
@@ -218,6 +308,8 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.call @ascending(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
       simulation.call @zero_trip(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
       simulation.call @unsigned_direct(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
+      simulation.call @triangular(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
+      simulation.call @dependent_descending(%ctx, %out) : (!simulation.context, !simulation.ref<!counter>) -> ()
       %array = simulation.context.storage %ctx[1] : !simulation.ref<!array>
       %neighbor = simulation.ref.subelement %array[[0]] : !simulation.ref<!array> -> !simulation.ref<!element>
       %x = simulation.logic.constant 0 : i79, -1 : i79 : !element

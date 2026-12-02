@@ -68,6 +68,7 @@ add_mlir_library(TalosSimulationAnalysis
   MLIRControlFlowDialect
   MLIRControlFlowInterfaces
   MLIRFuncDialect
+  MLIRInferIntRangeCommon
   MLIRLLVMDialect
   MLIRTransforms
   MLIRUBDialect

@@ -21,6 +21,8 @@ module {
     simulation.code_unit.decl 11 in 0 function hierarchy "header_observer"
     simulation.code_unit.decl 12 in 0 function hierarchy "different_entries"
     simulation.code_unit.decl 13 in 0 task hierarchy "suspension"
+    simulation.code_unit.decl 14 in 0 function hierarchy "unknown_dependent_init"
+    simulation.code_unit.decl 15 in 0 function hierarchy "x_operand_init"
 
     // CHECK-LABEL: simulation.func @unknown_init
     // CHECK: cf.cond_br
@@ -361,6 +363,76 @@ module {
       %step = simulation.logic.constant 1 : i8, 0 : i8 : !counter
       %next = simulation.logic.binary add %i, %step : !counter
       cf.br ^head(%next : !counter)
+    ^exit:
+      simulation.return
+    }
+
+    // A start computed from a value that may hold X or Z proves nothing about
+    // termination, even when its other operand is a known induction.
+    // CHECK-LABEL: simulation.func @unknown_dependent_init
+    // CHECK: cf.cond_br
+    // CHECK: simulation.ref.store
+    // CHECK-NOT: simulation.ref.store
+    // CHECK: simulation.return
+    // MARK-LABEL: simulation.func @unknown_dependent_init
+    // MARK-NOT: schedule.bounded_loop_
+    // MARK: simulation.return
+    simulation.func @unknown_dependent_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}, %offset: !counter {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
+      %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !counter
+      %limit = simulation.logic.constant 3 : i8, 0 : i8 : !counter
+      cf.br ^outer(%zero : !counter)
+    ^outer(%i: !counter):
+      %outer_comparison = simulation.logic.compare slt %i, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %outer_test = simulation.logic.is_true %outer_comparison : !simulation.logic<1>
+      cf.cond_br %outer_test, ^enter, ^exit
+    ^enter:
+      %start = simulation.logic.binary add %i, %offset : !counter
+      %next_i = simulation.logic.binary add %i, %one : !counter
+      cf.br ^inner(%start : !counter)
+    ^inner(%j: !counter):
+      %inner_comparison = simulation.logic.compare slt %j, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %inner_test = simulation.logic.is_true %inner_comparison : !simulation.logic<1>
+      cf.cond_br %inner_test, ^body, ^outer(%next_i : !counter)
+    ^body:
+      simulation.ref.store %j to %out : !counter, !simulation.ref<!counter>
+      %next_j = simulation.logic.binary add %j, %one : !counter
+      cf.br ^inner(%next_j : !counter)
+    ^exit:
+      simulation.return
+    }
+
+    // An X bit in a constant operand makes the whole sum X (11.4.3).
+    // CHECK-LABEL: simulation.func @x_operand_init
+    // CHECK: cf.cond_br
+    // CHECK: simulation.ref.store
+    // CHECK-NOT: simulation.ref.store
+    // CHECK: simulation.return
+    // MARK-LABEL: simulation.func @x_operand_init
+    // MARK-NOT: schedule.bounded_loop_
+    // MARK: simulation.return
+    simulation.func @x_operand_init(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %out: !simulation.ref<!counter> {simulation.capture_kind = 1 : i32}) <{entry_kind = 8 : i32, code_unit_id = 15 : i64}> {
+      %zero = simulation.logic.constant 0 : i8, 0 : i8 : !counter
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !counter
+      %offset = simulation.logic.constant 1 : i8, 2 : i8 : !counter
+      %limit = simulation.logic.constant 3 : i8, 0 : i8 : !counter
+      cf.br ^outer(%zero : !counter)
+    ^outer(%i: !counter):
+      %outer_comparison = simulation.logic.compare slt %i, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %outer_test = simulation.logic.is_true %outer_comparison : !simulation.logic<1>
+      cf.cond_br %outer_test, ^enter, ^exit
+    ^enter:
+      %start = simulation.logic.binary add %i, %offset : !counter
+      %next_i = simulation.logic.binary add %i, %one : !counter
+      cf.br ^inner(%start : !counter)
+    ^inner(%j: !counter):
+      %inner_comparison = simulation.logic.compare slt %j, %limit : (!counter, !counter) -> !simulation.logic<1>
+      %inner_test = simulation.logic.is_true %inner_comparison : !simulation.logic<1>
+      cf.cond_br %inner_test, ^body, ^outer(%next_i : !counter)
+    ^body:
+      simulation.ref.store %j to %out : !counter, !simulation.ref<!counter>
+      %next_j = simulation.logic.binary add %j, %one : !counter
+      cf.br ^inner(%next_j : !counter)
     ^exit:
       simulation.return
     }

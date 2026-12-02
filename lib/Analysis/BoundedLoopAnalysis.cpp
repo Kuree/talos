@@ -7,6 +7,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/Utils/InferIntRangeCommon.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -335,6 +336,69 @@ inferInvariantRange(Value value, Block *header, ArrayRef<BoundedLoop> enclosing,
     if (type && isInvariant(value, isInvariant))
       return ConstantIntRanges::maxRange(type.getWidth());
     return std::nullopt;
+  };
+  return infer(value, infer);
+}
+
+/// Infer the range of a four-state initializer whose unknown plane is
+/// provably empty. Its leaves are known constants, inductions of enclosing
+/// loops (a recognized four-state induction starts known and adds a known
+/// step) and conversions of loop-invariant two-state integers. A sum or
+/// difference of known operands is known (IEEE 1800-2023 11.4.3), and resizing
+/// keeps it known (11.6.1). Any other operation may produce X or Z, and an
+/// unknown start proves nothing about termination, so it has no range.
+static std::optional<ConstantIntRanges>
+inferKnownLogicRange(Value value, Block *header,
+                     ArrayRef<BoundedLoop> enclosing,
+                     DominanceInfo &dominance) {
+  DenseMap<Value, std::optional<ConstantIntRanges>> ranges;
+  auto infer = [&](Value value,
+                   auto &infer) -> std::optional<ConstantIntRanges> {
+    if (auto found = ranges.find(value); found != ranges.end())
+      return found->second;
+    auto compute = [&]() -> std::optional<ConstantIntRanges> {
+      APInt constant;
+      if (matchInductionConstant(value, constant))
+        return ConstantIntRanges::constant(constant);
+      for (const auto &outer : enclosing)
+        if (outer.induction == value &&
+            (outer.members.contains(header) ||
+             dominance.dominates(outer.condition->getSuccessor(0), header)))
+          return getInductionRange(outer, false);
+      Operation *definition = value.getDefiningOp();
+      if (!definition)
+        return std::nullopt;
+      if (isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(definition))
+        return infer(definition->getOperand(0), infer);
+      if (auto fromBits = dyn_cast<sim::SimLogicFromBitsOp>(definition))
+        return inferInvariantRange(fromBits.getInput(), header, enclosing,
+                                   dominance);
+      if (auto resize = dyn_cast<sim::SimLogicResizeOp>(definition)) {
+        auto input = infer(resize.getInput(), infer);
+        if (!input)
+          return std::nullopt;
+        unsigned width = cast<sim::LogicType>(resize.getType()).getWidth();
+        if (width < input->umin().getBitWidth())
+          return intrange::truncRange(*input, width);
+        return resize.getIsSigned() ? intrange::extSIRange(*input, width)
+                                    : intrange::extUIRange(*input, width);
+      }
+      // Both operands and the result share one type.
+      auto binary = dyn_cast<sim::SimLogicBinaryOp>(definition);
+      if (!binary || (binary.getKind() != sim::BinaryKind::Add &&
+                      binary.getKind() != sim::BinaryKind::Sub))
+        return std::nullopt;
+      auto lhs = infer(binary.getLhs(), infer);
+      auto rhs = lhs ? infer(binary.getRhs(), infer) : std::nullopt;
+      if (!rhs)
+        return std::nullopt;
+      return binary.getKind() == sim::BinaryKind::Add
+                 ? intrange::inferAdd({*lhs, *rhs})
+                 : intrange::inferSub({*lhs, *rhs});
+    };
+    auto range = compute();
+    ranges.try_emplace(value, range);
+    return range;
   };
   return infer(value, infer);
 }
@@ -693,11 +757,15 @@ recognizeBoundedLoopImpl(Block *header,
   loop.isAdd = isAdd;
   loop.signedCompare = signedCompare;
   if (!matchInductionConstant(entryValue, loop.init)) {
-    if (fourState || loop.predicate == arith::CmpIPredicate::eq ||
+    if (loop.predicate == arith::CmpIPredicate::eq ||
         loop.predicate == arith::CmpIPredicate::ne)
       return std::nullopt;
-    auto range = inferInvariantRange(entryValue, header, enclosing, dominance);
-    if (!range || llvm::any_of(entryOps, [&](Operation *entryOp) {
+    auto range =
+        fourState
+            ? inferKnownLogicRange(entryValue, header, enclosing, dominance)
+            : inferInvariantRange(entryValue, header, enclosing, dominance);
+    if (!range || range->umin().getBitWidth() != inductionWidth ||
+        llvm::any_of(entryOps, [&](Operation *entryOp) {
           return !dominance.dominates(entryValue, entryOp);
         }))
       return std::nullopt;
