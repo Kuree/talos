@@ -626,6 +626,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::BoolAttr":$vpi_cell_instance,
     // A generate construct whose name was synthesized during elaboration.
     "::mlir::UnitAttr":$vpi_implicit_generate,
+    // Distinguishes a statement label from a named block containing it.
+    "::mlir::BoolAttr":$vpi_assertion_label,
     // Annex E directive state in force at the module declaration: the VPI
     // delay mode constant (vpiDelayModeNone when no directive applies), the
     // `default_decay_time operand in module time units (infinity for

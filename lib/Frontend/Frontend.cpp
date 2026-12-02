@@ -5182,6 +5182,15 @@ private:
                       builder.getContext(), convertEnum(node.blockKind)));
       if (node.blockSymbol) {
         if (const auto *syntax = node.blockSymbol->getSyntax()) {
+          using namespace slang::syntax;
+          bool assertionLabel =
+              ImmediateAssertionStatementSyntax::isKind(syntax->kind) ||
+              ConcurrentAssertionStatementSyntax::isKind(syntax->kind);
+          if (assertionLabel ||
+              node.body.kind == slang::ast::StatementKind::ImmediateAssertion ||
+              node.body.kind == slang::ast::StatementKind::ConcurrentAssertion)
+            attrs.set(sim::metadata::VpiAssertionLabel::getNameStr(),
+                      builder.getBoolAttr(assertionLabel));
           bool loopScope =
               syntax->kind == slang::syntax::SyntaxKind::ForeachLoopStatement;
           if (syntax->kind == slang::syntax::SyntaxKind::ForLoopStatement) {

@@ -1761,7 +1761,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   auto addAutomaticRelation =
       [&](TableKind sourceTable, uint32_t sourceIndex, uint32_t sourceKind,
           TableKind targetTable, uint32_t targetIndex, uint32_t targetKind,
-          VPIAutomaticRelation automaticKind) -> LogicalResult {
+          VPIAutomaticRelation automaticKind,
+          uint32_t selectorFilter = 0) -> LogicalResult {
     if (sourceKind == 0 || targetKind == 0)
       return success();
     uint32_t packedTarget = 0;
@@ -1771,6 +1772,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     auto [first, last] = automaticEdges(sourceKind);
     for (auto edge = first; edge != last; ++edge) {
       if (edge->automaticRelation != automaticKind ||
+          (selectorFilter && edge->selector != selectorFilter) ||
           !vpiObjectSetContains(edge->targets, targetKind))
         continue;
       bool iterate = edge->mode == VPITraversalMode::Iterate;
@@ -2767,9 +2769,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
     });
     auto lexicalOrdinals = std::move(generatedNetOrdinals);
     DenseMap<uint32_t, uint32_t> rootOrdinals;
+    const uint32_t assertionSelector = uint32_t(VPIRelationKind::AssertionRel);
+    SmallVector<std::pair<Operation *, ImageObjectRef>> rootAssertions;
     for (sim::SimVPIObjectAnchorOp anchor : anchors) {
       auto parentSymbol = anchor.getParentAttr();
       ImageObjectRef target = anchorRefs.lookup(anchor);
+      const bool assertion = vpiObjectSetContains(
+          VPIObjectSetID::AssertionTargetObjects, target.vpiKind);
+      if (assertion)
+        rootAssertions.emplace_back(anchor, target);
       // A named package is a root vpiInstance (37.10). Its compilation
       // unit also owns it lexically, so emit both relationships.
       if (!parentSymbol ||
@@ -2820,8 +2828,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
       }
       uint32_t lexicalSelector = target.vpiKind;
       if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope)) {
-        if (target.vpiKind ==
-            static_cast<uint32_t>(VPIObjectKind::InterconnectNet))
+        if (assertion) {
+          lexicalSelector = assertionSelector;
+          uint32_t instance = scopeIndices.lookup(anchor.getEnclosingScopeId());
+          if (failed(addAutomaticRelation(
+                  TableKind::Scope, instance,
+                  sim::vpiKindForScope(scopes[instance]), target.table,
+                  target.index, target.vpiKind,
+                  VPIAutomaticRelation::DirectChild, assertionSelector)))
+            return {};
+        } else if (target.vpiKind ==
+                   static_cast<uint32_t>(VPIObjectKind::InterconnectNet))
           lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Net);
         else if (target.vpiKind ==
                  static_cast<uint32_t>(VPIObjectKind::InterconnectArray))
@@ -2926,6 +2943,55 @@ SmallVector<uint8_t> serializeDesignDatabase(
           ancestor = next;
         }
       }
+    }
+
+    for (auto [index, entry] : llvm::enumerate(statements)) {
+      auto statement = entry.declaration;
+      uint32_t kind = statement.getVpiKind();
+      if (!vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects, kind))
+        continue;
+      ImageObjectRef target{TableKind::Statement, static_cast<uint32_t>(index),
+                            kind};
+      rootAssertions.emplace_back(statement, target);
+      uint32_t scope = scopeIndices.lookup(statement.getScopeId());
+      ImageObjectRef instance{TableKind::Scope, scope,
+                              sim::vpiKindForScope(scopes[scope])};
+      if (auto ownerSymbol = sim::get<sim::metadata::VpiAnchor>(statement)) {
+        Operation *owner = lookupLexicalOwner(ownerSymbol);
+        if (!owner) {
+          statement.emitOpError("assertion lexical owner was not serialized");
+          return {};
+        }
+        ImageObjectRef lexical = lexicalOwnerRef(owner);
+        if (lexical.vpiKind == uint32_t(VPIObjectKind::Package))
+          instance = lexical;
+        else if (failed(addRelation(
+                     statement, lexical.table, lexical.index, lexical.vpiKind,
+                     assertionSelector, VPITraversalMode::Iterate, target.table,
+                     target.index, kind,
+                     lexicalOrdinals[{owner, assertionSelector}]++)))
+          return {};
+      }
+      if (failed(addAutomaticRelation(
+              instance.table, instance.index, instance.vpiKind, target.table,
+              target.index, kind, VPIAutomaticRelation::DirectChild,
+              assertionSelector)))
+        return {};
+    }
+    // IEEE 1800-2023 39.3.1. The design-wide inventory refers to the same
+    // records as instance and statement traversal. Packed index order makes
+    // duplicate targets detectable in one pass with no extra memory.
+    llvm::sort(rootAssertions, [](const auto &left, const auto &right) {
+      return std::tie(left.second.table, left.second.index) <
+             std::tie(right.second.table, right.second.index);
+    });
+    for (auto [ordinal, entry] : llvm::enumerate(rootAssertions)) {
+      const auto &[declaration, target] = entry;
+      if (failed(addRelation(
+              declaration, TableKind::Scope, scopeIndices.lookup(root.getId()),
+              0, assertionSelector, VPITraversalMode::Iterate, target.table,
+              target.index, target.vpiKind, static_cast<uint32_t>(ordinal))))
+        return {};
     }
 
     llvm::sort(typespecs, [](sim::SimVPITypespecDeclOp left,

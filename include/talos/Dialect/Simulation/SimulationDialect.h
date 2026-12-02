@@ -714,6 +714,7 @@ using VpiAutomatic = TalosSimulationDialect::VpiAutomaticAttrHelper;
 using VpiCellInstance = TalosSimulationDialect::VpiCellInstanceAttrHelper;
 using VpiImplicitGenerate =
     TalosSimulationDialect::VpiImplicitGenerateAttrHelper;
+using VpiAssertionLabel = TalosSimulationDialect::VpiAssertionLabelAttrHelper;
 using VpiDefDelayMode = TalosSimulationDialect::VpiDefDelayModeAttrHelper;
 using DefaultDecayTime = TalosSimulationDialect::DefaultDecayTimeAttrHelper;
 using DefaultTriregStrength =

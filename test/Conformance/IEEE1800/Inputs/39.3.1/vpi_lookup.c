@@ -1,6 +1,40 @@
-#include "vpi_user.h"
-#include <stdio.h>
+#include "sv_vpi_user.h"
+#include <string.h>
+
+static int count(vpiHandle scope, vpiHandle named, int *matches) {
+  vpiHandle iterator = vpi_iterate(vpiAssertion, scope);
+  *matches = 0;
+  int assertions = 0;
+  if (iterator)
+    for (vpiHandle item; (item = vpi_scan(iterator)); ++assertions)
+      if (named && vpi_compare_objects(item, named))
+        ++*matches;
+  return assertions;
+}
+
 int c37_find(const char *name) {
-  vpiHandle h=vpi_handle_by_name((PLI_BYTE8 *)name,0);s_vpi_error_info e={0};int err=vpi_chk_error(&e);
-  printf("LOOKUP name=%s found=%d error=%d message=%s\n",name,h!=0,err,e.message?e.message:"");return h!=0;
+  vpiHandle named = vpi_handle_by_name((PLI_BYTE8 *)name, 0);
+  vpiHandle top = vpi_handle_by_name("top", 0);
+  vpiHandle child = vpi_handle_by_name("top.g.u", 0);
+  vpiHandle scope = vpi_handle_by_name("top.g", 0);
+  vpiHandle package = vpi_handle_by_name("checks::", 0);
+  vpiHandle block = vpi_handle_by_name("top.explicit_block", 0);
+  if (!named || !top || !child || !scope || !package ||
+      (block && vpi_get(vpiType, block) == vpiAssert))
+    return 0;
+  int named_immediate = 0;
+  vpiHandle iterator = vpi_iterate(vpiAssertion, top);
+  if (iterator)
+    for (vpiHandle item; (item = vpi_scan(iterator));) {
+      const char *label = vpi_get_str(vpiName, item);
+      if (label && strcmp(label, "immediate_site") == 0 &&
+          vpi_get(vpiType, item) == vpiImmediateAssert)
+        ++named_immediate;
+    }
+  int matches;
+  return named_immediate == 1 && count(0, named, &matches) == 8 &&
+         matches == 1 && count(top, named, &matches) == 6 && matches == 1 &&
+         count(child, named, &matches) == 1 && matches == 0 &&
+         count(scope, named, &matches) == 2 && matches == 0 &&
+         count(package, named, &matches) == 1 && matches == 0;
 }

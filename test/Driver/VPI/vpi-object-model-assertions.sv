@@ -16,9 +16,9 @@
 // to see which query moved.
 
 // Today: let, clocking io decls, property and sequence instances, property
-// specs and the multiclock sequence are not reachable; the 5 concurrent
-// directives also appear as vpiAlways (2 real), and the 8 assertion labels as
-// vpiNamedBegin, which 9.3.5 does not create (IEEE 1800-2023 37.48-37.57).
+// specs and the multiclock sequence are not reachable. The five concurrent
+// directives still contribute five synthetic vpiAlways and five named-block
+// occurrences. Immediate labels are carried by their assertion statements.
 
 // IEEE 1800-2023 37.48-37.57: clocking blocks, immediate and concurrent
 // assertions, property and sequence declarations, multiclock sequences, let.
@@ -69,7 +69,7 @@ module top;
   end
 endmodule
 
-// CHECK: null objects=1 properties=3/5 relations=3/12 answers=6
+// CHECK: null objects=1 properties=3/5 relations=4/12 answers=7
 // CHECK-NEXT: vpiAlways objects=7 properties=6/6 relations=4/5 answers=70
 // CHECK-NEXT: vpiAssignment objects=2 properties=7/8 relations=3/8 answers=20
 // CHECK-NEXT: vpiBegin objects=1 properties=5/7 relations=3/21 answers=8
@@ -80,7 +80,7 @@ endmodule
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=4 properties=11/11 relations=4/10 answers=60
 // CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=16/52 answers=61
-// CHECK-NEXT: vpiNamedBegin objects=8 properties=7/7 relations=3/21 answers=75
+// CHECK-NEXT: vpiNamedBegin objects=5 properties=7/7 relations=2/21 answers=45
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=3 properties=5/6 relations=1/3 answers=18
 // CHECK-NEXT: vpiOperation objects=2 properties=7/11 relations=4/7 answers=22
@@ -93,10 +93,10 @@ endmodule
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=7/9 relations=3/26 answers=10
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=1/5 answers=8
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=1/5 answers=8
-// CHECK-NEXT: vpiImmediateAssert objects=1 properties=5/12 relations=2/8 answers=7
+// CHECK-NEXT: vpiImmediateAssert objects=1 properties=6/12 relations=2/8 answers=8
 // CHECK-NEXT: vpiAssert objects=3 properties=7/12 relations=1/8 answers=24
 // CHECK-NEXT: vpiAssume objects=1 properties=7/12 relations=1/7 answers=8
 // CHECK-NEXT: vpiCover objects=1 properties=7/13 relations=1/7 answers=8
-// CHECK-NEXT: vpiImmediateAssume objects=1 properties=5/12 relations=2/8 answers=7
-// CHECK-NEXT: vpiImmediateCover objects=1 properties=5/12 relations=2/7 answers=7
+// CHECK-NEXT: vpiImmediateAssume objects=1 properties=6/12 relations=2/8 answers=8
+// CHECK-NEXT: vpiImmediateCover objects=1 properties=6/12 relations=2/7 answers=8
 // CHECK-NEXT: audit end

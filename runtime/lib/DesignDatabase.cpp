@@ -4625,11 +4625,16 @@ bool validateDatabaseImpl(const Database &database) {
         talos::reflection::vpiObjectSetContains(
             talos::reflection::VPIObjectSetID::PrimitiveConcreteObjects,
             intrinsicKind);
+    bool unnamedAssertion =
+        kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::ConcurrentAssertionObjects,
+            intrinsicKind);
     if (!getString(database, nameOffset, name) ||
         (sourceExpression || primitiveTerminal
              ? !name.empty()
              : name.empty() && !unnamedTypespec && !unnamedInheritance &&
-                   !primitive))
+                   !primitive && !unnamedAssertion))
       return false;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE) {
       const bool generated = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
@@ -7120,8 +7125,11 @@ bool validateDatabaseImpl(const Database &database) {
              static_cast<uint16_t>(talos::reflection::VPIObjectKind::For) ||
          vpiKind == static_cast<uint16_t>(
                         talos::reflection::VPIObjectKind::ForeachStmt));
+    const bool immediateAssertion = talos::reflection::vpiObjectSetContains(
+        talos::reflection::VPIObjectSetID::ImmediateAssertionObjects, vpiKind);
     if ((named && name == 0) ||
-        (name != 0 && ((!named && !loopScope) || text.empty())))
+        (name != 0 &&
+         ((!named && !loopScope && !immediateAssertion) || text.empty())))
       return false;
   }
   std::unordered_set<uint32_t> callObjects;
@@ -8109,6 +8117,7 @@ bool validateDatabaseImpl(const Database &database) {
   uint32_t previousOrdinal = 0;
   uint16_t currentSourceKind = 0;
   uint32_t expectedOrdinal = 0;
+  uint32_t lastRootAssertion = 0;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   std::unordered_set<uint64_t> staticLexicalChildren;
@@ -8320,6 +8329,14 @@ bool validateDatabaseImpl(const Database &database) {
         ordinal != expectedOrdinal || (!iterate && ordinal != 0))
       return false;
     ++expectedOrdinal;
+    const bool assertionInventory =
+        iterate &&
+        selector == uint32_t(talos::reflection::VPIRelationKind::AssertionRel);
+    if (assertionInventory && rootSource) {
+      if (ordinal != 0 && packedTarget <= lastRootAssertion)
+        return false;
+      lastRootAssertion = packedTarget;
+    }
     // Canonical builtin identity must not name a typedef declaration, whose
     // independent source identity is encoded by its intrinsic inventory edge.
     if (iterate &&
@@ -8412,7 +8429,7 @@ bool validateDatabaseImpl(const Database &database) {
         (read32(sourceRecord + 4) &
          TALOS_RT_DESIGN_CAP_LEXICAL_CLASS_TYPESPEC) != 0;
     bool lexicalForward =
-        !lexicalParameterReference &&
+        !lexicalParameterReference && !assertionInventory &&
         (selector == targetKind || classParameterInventory ||
          edge->automaticRelation ==
              talos::reflection::VPIAutomaticRelation::DirectChild);
@@ -8813,6 +8830,18 @@ bool validateDatabaseImpl(const Database &database) {
         : sourceTable == Table::StaticObject
             ? database.scopes + uint64_t{read32(sourceRecord + 8)} * kScopeSize
             : read64(sourceRecord + 16);
+    if (assertionInventory && !rootSource) {
+      auto scopeOf = [&](Table table, const uint8_t *record) -> uint64_t {
+        if (table == Table::Scope)
+          return static_cast<uint64_t>(record - database.data);
+        if (table == Table::Object)
+          return read64(record + 16);
+        uint32_t scope = read32(record + (table == Table::Statement ? 12 : 8));
+        return database.scopes + uint64_t{scope} * kScopeSize;
+      };
+      if (scopeOf(sourceTable, sourceRecord) != scopeOf(targetTable, target))
+        return false;
+    }
     if (generateInventory && (selector == uint32_t(Kind::Net) ||
                               selector == uint32_t(Kind::NetArray))) {
       if (targetTable != Table::Object ||
@@ -8896,6 +8925,10 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::None:
       break;
     case talos::reflection::VPIAutomaticRelation::DirectChild:
+      // Assertion inventories include nested scopes and statements. Their
+      // physical instance agreement has already been checked above.
+      if (assertionInventory)
+        break;
       if (sourceTable == talos::reflection::TableKind::Scope &&
           targetTable == talos::reflection::TableKind::Object &&
           ((recordKind(target) == TALOS_RT_DESIGN_RECORD_NET &&

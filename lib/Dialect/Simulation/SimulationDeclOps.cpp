@@ -627,11 +627,14 @@ LogicalResult SimStatementDeclOp::verify() {
       (getVpiKind() == static_cast<uint32_t>(reflection::VPIObjectKind::For) ||
        getVpiKind() ==
            static_cast<uint32_t>(reflection::VPIObjectKind::ForeachStmt));
+  bool immediateAssertion = reflection::vpiObjectSetContains(
+      reflection::VPIObjectSetID::ImmediateAssertionObjects, getVpiKind());
   if ((named && !getName()) ||
-      (getName() && ((!named && !loopScope) || getName()->empty())))
-    return emitOpError(
-        named ? "named block requires a nonempty name"
-              : "only named begin/fork or loop scopes may carry a name");
+      (getName() &&
+       ((!named && !loopScope && !immediateAssertion) || getName()->empty())))
+    return emitOpError(named ? "named block requires a nonempty name"
+                             : "only named blocks, loop scopes, or immediate "
+                               "assertions may carry a name");
   bool mayBeScope =
       (kind->families &
        reflection::vpiFamilyMask(reflection::VPIObjectFamily::Scope)) != 0;
@@ -1014,8 +1017,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   } else if (getHierarchicalName().empty()) {
     // IEEE 1800-2023 28.3 and 37.35. A scalar primitive can be discovered
     // by its owner even when the source supplies no name.
-    if (!primitive || !getDebugName().empty() || !getParentAttr() ||
-        getMemberIndicesAttr())
+    const bool assertion = reflection::vpiObjectSetContains(
+        reflection::VPIObjectSetID::ConcurrentAssertionObjects, getVpiKind());
+    if ((!primitive && !assertion) || !getDebugName().empty() ||
+        !getParentAttr() || getMemberIndicesAttr())
       return emitOpError("requires a nonempty source hierarchy name");
   }
   if (anchorKind == Kind::Parameter || anchorKind == Kind::Task ||
@@ -5540,6 +5545,20 @@ LogicalResult SimDesignOp::verifyRegions() {
   }
   for (SimStatementDeclOp statement : statementInventory) {
     uint64_t id = statement.getId();
+    if (auto reference = sim::get<sim::metadata::VpiAnchor>(statement)) {
+      auto owner = symbolTable.lookupNearestSymbolFrom<SimVPIObjectAnchorOp>(
+          statement, reference);
+      using Kind = reflection::VPIObjectKind;
+      if (!reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::ImmediateAssertionObjects,
+              statement.getVpiKind()) ||
+          !owner ||
+          (owner.getVpiKind() != uint32_t(Kind::GenScope) &&
+           owner.getVpiKind() != uint32_t(Kind::Package)) ||
+          owner.getEnclosingScopeId() != statement.getScopeId())
+        return statement.emitOpError(
+            "requires an exact assertion lexical owner in its enclosing scope");
+    }
     const auto *callback =
         reflection::findVPIStatementCallback(statement.getVpiKind());
     uint8_t expectedMask = callback ? callback->phaseMask : 0;

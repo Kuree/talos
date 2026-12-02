@@ -5284,7 +5284,9 @@ add("37.18", S({vpiPackedArrayVar}), vpiElement, Mode::Iterate,
     S({vpiEnumVar, vpiStructVar, vpiUnionVar, vpiPackedArrayVar}),
     Order::Index);
 add("37.10", S({vpiModule, vpiPackage, vpiInterface, vpiProgram}), vpiAssertion,
-    Mode::Iterate, S({vpiAssert, vpiAssume, vpiCover, vpiRestrict}),
+    Mode::Iterate, S({vpiAssert, vpiAssume, vpiCover, vpiRestrict,
+                      vpiImmediateAssert, vpiImmediateAssume, vpiImmediateCover,
+                      vpiSequenceInst, vpiPropertyInst}),
     Order::None);
 add("37.49", S({0}), vpiAssertion, Mode::Iterate,
     S({vpiPropertyInst, vpiSequenceInst, vpiImmediateAssert, vpiAssert,

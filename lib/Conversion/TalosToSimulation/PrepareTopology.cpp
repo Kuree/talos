@@ -1362,8 +1362,29 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   });
   // IEEE 1800-2023 39.3.1: a named concurrent assertion is a VPI object of
   // its scope. Its name is the label of the statement block that wraps it.
+  auto concurrentAssertionKind =
+      [](semantic::SVAssertionKind kind) -> std::optional<VPIKind> {
+    switch (kind) {
+    case semantic::SVAssertionKind::Assert:
+      return VPIKind::Assert;
+    case semantic::SVAssertionKind::Assume:
+      return VPIKind::Assume;
+    case semantic::SVAssertionKind::CoverProperty:
+    case semantic::SVAssertionKind::CoverSequence:
+      return VPIKind::Cover;
+    case semantic::SVAssertionKind::Restrict:
+      return VPIKind::Restrict;
+    case semantic::SVAssertionKind::Expect:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
   llvm::StringMap<VPIKind> assertionLabelKinds;
+  llvm::DenseSet<Operation *> labeledAssertions;
   module.walk([&](semantic::SVBlockStatementOp block) {
+    if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
+        label && !label.getValue())
+      return;
     SmallVector<Operation *> children = getChildren(block);
     auto path = block->getAttrOfType<StringAttr>("block_path");
     auto assertion = children.size() == 1
@@ -1372,25 +1393,19 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                          : semantic::SVConcurrentAssertionStatementOp{};
     if (!path || !assertion)
       return;
-    switch (assertion.getAssertionKind()) {
-    case semantic::SVAssertionKind::Assert:
-      assertionLabelKinds[path.getValue()] = VPIKind::Assert;
-      break;
-    case semantic::SVAssertionKind::Assume:
-      assertionLabelKinds[path.getValue()] = VPIKind::Assume;
-      break;
-    case semantic::SVAssertionKind::CoverProperty:
-    case semantic::SVAssertionKind::CoverSequence:
-      assertionLabelKinds[path.getValue()] = VPIKind::Cover;
-      break;
-    case semantic::SVAssertionKind::Restrict:
-      assertionLabelKinds[path.getValue()] = VPIKind::Restrict;
-      break;
-    case semantic::SVAssertionKind::Expect:
-      break;
+    if (auto kind = concurrentAssertionKind(assertion.getAssertionKind())) {
+      assertionLabelKinds[path.getValue()] = *kind;
+      labeledAssertions.insert(assertion);
     }
   });
   auto sourceAnchorKind = [&](Operation *operation) -> std::optional<VPIKind> {
+    if (auto assertion =
+            dyn_cast<semantic::SVConcurrentAssertionStatementOp>(operation)) {
+      if (labeledAssertions.contains(operation) ||
+          isCompileTimeOnlyInstanceMember(operation))
+        return std::nullopt;
+      return concurrentAssertionKind(assertion.getAssertionKind());
+    }
     if (!isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
              semantic::SVClassTypeOp, semantic::SVGenericClassDefSymbolOp,
              semantic::SVSourceClassDefinitionSymbolOp,
@@ -2143,11 +2158,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         debugName.empty() && memberIndices.empty();
     // IEEE 1800-2023 28.3 allows a primitive without an instance name.
     // Slang's path for such a primitive is the enclosing scope's path.
-    if (unnamedPrimitive)
+    const bool unnamedAssertion =
+        isa<semantic::SVConcurrentAssertionStatementOp>(source);
+    if (unnamedPrimitive || unnamedAssertion)
       hierarchy = {};
     else if (hierarchy.empty() && parent)
       hierarchy = getHierarchyName(parent);
-    if (hierarchy.empty() && !unnamedPrimitive) {
+    if (hierarchy.empty() && !unnamedPrimitive && !unnamedAssertion) {
       emitError(getSemanticLocation(source))
           << "VPI source object is missing a hierarchy name";
       invalid = true;

@@ -32,7 +32,7 @@ struct Shape {
   SmallVector<Child> children;
   bool isScope = false;
   SmallVector<Attribute> properties{};
-  Operation *loopAlias = nullptr;
+  Operation *sourceAlias = nullptr;
 };
 
 static void addIntegerProperty(Shape &shape, Operation *source,
@@ -155,7 +155,7 @@ statementShape(Operation *source,
       if (auto name = declaration->getAttrOfType<StringAttr>("name");
           name && !name.empty())
         result->name = name;
-      result->loopAlias = children.back();
+      result->sourceAlias = children.back();
       return result;
     }
     bool sequential =
@@ -172,6 +172,18 @@ statementShape(Operation *source,
                               : StringAttr{};
       if (!declaration)
         return std::nullopt;
+      // IEEE 1800-2023 37.49 and 37.55. For a statement label, the
+      // immediate assertion itself is the named occurrence.
+      if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
+          name && label && label.getValue() && children.size() == 1 &&
+          isa<semantic::SVImmediateAssertionStatementOp>(children.front())) {
+        auto assertion = statementShape(children.front(), semanticSymbols);
+        if (!assertion)
+          return std::nullopt;
+        assertion->name = name;
+        assertion->sourceAlias = children.front();
+        return assertion;
+      }
       if (name && !name.empty()) {
         shape.kind = sequential ? Kind::NamedBegin : Kind::NamedFork;
         shape.name = name;
@@ -594,6 +606,23 @@ LogicalResult materializeProceduralStatements(
               ? builder.getI64IntegerAttr(work.owner.id)
               : IntegerAttr{},
           shape->name, scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
+      // A physical instance ID does not identify a generate or package
+      // scope. Keep the exact lexical anchor for the assertion inventory.
+      if (reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::ImmediateAssertionObjects,
+              targetKind))
+        for (Operation *parent = work.source->getParentOp(); parent;
+             parent = parent->getParentOp()) {
+          if (isa<semantic::SVInstanceBodySymbolOp>(parent))
+            break;
+          if (!isa<semantic::SVGenerateBlockSymbolOp,
+                   semantic::SVPackageSymbolOp,
+                   semantic::SVCompilationUnitSymbolOp>(parent))
+            continue;
+          if (auto owner = sim::get<sim::metadata::VpiAnchor>(parent))
+            sim::set<sim::metadata::VpiAnchor>(declaration, owner);
+          break;
+        }
       if (!shape->properties.empty())
         declaration->setAttr(
             "vpi_properties",
@@ -625,8 +654,8 @@ LogicalResult materializeProceduralStatements(
       if (!work.grouping || shape->kind == Kind::EventControl)
         sim::set<sim::metadata::VpiStatementId>(work.source,
                                                 builder.getI64IntegerAttr(id));
-      if (shape->loopAlias)
-        sim::set<sim::metadata::VpiStatementId>(shape->loopAlias,
+      if (shape->sourceAlias)
+        sim::set<sim::metadata::VpiStatementId>(shape->sourceAlias,
                                                 builder.getI64IntegerAttr(id));
       if (procedure &&
           work.owner.category == sim::VPIStatementSourceKind::CodeUnit)

@@ -1473,7 +1473,8 @@ def RegArrayObjects : VPIObjectSet<"RegArrayObjects", [RegArray]>;
 def NetTargetObjects : VPIObjectSet<"NetTargetObjects", [Net]>;
 def NetArrayTargetObjects : VPIObjectSet<"NetArrayTargetObjects", [NetArray]>;
 def AssertionTargetObjects : VPIObjectSet<"AssertionTargetObjects",
-  [Assert, Assume, Cover, Restrict]>;
+  [Assert, Assume, Cover, Restrict, ImmediateAssert, ImmediateAssume,
+   ImmediateCover, SequenceInst, PropertyInst]>;
 // 37.25 details 6 and 11: aliases inherit the target kind, including an
 // unresolved type parameter acting as a typespec.
 def TypedefTargetObjects : VPIObjectSet<"TypedefTargetObjects",

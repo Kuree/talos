@@ -322,8 +322,16 @@ module attributes {
         parent @conditional ordinal 6 hierarchy "top.conditional.prog" debug "prog" <{
       backing = #simulation.vpi_backing<kind = scope, id = 14 : i64>
     }>
+    simulation.vpi_object.anchor @named_assertion id 48 type 686 in 1
+        parent @top ordinal 14 hierarchy "top.check" debug "check"
+    simulation.vpi_object.anchor @unnamed_assertion id 49 type 688 in 1
+        parent @conditional ordinal 7 hierarchy "" debug ""
+    simulation.vpi_object.anchor @other_assertion id 50 type 687 in 10
+        parent @standalone ordinal 1 hierarchy "standalone.check" debug "check"
 
     simulation.code_unit.decl 1 in 1 initial hierarchy "top.run"
+    simulation.statement.decl 2 in 1 scope 1 type 665
+    simulation.vpi_statement_relation.decl code_unit 1 type 24 selector 104 ordinal 0 modes 1 to 2
     simulation.func @static_arrays_process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 1 : i64}> {

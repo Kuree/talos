@@ -1133,6 +1133,87 @@ TEST(GeneratedVPIStaticArrays, KeepsVariablesInTheirGenerateScope) {
   EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiScope, value), conditional), 1);
 }
 
+TEST(GeneratedVPIStaticArrays, DiscoversAssertionOccurrencesAcrossScopes) {
+  VPIContext fixture;
+  fixture.start();
+
+  vpiHandle root = vpi_iterate(vpiAssertion, nullptr);
+  ASSERT_NE(root, nullptr);
+  EXPECT_EQ(vpi_handle(vpiUse, root), nullptr);
+  std::vector<PLI_INT32> kinds;
+  vpiHandle named = nullptr, unnamed = nullptr, immediate = nullptr;
+  while (vpiHandle assertion = vpi_scan(root)) {
+    PLI_INT32 kind = vpi_get(vpiType, assertion);
+    kinds.push_back(kind);
+    if (kind == vpiAssert)
+      named = assertion;
+    if (kind == vpiCover)
+      unnamed = assertion;
+    if (kind == vpiImmediateAssert)
+      immediate = assertion;
+  }
+  std::sort(kinds.begin(), kinds.end());
+  EXPECT_EQ(kinds, (std::vector<PLI_INT32>{vpiImmediateAssert, vpiAssert,
+                                           vpiAssume, vpiCover}));
+  ASSERT_NE(named, nullptr);
+  ASSERT_NE(unnamed, nullptr);
+  ASSERT_NE(immediate, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiName, named), "check");
+  EXPECT_EQ(vpi_get_str(vpiName, unnamed), nullptr);
+  char label[] = "top.check";
+  EXPECT_EQ(vpi_compare_objects(named, vpi_handle_by_name(label, nullptr)), 1);
+
+  char scopeName[] = "top.conditional";
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  ASSERT_NE(scope, nullptr);
+  vpiHandle local = vpi_iterate(vpiAssertion, scope);
+  ASSERT_NE(local, nullptr);
+  EXPECT_EQ(vpi_compare_objects(vpi_scan(local), unnamed), 1);
+  EXPECT_EQ(vpi_scan(local), nullptr);
+
+  char moduleName[] = "top";
+  vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
+  ASSERT_NE(module, nullptr);
+  vpiHandle inventory = vpi_iterate(vpiAssertion, module);
+  ASSERT_NE(inventory, nullptr);
+  std::array<unsigned, 3> matches{};
+  while (vpiHandle assertion = vpi_scan(inventory)) {
+    matches[0] += vpi_compare_objects(assertion, named);
+    matches[1] += vpi_compare_objects(assertion, unnamed);
+    matches[2] += vpi_compare_objects(assertion, immediate);
+    EXPECT_NE(vpi_get(vpiType, assertion), vpiAssume);
+  }
+  EXPECT_EQ(matches, (std::array<unsigned, 3>{1, 1, 1}));
+}
+
+TEST(GeneratedVPIStaticArrays, RejectsDuplicateDesignAssertion) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  uint32_t first = UINT32_MAX;
+  bool duplicated = false;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    auto *bytes = image.bytes.data() + header.getRelationOffset() +
+                  index * RelationLayout.size;
+    RelationView row(bytes);
+    if (row.getSelector() != vpiAssertion ||
+        unpackRelationSourceKind(row.getSourceKindAndTable()) != 0)
+      continue;
+    if (first == UINT32_MAX) {
+      first = row.getTargetIndexAndTable();
+      continue;
+    }
+    RelationWriter(bytes).setTargetIndexAndTable(first);
+    duplicated = true;
+    break;
+  }
+  ASSERT_TRUE(duplicated);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsMemoryOutsideItsGenerateScope) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;
