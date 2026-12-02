@@ -2728,14 +2728,16 @@ static void checkCompilationUnits(bool joined, bool writable) {
   for (const char *name :
        {"$unit", "$unit::", "$unit::same", "same", "same.$shadow.0",
         "$unit::items[0]", "items[0]", "Word", "WHICH", "LocalClass",
-        "local_fn", "local_fn.local_fn", "$root.$unit::same", "imported"})
+        "local_fn", "local_fn.local_fn", "$root.$unit::same", "imported",
+        "$unit::LocalClass::Nested"})
     EXPECT_EQ(lookup(name), nullptr) << name;
 
   vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
   ASSERT_NE(instances, nullptr);
-  std::vector<vpiHandle> units, variables, typespecs, functions, counters;
+  std::vector<vpiHandle> units, variables, typespecs, functions, counters,
+      classes;
   std::vector<int> parameters;
-  unsigned included = 0, other = 0;
+  unsigned included = 0, other = 0, localClasses = 0, nestedClasses = 0;
   while (vpiHandle instance = vpi_scan(instances)) {
     if (vpi_get(vpiType, instance) != vpiPackage || !vpi_get(vpiUnit, instance))
       continue;
@@ -2752,6 +2754,33 @@ static void checkCompilationUnits(bool joined, bool writable) {
       EXPECT_EQ(vpi_handle(vpiModule, member), nullptr);
       vpi_release_handle(owner);
     };
+    vpiHandle classDeclarations = vpi_iterate(vpiClassDefn, instance);
+    ASSERT_NE(classDeclarations, nullptr);
+    vpiHandle klass = vpi_scan(classDeclarations);
+    ASSERT_NE(klass, nullptr);
+    EXPECT_EQ(vpi_scan(classDeclarations), nullptr);
+    const char *className = vpi_get_str(vpiName, klass);
+    ASSERT_NE(className, nullptr);
+    const std::string localClassName(className);
+    EXPECT_TRUE(localClassName == "LocalClass" ||
+                localClassName == "OtherClass");
+    localClasses += localClassName == "LocalClass";
+    EXPECT_EQ(vpi_get_str(vpiFullName, klass), "$unit::" + localClassName);
+    EXPECT_EQ(lookup("property_value", klass), nullptr);
+    checkOwner(klass);
+    if (auto nested =
+            talos::test::findVPINamedMember(klass, vpiInternalScope, "Nested")) {
+      ++nestedClasses;
+      EXPECT_STREQ(vpi_get_str(vpiFullName, nested),
+                   "$unit::LocalClass::Nested");
+      vpiHandle scope = vpi_handle(vpiScope, nested);
+      ASSERT_NE(scope, nullptr);
+      EXPECT_EQ(vpi_compare_objects(scope, klass), 1);
+      checkOwner(nested);
+      vpi_release_handle(scope);
+      vpi_release_handle(nested);
+    }
+    classes.push_back(klass);
     vpiHandle members = vpi_iterate(vpiVariables, instance);
     ASSERT_NE(members, nullptr);
     while (vpiHandle member = vpi_scan(members)) {
@@ -2806,6 +2835,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_EQ(typespecs.size(), unitCount);
   EXPECT_EQ(included, 1u);
   EXPECT_EQ(other, joined ? 1u : 0u);
+  EXPECT_EQ(localClasses, 1u);
+  EXPECT_EQ(nestedClasses, 1u);
   llvm::sort(parameters);
   EXPECT_EQ(parameters,
             joined ? (std::vector<int>{11}) : (std::vector<int>{11, 22}));
@@ -2816,6 +2847,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(typespecs[0], typespecs[1]), 0);
     EXPECT_EQ(vpi_compare_objects(functions[0], functions[1]), 0);
     EXPECT_EQ(vpi_compare_objects(counters[0], counters[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(classes[0], classes[1]), 0);
   }
   if (writable) {
     for (auto [ordinal, variable] : llvm::enumerate(variables)) {
@@ -2832,10 +2864,19 @@ static void checkCompilationUnits(bool joined, bool writable) {
       EXPECT_EQ(value.value.integer, 42 + static_cast<int>(ordinal));
     }
   }
-  vpiHandle klass = talos::test::findVPIUnitMember(vpiClassDefn, "LocalClass");
-  ASSERT_NE(klass, nullptr);
-  EXPECT_STREQ(vpi_get_str(vpiFullName, klass), "$unit::LocalClass");
-  EXPECT_EQ(lookup("property_value", klass), nullptr);
+  vpiHandle package = lookup("p::");
+  ASSERT_NE(package, nullptr);
+  vpiHandle packageClass =
+      talos::test::findVPINamedMember(package, vpiClassDefn, "LocalClass");
+  ASSERT_NE(packageClass, nullptr);
+  vpiHandle packageOwner = vpi_handle(vpiInstance, packageClass);
+  ASSERT_NE(packageOwner, nullptr);
+  EXPECT_EQ(vpi_compare_objects(packageOwner, package), 1);
+  vpi_release_handle(packageOwner);
+  vpi_release_handle(packageClass);
+  vpi_release_handle(package);
+  for (vpiHandle klass : classes)
+    vpi_release_handle(klass);
 }
 
 TEST(GeneratedDesignDatabase, SeparateCompilationUnits) {

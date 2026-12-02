@@ -14300,6 +14300,30 @@ talos_rt_cached_vpi_scope(const talos_rt_context *context, uint64_t scopeID,
   return TALOS_RT_EOF;
 }
 
+std::optional<int32_t> talos_rt_cached_vpi_module_time_precision(
+    const talos_rt_context *context) noexcept {
+  const Database *database = cachedDatabase(context);
+  if (!database || context->dpiScopes.empty())
+    return std::nullopt;
+  std::optional<int32_t> precision;
+  for (uint64_t index = 0; index != database->scopeCount; ++index) {
+    const uint8_t *record =
+        database->data + database->scopes + index * kScopeSize;
+    if (recordVPIKind(record) !=
+        uint32_t(talos::reflection::VPIObjectKind::Module))
+      continue;
+    uint64_t id = talos::reflection::ScopeView(record).getID();
+    if (id >= context->dpiScopes.size())
+      continue;
+    int32_t candidate = context->dpiScopes[id]->timePrecision;
+    if (!precision || candidate < *precision)
+      precision = candidate;
+    if (candidate == context->execution->dpi_time_precision)
+      break;
+  }
+  return precision;
+}
+
 talos_rt_status
 talos_rt_cached_vpi_event_array_cell(const talos_rt_context *context,
                                      talos_rt_design_cursor_v1 event,
@@ -15695,6 +15719,44 @@ talos_rt_status talos_rt_cached_vpi_relation_target(
   return database ? designVPIRelationTarget(*database, relationIndex, outCursor,
                                             outType, outStatement)
                   : TALOS_RT_INVALID_HANDLE;
+}
+
+talos_rt_status talos_rt_cached_vpi_class_defn_instance(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 definition,
+    talos_rt_design_cursor_v1 &instance, uint32_t &kind) noexcept {
+  using namespace talos::reflection;
+  const Database *database = cachedDatabase(context);
+  if (!database)
+    return TALOS_RT_INVALID_HANDLE;
+  // 37.31. The lexical scope chain already describes the owners of nested
+  // classes. Follow it without duplicating each containing instance in the
+  // image. The checkpoint detects a malformed cycle without allocating.
+  talos_rt_design_cursor_v1 owner = definition;
+  uint64_t checkpoint = owner.offset, checkpointDistance = 1, traversed = 0;
+  for (;;) {
+    VPIRelationRange range{};
+    if (designVPIRelationRange(*database, owner,
+                               uint32_t(VPIRelationKind::ScopeRel), false,
+                               &range) != TALOS_RT_OK ||
+        range.count != 1)
+      return TALOS_RT_EOF;
+    bool statement = false;
+    if (designVPIRelationTarget(*database, range.first, &owner, &kind,
+                                &statement) != TALOS_RT_OK)
+      return TALOS_RT_INVALID_DESIGN;
+    if (!statement &&
+        vpiObjectSetContains(VPIObjectSetID::InstanceObjects, kind)) {
+      instance = owner;
+      return TALOS_RT_OK;
+    }
+    if (owner.offset == checkpoint)
+      return TALOS_RT_INVALID_DESIGN;
+    if (++traversed == checkpointDistance) {
+      checkpoint = owner.offset;
+      checkpointDistance *= 2;
+      traversed = 0;
+    }
+  }
 }
 
 talos_rt_status

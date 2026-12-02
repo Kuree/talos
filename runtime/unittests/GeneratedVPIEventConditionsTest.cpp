@@ -260,6 +260,46 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, CompilationUnitTimeScale) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution, "read"));
+  const bool explicitUnit = std::getenv("TALOS_TEST_EXPLICIT_UNIT_TIME");
+  const int32_t designPrecision = explicitUnit ? -15 : -12;
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, designPrecision, designPrecision, 0},
+      {1, 0, "top", 3, -8, -10, 0},
+      {2, 1, "top.child", 9, -8, -11, 0},
+      {3, 1, "top.finer_interface", 19, -9, -12, 0},
+  };
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = designPrecision;
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw), TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  unsigned unitCount = 0;
+  vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(instances, nullptr);
+  while (vpiHandle instance = vpi_scan(instances)) {
+    if (vpi_get(vpiType, instance) == vpiPackage && vpi_get(vpiUnit, instance)) {
+      ++unitCount;
+      EXPECT_EQ(vpi_get(vpiTimeUnit, instance), explicitUnit ? -7 : -9);
+      EXPECT_EQ(vpi_get(vpiTimePrecision, instance), explicitUnit ? -15 : -9);
+    }
+    vpi_release_handle(instance);
+  }
+  EXPECT_EQ(unitCount, 1u);
+  // The child module determines both properties (37.10 detail 7).
+  EXPECT_EQ(vpi_get(vpiTimeUnit, nullptr), -11);
+  EXPECT_EQ(vpi_get(vpiTimePrecision, nullptr), -11);
+}
+
 TEST(GeneratedDesignDatabase, ModulePathRelations) {
   using namespace talos;
   using namespace talos::reflection;

@@ -16,6 +16,8 @@ parameter int WHICH = 11;
 typedef enum int {HERE = 1} Word;
 class LocalClass;
   int property_value;
+  class Nested;
+  endclass
 endclass
 function int local_fn(input int base, output int observed);
   static int count = 1;

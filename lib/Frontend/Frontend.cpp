@@ -4543,7 +4543,10 @@ private:
 
     if constexpr (std::same_as<T, slang::ast::PackageSymbol> ||
                   std::same_as<T, slang::ast::CompilationUnitSymbol>) {
-      if (auto scale = node.getTimeScale()) {
+      auto scale = node.getTimeScale();
+      if constexpr (std::same_as<T, slang::ast::CompilationUnitSymbol>)
+        scale = scale.value_or(slang::TimeScale{});
+      if (scale) {
         attrs.set("time_unit_fs",
                   builder.getI64IntegerAttr(getFemtoseconds(scale->base)));
         attrs.set("time_precision_fs",

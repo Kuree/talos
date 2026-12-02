@@ -638,6 +638,7 @@ public:
 
 struct VPIState {
   talos_rt_context *context = nullptr;
+  std::optional<int32_t> moduleTimePrecision;
   // Keep the simulation thread's binding slot alive even if that thread exits
   // before another thread destroys the context.
   std::shared_ptr<VPIActiveSlot> ownerSlot;
@@ -12646,6 +12647,16 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   if (relationStatus != TALOS_RT_EOF)
     return nullptr;
+  if (type == vpiInstance && sourceType == vpiClassDefn &&
+      handle->form == VPIObjectForm::Design) {
+    talos_rt_design_cursor_v1 instance{};
+    uint32_t instanceType = 0;
+    if (talos_rt_cached_vpi_class_defn_instance(
+            handle->owner->context, handle->cursor, instance, instanceType) ==
+        TALOS_RT_OK)
+      return makeRelatedHandle(handle, instance, instanceType);
+    return nullptr;
+  }
   if (type == vpiSimNet &&
       (handle->form == VPIObjectForm::Design || indexedSimNet)) {
     uint32_t rootType = 0;
@@ -13899,8 +13910,17 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       setError(state, "invalid NULL VPI handle for property query");
       return vpiUndefined;
     }
-    int32_t exponent = 0;
-    return globalTimeExponent(state, exponent) ? exponent : vpiUndefined;
+    // IEEE 1800-2023 37.10 detail 7 uses only instantiated modules. Timing
+    // APIs continue to convert scheduler ticks using the full design scale.
+    if (!state->moduleTimePrecision) {
+      int32_t exponent = 0;
+      if (!globalTimeExponent(state, exponent))
+        return vpiUndefined;
+      state->moduleTimePrecision =
+          talos_rt_cached_vpi_module_time_precision(state->context)
+              .value_or(exponent);
+    }
+    return *state->moduleTimePrecision;
   }
   __vpiHandle *handle = findHandle(opaque);
   if (!handle)

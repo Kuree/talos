@@ -100,7 +100,7 @@ endmodule
 // CHECK-NEXT: vpiArrayTypespec objects=1 properties=6/7 relations=5/7 answers=11
 // CHECK-NEXT: vpiMethodFuncCall objects=2 properties=6/11 relations=1/9 answers=14
 // CHECK-NEXT: vpiMethodTaskCall objects=2 properties=7/9 relations=2/7 answers=17
-// CHECK-NEXT: vpiClassDefn objects=3 properties=8/9 relations=12/25 answers=43
+// CHECK-NEXT: vpiClassDefn objects=3 properties=8/9 relations=13/25 answers=46
 // CHECK-NEXT: vpiConstraint objects=21 properties=9/11 relations=1/3 answers=196
 // CHECK-NEXT: vpiExtends objects=1 properties=5/5 relations=2/3 answers=7
 // CHECK-NEXT: vpiReturnStmt objects=1 properties=5/6 relations=2/4 answers=7

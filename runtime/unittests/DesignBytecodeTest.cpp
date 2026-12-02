@@ -15607,12 +15607,12 @@ TEST(VPI, QueriesSimulationAndObjectTimeWithoutSchedulerRegistration) {
   static constexpr char rootName[] = "$root";
   static constexpr char topName[] = "top";
   const talos_rt_dpi_scope_v1 scopes[] = {
-      {0, UINT64_MAX, rootName, sizeof(rootName) - 1, -12, -12, 0},
+      {0, UINT64_MAX, rootName, sizeof(rootName) - 1, -12, -15, 0},
       {1, 0, topName, sizeof(topName) - 1, -9, -12, 0},
   };
   fixture.execution.dpi_scopes = scopes;
   fixture.execution.dpi_scope_count = std::size(scopes);
-  fixture.execution.dpi_time_precision = -12;
+  fixture.execution.dpi_time_precision = -15;
 
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
@@ -15643,7 +15643,7 @@ TEST(VPI, QueriesSimulationAndObjectTimeWithoutSchedulerRegistration) {
   EXPECT_EQ(time.low, UINT32_C(0x9abcdef0));
   EXPECT_EQ(time.real, 0.0);
 
-  context->schedulerTime = 123456;
+  context->schedulerTime = 123456000;
   time = {};
   time.type = vpiScaledRealTime;
   vpi_get_time(module, &time);
