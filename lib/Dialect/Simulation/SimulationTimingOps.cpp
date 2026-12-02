@@ -942,6 +942,18 @@ LogicalResult SimSuspendClockSetOp::verify() {
                             getContinuation());
 }
 
+LogicalResult SimTimingCheckLimitsOp::verify() {
+  auto function = (*this)->getParentOfType<SimFuncOp>();
+  if (!function || !sim::has<sim::metadata::TimingCheckCoordinator>(function) ||
+      function->getAttr("vpi_timing_write_identity") != getIdentityAttr())
+    return emitOpError("requires its matching timing-check coordinator");
+
+  if (getIdentityAttr().getValue().isNegative() || getIdentity() > UINT32_MAX ||
+      (getIdentity() & 3) != 0)
+    return emitOpError("requires a compact timing-check anchor identity");
+  return success();
+}
+
 LogicalResult SimClockOccurrenceConsumeOp::verify() {
   if (!getOccurrenceSiteAttr().getValue().isStrictlyPositive() ||
       getOccurrenceSite() > UINT32_MAX)

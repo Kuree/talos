@@ -1098,6 +1098,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       ((*this)->hasAttr("vpi_timing_check_limits") ||
        (*this)->hasAttr("vpi_timing_check_limit_corners") ||
        (*this)->hasAttr("vpi_timing_check_has_notifier") ||
+       (*this)->hasAttr("vpi_timing_check_write_policy") ||
        (*this)->hasAttr("vpi_timing_check_arguments_unavailable")))
     return emitOpError("timing-check limits and flags require a timing check");
   const bool primitive = anchorKind == Kind::Gate ||
@@ -1171,6 +1172,24 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
           (!limits || limits.size() != count))
         return emitOpError(
             "effective timing-check limits have the wrong arity");
+      if (auto policy = (*this)->getAttr("vpi_timing_check_write_policy")) {
+        using namespace talos::reflection;
+        auto bits = dyn_cast<IntegerAttr>(policy);
+        if (!bits || !bits.getType().isSignlessInteger(32) || !limits ||
+            !vpiTimingCheckSupportsWrite(value.getUInt()) ||
+            !(bits.getUInt() & timingCheckWritePhaseMask) ||
+            (bits.getUInt() &
+             ~(timingCheckWritePhaseMask | timingCheckWriteAllCorners)) ||
+            getInventoryId() > UINT32_MAX / 4 ||
+            llvm::any_of(limits.asArrayRef(),
+                         [](int64_t limit) { return limit < 0; }))
+          return emitOpError("invalid executable timing-check write policy");
+        if ((bits.getUInt() & timingCheckWriteAllCorners) &&
+            !(*this)->hasAttrOfType<DenseI64ArrayAttr>(
+                "vpi_timing_check_limit_corners"))
+          return emitOpError(
+              "alternate timing writes require retained corners");
+      }
       if (auto cornerAttr =
               (*this)->getAttr("vpi_timing_check_limit_corners")) {
         auto corners = dyn_cast<DenseI64ArrayAttr>(cornerAttr);
@@ -1182,6 +1201,17 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
             values.slice(1 + values[0] * count, count) != limits.asArrayRef())
           return emitOpError(
               "retained timing-check corners disagree with the active bank");
+        if (auto policy = (*this)->getAttrOfType<IntegerAttr>(
+                "vpi_timing_check_write_policy")) {
+          using namespace talos::reflection;
+          if (((policy.getUInt() & timingCheckWritePhaseMask) >>
+               timingCheckWritePhaseShift) != uint64_t(values[0] + 1) ||
+              ((policy.getUInt() & timingCheckWriteAllCorners) &&
+               llvm::any_of(values.drop_front(),
+                            [](int64_t limit) { return limit < 0; })))
+            return emitOpError(
+                "writable timing-check policy disagrees with the banks");
+        }
       }
     }
   } else if (anchorKind == Kind::ModPath || anchorKind == Kind::PathTerm) {

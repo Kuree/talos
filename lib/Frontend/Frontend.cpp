@@ -5081,6 +5081,8 @@ private:
         // VPI represents each authored &&& expression on its original term.
         attrs.set("vpi_timing_check_conditions",
                   builder.getDenseI64ArrayAttr(conditionChildren));
+        attrs.set("vpi_timing_check_selected_phase",
+                  builder.getI32IntegerAttr(active));
         if (staticTimes) {
           const LabeledSpecparams original;
           SmallVector<int64_t, 7> corners{static_cast<int64_t>(active)};

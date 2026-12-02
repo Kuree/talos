@@ -123,7 +123,7 @@ mlir::LogicalResult materializeVPIAttributes(
 mlir::LogicalResult materializeVPISpecify(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder,
-    uint64_t designPrecisionFs, bool negativeChecksEnabled,
+    uint64_t designPrecisionFs, bool negativeChecksEnabled, bool enableVPITimingWrites,
     const llvm::DenseSet<mlir::Operation *> &solvedNegativeCorners);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.

@@ -65,8 +65,21 @@ inline constexpr uint32_t timingCheckLimitsKind = 7;
 inline constexpr unsigned timingCheckActiveShift = 8;
 inline constexpr uint32_t timingCheckActiveMask = 3u << timingCheckActiveShift;
 inline constexpr uint32_t timingCheckLimitsInvariant = 1u << 10;
+// The one-based invocation phase is retained for executable writable checks,
+// including those whose original banks were invariant or selected-only.
+inline constexpr unsigned timingCheckWritePhaseShift = 11;
+inline constexpr uint32_t timingCheckWritePhaseMask =
+    3u << timingCheckWritePhaseShift;
+inline constexpr uint32_t timingCheckWriteAllCorners = 1u << 13;
+
+constexpr bool vpiTimingCheckSupportsWrite(uint32_t type) {
+  // Comparison-only coordinators can use a new window at the next event.
+  // Nochange and skew timers retain history/deadlines in their original window.
+  return vpiTimingCheckLayout(type) && type != 7 && type != 9 && type != 12;
+}
 constexpr bool isVPITimingCheckLimits(uint32_t flags) {
-  return (flags & ~(timingCheckActiveMask | timingCheckLimitsInvariant)) ==
+  return (flags & ~(timingCheckActiveMask | timingCheckLimitsInvariant |
+                    timingCheckWritePhaseMask | timingCheckWriteAllCorners)) ==
          timingCheckLimitsKind;
 }
 

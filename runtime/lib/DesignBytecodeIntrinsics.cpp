@@ -4182,6 +4182,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_WAIT_ORDER_FAILED:
     return sentinel(0, talos_rt_v1_scheduler_wait_order_failed(context));
+  case TALOS_RT_INTRINSIC_V1_VPI_TIMING_LIMITS: {
+    auto first = scalar(0), second = scalar(1);
+    if (!first || !second)
+      return TALOS_RT_INVALID_BYTECODE;
+    uint64_t limits[2];
+    talos_rt_v1_vpi_timing_limits(context, signature.flags, *first, *second,
+                                  limits);
+    auto status = sentinel(0, limits[0]);
+    return status == TALOS_RT_OK ? sentinel(1, limits[1]) : status;
+  }
   case TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME:
     return sentinel(
         0, talos_rt_v1_clock_occurrence_consume(context, signature.flags));

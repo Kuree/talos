@@ -657,6 +657,10 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                                   {reg(plan, op.getPending())},
                                   static_cast<uint32_t>(op.getEdge()));
   }
+  if (auto op = dyn_cast<sim::SimTimingCheckLimitsOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_VPI_TIMING_LIMITS,
+                         {op.getDefaultFirst(), op.getDefaultSecond()},
+                         {op.getFirst(), op.getSecond()}, op.getIdentity());
   if (auto op = dyn_cast<sim::SimNoChangeUpdateOp>(operation)) {
     return emitIntrinsic(plan, kIntrinsicNoChangeUpdate,
                          {op.getMask(), op.getStartOffset(), op.getEndOffset()},

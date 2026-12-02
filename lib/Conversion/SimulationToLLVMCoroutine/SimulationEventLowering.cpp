@@ -256,6 +256,39 @@ public:
   }
 };
 
+class TimingCheckLimitsConversion final
+    : public OpConversionPattern<sim::SimTimingCheckLimitsOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimTimingCheckLimitsOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getDefaultFirst().size() != 1 ||
+        adaptor.getDefaultSecond().size() != 1)
+      return failure();
+    Location location = operation.getLoc();
+    Type i64 = rewriter.getI64Type();
+    Value identity =
+        llvmConstant(rewriter, location, i64, operation.getIdentity());
+    Value pair = entryAlloca(rewriter, location, i64, 2, 8);
+    LLVM::CallOp::create(
+        rewriter, location, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::VPITimingLimits),
+        ValueRange{loadCurrentRuntimeContext(rewriter, location), identity,
+                   adaptor.getDefaultFirst().front(),
+                   adaptor.getDefaultSecond().front(), pair});
+    Value second = LLVM::GEPOp::create(rewriter, location, pair.getType(), i64,
+                                       pair, ArrayRef<LLVM::GEPArg>{1});
+    Value firstValue = LLVM::LoadOp::create(rewriter, location, i64, pair);
+    Value secondValue = LLVM::LoadOp::create(rewriter, location, i64, second);
+    rewriter.replaceOp(operation, ValueRange{firstValue, secondValue});
+    return success();
+  }
+};
+
 class NoChangeUpdateConversion final
     : public OpConversionPattern<sim::SimNoChangeUpdateOp> {
 public:
@@ -307,8 +340,9 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                EventTriggeredConversion, ClockingOutputTrackConversion,
                ClockingOutputCurrentConversion,
                ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
-               ClockOccurrenceConsumeConversion, NoChangeUpdateConversion,
-               EventEqualConversion>(converter, patterns.getContext());
+               ClockOccurrenceConsumeConversion, TimingCheckLimitsConversion,
+               NoChangeUpdateConversion, EventEqualConversion>(
+      converter, patterns.getContext());
 }
 
 } // namespace talos::detail

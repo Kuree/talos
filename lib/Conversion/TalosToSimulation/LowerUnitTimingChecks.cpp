@@ -994,6 +994,26 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     valid = sim::SimRefLoadOp::create(builder, location, i1, timestampValid);
   }
 
+  auto frozenLimit = [&](int64_t value) -> Value {
+    return arith::ConstantOp::create(builder, location, i64,
+                                     builder.getI64IntegerAttr(value));
+  };
+  Value firstLimitValue, secondLimitValue;
+  if (auto identity =
+          function->getAttrOfType<IntegerAttr>("vpi_timing_write_identity")) {
+    auto snapshot = sim::SimTimingCheckLimitsOp::create(
+        builder, location, i64, i64, context, identity,
+        frozenLimit(ticks[firstLimit]),
+        combined ? frozenLimit(ticks[3]) : zero64);
+    firstLimitValue = snapshot.getFirst();
+    secondLimitValue = snapshot.getSecond();
+  }
+  auto comparisonLimit = [&](size_t slot) -> Value {
+    if (firstLimitValue)
+      return slot == firstLimit ? firstLimitValue : secondLimitValue;
+    return frozenLimit(ticks[slot]);
+  };
+
   Value qualified;
   Value baseReportCount = one64;
   if (noChange) {
@@ -1012,15 +1032,13 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                                              oppositeTimestampValid);
     auto checkOpposite = [&](Value checkOccurred, Value timestampOccurred,
                              Value priorTimestamp, Value priorValid,
-                             int64_t limitTicks) {
+                             Value limit) {
       Value effectiveTimestamp = arith::SelectOp::create(
           builder, location, timestampOccurred, now, priorTimestamp);
       Value effectiveValid = arith::OrIOp::create(builder, location, priorValid,
                                                   timestampOccurred);
       Value delta =
           arith::SubIOp::create(builder, location, now, effectiveTimestamp);
-      Value limit = arith::ConstantOp::create(
-          builder, location, i64, builder.getI64IntegerAttr(limitTicks));
       Value positiveLimit = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ne, limit, zero64);
       Value inWindow = arith::CmpIOp::create(
@@ -1047,8 +1065,8 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     // regions include their shared timestamp endpoint and exclude only the
     // limit endpoint. OR the directions before the cold path so one
     // simultaneous cohort can toggle the Clause 31.6 notifier at most once.
-    int64_t event1Limit = kind == 3 ? ticks[3] : ticks[2];
-    int64_t event0Limit = kind == 3 ? ticks[2] : ticks[3];
+    Value event1Limit = comparisonLimit(kind == 3 ? 3 : 2);
+    Value event0Limit = comparisonLimit(kind == 3 ? 2 : 3);
     Value event1Violation = checkOpposite(event1Occurred, stamp0Occurred,
                                           previous, valid, event1Limit);
     Value event0Violation = checkOpposite(event0Occurred, stamp1Occurred,
@@ -1250,8 +1268,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                                                 timestampOccurred));
     Value delta =
         arith::SubIOp::create(builder, location, now, effectiveTimestamp);
-    Value limit = arith::ConstantOp::create(
-        builder, location, i64, builder.getI64IntegerAttr(ticks[2]));
+    Value limit = comparisonLimit(2);
     Value positiveLimit = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ne, limit, zero64);
     Value inWindow = arith::CmpIOp::create(
@@ -1282,8 +1299,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     sim::SimRefStoreOp::create(builder, location, nextValid, timestampValid);
   } else if (skew) {
     Value delta = arith::SubIOp::create(builder, location, now, previous);
-    Value limit = arith::ConstantOp::create(
-        builder, location, i64, builder.getI64IntegerAttr(ticks[2]));
+    Value limit = comparisonLimit(2);
     Value beyondLimit = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ugt, delta, limit);
     Value noReference = arith::XOrIOp::create(
@@ -1309,8 +1325,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     sim::SimRefStoreOp::create(builder, location, nextValid, timestampValid);
   } else if (period) {
     Value delta = arith::SubIOp::create(builder, location, now, previous);
-    Value limit = arith::ConstantOp::create(
-        builder, location, i64, builder.getI64IntegerAttr(ticks[1]));
+    Value limit = comparisonLimit(1);
     Value tooShort = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ult, delta, limit);
     qualified = arith::AndIOp::create(builder, location, event0Occurred, valid);
@@ -1330,8 +1345,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     Value threshold = arith::ConstantOp::create(
         builder, location, i64,
         builder.getI64IntegerAttr(ticks.size() > 2 ? ticks[2] : 0));
-    Value limit = arith::ConstantOp::create(
-        builder, location, i64, builder.getI64IntegerAttr(ticks[1]));
+    Value limit = comparisonLimit(1);
     Value aboveThreshold = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ugt, delta, threshold);
     Value belowLimit = arith::CmpIOp::create(

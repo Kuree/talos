@@ -8046,10 +8046,30 @@ bool validateDatabaseImpl(const Database &database) {
         return false;
     } else if (isVPITimingCheckLimits(kindAndFlags)) {
       bool corners = kindAndFlags & timingCheckActiveMask;
+      unsigned writePhase = (kindAndFlags & timingCheckWritePhaseMask) >>
+                            timingCheckWritePhaseShift;
+      unsigned bank =
+          (kindAndFlags & timingCheckActiveMask) >> timingCheckActiveShift;
+      if ((writePhase && (!(database.profile & TALOS_RT_DESIGN_PROFILE_WRITE) ||
+                          (bank && writePhase != bank))) ||
+          (!writePhase && (kindAndFlags & timingCheckWriteAllCorners)))
+        return false;
       if (reserved || (bitWidth != 64 && bitWidth != 128) ||
           (corners && (kindAndFlags & timingCheckLimitsInvariant)) ||
           payloadSize != bitWidth / 8 * (corners ? 3 : 1))
         return false;
+      if (writePhase) {
+        bool allCorners = kindAndFlags & timingCheckWriteAllCorners;
+        if (allCorners && !bank && !(kindAndFlags & timingCheckLimitsInvariant))
+          return false;
+        uint64_t bytes = bitWidth / 8;
+        const uint8_t *values =
+            allCorners || !bank ? payload : payload + (bank - 1) * bytes;
+        uint64_t length = allCorners ? payloadSize : bytes;
+        for (uint64_t i = 0; i != length; i += 8)
+          if (read64(values + i) >> 63)
+            return false;
+      }
     } else {
       if (reserved ||
           (kindAndFlags & frozenValueKindMask) !=
@@ -8139,6 +8159,13 @@ bool validateDatabaseImpl(const Database &database) {
           read64(record + 8) != vpiTimingCheckLimitCount(
                                     read16(database.data + objectOffset + 30)) *
                                     64)
+        return false;
+      if ((kindAndFlags & timingCheckWritePhaseMask) &&
+          (!vpiTimingCheckSupportsWrite(
+               read16(database.data + objectOffset + 30) &
+               timingCheckTypeMask) ||
+           read64(database.data + objectOffset) > UINT32_MAX ||
+           (read64(database.data + objectOffset) & 3)))
         return false;
       continue;
     }

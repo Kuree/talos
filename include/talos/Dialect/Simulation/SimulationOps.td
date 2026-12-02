@@ -6550,6 +6550,16 @@ def SimClockOccurrenceConsumeOp : SimOp<"assert.clock_occurrence.consume", [
   let hasVerifier = 1;
 }
 
+def SimTimingCheckLimitsOp : SimOp<"timing_check.limits",
+    [MemoryEffects<[MemRead<SimExternalResource>]>]> {
+  let summary = "read both active limits under one VPI timing snapshot";
+  let arguments = (ins SimContextType:$execution_context,
+                       I64Attr:$identity, I64:$default_first, I64:$default_second);
+  let results = (outs I64:$first, I64:$second);
+  let assemblyFormat = "$execution_context `id` $identity `defaults` `(` $default_first `,` $default_second `)` attr-dict";
+  let hasVerifier = 1;
+}
+
 def SimNoChangeUpdateOp : SimOp<"assert.nochange.update", [
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemWrite<SimSchedulerResource>,

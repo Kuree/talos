@@ -5849,6 +5849,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       }
       uint32_t flags = timingCheckLimitsKind;
+      if (profile & kDatabaseProfileWrite)
+        if (auto policy = anchor->getAttrOfType<IntegerAttr>(
+                "vpi_timing_check_write_policy"))
+          flags |= policy.getUInt();
       auto ticks = limits.asArrayRef();
       if (auto retained = anchor->getAttrOfType<DenseI64ArrayAttr>(
               "vpi_timing_check_limit_corners")) {

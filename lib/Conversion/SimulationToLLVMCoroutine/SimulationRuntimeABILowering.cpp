@@ -45,6 +45,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ClockingBlockEventPending,
                                  Entry::SchedulerWaitOrderFailed,
                                  Entry::ClockOccurrenceConsume,
+                                 Entry::VPITimingLimits,
                                  Entry::NochangeUpdate,
                                  Entry::NativeHandleOffset,
                                  Entry::NetCountDrivers,

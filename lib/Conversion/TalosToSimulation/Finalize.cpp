@@ -910,6 +910,7 @@ static void buildTalosToSimulationPipelineImpl(
   // queries.
   prepareOptions.preserveVPIMethodBindings = vpiMode != "off";
   prepareOptions.preserveVPIBoxBindings = vpiMode != "off";
+  prepareOptions.enableVPITimingWrites = vpiMode == "full";
   prepareOptions.preserveVPIFrames = instrumentVPIFrames && vpiMode == "full";
   manager.addPass(createTalosSimPreparePass(std::move(prepareOptions)));
   // Preparation freezes dynamic class dispatch, factory initialization, and

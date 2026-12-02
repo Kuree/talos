@@ -5056,9 +5056,8 @@ void TalosSimPreparePass::runOnOperation() {
           if ((attr[1 + 2 * corner] < 0 || attr[2 + 2 * corner] < 0) &&
               !(proof & (1u << corner)))
             exact = false;
-        if (!exact)
-          continue;
-        solvedNegativeCorners.insert(check);
+        if (exact && proof)
+          solvedNegativeCorners.insert(check);
       }
     }
   }
@@ -10887,6 +10886,7 @@ void TalosSimPreparePass::runOnOperation() {
   if (preserveVPIMethodBindings &&
       (failed(materializeVPISpecify(design, semanticRoot, descriptors, builder,
                                     designPrecisionFs, negativeChecksEnabled,
+                                    enableVPITimingWrites,
                                     solvedNegativeCorners)) ||
        failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
                                        descriptors, builder))))
@@ -12060,6 +12060,10 @@ void TalosSimPreparePass::runOnOperation() {
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(unit.id))};
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
+      if (auto identity = unit.source->getAttrOfType<IntegerAttr>(
+              "talos.vpi_timing_write_identity"))
+        functionAttrs.push_back(
+            builder.getNamedAttr("vpi_timing_write_identity", identity));
       auto times = unit.source->getAttrOfType<DenseI64ArrayAttr>(
           "timing_check_arg_time_fs");
       auto isTime = unit.source->getAttrOfType<DenseI64ArrayAttr>(

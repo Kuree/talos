@@ -30,6 +30,8 @@ def TalosSimPreparePass
            "Retain executable class method bindings for VPI reflection">,
     Option<"preserveVPIBoxBindings", "preserve-vpi-box-bindings", "bool", "true",
            "Retain exact untyped mailbox value type bindings for VPI reflection">,
+    Option<"enableVPITimingWrites", "enable-vpi-timing-writes", "bool", "false",
+           "Read eligible timing limits at event evaluation">,
     Option<"preserveVPIFrames", "preserve-vpi-frames", "bool", "false",
            "Preserve exact procedural frame activations and statement checkpoints">
   ];

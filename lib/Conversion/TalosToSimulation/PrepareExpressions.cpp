@@ -2335,6 +2335,7 @@ LogicalResult materializeVPISpecify(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder,
     uint64_t designPrecisionFs, bool negativeChecksEnabled,
+    bool enableVPITimingWrites,
     const llvm::DenseSet<Operation *> &solvedNegativeCorners) {
   using Kind = reflection::VPIObjectKind;
   using Relation = reflection::VPIRelationKind;
@@ -2686,6 +2687,33 @@ LogicalResult materializeVPISpecify(
                 ArrayRef(active))
           anchor->setAttr("vpi_timing_check_limit_corners",
                           builder.getDenseI64ArrayAttr(corners));
+      }
+    }
+
+    if (enableVPITimingWrites &&
+        reflection::vpiTimingCheckSupportsWrite(type) &&
+        check->hasAttr("talos.basic_timing_check") &&
+        !sim::has<sim::metadata::NegativeTimingAdjusted>(check) && times &&
+        anchor.getInventoryId() <= UINT32_MAX / 4) {
+      auto phase =
+          check->getAttrOfType<IntegerAttr>("vpi_timing_check_selected_phase");
+      if (phase && phase.getType().isSignlessInteger(32) &&
+          phase.getUInt() < 3) {
+        uint32_t policy = (phase.getUInt() + 1)
+                          << reflection::timingCheckWritePhaseShift;
+        auto corners = anchor->getAttrOfType<DenseI64ArrayAttr>(
+            "vpi_timing_check_limit_corners");
+        bool combined = type == 8 || type == 10;
+        // An inactive signed window can depend on other checks, including
+        // a window whose original negative value was repaired to zero.
+        if (corners && (!combined || !solvedNegativeCorners.contains(check)) &&
+            llvm::all_of(corners.asArrayRef().drop_front(),
+                         [](int64_t value) { return value >= 0; }))
+          policy |= reflection::timingCheckWriteAllCorners;
+        anchor->setAttr("vpi_timing_check_write_policy",
+                        builder.getI32IntegerAttr(policy));
+        check->setAttr("talos.vpi_timing_write_identity",
+                       builder.getI64IntegerAttr(4 * anchor.getInventoryId()));
       }
     }
 

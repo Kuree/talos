@@ -638,6 +638,12 @@ public:
   VPILiveState *next = nullptr;
 };
 
+struct VPITimingLimitBanks {
+  std::array<std::array<int64_t, 2>, 3> ticks{};
+  unsigned active = 0;
+  unsigned available = 0;
+};
+
 struct VPIState {
   talos_rt_context *context = nullptr;
   std::optional<int32_t> moduleTimePrecision;
@@ -715,6 +721,12 @@ struct VPIState {
   std::unordered_map<uint64_t, VPIFrameActivation> frames;
   std::unordered_map<uint64_t, std::vector<uint64_t>> frameStacks;
   std::unordered_map<uint64_t, std::vector<VPIFrameCall>> frameCalls;
+
+  // Overrides exist only for checks changed by a VPI client. A dedicated
+  // mutex publishes an entire pair (and its alternatives) together.
+  std::mutex timingLimitsMutex;
+  std::atomic<bool> hasTimingLimitOverrides{false};
+  std::unordered_map<uint64_t, VPITimingLimitBanks> timingLimitOverrides;
 
   uint64_t runtimeObserverCallbacks = 0;
   std::unordered_map<uint64_t, VPIRegisteredCallback> callbacks;
@@ -18474,6 +18486,58 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
     }
 }
 
+static VPITimingLimitBanks originalTimingLimits(const VPIFrozenValue &value,
+                                                size_t count) {
+  using namespace talos::reflection;
+  unsigned distinctBank =
+      (value.kindAndFlags & timingCheckActiveMask) >> timingCheckActiveShift;
+  unsigned writePhase = (value.kindAndFlags & timingCheckWritePhaseMask) >>
+                        timingCheckWritePhaseShift;
+  VPITimingLimitBanks limits;
+  limits.active = writePhase     ? writePhase - 1
+                  : distinctBank ? distinctBank - 1
+                                 : 0;
+  limits.available =
+      distinctBank || (value.kindAndFlags & timingCheckLimitsInvariant)
+          ? 7
+          : 1u << limits.active;
+  for (unsigned phase = 0; phase != 3; ++phase)
+    if (limits.available & (1u << phase))
+      for (size_t slot = 0; slot != count; ++slot)
+        limits.ticks[phase][slot] = static_cast<int64_t>(detail::readU64LE(
+            value.payload + ((distinctBank ? phase : 0) * count + slot) * 8));
+  return limits;
+}
+
+static bool timingLimitOverride(VPIState *state, uint64_t identity,
+                                VPITimingLimitBanks &limits) {
+  if (!state || !state->hasTimingLimitOverrides.load(std::memory_order_acquire))
+    return false;
+  std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
+  auto found = state->timingLimitOverrides.find(identity);
+  if (found == state->timingLimitOverrides.end())
+    return false;
+  limits = found->second;
+  return true;
+}
+
+extern "C" void talos_rt_v1_vpi_timing_limits(talos_rt_context *context,
+                                              uint64_t identity,
+                                              uint64_t defaultFirst,
+                                              uint64_t defaultSecond,
+                                              uint64_t *result) {
+  VPITimingLimitBanks override;
+  if (timingLimitOverride(context ? static_cast<VPIState *>(context->vpiState)
+                                  : nullptr,
+                          identity, override)) {
+    result[0] = static_cast<uint64_t>(override.ticks[override.active][0]);
+    result[1] = static_cast<uint64_t>(override.ticks[override.active][1]);
+  } else {
+    result[0] = defaultFirst;
+    result[1] = defaultSecond;
+  }
+}
+
 static void getTimingCheckDelays(__vpiHandle *check, p_vpi_delay destination) {
   using namespace talos::reflection;
   VPIState *state = check->owner;
@@ -18503,10 +18567,22 @@ static void getTimingCheckDelays(__vpiHandle *check, p_vpi_delay destination) {
     setError(state, "VPI timing-check limits are unavailable", vpiNotice);
     return;
   }
-  const unsigned active =
+  VPITimingLimitBanks changed;
+  bool overridden = false;
+  if ((value.kindAndFlags & timingCheckWritePhaseMask) &&
+      state->hasTimingLimitOverrides.load(std::memory_order_acquire)) {
+    talos_rt_design_info_v1 info{};
+    if (!infoFor(check, info))
+      return;
+    overridden = timingLimitOverride(state, info.handle.id, changed);
+  }
+  unsigned distinctBank =
       (value.kindAndFlags & timingCheckActiveMask) >> timingCheckActiveShift;
-  if (destination->mtm_flag && active == 0 &&
-      !(value.kindAndFlags & timingCheckLimitsInvariant)) {
+  bool alternatives =
+      overridden
+          ? changed.available == 7
+          : distinctBank || (value.kindAndFlags & timingCheckLimitsInvariant);
+  if (destination->mtm_flag && !alternatives) {
     setError(state, "VPI timing-check alternatives are unavailable", vpiNotice);
     return;
   }
@@ -18526,20 +18602,162 @@ static void getTimingCheckDelays(__vpiHandle *check, p_vpi_delay destination) {
   }
   for (size_t limit = 0; limit != limitCount; ++limit)
     for (unsigned phase = 0; phase != phases; ++phase) {
-      const size_t bank = !active ? 0 : phases == 3 ? phase : active - 1;
-      uint64_t bits =
-          detail::readU64LE(value.payload + (bank * limitCount + limit) * 8);
+      unsigned bank =
+          distinctBank ? (phases == 3 ? phase : distinctBank - 1) : 0;
+      int64_t ticks =
+          overridden
+              ? changed.ticks[phases == 3 ? phase : changed.active][limit]
+              : static_cast<int64_t>(detail::readU64LE(
+                    value.payload + (bank * limitCount + limit) * 8));
+      uint64_t bits = static_cast<uint64_t>(ticks);
       s_vpi_time time{};
       time.type = destination->time_type;
       if (time.type == vpiScaledRealTime)
-        time.real = static_cast<double>(
-            static_cast<long double>(int64_t(bits)) / scale);
+        time.real =
+            static_cast<double>(static_cast<long double>(ticks) / scale);
       else {
         time.high = static_cast<PLI_UINT32>(bits >> 32);
         time.low = static_cast<PLI_UINT32>(bits);
       }
       destination->da[limit * phases + phase] = time;
     }
+}
+
+extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
+                                                p_vpi_delay source) {
+  using namespace talos::reflection;
+  VPICallScope vpiCallScope;
+  __vpiHandle *check = validate(opaque);
+  if (!check || !allowProtectedSource(check, "vpi_put_delays"))
+    return;
+  auto *state = check->owner;
+  auto *context = state->context;
+  if (!context->execution ||
+      !(context->execution->flags & TALOS_RT_EXECUTION_VPI_WRITE)) {
+    setError(state, "VPI mutation requires --vpi=full");
+    return;
+  }
+  if (state->activeTimeReason == cbReadOnlySynch) {
+    setError(state, "VPI writes are forbidden in the Postponed region");
+    return;
+  }
+  if (vpiTypeForHandle(check) != vpiTchk ||
+      check->form != VPIObjectForm::Design) {
+    setError(state, "VPI delay writes are unavailable for this object",
+             vpiNotice);
+    return;
+  }
+  if (!source || !source->da ||
+      (source->time_type != vpiSimTime &&
+       source->time_type != vpiScaledRealTime)) {
+    setError(state, "VPI delay writes require a numeric delay array");
+    return;
+  }
+  auto type = talos_rt_cached_vpi_timing_check_flags(context, check->cursor);
+  unsigned count = type ? vpiTimingCheckLimitCount(*type) : 0;
+  if (!count || source->no_of_delays != static_cast<PLI_INT32>(count) ||
+      source->pulsere_flag) {
+    setError(
+        state,
+        "VPI timing-check write must supply its limits without pulse fields");
+    return;
+  }
+
+  VPIFrozenValue frozen{};
+  if (talos_rt_cached_vpi_frozen_value(context, check->cursor, &frozen) !=
+          TALOS_RT_OK ||
+      !isVPITimingCheckLimits(frozen.kindAndFlags) ||
+      !(frozen.kindAndFlags & timingCheckWritePhaseMask)) {
+    setError(state, "VPI writes are unavailable for this timing check",
+             vpiNotice);
+    return;
+  }
+  if (source->mtm_flag && !(frozen.kindAndFlags & timingCheckWriteAllCorners)) {
+    setError(state, "VPI cannot replace this timing check's alternate windows",
+             vpiNotice);
+    return;
+  }
+  talos_rt_design_info_v1 info{};
+  if (!infoFor(check, info))
+    return;
+  uint64_t unit = 1, quantum = 1;
+  if (source->time_type == vpiScaledRealTime) {
+    int32_t precision = 0;
+    if (!globalTimeExponent(state, precision))
+      return;
+    auto scope = timeScopeFor(check);
+    unit = scope
+               ? proceduralDelayTimeFactor(int64_t(scope->timeUnit) - precision)
+               : 0;
+    quantum = scope ? proceduralDelayTimeFactor(int64_t(scope->timePrecision) -
+                                                precision)
+                    : 0;
+    if (!quantum || !unit || unit % quantum) {
+      setError(state, "VPI timing-check time unit is unavailable", vpiNotice);
+      return;
+    }
+  }
+  std::array<std::array<int64_t, 2>, 3> input{};
+  unsigned phases = source->mtm_flag ? 3 : 1;
+  for (unsigned phase = 0; phase != phases; ++phase)
+    for (unsigned slot = 0; slot != count; ++slot) {
+      const s_vpi_time &time = source->da[slot * phases + phase];
+      if (source->time_type == vpiSimTime) {
+        uint64_t bits = (uint64_t{time.high} << 32) | time.low;
+        input[phase][slot] = static_cast<int64_t>(bits);
+      } else {
+        long double rounded =
+            std::round(static_cast<long double>(time.real) * (unit / quantum)) *
+            quantum;
+        if (!std::isfinite(rounded) || rounded < -0x1p63L ||
+            rounded >= 0x1p63L) {
+          setError(state, "VPI timing-check limit is out of range");
+          return;
+        }
+        input[phase][slot] = static_cast<int64_t>(rounded);
+      }
+    }
+
+  // Decode and validate the complete replacement before publishing any
+  // field. A selected-only write preserves the other known alternatives.
+  const char *error = nullptr;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
+    auto found = state->timingLimitOverrides.find(info.handle.id);
+    auto next = found == state->timingLimitOverrides.end()
+                    ? originalTimingLimits(frozen, count)
+                    : found->second;
+    for (unsigned phase = 0; phase != phases && !error; ++phase) {
+      unsigned bank = phases == 3 ? phase : next.active;
+      if (source->append_flag && !(next.available & (1u << bank))) {
+        error = "VPI cannot append to an unknown timing limit";
+        break;
+      }
+      for (unsigned slot = 0; slot != count; ++slot) {
+        __int128 ticks = input[phase][slot];
+        if (source->append_flag)
+          ticks += next.ticks[bank][slot];
+        if (ticks < 0 || ticks > INT64_MAX) {
+          error = "VPI timing-check write requires limits within the "
+                  "nonnegative tick range";
+          break;
+        }
+        next.ticks[bank][slot] = static_cast<int64_t>(ticks);
+      }
+      next.available |= 1u << bank;
+    }
+    if (!error) {
+      state->timingLimitOverrides.insert_or_assign(info.handle.id, next);
+      state->hasTimingLimitOverrides.store(true, std::memory_order_release);
+    }
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI timing-check override", vpiSystem);
+    return;
+  }
+  if (error)
+    setError(state, error);
 }
 
 extern "C" TALOS_VPI_EXPORT void vpi_get_delays(vpiHandle opaque,

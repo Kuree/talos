@@ -790,6 +790,133 @@ TEST(GeneratedDesignDatabase, NegativeTimingCheckCorners) {
   vpi_release_handle(top);
 }
 
+TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  bool writable = std::string_view(profile) == "full";
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, -12, -12, 0},
+      {1, 0, "top", 3, -9, -12, 0},
+      {2, 1, "top.left", 8, -9, -10, 0},
+      {3, 1, "top.right", 9, -9, -10, 0},
+  };
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = -12;
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  auto findCheck = [](const char *name, int type) {
+    auto scope = vpi_handle_by_name(const_cast<char *>(name), nullptr);
+    if (!scope)
+      return vpiHandle{};
+    auto checks = vpi_iterate(vpiTchk, scope);
+    vpi_release_handle(scope);
+    if (!checks)
+      return vpiHandle{};
+    while (auto check = vpi_scan(checks)) {
+      if (vpi_get(vpiTchkType, check) == type) {
+        vpi_release_handle(checks);
+        return check;
+      }
+      vpi_release_handle(check);
+    }
+    return vpiHandle{};
+  };
+  auto read = [](vpiHandle check, int count, bool mtm,
+                 mlir::ArrayRef<uint32_t> expected) {
+    std::array<s_vpi_time, 6> times{};
+    s_vpi_delay query{};
+    query.da = times.data();
+    query.no_of_delays = count;
+    query.time_type = vpiSimTime;
+    query.mtm_flag = mtm;
+    vpi_get_delays(check, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (auto [index, value] : llvm::enumerate(expected)) {
+      EXPECT_EQ(times[index].high, 0u);
+      EXPECT_EQ(times[index].low, value);
+    }
+  };
+  auto width = findCheck("top.left", vpiWidth);
+  auto otherWidth = findCheck("top.right", vpiWidth);
+  auto combined = findCheck("top.left", vpiSetupHold);
+  ASSERT_NE(width, nullptr);
+  ASSERT_NE(otherWidth, nullptr);
+  ASSERT_NE(combined, nullptr);
+  read(width, 1, true, {2000, 2000, 2000});
+  read(combined, 2, false, {2000, 3000});
+
+  std::array<s_vpi_time, 6> input{};
+  input[0].real = 5.03;
+  input[1].real = 6.04;
+  input[2].real = 7.06;
+  s_vpi_delay change{};
+  change.da = input.data();
+  change.no_of_delays = 1;
+  change.time_type = vpiScaledRealTime;
+  change.mtm_flag = true;
+  vpi_put_delays(width, &change);
+  if (writable) {
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    read(width, 1, true, {5000, 6000, 7100});
+    read(width, 1, false, {7100});
+    read(otherWidth, 1, false, {2000});
+    auto authored = vpi_handle(vpiDelay, width);
+    ASSERT_NE(authored, nullptr);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(authored, &value);
+    EXPECT_EQ(value.value.integer, 2);
+    vpi_release_handle(authored);
+
+    change.time_type = vpiSimTime;
+    change.mtm_flag = false;
+    change.append_flag = true;
+    input[0].low = 1000;
+    vpi_put_delays(width, &change);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    read(width, 1, true, {5000, 6000, 8100});
+
+    change.no_of_delays = 2;
+    change.append_flag = false;
+    input[0].low = 4000;
+    input[1].high = UINT32_MAX;
+    input[1].low = UINT32_MAX;
+    vpi_put_delays(combined, &change);
+    EXPECT_NE(vpi_chk_error(nullptr), 0);
+    read(combined, 2, false, {2000, 3000});
+    input[1].high = 0;
+    input[1].low = 9000;
+    vpi_put_delays(combined, &change);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    read(combined, 2, true, {2000, 2000, 4000, 3000, 3000, 9000});
+
+    change.mtm_flag = true;
+    for (unsigned index = 0; index != input.size(); ++index)
+      input[index].low = 1000 * (index + 1);
+    vpi_put_delays(combined, &change);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    read(combined, 2, true, {1000, 2000, 3000, 4000, 5000, 6000});
+    read(combined, 2, false, {3000, 6000});
+  } else {
+    EXPECT_NE(vpi_chk_error(nullptr), 0);
+    read(width, 1, true, {2000, 2000, 2000});
+  }
+  for (auto check : {width, otherWidth, combined})
+    vpi_release_handle(check);
+}
+
 TEST(GeneratedDesignDatabase, ModulePathRelations) {
   using namespace talos;
   using namespace talos::reflection;
