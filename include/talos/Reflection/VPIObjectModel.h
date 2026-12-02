@@ -164,6 +164,35 @@ inline constexpr uint32_t vpiMinTypMaxOperand(uint32_t phase) {
   return phase - 1;
 }
 
+// IEEE 1800-2023 11.3.1, 11.4.3 and 11.8.2. A real arithmetic result
+// retains its authored operand types, including self-determined integers.
+inline constexpr unsigned vpiRealArithmeticArity(uint32_t code) {
+  switch (code) {
+  case 1: // vpiMinusOp
+  case 2: // vpiPlusOp
+    return 1;
+  case 11: // vpiSubOp
+  case 12: // vpiDivOp
+  case 24: // vpiAddOp
+  case 25: // vpiMultOp
+  case 43: // vpiPowerOp
+    return 2;
+  default:
+    return 0;
+  }
+}
+
+inline constexpr bool
+validVPIRealArithmetic(uint32_t code, const VPIIntegralExpressionShape *operands,
+                       unsigned arity, bool hasRealOperand) {
+  if (!hasRealOperand || arity == 0 || arity != vpiRealArithmeticArity(code))
+    return false;
+  for (unsigned i = 0; i != arity; ++i)
+    if (operands[i].width == 0 || operands[i].width > UINT32_MAX)
+      return false;
+  return true;
+}
+
 enum class VPIIntegralOperatorRule {
   Unsupported,
   Unary,

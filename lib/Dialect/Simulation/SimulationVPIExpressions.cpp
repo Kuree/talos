@@ -54,6 +54,12 @@ bool isFloating(VPITypeSemanticsAttr semantic) {
                       semantic.getKind() == VPITypeKind::Realtime);
 }
 
+bool isRealArithmetic(SimVPIExpressionDeclOp expression) {
+  return expression.getVpiKind() == uint32_t(Kind::Operation) &&
+         isFloating(expression.getVpiTypeAttr()) &&
+         reflection::vpiRealArithmeticArity(expression.getOpType().value_or(0));
+}
+
 FloatAttr floatingLiteralValue(SimVPIExpressionDeclOp expression) {
   if (!expression || !(expression->hasAttr("time_literal_spelling") ||
                        expression->hasAttr("real_literal_spelling")))
@@ -486,14 +492,15 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   } else {
     auto type = getTypeAttr();
     auto semantics = getVpiTypeAttr();
-    bool realtime = minTypMax && isFloating(semantics);
-    if (!type || (realtime ? !type.getValue().isF64()
+    bool floating =
+        (minTypMax && isFloating(semantics)) || isRealArithmetic(*this);
+    if (!type || (floating ? (!type.getValue().isF64() || getDefinitionAttr())
                            : (!isIntegral(semantics) ||
                               !getPackedScalarType(type.getValue()) ||
                               !getPackedWidth(type.getValue()).value_or(0))))
-      return emitOpError(realtime
-                             ? "floating min/typ/max requires an f64 result"
-                             : "requires an exact fixed integral result type");
+      return emitOpError(
+          floating ? "floating arithmetic requires an f64 instance result"
+                   : "requires an exact fixed integral result type");
     if (failed(verifyVPITypeSemantics([&] { return emitOpError(); },
                                       getTypeAttr().getValue(),
                                       getVpiTypeAttr())))
@@ -963,7 +970,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           return false;
         continue;
       }
-      if (!computed || computed.getSourceOnly() ||
+      if (!computed || computed.getSourceOnly() || isRealArithmetic(computed) ||
           !seen.insert(computed).second)
         return false;
       auto children = outgoing.find(symbolic(computed.getSymNameAttr()));
@@ -1305,13 +1312,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
           isFloating(target->second.semantic);
-      bool floatingAlternative =
+      bool floatingOperand =
           target != endpoints.end() &&
-          expression.getOpType() == reflection::vpiMinTypMaxOperation &&
+          (expression.getOpType() == reflection::vpiMinTypMaxOperation ||
+           isRealArithmetic(expression)) &&
           isFloating(target->second.semantic);
       if (target == endpoints.end() ||
           (!borrowed && !virtualClockPrefix && !floatingDelay &&
-           !floatingAlternative &&
+           !floatingOperand &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -1550,6 +1558,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         auto semantic = expression.getVpiTypeAttr();
         reflection::VPIIntegralExpressionShape resultShape{
             width, semantic.getIsSigned(), semantic.getIsFourState()};
+        if (isRealArithmetic(expression)) {
+          if (children.size() != 1 ||
+              !reflection::validVPIRealArithmetic(
+                  code, shapes.data(), shapes.size(), realtimeOperands != 0))
+            return expression.emitOpError("invalid real arithmetic operands");
+          break;
+        }
         if (code == reflection::vpiMinTypMaxOperation && realtimeResult) {
           uint32_t selected = reflection::vpiMinTypMaxOperand(
               expression.getSourceFlags().value_or(0));

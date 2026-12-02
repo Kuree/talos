@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -723,6 +724,181 @@ TEST(GeneratedDesignDatabase, ProceduralDelayRelations) {
   for (auto handle : {edgeBody, edgeTask})
     EXPECT_EQ(vpi_release_handle(handle), 1);
   for (auto handle : {base, real, body, task})
+    EXPECT_EQ(vpi_release_handle(handle), 1);
+  EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
+}
+
+TEST(GeneratedDesignDatabase, RealArithmeticDelays) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(encoded, execution));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  uint64_t operationOffset = 0;
+  for (uint64_t i = 0; i != directory.getExpressionNodeCount(); ++i) {
+    uint64_t offset =
+        directory.getExpressionNodeOffset() + i * ExpressionNodeLayout.size;
+    ExpressionNodeView node(image.data() + offset);
+    if (node.getKind() == vpiOperation && node.getCode() == vpiDivOp)
+      operationOffset = offset;
+  }
+  ASSERT_NE(operationOffset, 0u);
+  auto rejects = [&](auto mutate) {
+    auto malformed = image;
+    ExpressionNodeWriter writer(malformed.data() + operationOffset);
+    mutate(writer);
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto invalid = execution;
+    invalid.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+  };
+  rejects([](auto writer) { writer.setCode(vpiBitAndOp); });
+  rejects([](auto writer) { writer.setOperandCount(1); });
+
+  const talos_rt_dpi_scope_v1 scopes[] = {
+      {0, UINT64_MAX, "$root", 5, -10, -10, 0}, {1, 0, "top", 3, -9, -10, 0}};
+  execution.dpi_scopes = scopes;
+  execution.dpi_scope_count = std::size(scopes);
+  execution.dpi_time_precision = -10;
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> retained;
+  auto keep = [&](vpiHandle handle) {
+    if (handle)
+      retained.push_back(handle);
+    return handle;
+  };
+  auto named = [&](const char *name) {
+    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  };
+  auto relation = [&](int selector, vpiHandle owner) {
+    return owner ? keep(vpi_handle(selector, owner)) : nullptr;
+  };
+  auto realValue = [](vpiHandle handle) {
+    s_vpi_value value{};
+    value.format = vpiObjTypeVal;
+    vpi_get_value(handle, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_EQ(value.format, vpiRealVal);
+    return value.value.real;
+  };
+  auto putReal = [](vpiHandle handle, double number) {
+    s_vpi_value value{};
+    value.format = vpiRealVal;
+    value.value.real = number;
+    vpi_put_value(handle, &value, nullptr, vpiNoDelay);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+  };
+  auto amount = named("top.amount");
+  auto other = named("top.other");
+  auto bits = named("top.bits");
+  ASSERT_NE(amount, nullptr);
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(bits, nullptr);
+  putReal(amount, 2.25);
+  putReal(other, 1.5);
+  s_vpi_vecval digits{0xd, 4}; // 1x01 converts as signed 1001, i.e. -7.
+  s_vpi_value integral{};
+  integral.format = vpiVectorVal;
+  integral.value.vector = &digits;
+  vpi_put_value(bits, &integral, nullptr, vpiNoDelay);
+  ASSERT_EQ(vpi_chk_error(nullptr), 0);
+
+  struct Case {
+    const char *name;
+    int op;
+    double value;
+    int ticks;
+  };
+  const Case cases[] = {{"top.add_delay", vpiAddOp, 2.75, 28},
+                        {"top.product_delay", vpiMultOp, -1.875, -1},
+                        {"top.ratio_delay", vpiDivOp, 0.75, 8},
+                        {"top.power_delay", vpiPowerOp, 2.25, 23},
+                        {"top.zero_delay", vpiMinusOp, -0.0, 0},
+                        {"top.plus_delay", vpiPlusOp, 2.25, 23},
+                        {"top.mixed_delay", vpiAddOp, -4.75, -1},
+                        {"top.phased_delay", vpiAddOp, 4.75, 48}};
+  for (const auto &entry : cases) {
+    SCOPED_TRACE(entry.name);
+    auto control = relation(vpiStmt, named(entry.name));
+    ASSERT_NE(control, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, control), vpiDelayControl);
+    auto expression = relation(vpiDelay, control);
+    ASSERT_NE(expression, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, expression), vpiOperation);
+    EXPECT_EQ(vpi_get(vpiOpType, expression), entry.op);
+    EXPECT_EQ(vpi_get(vpiSize, expression), 64);
+    double number = realValue(expression);
+    EXPECT_DOUBLE_EQ(number, entry.value);
+    EXPECT_EQ(std::signbit(number), std::signbit(entry.value));
+
+    s_vpi_time times[3]{};
+    times[0].low = 99;
+    s_vpi_delay request{};
+    request.da = times;
+    request.no_of_delays = 1;
+    request.time_type = vpiSimTime;
+    vpi_get_delays(control, &request);
+    if (entry.ticks >= 0) {
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(times[0].type, vpiSimTime);
+      EXPECT_EQ(times[0].low, static_cast<PLI_UINT32>(entry.ticks));
+    } else {
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+      EXPECT_EQ(times[0].low, 99u);
+    }
+    if (std::string_view(entry.name) == "top.phased_delay") {
+      request.mtm_flag = 1;
+      vpi_get_delays(control, &request);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(times[0].low, 33u);
+      EXPECT_EQ(times[1].low, 48u);
+      EXPECT_EQ(times[2].low, 53u);
+    }
+    if (std::string_view(entry.name) == "top.mixed_delay") {
+      auto operands = vpi_iterate(vpiOperand, expression);
+      ASSERT_NE(operands, nullptr);
+      auto first = keep(vpi_scan(operands));
+      auto second = keep(vpi_scan(operands));
+      ASSERT_NE(first, nullptr);
+      ASSERT_NE(second, nullptr);
+      EXPECT_EQ(vpi_compare_objects(first, amount), 1);
+      EXPECT_EQ(vpi_compare_objects(second, bits), 1);
+      EXPECT_EQ(vpi_scan(operands), nullptr);
+    }
+  }
+
+  auto assignment = relation(vpiStmt, named("top.assignment_value"));
+  ASSERT_NE(assignment, nullptr);
+  auto rhs = relation(vpiRhs, assignment);
+  ASSERT_NE(rhs, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, rhs), vpiAddOp);
+  EXPECT_DOUBLE_EQ(realValue(rhs), 3.75);
+  putReal(amount, 3.5);
+  EXPECT_DOUBLE_EQ(realValue(rhs), 5.0);
+  auto projection = relation(vpiExpr, named("top.real_match"));
+  ASSERT_NE(projection, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, projection), vpiOperation);
+  const char *decompiled = vpi_get_str(vpiDecompile, projection);
+  ASSERT_NE(decompiled, nullptr);
+  EXPECT_NE(std::string_view(decompiled).find("0.5"), std::string_view::npos);
+  auto items = vpi_iterate(vpiMatchItem, projection);
+  ASSERT_NE(items, nullptr);
+  auto item = keep(vpi_scan(items));
+  ASSERT_NE(item, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, item), vpiAssignment);
+  EXPECT_EQ(vpi_scan(items), nullptr);
+  for (auto handle : retained)
     EXPECT_EQ(vpi_release_handle(handle), 1);
   EXPECT_EQ(talos_rt_v1_vpi_end_simulation(raw), TALOS_RT_OK);
 }

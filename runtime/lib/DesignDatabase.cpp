@@ -4253,12 +4253,15 @@ bool validateExpressions(
                        code == talos::reflection::vpiMinTypMaxOperation;
       uint32_t floatingKind =
           expressionFloatingKind(database, read32(node + 4));
+      bool realArithmetic = floatingKind && kind == Kind::Operation &&
+                            talos::reflection::vpiRealArithmeticArity(code);
       if (start != nextLocalOperand || uint64_t{start} + size > operands ||
           (!sourceOnly && !floatingKind &&
            !expressionIntegral(database, read32(node + 4), width, flags)))
         return false;
       if (floatingKind) {
-        if (definitionDefault || (!floatingLiteral && !minTypMax))
+        if (definitionDefault ||
+            (!floatingLiteral && !minTypMax && !realArithmetic))
           return false;
         width = 64;
       }
@@ -4492,7 +4495,8 @@ bool validateExpressions(
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_EVENT;
-          else if (minTypMax && expressionFloatingKind(database, semantic))
+          else if ((minTypMax || realArithmetic) &&
+                   expressionFloatingKind(database, semantic))
             valid = true;
           else if (clockDeclaration)
             valid = expressionSingular(database, semantic);
@@ -4527,7 +4531,8 @@ bool validateExpressions(
               read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
           if ((oneStep && kind != Kind::DelayControl) ||
               (expressionFloatingKind(database, read32(childNode + 4)) &&
-               kind != Kind::DelayControl && !minTypMax))
+               kind != Kind::DelayControl && !minTypMax && !realArithmetic &&
+               !(matchProjection && child == 0)))
             return false;
           if (read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
@@ -4982,15 +4987,19 @@ bool validateExpressions(
         continue;
       uint64_t width = 0;
       uint32_t flags = 0;
-      bool minTypMax =
-          kind == Kind::Operation &&
-          read16(node + 2) == talos::reflection::vpiMinTypMaxOperation;
-      uint32_t floatingResult =
-          minTypMax ? expressionFloatingKind(database, read32(node + 4)) : 0;
-      if (floatingResult)
+      uint16_t code = read16(node + 2);
+      bool minTypMax = kind == Kind::Operation &&
+                       code == talos::reflection::vpiMinTypMaxOperation;
+      uint32_t floatingResult = 0;
+      uint32_t semantic = read32(node + 4);
+      if (!expressionIntegral(database, semantic, width, flags)) {
+        if (kind != Kind::Operation ||
+            !(floatingResult = expressionFloatingKind(database, semantic)))
+          return false;
         width = 64;
-      else if (!expressionIntegral(database, read32(node + 4), width, flags))
-        return false;
+        flags = 0;
+      }
+      bool realArithmetic = floatingResult && !minTypMax;
       auto operandAt = [&](uint32_t child) {
         return read32(
             database.data + database.expressionOperands +
@@ -5011,8 +5020,9 @@ bool validateExpressions(
           semantic = read32(expressionNode(database, recipe, operand) + 4);
         if (outSemantic)
           *outSemantic = semantic;
-        uint32_t floating =
-            minTypMax ? expressionFloatingKind(database, semantic) : 0;
+        uint32_t floating = (minTypMax || realArithmetic)
+                                ? expressionFloatingKind(database, semantic)
+                                : 0;
         if (outFloatingKind)
           *outFloatingKind = floating;
         if (floating) {
@@ -5024,7 +5034,6 @@ bool validateExpressions(
       };
       bool fourState = false;
       if (kind == Kind::Operation) {
-        uint32_t code = read16(node + 2);
         if (code != 33 && code != 34) {
           std::array<talos::reflection::VPIIntegralExpressionShape, 3> shapes{};
           uint32_t count = read32(node + 12);
@@ -5059,7 +5068,10 @@ bool validateExpressions(
           talos::reflection::VPIIntegralExpressionShape resultShape{
               width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
               bool(flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE)};
-          if (!(minTypMax
+          if (!(realArithmetic
+                    ? talos::reflection::validVPIRealArithmetic(
+                          code, shapes.data(), count, realtimeOperands != 0)
+                : minTypMax
                     ? talos::reflection::validVPIMinTypMaxOperator(
                           resultShape, shapes.data(), count, read32(node + 28),
                           floatingResult != 0, realtimeOperands)

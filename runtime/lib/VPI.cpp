@@ -6788,12 +6788,21 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
       }
       // The elaborated phase determined the types of surrounding operators.
       // A different operand type can change their context.
-      if (phase &&
-          std::any_of(current.children.begin(), current.children.end(),
-                      [&](auto cursor) {
-                        return results.at(cursor.offset).phaseTypeChanged;
-                      }))
-        return false;
+      if (phase) {
+        bool changed = std::any_of(
+            current.children.begin(), current.children.end(), [&](auto cursor) {
+              return results.at(cursor.offset).phaseTypeChanged;
+            });
+        if (changed) {
+          // Binary64 arithmetic still has its original context if one
+          // operand remains real. The other operand is self-determined.
+          bool hasRealOperand = std::any_of(
+              current.children.begin(), current.children.end(),
+              [&](auto cursor) { return results.at(cursor.offset).floating; });
+          if (!result.floating || minTypMax || !hasRealOperand)
+            return false;
+        }
+      }
       size_t words = 0;
       if (!checkedWordCount(result.width, 64, words))
         return false;
@@ -6842,6 +6851,55 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                                                        result.shape.fourState);
         result.value = std::move(evaluated.value).takeVector();
         result.unknown = std::move(evaluated.unknown).takeVector();
+      } else if (result.floating) {
+        if (current.children.size() == 1) {
+          uint64_t bits = child(0).value.front();
+          result.value.front() = current.info.code == vpiMinusOp
+                                     ? bits ^ (UINT64_C(1) << 63)
+                                     : bits;
+        } else {
+          if (child(0).width > UINT32_MAX || child(1).width > UINT32_MAX)
+            return false;
+          // IEEE 1800-2023 6.12.1 and 11.8.2. Convert each integral operand
+          // at its own width and signedness, interpreting each X/Z bit as 0.
+          auto asReal = [](const Evaluated &operand) {
+            if (operand.floating) {
+              double real;
+              std::memcpy(&real, operand.value.data(), sizeof(real));
+              return real;
+            }
+            talos::designbytecode::Logic bits{};
+            bits.width = static_cast<uint32_t>(operand.width);
+            bits.value.assign(operand.value.size(), 0);
+            bits.unknown.assign(operand.value.size(), 0);
+            for (size_t word = 0; word != operand.value.size(); ++word)
+              bits.value[word] = operand.value[word] & ~operand.unknown[word];
+            return talos::designbytecode::integerToDouble(
+                std::move(bits), operand.shape.isSigned);
+          };
+          double lhs = asReal(child(0)), rhs = asReal(child(1));
+          double real;
+          switch (current.info.code) {
+          case vpiAddOp:
+            real = lhs + rhs;
+            break;
+          case vpiSubOp:
+            real = lhs - rhs;
+            break;
+          case vpiMultOp:
+            real = lhs * rhs;
+            break;
+          case vpiDivOp:
+            real = lhs / rhs;
+            break;
+          case vpiPowerOp:
+            real = std::pow(lhs, rhs);
+            break;
+          default:
+            return false;
+          }
+          std::memcpy(result.value.data(), &real, sizeof(real));
+        }
       } else if (current.info.kind == vpiOperation) {
         if (current.info.code != vpiConcatOp &&
             current.info.code != vpiMultiConcatOp) {

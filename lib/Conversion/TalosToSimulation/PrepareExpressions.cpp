@@ -713,6 +713,10 @@ VPIExpressionMaterializer::resolveImpl(
         return isa<semantic::IntegralType, semantic::LogicType>(type);
     }
   };
+  auto binary64 = [](Type type) {
+    return isa<semantic::RealType, semantic::RealtimeType>(type);
+  };
+  bool clockingSkew = reflection::isVPIClockingSkewSlot(ownerKind, selector);
   struct Planned {
     Operation *source;
     std::optional<VPIExpressionEndpoint> endpoint;
@@ -733,6 +737,7 @@ VPIExpressionMaterializer::resolveImpl(
     size_t matchedSubject = SIZE_MAX;
     bool matchItem = false;
     bool implicitSkew = false;
+    bool realArithmetic = false;
   };
   SmallVector<Planned> plan;
   DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
@@ -801,7 +806,7 @@ VPIExpressionMaterializer::resolveImpl(
     }
     return success(succeeded(appendChild(index, std::move(operand))));
   };
-  if (reflection::isVPIClockingSkewSlot(ownerKind, selector)) {
+  if (clockingSkew) {
     bool implicit = isa<semantic::SVClockingBlockSymbolOp>(expression);
     bool oneStep = isa<semantic::SVOneStepDelayControlOp>(expression) ||
                    (implicit && selector == uint32_t(Rel::InputSkewRel));
@@ -1010,8 +1015,17 @@ VPIExpressionMaterializer::resolveImpl(
         auto type = source->getAttrOfType<TypeAttr>("semantic_type");
         auto childType =
             children.front()->getAttrOfType<TypeAttr>("semantic_type");
-        if (!type || !childType || !integral(type.getValue()) ||
-            !integral(childType.getValue()) ||
+        bool realOperand =
+            index != 0 && plan[plan[index].parent].realArithmetic;
+        bool integralConversion = type && childType &&
+                                  integral(type.getValue()) &&
+                                  integral(childType.getValue());
+        bool realConversion =
+            realOperand && type && childType && binary64(type.getValue()) &&
+            (integral(childType.getValue()) || binary64(childType.getValue()));
+        // IEEE 1800-2023 11.8.2. A non-real operand of real arithmetic is
+        // self-determined. The result operator supplies its conversion.
+        if ((!integralConversion && !realConversion) ||
             getUnsizedUnknownFillWidth(children.front()))
           return unsupported();
         source = children.front();
@@ -1074,11 +1088,12 @@ VPIExpressionMaterializer::resolveImpl(
               !parent.sourceFlags &&
               reflection::vpiClockOperandPermitsEvent(
                   parent.code, parent.children.front() == index ? 0 : 1)));
-        bool floatingAlternative =
+        bool floatingOperand =
             parent.kind == uint32_t(Kind::Operation) &&
-            parent.code == reflection::vpiMinTypMaxOperation && type &&
-            isa<semantic::RealType, semantic::RealtimeType>(type.getValue());
-        if (!typedDeclaration && !event && !floatingAlternative)
+            (parent.realArithmetic ||
+             parent.code == reflection::vpiMinTypMaxOperation) &&
+            type && binary64(type.getValue());
+        if (!typedDeclaration && !event && !floatingOperand)
           return unsupported();
       }
       plan[index].endpoint = endpoint;
@@ -1458,12 +1473,15 @@ VPIExpressionMaterializer::resolveImpl(
       bool floatingLiteral = kind == uint32_t(Kind::Constant) &&
                              (code == reflection::vpiTimeConstant ||
                               code == reflection::vpiRealConstant);
-      bool floating =
-          sourceType &&
-          isa<semantic::RealType, semantic::RealtimeType>(
-              sourceType.getValue()) &&
-          (floatingLiteral || (kind == uint32_t(Kind::Operation) &&
-                               code == reflection::vpiMinTypMaxOperation));
+      plan[index].realArithmetic =
+          !clockingSkew && kind == uint32_t(Kind::Operation) && sourceType &&
+          binary64(sourceType.getValue()) &&
+          reflection::vpiRealArithmeticArity(code) != 0;
+      bool floating = sourceType && binary64(sourceType.getValue()) &&
+                      (floatingLiteral ||
+                       (kind == uint32_t(Kind::Operation) &&
+                        code == reflection::vpiMinTypMaxOperation) ||
+                       plan[index].realArithmetic);
       if (!sourceType || (floatingLiteral && !floating) ||
           (!floating && !integral(sourceType.getValue())))
         return unsupported();
@@ -1621,13 +1639,12 @@ VPIExpressionMaterializer::resolveImpl(
     return reflection::VPIIntegralExpressionShape{
         *width, semantic->getIsSigned(), semantic->getIsFourState(), node.code};
   };
-  auto isFloating = [](const Planned &node) {
+  auto isFloating = [&](const Planned &node) {
     if (node.semantic)
       return node.semantic.getKind() == sim::VPITypeKind::Real ||
              node.semantic.getKind() == sim::VPITypeKind::Realtime;
     auto type = node.source->getAttrOfType<TypeAttr>("semantic_type");
-    return node.endpoint && type &&
-           isa<semantic::RealType, semantic::RealtimeType>(type.getValue());
+    return node.endpoint && type && binary64(type.getValue());
   };
   // Prove immutable arithmetic from the exact source tree. These temporary
   // values are validation state only; the database retains the original
@@ -1715,15 +1732,15 @@ VPIExpressionMaterializer::resolveImpl(
         reflection::integralOperatorRule(node.code) !=
             reflection::VPIIntegralOperatorRule::Unsupported) {
       bool timing = node.code == reflection::vpiMinTypMaxOperation;
-      bool realtimeResult = timing && isFloating(node);
+      bool floatingResult = (timing && isFloating(node)) || node.realArithmetic;
       auto resultShape =
-          realtimeResult
+          floatingResult
               ? std::optional(reflection::VPIIntegralExpressionShape{64})
               : shapes[nodeIndex];
       SmallVector<reflection::VPIIntegralExpressionShape, 3> operands;
       uint32_t realtimeOperands = 0;
       for (unsigned child : node.children) {
-        if (timing && isFloating(plan[child])) {
+        if ((timing || node.realArithmetic) && isFloating(plan[child])) {
           realtimeOperands |= 1u << operands.size();
           operands.push_back({64});
           continue;
@@ -1734,17 +1751,27 @@ VPIExpressionMaterializer::resolveImpl(
         operands.push_back(*childShape);
       }
       if (!resultShape ||
-          !(timing ? reflection::validVPIMinTypMaxOperator(
-                         *resultShape, operands.data(), operands.size(),
-                         node.sourceFlags, realtimeResult, realtimeOperands)
-                   : reflection::validVPIIntegralOperator(
-                         node.code, *resultShape, operands.data(),
-                         operands.size())))
+          !(node.realArithmetic ? reflection::validVPIRealArithmetic(
+                                      node.code, operands.data(),
+                                      operands.size(), realtimeOperands != 0)
+            : timing            ? reflection::validVPIMinTypMaxOperator(
+                                      *resultShape, operands.data(), operands.size(),
+                                      node.sourceFlags, floatingResult, realtimeOperands)
+                                : reflection::validVPIIntegralOperator(
+                                      node.code, *resultShape, operands.data(),
+                                      operands.size())))
         return unsupported();
     }
     for (auto [index, child] : llvm::enumerate(node.children)) {
       auto slot = childSlot(node, index);
       if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind))
+        return unsupported();
+      // A computed real value is only retained in a typed numeric slot.
+      // Source-only event and assertion syntax cannot use this value recipe.
+      if (!plan[child].endpoint && isFloating(plan[child]) &&
+          node.kind != uint32_t(Kind::DelayControl) &&
+          node.code != reflection::vpiMinTypMaxOperation &&
+          !node.realArithmetic)
         return unsupported();
     }
   }
