@@ -2426,7 +2426,7 @@ private:
       if (current->kind == SymbolKind::ClassType) {
         const auto &type = current->as<slang::ast::ClassType>();
         if (type.genericClass) {
-          orderedSpecializations(*type.genericClass);
+          (void)orderedSpecializations(*type.genericClass);
           if (uint32_t ordinal = specializationOrdinals.lookup(&type))
             stream << 's' << ordinal;
         }
@@ -2514,6 +2514,86 @@ private:
     anonymousSymbolPaths.try_emplace(&symbol, path);
     resolvedSymbolPaths.try_emplace(&symbol, path);
     return path;
+  }
+
+  void addClassSpecializationName(NamedAttrList &attrs,
+                                  const slang::ast::ClassType &type) {
+    using namespace slang::ast;
+    if (!type.genericClass &&
+        type.name.find_first_of(".:") == std::string_view::npos)
+      return;
+    std::string hierarchy = type.getHierarchicalPath();
+    StringRef local(hierarchy);
+    if (const Scope *scope = type.getParentScope()) {
+      const Symbol &parent = scope->asSymbol();
+      if (parent.kind != SymbolKind::CompilationUnit &&
+          parent.kind != SymbolKind::Root) {
+        if (parent.kind == SymbolKind::AnonymousProgram &&
+            local.starts_with(".")) {
+          local = local.drop_front();
+        } else {
+          std::string path = parent.getHierarchicalPath();
+          if (!local.consume_front(path) ||
+              (!local.consume_front("::") && !local.consume_front(".")))
+            return;
+        }
+      }
+    }
+    std::string name = local.str();
+    if (llvm::any_of(type.genericParameters, [](const Symbol *parameter) {
+          const auto *value = parameter->as_if<ParameterSymbol>();
+          return value && value->getValue().isString();
+        })) {
+      TypePrinter original;
+      original.appendParameters(type.genericParameters, false);
+      std::string parameters = original.toString();
+      StringRef className(local);
+      if (!className.consume_back(parameters))
+        return;
+      name = className.str();
+      llvm::raw_string_ostream stream(name);
+      stream << "#(";
+      for (auto [index, parameter] : llvm::enumerate(type.genericParameters)) {
+        if (index != 0)
+          stream << ',';
+        if (const auto *argument = parameter->as_if<TypeParameterSymbol>()) {
+          TypePrinter printer;
+          printer.append(argument->targetType.getType());
+          stream << printer.toString();
+          continue;
+        }
+        const auto &value = parameter->as<ParameterSymbol>().getValue();
+        if (!value.isString()) {
+          stream << value.toString();
+          continue;
+        }
+        // ConstantValue::toString encloses string values in raw quotes.
+        // Preserve the actual string with SystemVerilog literal escapes.
+        stream << '"';
+        for (unsigned char ch : value.str()) {
+          if (ch == '\\' || ch == '"')
+            stream << '\\' << char(ch);
+          else if (ch < ' ' || ch > '~')
+            stream << '\\' << (ch >> 6) << ((ch >> 3) & 7) << (ch & 7);
+          else
+            stream << char(ch);
+        }
+        stream << '"';
+      }
+      stream << ')';
+    }
+    // The image can derive ordinary local names from the hierarchy. Carry
+    // the AST-derived spelling only when a separator would alter the result.
+    StringRef full(hierarchy);
+    size_t dot = full.rfind('.');
+    size_t scope = full.rfind("::");
+    size_t start = 0;
+    if (scope != StringRef::npos && (dot == StringRef::npos || scope > dot))
+      start = scope + 2;
+    else if (dot != StringRef::npos)
+      start = dot + 1;
+    if (full.drop_front(start) != name)
+      attrs.set(classVPILocalNameAttr, builder.getStringAttr(name));
   }
 
   StringAttr getInternalSymbolName(const slang::ast::Symbol &symbol) {
@@ -6323,6 +6403,7 @@ private:
     }
 
     if constexpr (std::same_as<T, slang::ast::ClassType>) {
+      addClassSpecializationName(attrs, node);
       SET_OP_ATTR(IsAbstract, builder.getBoolAttr(node.isAbstract));
       SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
       SET_OP_ATTR(IsFinal, builder.getBoolAttr(node.isFinal));

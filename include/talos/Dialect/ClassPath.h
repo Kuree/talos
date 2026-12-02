@@ -10,6 +10,7 @@ namespace talos {
 // This private first segment disambiguates classes and their descendants in
 // compiler maps. Design images use the authored spelling.
 inline constexpr llvm::StringLiteral privateClassPathPrefix = "$class.";
+inline constexpr llvm::StringLiteral classVPILocalNameAttr = "vpi_class_local_name";
 
 inline llvm::StringRef authoredClassPath(llvm::StringRef path) {
   llvm::StringRef authored = path;

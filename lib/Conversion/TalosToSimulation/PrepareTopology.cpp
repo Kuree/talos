@@ -13,6 +13,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
 #include "Detail.h"
+#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
@@ -4070,6 +4071,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     builtinClassSources.try_emplace(sim::stripVPITypedefAliases(*semantic),
                                     source);
   });
+  auto retainClassLocalName = [&](Operation *source,
+                                  sim::SimVPITypespecDeclOp declaration) {
+    if (auto name = source->getAttrOfType<StringAttr>(classVPILocalNameAttr)) {
+      auto property = sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(2), name);
+      declaration->setAttr(
+          "vpi_properties",
+          sim::VPIPropertySetAttr::get(builder.getContext(),
+                                       builder.getArrayAttr({property})));
+    }
+  };
   llvm::DenseMap<Attribute, FlatSymbolRefAttr> builtinClassTypespecs;
   auto internBuiltinTypespec = [&](sim::VPITypeSemanticsAttr semantic,
                                    Operation *use,
@@ -4099,6 +4111,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         scopes.lookup(source), owner, getHierarchyName(source),
         getDebugName(source), canonical, sim::VPITypespecOrigin::BuiltinClass,
         IntegerAttr{}, TypeAttr{}, IntegerAttr{});
+    retainClassLocalName(source, declaration);
     if (canonical.getKind() == sim::VPITypeKind::Mailbox) {
       // Reuse the exact layout already normalized for the retained source
       // specialization. The semantic root deliberately strips typedef aliases;
@@ -4188,13 +4201,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       invalid = true;
       continue;
     }
-    sim::SimVPITypespecDeclOp::create(
+    auto declaration = sim::SimVPITypespecDeclOp::create(
         builder, getSemanticLocation(classType),
         classTypespecSymbols.lookup(classType).getValue(), nextTypespecId++,
         scopes.lookup(classType), owner, getHierarchyName(classType),
         getDebugName(classType), *target,
         sim::VPITypespecOrigin::ClassSpecialization, IntegerAttr{}, TypeAttr{},
         IntegerAttr{});
+    retainClassLocalName(classType, declaration);
   }
   // Nonparameterized declarations still have separate lexical and resolved
   // member views. The executable method belongs to the canonical view so its

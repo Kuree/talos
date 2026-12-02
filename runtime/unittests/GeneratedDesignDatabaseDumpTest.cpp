@@ -3190,6 +3190,33 @@ TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
     }
     vpi_release_handle(declaration);
   }
+  auto label = talos::test::findVPINamedMember(package, vpiClassDefn, "Label");
+  ASSERT_NE(label, nullptr);
+  auto nestedLabel =
+      talos::test::findVPINamedMember(label, vpiInternalScope, "Nested");
+  ASSERT_NE(nestedLabel, nullptr);
+  for (auto [declaration, expected] :
+       {std::pair{label, R"(Label#("room.one::north\\"))"},
+        std::pair{nestedLabel, R"(Nested#("view.two::\"west\""))"}}) {
+    vpiHandle types = vpi_iterate(vpiClassTypespec, declaration);
+    ASSERT_NE(types, nullptr);
+    vpiHandle specialization = vpi_scan(types);
+    ASSERT_NE(specialization, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiName, specialization), expected);
+    EXPECT_EQ(vpi_scan(types), nullptr);
+    vpi_release_handle(specialization);
+    vpi_release_handle(declaration);
+  }
+  vpiHandle channel = lookup("shared::label_channel");
+  ASSERT_NE(channel, nullptr);
+  vpiHandle mailbox = vpi_handle(vpiTypespec, channel);
+  ASSERT_NE(mailbox, nullptr);
+  EXPECT_EQ(vpi_get(vpiClassType, mailbox), vpiMailboxClass);
+  EXPECT_STREQ(vpi_get_str(vpiName, mailbox),
+               R"(mailbox#(Message#("mail.one::south")))");
+  EXPECT_EQ(vpi_handle(vpiClassDefn, mailbox), nullptr);
+  vpi_release_handle(mailbox);
+  vpi_release_handle(channel);
   vpi_release_handle(package);
 }
 

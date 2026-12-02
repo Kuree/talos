@@ -1,4 +1,16 @@
 package shared;
+  class Message #(string Tag = "");
+  endclass
+  mailbox#(Message#("mail.one::south")) label_channel;
+
+  class Label #(string Text = "");
+    int value = 6;
+
+    class Nested #(string Format = "");
+      int value = 9;
+    endclass
+  endclass
+
   class Wrapper #(type T = int);
     static int calls = 0;
     T value;

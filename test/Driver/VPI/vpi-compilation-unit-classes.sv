@@ -56,11 +56,16 @@ module top;
     automatic Generic#(4) generic_item = new;
     automatic shared::Wrapper#(Item) wrapped = new;
     automatic shared::Outer#(shared::Wrapper#(Item)::Nested) outer_item = new;
+    automatic shared::Label#("room.one::north\\") label = new;
+    automatic shared::Label#("room.one::north\\")::Nested#("view.two::\"west\"")
+        nested_label = new;
     automatic mailbox#(Item) channel = new(1);
     automatic std::weak_reference#(Item) weak_item = new(item);
     automatic Item received;
     if (!channel.try_put(item) || !channel.try_get(received) ||
         received != item || weak_item.get() != item)
+      $fatal;
+    if (label.value != 6 || nested_label.value != 9)
       $fatal;
     if (other.read_values() != 158)
       $fatal;
