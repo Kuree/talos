@@ -68,6 +68,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -413,7 +414,21 @@ struct VPIValueChangeRegistration {
 
 struct VPIValueChangeRoot {
   uint64_t offset = 0, width = 0;
+  // The watched span of the root, in bits relative to the root: the union
+  // (min..max) of its registrations' selected ranges. It only grows while
+  // registrations exist and resets with the last one. The snapshot, every
+  // capture read and every publication cover the span only, never the whole
+  // root: a watch on one element of a large unpacked array does not copy the
+  // array.
+  uint64_t spanStart = 0, spanEnd = 0;
+  // A span of at most 64 bits keeps its snapshot inline.
   uint64_t value = 0, unknown = 0;
+  // A wider span keeps it as publication planes: [old value][old unknown]
+  // [new value][new unknown], (span width + 63) / 64 words each. The new
+  // planes are the scratch the next capture reads into, so a capture
+  // allocates nothing here (the queue's arena may grow when it publishes).
+  // Freed with the last registration.
+  std::vector<uint64_t> wide;
   uint32_t registrations = 0;
   std::vector<uint32_t> watchedRoots, watchedActors;
   uint64_t ownerChecksAtAttach = 0;
@@ -15422,7 +15437,7 @@ void cacheValueRead(__vpiHandle *handle,
   bool fourState = false;
   if (talos_rt_design_state_location(context, source.cursor, &stateOffset,
                                      &stateWidth, &fourState) != TALOS_RT_OK ||
-      stateWidth != source.info.bit_width) {
+      stateWidth > 64 || stateWidth != source.info.bit_width) {
     handle->valueRead.uncacheable = true;
     return;
   }
@@ -18354,6 +18369,9 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
   if (!source.info.bit_width || source.selectionBitOffset > target.rootWidth ||
       source.info.bit_width > target.rootWidth - source.selectionBitOffset)
     return TALOS_RT_INVALID_HANDLE;
+  // The publication and delivery carry root widths and offsets as 32 bits.
+  if (target.rootWidth > UINT32_MAX)
+    return TALOS_RT_TIER_UNAVAILABLE;
   target.object = source.cursor;
   target.selectedOffset = target.rootStateOffset + source.selectionBitOffset;
   target.selectedWidth = source.info.bit_width;
@@ -18366,31 +18384,102 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
 
 namespace {
 
-bool readValueChangeRoot(VPIState *state, VPIValueChangeRoot &root,
+// Read `width` (at most 64) state bits at absolute bit `offset`.
+bool readValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
                          uint64_t &value, uint64_t &unknown) {
   auto *context = state->context;
-  if (!context->execution || !root.width || root.width > 64 ||
-      root.offset > context->execution->state_bit_count ||
-      root.width > context->execution->state_bit_count - root.offset)
+  if (!context->execution || !width || width > 64 ||
+      offset > context->execution->state_bit_count ||
+      width > context->execution->state_bit_count - offset)
     return false;
   auto read = [&](const auto &plane, uint64_t &out) {
-    const uint64_t word = root.offset / 64;
-    const unsigned shift = root.offset % 64;
+    const uint64_t word = offset / 64;
+    const unsigned shift = offset % 64;
     if (word >= plane.size())
       return false;
     out = plane[word] >> shift;
-    if (shift && root.width > 64 - shift) {
+    if (shift && width > 64 - shift) {
       if (word + 1 >= plane.size())
         return false;
       out |= plane[word + 1] << (64 - shift);
     }
-    if (root.width != 64)
-      out &= (uint64_t{1} << root.width) - 1;
+    if (width != 64)
+      out &= (uint64_t{1} << width) - 1;
     return true;
   };
   unknown = 0;
   return read(context->stateValue, value) &&
          (context->twoState() || read(context->stateUnknown, unknown));
+}
+
+// Read `width` (above 64) state bits at absolute bit `offset` into `value`
+// and `unknown` (each (width + 63) / 64 words, bits above the width clear).
+bool readWideValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
+                             uint64_t *value, uint64_t *unknown) {
+  auto *context = state->context;
+  if (!context->execution || width <= 64 ||
+      offset > context->execution->state_bit_count ||
+      width > context->execution->state_bit_count - offset)
+    return false;
+  const size_t count = (width + 63) / 64;
+  auto read = [&](const auto &plane, uint64_t *out) {
+    for (size_t limb = 0; limb != count; ++limb) {
+      const uint64_t bit = offset + limb * 64;
+      const uint64_t word = bit / 64;
+      const unsigned shift = bit % 64;
+      const uint64_t bits = std::min<uint64_t>(64, width - limb * 64);
+      if (word >= plane.size())
+        return false;
+      uint64_t part = plane[word] >> shift;
+      if (shift && bits > 64 - shift) {
+        if (word + 1 >= plane.size())
+          return false;
+        part |= plane[word + 1] << (64 - shift);
+      }
+      out[limb] = bits == 64 ? part : part & ((uint64_t{1} << bits) - 1);
+    }
+    return true;
+  };
+  if (!read(context->stateValue, value))
+    return false;
+  if (context->twoState())
+    std::fill(unknown, unknown + count, uint64_t{0});
+  else if (!read(context->stateUnknown, unknown))
+    return false;
+  return true;
+}
+
+// The watch of the last registration is gone: forget the span.
+void resetValueChangeSpan(VPIValueChangeRoot &root) {
+  root.spanStart = root.spanEnd = 0;
+  root.value = root.unknown = 0;
+  std::vector<uint64_t>().swap(root.wide);
+}
+
+// Snapshot the current value of root bits [start, end) as the root's span.
+// Bits the span already covered restart from their current value too; the
+// caller captures the old span first, so the old snapshot equals it.
+bool snapshotValueChangeSpan(VPIState *state, VPIValueChangeRoot &root,
+                             const talos_rt_design_cursor_v1 &object,
+                             uint64_t start, uint64_t end) {
+  const uint64_t width = end - start;
+  if (width > 64) {
+    const size_t count = (width + 63) / 64;
+    std::vector<uint64_t> planes(4 * count, 0);
+    if (talos_rt_read_design_slice(state->context, object, start, width,
+                                   planes.data() + 2 * count,
+                                   planes.data() + 3 * count) != TALOS_RT_OK)
+      return false;
+    std::copy(planes.begin() + 2 * count, planes.end(), planes.begin());
+    root.wide = std::move(planes);
+  } else if (talos_rt_read_design_slice(state->context, object, start, width,
+                                        &root.value,
+                                        &root.unknown) != TALOS_RT_OK) {
+    return false;
+  }
+  root.spanStart = start;
+  root.spanEnd = end;
+  return true;
 }
 
 vpiHandle valueChangeObject(VPIState *state, VPIValueChangeBinding &binding) {
@@ -18510,9 +18599,11 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       if (root) {
         if (counted)
           --root->registrations;
-        if (!root->registrations)
+        if (!root->registrations) {
           talos_rt_unregister_signal_wait_unlocked(state->context,
                                                    root->subscriptions);
+          resetValueChangeSpan(*root);
+        }
       }
       if (demand)
         releaseObservationDemand(state, cbValueChange);
@@ -18545,16 +18636,23 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
                "callback root geometry or registration capacity exhausted");
       return nullptr;
     }
+    // The span after this registration: the union of the registrations'
+    // selected ranges (relative to the root).
+    const uint64_t relStart = target.selectedOffset - target.rootStateOffset;
+    const uint64_t relEnd = relStart + target.selectedWidth;
+    uint64_t spanStart = relStart, spanEnd = relEnd;
+    bool newSpan = !root.registrations;
+    if (root.registrations &&
+        (relStart < root.spanStart || relEnd > root.spanEnd)) {
+      spanStart = std::min(relStart, root.spanStart);
+      spanEnd = std::max(relEnd, root.spanEnd);
+      newSpan = true;
+    }
     if (!root.registrations) {
       if (observedRun && state->phase == VPIPhase::Running &&
           !state->context->vpiTimeCallbackActive) {
         setError(state, "register a new native value-change watch at a "
                         "simulation boundary");
-        return nullptr;
-      }
-      if (talos_rt_v1_design_read(state->context, target.object, &root.value,
-                                  &root.unknown, root.width) != TALOS_RT_OK) {
-        setError(state, "callback root state is unavailable");
         return nullptr;
       }
       const uint64_t global = talos_rt_stable_handle_encode(
@@ -18572,6 +18670,19 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
         setError(state, "could not subscribe to callback root", vpiSystem);
         return nullptr;
       }
+    }
+    // A span that grows under live registrations first publishes any change
+    // of the old span to them, so the new snapshot drops no change they have
+    // not been sent.
+    if (newSpan && root.registrations &&
+        !talos_rt_vpi_capture_change_unlocked(state->context, root.offset)) {
+      setError(state, "callback root state is unavailable");
+      return nullptr;
+    }
+    if (newSpan && !snapshotValueChangeSpan(state, root, target.object,
+                                            spanStart, spanEnd)) {
+      setError(state, "callback root state is unavailable");
+      return nullptr;
     }
     rollback.id = state->valueChanges.add(root.offset, std::move(record));
     if (!rollback.id) {
@@ -18639,6 +18750,7 @@ PLI_INT32 removeValueChangeCallback(VPIState *state, __vpiHandle *handle) {
   state->valueChanges.remove(id);
   auto &root = *found->second;
   if (!--root.registrations) {
+    resetValueChangeSpan(root);
     talos_rt_unregister_signal_wait_unlocked(state->context,
                                              root.subscriptions);
     if (!root.watchedRoots.empty()) {
@@ -18660,6 +18772,112 @@ PLI_INT32 removeValueChangeCallback(VPIState *state, __vpiHandle *handle) {
   return 1;
 }
 
+// Bits [offset, offset + width) of a plane into out[0, (width + 63) / 64),
+// from bit 0 of the result.
+void extractValueChangeWindow(const uint64_t *plane, uint64_t offset,
+                              uint64_t width, uint64_t *out) {
+  const size_t count = (width + 63) / 64;
+  for (size_t limb = 0; limb != count; ++limb) {
+    const uint64_t bit = offset + limb * 64;
+    const unsigned shift = bit % 64;
+    const uint64_t bits = std::min<uint64_t>(64, width - limb * 64);
+    uint64_t part = plane[bit / 64] >> shift;
+    if (shift && bits > 64 - shift)
+      part |= plane[bit / 64 + 1] << (64 - shift);
+    out[limb] = bits == 64 ? part : part & ((uint64_t{1} << bits) - 1);
+  }
+}
+
+// Callback payload of a selection wider than 64 bits. Owned by one callback
+// invocation, so VPI calls the callback makes cannot invalidate it. The
+// results match vpi_get_value on the same object and format.
+struct WideCallbackValue {
+  std::vector<uint64_t> value, unknown;
+  std::vector<s_vpi_vecval> vector;
+  std::string string;
+  s_vpi_time time{};
+
+  bool format(s_vpi_value &out, uint64_t width, bool isSigned) {
+    switch (out.format) {
+    case vpiSuppressVal:
+      return true;
+    case vpiVectorVal: {
+      vector.resize((width + 31) / 32);
+      for (size_t word = 0; word != vector.size(); ++word) {
+        uint32_t a = 0, b = 0;
+        for (unsigned bit = 0; bit != 32; ++bit) {
+          const uint64_t absolute = word * 32 + bit;
+          if (absolute >= width)
+            break;
+          const bool v = logicBit(value, absolute);
+          const bool u = logicBit(unknown, absolute);
+          a |= static_cast<uint32_t>(v != u) << bit;
+          b |= static_cast<uint32_t>(u) << bit;
+        }
+        vector[word] = {a, b};
+      }
+      out.value.vector = vector.data();
+      return true;
+    }
+    case vpiIntVal:
+      out.value.integer =
+          static_cast<PLI_INT32>(static_cast<uint32_t>(value[0] & ~unknown[0]));
+      return true;
+    case vpiScalarVal: {
+      const bool v = logicBit(value, 0), u = logicBit(unknown, 0);
+      out.value.scalar = !u ? (v ? vpi1 : vpi0) : (v ? vpiZ : vpiX);
+      return true;
+    }
+    case vpiRealVal:
+      out.value.real =
+          static_cast<double>(logicToReal(value, unknown, width, isSigned));
+      return true;
+    case vpiBinStrVal:
+    case vpiOctStrVal:
+    case vpiHexStrVal:
+      if (!formatRadixValue(string, value, unknown, width,
+                            out.format == vpiBinStrVal   ? 1
+                            : out.format == vpiOctStrVal ? 3
+                                                         : 4))
+        return false;
+      out.value.str = string.data();
+      return true;
+    case vpiDecStrVal:
+      formatDecimalValue(string, value, unknown, width, isSigned);
+      out.value.str = string.data();
+      return true;
+    case vpiStringVal: {
+      const size_t bytes = (width + 7) / 8;
+      string.assign(bytes, '\0');
+      for (size_t byte = 0; byte != bytes; ++byte) {
+        uint8_t character = 0;
+        for (unsigned bit = 0; bit != 8; ++bit) {
+          const uint64_t absolute = byte * 8 + bit;
+          if (absolute < width && logicBit(value, absolute) &&
+              !logicBit(unknown, absolute))
+            character |= uint8_t{1} << bit;
+        }
+        string[bytes - 1 - byte] =
+            character == 0 ? ' ' : static_cast<char>(character);
+      }
+      out.value.str = string.data();
+      return true;
+    }
+    case vpiTimeVal: {
+      const uint64_t integral = value[0] & ~unknown[0];
+      time = {};
+      time.type = vpiSimTime;
+      time.high = static_cast<PLI_UINT32>(integral >> 32);
+      time.low = static_cast<PLI_UINT32>(integral);
+      out.value.time = &time;
+      return true;
+    }
+    default:
+      return false;
+    }
+  }
+};
+
 bool deliverValueChanges(VPIState *state, bool applicationReturned) {
   if (!state || state != currentState())
     return true;
@@ -18676,8 +18894,20 @@ bool deliverValueChanges(VPIState *state, bool applicationReturned) {
               context->destroyPending ||
               talos_rt_v1_scheduler_termination_requested(context))
             return;
-          const unsigned offset =
+          // The publication covers the root's span as it stood when the
+          // change was captured. This record was registered before that
+          // capture (the queue visits only the registration frontier
+          // captured with the publication), and registering widens the span
+          // to include the record's range before the record exists; the span
+          // only grows while any registration is live, and a reset needs
+          // every registration gone, so no record that is visited can
+          // predate a reset that its publication follows. So the record's
+          // range lies in [base, base + width); the check is defensive.
+          const uint64_t selected =
               record.target.selectedOffset - record.target.rootStateOffset;
+          if (selected < event.base)
+            return;
+          const unsigned offset = static_cast<unsigned>(selected - event.base);
           const unsigned width = record.target.selectedWidth;
           if (!event.changes(offset, width))
             return;
@@ -18691,11 +18921,36 @@ bool deliverValueChanges(VPIState *state, bool applicationReturned) {
             time.real = static_cast<double>(event.time / callback.ticksPerUnit);
           }
           talos::runtime::VPIPackedCallbackValue storage;
+          // Only a window wider than 64 bits needs heap storage.
+          std::optional<WideCallbackValue> wideStorage;
           s_vpi_value value{};
           value.format = record.target.valueFormat;
-          if (!storage.format(value, width, record.target.isSigned,
-                              event.newValue >> offset,
-                              event.newUnknown >> offset)) {
+          bool formatted;
+          if (event.width <= 64) {
+            formatted = storage.format(value, width, record.target.isSigned,
+                                       event.newValue >> offset,
+                                       event.newUnknown >> offset);
+          } else if (width <= 64) {
+            uint64_t windowValue = 0, windowUnknown = 0;
+            extractValueChangeWindow(event.newValueWords(), offset, width,
+                                     &windowValue);
+            extractValueChangeWindow(event.newUnknownWords(), offset, width,
+                                     &windowUnknown);
+            formatted = storage.format(value, width, record.target.isSigned,
+                                       windowValue, windowUnknown);
+          } else {
+            wideStorage.emplace();
+            const size_t count = (width + 63) / 64;
+            wideStorage->value.resize(count);
+            wideStorage->unknown.resize(count);
+            extractValueChangeWindow(event.newValueWords(), offset, width,
+                                     wideStorage->value.data());
+            extractValueChangeWindow(event.newUnknownWords(), offset, width,
+                                     wideStorage->unknown.data());
+            formatted =
+                wideStorage->format(value, width, record.target.isSigned);
+          }
+          if (!formatted) {
             context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
             return;
           }
@@ -18770,19 +19025,48 @@ bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
     return true;
   auto &root = *found->second;
   uint64_t value = 0, unknown = 0;
-  if (!readValueChangeRoot(state, root, value, unknown)) {
-    context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
-    return false;
+  const uint64_t spanWidth = root.spanEnd - root.spanStart;
+  const uint64_t spanOffset = root.offset + root.spanStart;
+  const bool wide = spanWidth > 64;
+  const size_t count = (spanWidth + 63) / 64;
+  if (wide) {
+    if (root.wide.size() != 4 * count ||
+        !readWideValueChangeSpan(state, spanOffset, spanWidth,
+                                 root.wide.data() + 2 * count,
+                                 root.wide.data() + 3 * count)) {
+      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+      return false;
+    }
+    if (std::equal(root.wide.begin(), root.wide.begin() + 2 * count,
+                   root.wide.begin() + 2 * count))
+      return true;
+  } else {
+    if (!readValueChangeSpan(state, spanOffset, spanWidth, value, unknown)) {
+      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+      return false;
+    }
+    if (value == root.value && unknown == root.unknown)
+      return true;
   }
-  if (value == root.value && unknown == root.unknown)
-    return true;
   TALOS_RT_TRY {
-    if (!state->valueChanges.publish({alias, root.value, root.unknown, value,
-                                      unknown, context->schedulerTime,
-                                      static_cast<uint32_t>(root.width)})) {
+    talos::runtime::VPIPackedChangePublication publication{
+        alias,
+        root.value,
+        root.unknown,
+        value,
+        unknown,
+        context->schedulerTime,
+        static_cast<uint32_t>(spanWidth),
+        static_cast<uint32_t>(root.spanStart)};
+    if (wide)
+      publication.words = root.wide.data();
+    if (!state->valueChanges.publish(publication)) {
       context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
       return false;
     }
+    if (wide)
+      std::copy(root.wide.begin() + 2 * count, root.wide.end(),
+                root.wide.begin());
     root.value = value;
     root.unknown = unknown;
     refreshCallbackIngress(state);

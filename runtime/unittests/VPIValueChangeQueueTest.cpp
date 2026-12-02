@@ -2,6 +2,7 @@
 //------===//
 #include "../lib/VPIValueChangeQueue.h"
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -197,6 +198,162 @@ TEST(VPIValueChangeQueue, LongCallbackPutChainUsesIterativeDelivery) {
   });
   EXPECT_EQ(calls, 100000u);
   EXPECT_EQ(queue.pendingCount(), 0u);
+}
+
+// A 100-bit publication: planes laid out [old value][old unknown][new value]
+// [new unknown], two words each.
+struct WideChange {
+  std::vector<uint64_t> planes = std::vector<uint64_t>(8, 0);
+  uint32_t width = 100;
+  uint64_t alias = 7, time = 11;
+  uint32_t base = 44;
+  VPIPackedChangePublication publication() const {
+    VPIPackedChangePublication result;
+    result.alias = alias;
+    result.time = time;
+    result.width = width;
+    result.base = base;
+    result.words = planes.data();
+    return result;
+  }
+};
+
+TEST(VPIValueChangeQueue, WidePublicationIsASnapshotOfItsPlanes) {
+  VPIValueChangeQueue<unsigned> queue;
+  queue.add(7, 1);
+  WideChange first;
+  first.planes[4] = 1;                 // new value word 0
+  first.planes[5] = uint64_t{1} << 35; // new value word 1: bit 99
+  first.planes[7] = uint64_t{1} << 36; // new unknown bit 100: above width
+  ASSERT_TRUE(queue.publish(first.publication()));
+  // The producer reuses its buffer for the next change before the drain.
+  WideChange second = first;
+  second.planes[0] = 1;
+  second.planes[4] = 2;
+  ASSERT_TRUE(queue.publish(second.publication()));
+  std::fill(first.planes.begin(), first.planes.end(), ~uint64_t{0});
+  EXPECT_EQ(queue.pendingCount(), 2u);
+  EXPECT_EQ(queue.wideArenaWords(), 16u);
+  std::vector<std::vector<uint64_t>> seen;
+  queue.drain([&](uint64_t, unsigned, const VPIPackedChangePublication &event) {
+    EXPECT_EQ(event.width, 100u);
+    EXPECT_EQ(event.base, 44u); // Where the span starts in its root.
+    EXPECT_EQ(event.time, 11u);
+    seen.emplace_back(event.words, event.words + 8);
+  });
+  ASSERT_EQ(seen.size(), 2u);
+  // Bits above the root's width are cleared.
+  EXPECT_EQ(seen[0],
+            (std::vector<uint64_t>{0, 0, 0, 0, 1, uint64_t{1} << 35, 0, 0}));
+  EXPECT_EQ(seen[1],
+            (std::vector<uint64_t>{1, 0, 0, 0, 2, uint64_t{1} << 35, 0, 0}));
+  EXPECT_EQ(queue.pendingCount(), 0u);
+  EXPECT_EQ(queue.wideArenaWords(), 0u);
+}
+
+TEST(VPIValueChangeQueue, WideChangesSelectsAnyWindowOfTheRoot) {
+  VPIValueChangeQueue<unsigned> queue;
+  queue.add(7, 1);
+  WideChange change;
+  change.planes[4 + 1] = uint64_t{1} << 2;  // value bit 66
+  change.planes[6 + 0] = uint64_t{1} << 40; // unknown bit 40
+  ASSERT_TRUE(queue.publish(change.publication()));
+  queue.drain([&](uint64_t, unsigned, const VPIPackedChangePublication &event) {
+    EXPECT_TRUE(event.changes(0, 100));
+    EXPECT_TRUE(event.changes(66, 1));
+    EXPECT_TRUE(event.changes(40, 1));
+    EXPECT_TRUE(event.changes(60, 10)); // Spans the word boundary.
+    EXPECT_TRUE(event.changes(30, 40));
+    EXPECT_FALSE(event.changes(41, 25)); // Between the two changed bits.
+    EXPECT_FALSE(event.changes(67, 33));
+    EXPECT_FALSE(event.changes(0, 40));
+    EXPECT_FALSE(event.changes(64, 2));
+    EXPECT_FALSE(event.changes(100, 1));
+    EXPECT_FALSE(event.changes(99, 2));
+    EXPECT_FALSE(event.changes(0, 0));
+  });
+  // The same payload is not a change.
+  WideChange same;
+  same.planes[4] = same.planes[0] = 5;
+  same.planes[7] = same.planes[3] = 9;
+  ASSERT_TRUE(queue.publish(same.publication()));
+  EXPECT_EQ(queue.pendingCount(), 0u);
+  // A change only above the width is not a change either.
+  same.planes[5] = uint64_t{1} << 40;
+  ASSERT_TRUE(queue.publish(same.publication()));
+  EXPECT_EQ(queue.pendingCount(), 0u);
+  WideChange unwatched;
+  unwatched.alias = 8;
+  unwatched.planes[4] = 1;
+  ASSERT_TRUE(queue.publish(unwatched.publication()));
+  EXPECT_EQ(queue.pendingCount(), 0u);
+  unwatched.alias = 7;
+  unwatched.width = 129; // Three words per plane.
+  unwatched.planes.assign(12, 0);
+  unwatched.planes[6 + 2] = 1; // new value bit 128
+  ASSERT_TRUE(queue.publish(unwatched.publication()));
+  EXPECT_EQ(queue.pendingCount(), 1u);
+}
+
+TEST(VPIValueChangeQueue, WideArenaIsReusedAfterDrainAndGrowsDuringDrain) {
+  VPIValueChangeQueue<unsigned> queue;
+  queue.add(7, 1);
+  uint64_t calls = 0;
+  for (unsigned round = 0; round != 3; ++round) {
+    WideChange change;
+    change.planes[4] = 1;
+    ASSERT_TRUE(queue.publish(change.publication()));
+    // A callback publishes narrow and wide changes, many more than the arena
+    // held; its own event stays intact.
+    queue.drain(
+        [&](uint64_t, unsigned, const VPIPackedChangePublication &event) {
+          const uint64_t value = event.newValueWords()[0];
+          ++calls;
+          if (value > 1000)
+            return;
+          WideChange next;
+          next.planes[0] = value;
+          next.planes[4] = value + 1;
+          ASSERT_TRUE(queue.publish(next.publication()));
+          if (value == 1) {
+            for (unsigned n = 0; n != 300; ++n) {
+              WideChange burst;
+              burst.planes[4] = 5000 + n;
+              ASSERT_TRUE(queue.publish(burst.publication()));
+            }
+          }
+          EXPECT_EQ(event.newValueWords()[0], value);
+          EXPECT_EQ(event.oldValueWords()[0], value - 1);
+          EXPECT_EQ(event.newUnknownWords()[1], 0u);
+        });
+    EXPECT_EQ(queue.pendingCount(), 0u);
+    EXPECT_EQ(queue.wideArenaWords(), 0u);
+  }
+  // Each round: the chain of values 1 through 1001 and the 300 bursts.
+  EXPECT_EQ(calls, 3 * (1001 + 300));
+}
+
+TEST(VPIValueChangeQueue, NarrowAndWidePublicationsKeepTheirOrder) {
+  VPIValueChangeQueue<unsigned> queue;
+  queue.add(7, 1);
+  queue.add(9, 2);
+  WideChange wide;
+  wide.planes[4] = 7;
+  ASSERT_TRUE(queue.publish(wide.publication()));
+  ASSERT_TRUE(queue.publish(change(0, 8, 9)));
+  wide.planes[4] = 9;
+  ASSERT_TRUE(queue.publish(wide.publication()));
+  std::vector<uint64_t> seen;
+  queue.drain([&](uint64_t, unsigned, const VPIPackedChangePublication &event) {
+    seen.push_back(event.width > 64 ? event.newValueWords()[0]
+                                    : event.newValue);
+  });
+  EXPECT_EQ(seen, (std::vector<uint64_t>{7, 8, 9}));
+  // A wide publication with no planes is invalid geometry.
+  VPIPackedChangePublication none;
+  none.alias = 7;
+  none.width = 100;
+  EXPECT_FALSE(queue.publish(none));
 }
 
 #if defined(__cpp_exceptions)

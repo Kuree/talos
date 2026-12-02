@@ -44,11 +44,12 @@ int main() {
     assert(actual.value.integer == ((0x8421 >> index) & 1));
     assert(vpi_release_handle(bit) == 1);
   }
-  VPIStaticChangeTarget unsupported = root;
+  // IEEE 1800-2023 38.36.1 excludes objects by kind, not by width: an 80-bit
+  // root binds.
+  VPIStaticChangeTarget wideTarget;
   assert(talos_rt_vpi_bind_static_change_target(context, wide, vpiIntVal,
-                                                &unsupported) ==
-         TALOS_RT_TIER_UNAVAILABLE);
-  assert(!unsupported.object.offset && !unsupported.selectedWidth);
+                                                &wideTarget) == TALOS_RT_OK);
+  assert(wideTarget.rootWidth == 80 && wideTarget.selectedWidth == 80);
   vpi_get_value(object, &value);
   assert(value.value.integer == 0x8421);
   assert(vpi_release_handle(wide) == 1);

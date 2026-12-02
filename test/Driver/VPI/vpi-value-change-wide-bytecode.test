@@ -1,0 +1,10 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-value-change-wide.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O1 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-value-change-wide.sv
+
+// IEEE 1800-2023 38.36.1: the bytecode tier delivers cbValueChange on a
+// variable or element of any width, as the native tier does under --vpi=read
+// (see vpi-value-change-wide.sv). The bytecode run publishes every store, so
+// --vpi=full needs no publishing design writer.

@@ -8963,7 +8963,16 @@ TEST(VPI, StaticChangeBindingDeclinesUnsupportedOrInvalidObjectsCleanly) {
     EXPECT_FALSE(target.fourState);
     EXPECT_FALSE(target.isSigned);
   };
-  check(context, object, vpiIntVal, TALOS_RT_TIER_UNAVAILABLE); // 65-bit root
+  {
+    // A 65-bit root binds: IEEE 1800-2023 38.36.1 limits cbValueChange by
+    // kind of object, not by width.
+    VPIStaticChangeTarget target;
+    ASSERT_EQ(talos_rt_vpi_bind_static_change_target(context, object, vpiIntVal,
+                                                     &target),
+              TALOS_RT_OK);
+    EXPECT_EQ(target.rootWidth, 65u);
+    EXPECT_EQ(target.selectedWidth, 65u);
+  }
   check(context, object, vpiStrengthVal, TALOS_RT_TIER_UNAVAILABLE);
   check(context, object, 99999, TALOS_RT_INVALID_ARGUMENT);
   check(context, scope, vpiIntVal, TALOS_RT_TIER_UNAVAILABLE);

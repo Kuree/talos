@@ -14286,7 +14286,7 @@ talos_rt_status talos_rt_design_state_location(talos_rt_context *context,
     return TALOS_RT_PERMISSION_DENIED;
   uint64_t offset = read64(record + 80);
   uint64_t bits = read64(record + 56);
-  if (bits == 0 || bits > 64 || offset > context->execution->state_bit_count ||
+  if (bits == 0 || offset > context->execution->state_bit_count ||
       bits > context->execution->state_bit_count - offset)
     return TALOS_RT_INVALID_HANDLE;
   const uint8_t *typeRecord = database->data + read64(record + 48);

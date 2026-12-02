@@ -3,6 +3,6 @@
 // RUN: %t.exe | FileCheck %s
 
 // Resolve callback targets through actual compiler-emitted VPI metadata. The
-// binding query preserves values and declines unsupported wide roots; this
+// binding query preserves values and binds a wide root; this
 // fixture does not enable callback registration or observation dispatch.
 // CHECK: static change binding: generated root and all 16 packed selectors
