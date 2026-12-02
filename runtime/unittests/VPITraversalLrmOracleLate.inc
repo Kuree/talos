@@ -17,9 +17,9 @@ add("37.85", S({vpiGenScope}), vpiModule, Mode::Iterate, S({vpiModule}),
 add("37.62", S({vpiEventStmt}), vpiNamedEvent, Mode::Handle, S({vpiNamedEvent}),
     Order::None);
 add("37.85", S({vpiGenScope}), vpiNet, Mode::Iterate,
-    S({vpiNet, vpiNetBit, vpiNetArray, vpiUnionNet, vpiShortRealNet, vpiRealNet,
+    S({vpiNet, vpiNetArray, vpiUnionNet, vpiShortRealNet, vpiRealNet,
        vpiByteNet, vpiShortIntNet, vpiIntNet, vpiLongIntNet, vpiBitNet,
-       vpiInterconnectNet, vpiInterconnectArray, vpiEnumNet, vpiIntegerNet,
+       vpiInterconnectNet, vpiEnumNet, vpiIntegerNet,
        vpiTimeNet, vpiStructNet, vpiPackedArrayNet}),
     Order::None);
 add("37.64", S({vpiAssignment}), vpiRepeatControl, Mode::Handle,

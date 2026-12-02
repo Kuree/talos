@@ -5925,6 +5925,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   uint64_t nextContextualDeclarationId = declarationIds.size();
   SmallVector<GeneralRelation> generalRelations;
   generalRelations.reserve(vpiRelations.size());
+  DenseSet<uint64_t> generatedNetDeclarations;
   for (SimVPIRelationDeclOp relation : vpiRelations) {
     auto resolveKind = [&](VPIObjectRefAttr reference, StringRef endpoint,
                            uint64_t &identity) -> FailureOr<uint32_t> {
@@ -6126,6 +6127,26 @@ LogicalResult SimDesignOp::verifyRegions() {
       return relation.emitOpError(
           "is not a legal non-containment traversal in the generated VPI "
           "model");
+
+    using Kind = reflection::VPIObjectKind;
+    if (*sourceKind == static_cast<uint32_t>(Kind::GenScope) &&
+        mode == reflection::VPITraversalMode::Iterate &&
+        (relation.getSelector() == static_cast<uint32_t>(Kind::Net) ||
+         relation.getSelector() == static_cast<uint32_t>(Kind::NetArray))) {
+      auto owner = dyn_cast_or_null<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getSource()));
+      auto target = relation.getTarget();
+      uint64_t scope = UINT64_MAX;
+      if (target.getKind() == VPIObjectRefKind::Net)
+        scope = nets.lookup(target.getId().getInt()).getScopeId();
+      else if (target.getKind() == VPIObjectRefKind::NetIdentity)
+        scope =
+            vpiNetIdentitiesById.lookup(target.getId().getInt()).getScopeId();
+      if (!owner || scope != owner.getEnclosingScopeId() ||
+          !generatedNetDeclarations.insert(targetIdentity).second)
+        return relation.emitOpError(
+            "generated net requires one lexical owner in the same instance");
+    }
 
     if (relation.getSelector() ==
         uint32_t(reflection::VPIRelationKind::ReturnRel)) {

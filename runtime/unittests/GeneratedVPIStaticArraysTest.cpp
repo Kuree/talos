@@ -923,6 +923,55 @@ TEST(GeneratedVPIStaticArrays, NetOwnershipFollowsTheDeclaration) {
   EXPECT_EQ(vpi_handle(vpiModule, net), nullptr);
 }
 
+TEST(GeneratedVPIStaticArrays, KeepsDeclaredNetsInTheirGenerateScope) {
+  VPIContext fixture;
+  fixture.start();
+
+  char moduleName[] = "top";
+  char scopeName[] = "top.generated[-3]";
+  vpiHandle module = vpi_handle_by_name(moduleName, nullptr);
+  vpiHandle scope = vpi_handle_by_name(scopeName, nullptr);
+  ASSERT_NE(module, nullptr);
+  ASSERT_NE(scope, nullptr);
+
+  vpiHandle nets = vpi_iterate(vpiNet, scope);
+  ASSERT_NE(nets, nullptr);
+  std::vector<std::string> names;
+  while (vpiHandle net = vpi_scan(nets)) {
+    const char *name = vpi_get_str(vpiFullName, net);
+    ASSERT_NE(name, nullptr);
+    names.emplace_back(name);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiModule, net), module), 1);
+    EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiInstance, net), module), 1);
+  }
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{"top.generated[-3].alias_net",
+                                             "top.generated[-3].atomic",
+                                             "top.generated[-3].link",
+                                             "top.generated[-3].net"}));
+  auto arrays = scanNames(vpi_iterate(vpiNetArray, scope));
+  std::sort(arrays.begin(), arrays.end());
+  EXPECT_EQ(arrays, (std::vector<std::string>{"top.generated[-3].bank",
+                                              "top.generated[-3].nets"}));
+
+  const auto moduleNets = scanNames(vpi_iterate(vpiNet, module));
+  EXPECT_NE(std::find(moduleNets.begin(), moduleNets.end(), "top.implicit"),
+            moduleNets.end());
+  for (const auto &inventory :
+       {moduleNets, scanNames(vpi_iterate(vpiNetArray, module))})
+    for (const auto &name : inventory)
+      EXPECT_NE(name.find("top.generated"), 0u);
+
+  char aliasName[] = "top.generated[-3].alias_net";
+  char physicalName[] = "top.implicit";
+  vpiHandle alias = vpi_handle_by_name(aliasName, nullptr);
+  vpiHandle physical = vpi_handle_by_name(physicalName, nullptr);
+  ASSERT_NE(alias, nullptr);
+  ASSERT_NE(physical, nullptr);
+  EXPECT_EQ(vpi_compare_objects(alias, physical), 0);
+  EXPECT_EQ(vpi_compare_objects(vpi_handle(vpiSimNet, alias), physical), 1);
+}
+
 TEST(GeneratedVPIStaticArrays, ImplicitNetHasFirstReferenceFileAndZeroLine) {
   VPIContext fixture;
   fixture.start();

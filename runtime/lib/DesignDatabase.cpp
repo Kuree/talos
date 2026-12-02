@@ -4556,13 +4556,11 @@ bool validateDatabaseImpl(const Database &database) {
     uint32_t intrinsicKind = recordVPIKind(record);
     bool internal = (caps & TALOS_RT_DESIGN_CAP_INTERNAL) != 0;
     using VPIKind = talos::reflection::VPIObjectKind;
-    bool lexicalAnchor =
-        (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0 &&
-        (kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
-         kind == TALOS_RT_DESIGN_RECORD_FUNCTION ||
-         kind == TALOS_RT_DESIGN_RECORD_STORAGE ||
-         (kind == TALOS_RT_DESIGN_RECORD_NET &&
-          intrinsicKind == static_cast<uint32_t>(VPIKind::InterconnectNet)));
+    bool lexicalAnchor = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0 &&
+                         (kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
+                          kind == TALOS_RT_DESIGN_RECORD_FUNCTION ||
+                          kind == TALOS_RT_DESIGN_RECORD_STORAGE ||
+                          kind == TALOS_RT_DESIGN_RECORD_NET);
     bool explicitParameterRange =
         kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
         intrinsicKind == static_cast<uint32_t>(VPIKind::Parameter) &&
@@ -8105,6 +8103,9 @@ bool validateDatabaseImpl(const Database &database) {
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   std::unordered_set<uint64_t> staticLexicalChildren;
+  // Marked net records can have a generate owner (true) or, for an
+  // interconnect declared directly in an instance, its scope owner (false).
+  std::unordered_map<uint32_t, bool> lexicalNetDeclarations;
   std::unordered_set<uint64_t> staticLexicalParents;
   std::unordered_set<uint64_t> canonicalMethodObjects;
   std::unordered_set<uint64_t> statementTypedefObjects;
@@ -8787,6 +8788,21 @@ bool validateDatabaseImpl(const Database &database) {
 
     uint64_t sourceOffset = static_cast<uint64_t>(sourceRecord - database.data);
     uint64_t targetOffset = static_cast<uint64_t>(target - database.data);
+    if (iterate && sourceKind == uint32_t(Kind::GenScope) &&
+        (selector == uint32_t(Kind::Net) ||
+         selector == uint32_t(Kind::NetArray))) {
+      using Table = talos::reflection::TableKind;
+      uint64_t scope = sourceTable == Table::StaticObject
+                           ? database.scopes +
+                                 uint64_t{read32(sourceRecord + 8)} * kScopeSize
+                           : read64(sourceRecord + 16);
+      if (targetTable != Table::Object || read64(target + 16) != scope ||
+          (targetKind != uint32_t(Kind::InterconnectArray) &&
+           (recordKind(target) != TALOS_RT_DESIGN_RECORD_NET ||
+            (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) == 0)) ||
+          !lexicalNetDeclarations.try_emplace(targetIndex, true).second)
+        return false;
+    }
     if (iterate &&
         selector == uint32_t(talos::reflection::VPIObjectKind::GenScopeArray)) {
       // IEEE 1800-2023 37.85. Discover the array through its lexical owner,
@@ -8826,6 +8842,18 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::None:
       break;
     case talos::reflection::VPIAutomaticRelation::DirectChild:
+      if (sourceTable == talos::reflection::TableKind::Scope &&
+          targetTable == talos::reflection::TableKind::Object &&
+          ((recordKind(target) == TALOS_RT_DESIGN_RECORD_NET &&
+            (read32(target + 4) & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0) ||
+           targetKind == uint32_t(Kind::InterconnectArray))) {
+        if ((targetKind != uint32_t(Kind::InterconnectNet) &&
+             targetKind != uint32_t(Kind::InterconnectArray)) ||
+            read64(target + 16) != sourceOffset ||
+            lexicalNetDeclarations.try_emplace(targetIndex, false)
+                .first->second)
+          return false;
+      }
       if (relationBackedTarget) {
         break;
       }
@@ -9772,6 +9800,12 @@ bool validateDatabaseImpl(const Database &database) {
         inverseConnectionKeys.find(refLowConnectionKey) !=
         inverseConnectionKeys.end();
     uint32_t caps = read32(port + 4);
+    if (recordKind(port) == TALOS_RT_DESIGN_RECORD_NET &&
+        (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0 &&
+        recordVPIKind(port) !=
+            uint32_t(talos::reflection::VPIObjectKind::InterconnectNet) &&
+        !lexicalNetDeclarations.count(static_cast<uint32_t>(index)))
+      return false;
     bool isRefPort = (caps & TALOS_RT_DESIGN_CAP_PORT_REF) != 0;
     if (recordKind(port) == TALOS_RT_DESIGN_RECORD_PORT &&
         (isRefPort != hasRefLowConnection ||

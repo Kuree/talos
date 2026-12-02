@@ -6090,24 +6090,67 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     declaredNetsByBacking[descriptor->second.id].push_back(declared);
   }
 
-  // IEEE 1800-2023 37.16 requires every collapsed declared net to identify
-  // one unique simulated net. Only collapsed spellings need image edges;
-  // the cold VPI query returns an uncollapsed net itself without storing one
-  // redundant relation for every physical net in the design.
+  auto unpackedRank = [](Type type) {
+    unsigned dimensions = 0;
+    while (auto array =
+               dyn_cast_if_present<semantic::RangedUnpackedArrayType>(type)) {
+      ++dimensions;
+      type = array.getElementType();
+    }
+    return dimensions;
+  };
+  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> generatedNetOrdinals;
   for (Operation *operation : designObjects) {
+    auto net = dyn_cast<semantic::SVNetSymbolOp>(operation);
+    if (!net)
+      continue;
     StringRef path = getHierarchyName(operation);
     auto source = declaredNets.find(path);
-    auto descriptor = descriptors.find(path);
-    if (source == declaredNets.end() || descriptor == descriptors.end() ||
-        descriptor->second.kind != DescriptorInfo::Kind::Net ||
-        source->second.reference.getKind() !=
-            sim::VPIObjectRefKind::NetIdentity)
+    if (source == declaredNets.end())
+      continue;
+    const DeclaredNetObject &declared = source->second;
+    const bool collapsed =
+        declared.reference.getKind() == sim::VPIObjectRefKind::NetIdentity;
+    Operation *owner = operation->getParentOp();
+    // IEEE 1800-2023 37.85. Use the exact declaration on this side of a
+    // collapsed connection. The physical net may be in another scope.
+    // Noncollapsed interconnects already carry a lexical object anchor.
+    if (preserveVPIMethodBindings &&
+        isa<semantic::SVGenerateBlockSymbolOp>(owner) &&
+        (collapsed || net.getNetKind() != semantic::SVNetKind::Interconnect)) {
+      FlatSymbolRefAttr ownerSymbol = anchorSymbols.lookup(owner);
+      if (!ownerSymbol) {
+        net.emitOpError("generated net has no persistent lexical owner");
+        invalid = true;
+        continue;
+      }
+      bool arrayOfNets =
+          declared.vpiKind == static_cast<uint32_t>(VPIKind::NetArray);
+      // IEEE 1800-2023 6.7.2 distinguishes an array-valued atomic net
+      // from a declaration that adds unpacked dimensions to its nettype.
+      if (auto reference = net.getNettypeSymbolAttr(); arrayOfNets && reference)
+        if (auto nettype = resolveSourceNettype(reference))
+          arrayOfNets = unpackedRank(net.getSemanticType().value_or(Type{})) >
+                        unpackedRank(nettype.getDataType());
+      uint32_t selector =
+          static_cast<uint32_t>(arrayOfNets ? VPIKind::NetArray : VPIKind::Net);
+      auto ownerRef =
+          sim::VPIObjectRefAttr::get(builder.getContext(), ownerSymbol);
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(operation), ownerRef, selector,
+          sim::VPIRelationMode::Iterate,
+          generatedNetOrdinals[{owner, selector}]++, declared.reference);
+    }
+    // IEEE 1800-2023 37.16 requires every collapsed spelling to identify
+    // its unique simulated net. The query resolves an uncollapsed net to
+    // itself without a stored relation.
+    if (!collapsed)
       continue;
     sim::VPIObjectRefAttr target = sim::VPIObjectRefAttr::get(
         builder.getContext(), sim::VPIObjectRefKind::Net,
-        builder.getI64IntegerAttr(descriptor->second.id));
+        builder.getI64IntegerAttr(declared.backingNetId));
     sim::SimVPIRelationDeclOp::create(
-        builder, getSemanticLocation(operation), source->second.reference,
+        builder, getSemanticLocation(operation), declared.reference,
         static_cast<uint32_t>(reflection::VPIRelationKind::SimNetRel),
         sim::VPIRelationMode::Handle, 0, target);
   }

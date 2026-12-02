@@ -102,7 +102,7 @@ endmodule
 // CHECK-NEXT: vpiNetArray objects=1 properties=25/28 relations=6/22 answers=31
 // CHECK-NEXT: vpiRange objects=15 properties=6/6 relations=2/2 answers=120
 // CHECK-NEXT: vpiGenScopeArray objects=1 properties=6/6 relations=3/3 answers=9
-// CHECK-NEXT: vpiGenScope objects=3 properties=9/9 relations=8/39 answers=45
+// CHECK-NEXT: vpiGenScope objects=3 properties=9/9 relations=9/39 answers=47
 // CHECK-NEXT: vpiPackage objects=2 properties=18/23 relations=2/27 answers=38
 // CHECK-NEXT: vpiInterface objects=1 properties=19/24 relations=8/45 answers=27
 // CHECK-NEXT: vpiProgram objects=1 properties=19/24 relations=4/39 answers=23

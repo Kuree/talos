@@ -65,6 +65,39 @@ module attributes {
         {vpi_properties = #simulation.vpi_properties<[
           #simulation.vpi_property<selector = 26 : i32, value = true>]>}
         loc("netref.sv":37:9)
+    simulation.net.decl 8 in 1 : !simulation.logic<4> design
+        hierarchy "top.generated[-3].net" <{vpi_type = #vector}>
+    simulation.net.decl 9 in 1 : !simulation.unpacked_array<1 : 0 x !simulation.logic<4>> design
+        hierarchy "top.generated[-3].nets" <{vpi_type = #words}>
+    simulation.vpi_net_identity.decl 0 backed_by 7 in 1 : !simulation.logic<1>
+        hierarchy "top.generated[-3].alias_net" debug "alias_net" <{vpi_type = #logic}>
+    simulation.vpi_relation.decl <kind = net_identity, id = 0 : i64>
+        selector 126 handle ordinal 0 to <kind = net, id = 7 : i64>
+    simulation.net.decl 10 in 1 : !simulation.logic<1> design
+        hierarchy "top.generated[-3].link" <{vpi_type = #logic}>
+        {vpi_properties = #simulation.vpi_properties<[
+          #simulation.vpi_property<selector = 22 : i32, value = 16 : i32>]>}
+    simulation.vpi_object.anchor @generated_interconnect id 42 type 533 in 1
+        parent @generated_n3 ordinal 4 hierarchy "top.generated[-3].link" debug "link" <{
+      backing = #simulation.vpi_backing<kind = net, id = 10 : i64>
+    }>
+    simulation.net.decl 11 in 1 : !simulation.unpacked_array<0 : 2 x f64> design
+        hierarchy "top.generated[-3].atomic" <{nettype = @atomic_type, vpi_type = #datum}>
+        {vpi_properties = #nettype_net}
+    simulation.net.decl 12 in 1
+        : !simulation.unpacked_array<3 : 2 x !simulation.unpacked_array<0 : 2 x f64>> design
+        hierarchy "top.generated[-3].bank" <{nettype = @atomic_type, vpi_type = #nettype_array}>
+        {vpi_properties = #nettype_net}
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_n3>
+        selector 36 iterate ordinal 0 to <kind = net, id = 8 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_n3>
+        selector 36 iterate ordinal 1 to <kind = net_identity, id = 0 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_n3>
+        selector 36 iterate ordinal 2 to <kind = net, id = 11 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_n3>
+        selector 114 iterate ordinal 0 to <kind = net, id = 9 : i64>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @generated_n3>
+        selector 114 iterate ordinal 1 to <kind = net, id = 12 : i64>
 
     simulation.statement.decl 1 scope 1 type 8
     simulation.vpi_statement_relation.decl scope 1 type 32 selector 8 ordinal 0 modes 2 to 1

@@ -1851,6 +1851,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseMap<Operation *, ImageObjectRef> anchorRefs, nettypeRefs, typespecRefs,
       classMemberRefs, unresolvedAliasRefs, sourceInheritanceRefs;
   DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
+  DenseSet<Operation *> serializedNetInventory;
+  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> generatedNetOrdinals;
   DenseSet<uint64_t> anchoredVariableStorageIDs;
   DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
   if (includeStatements) {
@@ -2462,6 +2464,49 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
     }
 
+    // A generated net's explicit declaration edge replaces the inventory
+    // inherited from its physical instance. The flag also excludes it from
+    // the runtime's physical-child fallback if an inventory is empty.
+    for (auto relation : generalRelationDeclarations) {
+      auto source = relation.getSource();
+      auto target = relation.getTarget();
+      if (relation.getMode() != sim::VPIRelationMode::Iterate ||
+          source.getKind() != sim::VPIObjectRefKind::Symbol ||
+          (relation.getSelector() !=
+               static_cast<uint32_t>(VPIObjectKind::Net) &&
+           relation.getSelector() !=
+               static_cast<uint32_t>(VPIObjectKind::NetArray)))
+        continue;
+      auto owner = anchorsBySymbol.lookup(source.getSymbol().getValue());
+      if (!owner ||
+          owner.getVpiKind() != static_cast<uint32_t>(VPIObjectKind::GenScope))
+        continue;
+      auto *refs = target.getKind() == sim::VPIObjectRefKind::Net ? &netRefs
+                   : target.getKind() == sim::VPIObjectRefKind::NetIdentity
+                       ? &netIdentityRefs
+                       : nullptr;
+      if (!refs)
+        continue;
+      auto found = refs->find(target.getId().getValue().getZExtValue());
+      if (found == refs->end()) {
+        relation.emitOpError("generated net was not serialized");
+        return {};
+      }
+      uint32_t index = found->second.index;
+      objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+      lexicallyAnchoredObjectIndices.insert(index);
+      ImageObjectRef sourceRef = anchorRefs.lookup(owner);
+      const ImageObjectRef &targetRef = found->second;
+      if (failed(addRelation(relation, sourceRef.table, sourceRef.index,
+                             sourceRef.vpiKind, relation.getSelector(),
+                             VPITraversalMode::Iterate, targetRef.table,
+                             targetRef.index, targetRef.vpiKind,
+                             static_cast<uint32_t>(relation.getOrdinal()))))
+        return {};
+      serializedNetInventory.insert(relation);
+      ++generatedNetOrdinals[{owner, relation.getSelector()}];
+    }
+
     // Emit forward relations in the same deterministic order as the immutable
     // child chain: child scopes by stable ID, followed by objects in the
     // normalized object-table order.
@@ -2705,7 +2750,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
              std::tuple(rightParent, right.getOwnerOrdinal(),
                         right.getInventoryId());
     });
-    DenseMap<std::pair<Operation *, uint32_t>, uint32_t> lexicalOrdinals;
+    auto lexicalOrdinals = std::move(generatedNetOrdinals);
     DenseMap<uint32_t, uint32_t> rootOrdinals;
     for (sim::SimVPIObjectAnchorOp anchor : anchors) {
       auto parentSymbol = anchor.getParentAttr();
@@ -2759,6 +2804,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
             {packed, source.index, anchor.getDebugName().str()});
       }
       uint32_t lexicalSelector = target.vpiKind;
+      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope)) {
+        if (target.vpiKind ==
+            static_cast<uint32_t>(VPIObjectKind::InterconnectNet))
+          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Net);
+        else if (target.vpiKind ==
+                 static_cast<uint32_t>(VPIObjectKind::InterconnectArray))
+          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::NetArray);
+      }
       if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::Package) &&
           vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
                                target.vpiKind))
@@ -4064,6 +4117,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                : sim::SimVPIDefinitionMemberDeclOp{};
   };
   for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations) {
+    if (serializedNetInventory.contains(relation))
+      continue;
     if (relation.getSource().getKind() ==
         sim::VPIObjectRefKind::DefinitionMember) {
       // Whole contextual declaration Uses are derived from the independently

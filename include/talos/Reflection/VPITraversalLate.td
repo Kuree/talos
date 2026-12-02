@@ -544,7 +544,8 @@ def LateGenScopeContainingArray : VPITraversalEdge<LateGenScopeSource,
 def LateGenScopeIndex : VPITraversalEdge<LateGenScopeSource, IndexRel,
   HandleMode, LateOrdinaryExpressionTargets, NoOrder, "37.85">;
 def LateGenScopeNets : VPITraversalEdge<LateGenScopeSource, Net, IterateMode,
-  NetObjects, NoOrder, "37.85">;
+  VPIObjectSet<"GenerateNetDeclarations", [], [NetFamily],
+    [NetBit, InterconnectArray]>, NoOrder, "37.85">;
 def LateGenScopeNetArrays : VPITraversalEdge<LateGenScopeSource, NetArray,
   IterateMode, NetArrayObjects, NoOrder, "37.85">;
 def LateGenScopeProcesses : VPITraversalEdge<LateGenScopeSource, ProcessRel,
