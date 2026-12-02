@@ -700,6 +700,21 @@ static void checkConstructorConstAssignments(
 
 void TalosSimPreparePass::runOnOperation() {
   ModuleOp module = getOperation();
+  // IEEE 1800-2023 27.5 and 37.85. Slang conversion already drops inactive
+  // arms. Normalize direct Talos input before indexing any source identities.
+  module.walk<WalkOrder::PreOrder>([](semantic::SVGenerateBlockSymbolOp block) {
+    if (auto inactive = block->getAttrOfType<BoolAttr>("is_uninstantiated");
+        inactive && inactive.getValue()) {
+      // An indexed generate-array member is malformed if marked inactive.
+      // Preserve it for the topology verifier to diagnose the bad index map.
+      auto array = dyn_cast_if_present<semantic::SVGenerateBlockArraySymbolOp>(
+          block->getParentOp());
+      if (!array || !array.getArrayIndicesAttr())
+        block.erase();
+      return WalkResult::skip();
+    }
+    return WalkResult::advance();
+  });
   if (failed(normalizeDefaultedConstructors(module)) ||
       failed(rewriteBuiltinBaseClasses(module))) {
     signalPassFailure();

@@ -261,7 +261,7 @@ module {
   simulation.design @illegal_anchor_kind {
     simulation.scope.decl 0
     // expected-error @+1 {{kind cannot be a persistent lexical source anchor}}
-    simulation.vpi_object.anchor @value id 0 type 48 in 0 ordinal 0 hierarchy "top.value" debug "value"
+    simulation.vpi_object.anchor @value id 0 type 1 in 0 ordinal 0 hierarchy "top.value" debug "value"
   }
 }
 

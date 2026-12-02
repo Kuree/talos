@@ -47,6 +47,9 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
           talos.sv.symbol.net @hidden <{node_id = 23 : i64, hierarchical_name = "top.inactive.hidden", name = "hidden", net_kind = 1 : i32, is_implicit = false, semantic_type = !logic}> {
             talos.sv.expression.integer_literal <{node_id = 24 : i64, constant_value = "1'b0", semantic_type = !logic}> attributes {is_signed = false} {}
           }
+          talos.sv.symbol.generate_block @nested <{node_id = 25 : i64, hierarchical_name = "top.inactive.nested", name = "nested"}> {
+            talos.sv.symbol.net @nested_hidden <{node_id = 26 : i64, hierarchical_name = "top.inactive.nested.hidden", name = "hidden", net_kind = 1 : i32, is_implicit = false, semantic_type = !logic}> {}
+          }
         }
       }
     }

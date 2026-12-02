@@ -202,7 +202,8 @@ TEST(GeneratedDesignDatabase, InterfaceCallDispatch) {
     corrupt.design_database_size = bytes.size();
     EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
   };
-  for (uint32_t flags : {1, 4, 7, 13})
+  // Exercise a reserved bit independently of the optional sequence-match flag.
+  for (uint32_t flags : {1u, 4u, 7u, 0x80000005u})
     invalid("invalid call proof flags", [&](auto &bytes) {
       CallSiteBindingWriter(bytes.data() + callSite).setFlags(flags);
     });

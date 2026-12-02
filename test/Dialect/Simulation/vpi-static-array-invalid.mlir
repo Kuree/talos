@@ -56,12 +56,14 @@ module {
 
 module {
   simulation.design @generate_without_geometry {
-    simulation.scope.decl 0
-    simulation.vpi_object.anchor @owner id 0 type 600 in 0 ordinal 0
-        hierarchy "pkg" debug "pkg"
+    simulation.scope.decl 0 hierarchy "top" vpi_kind 32
+    simulation.vpi_object.anchor @owner id 0 type 32 in 0 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>
+    }>
     // expected-error @+1 {{generate-scope array requires sparse_indices}}
     simulation.vpi_object.anchor @array id 1 type 133 in 0 parent @owner
-        ordinal 0 hierarchy "pkg.g" debug "g"
+        ordinal 0 hierarchy "top.g" debug "g"
   }
 }
 
@@ -69,11 +71,13 @@ module {
 
 module {
   simulation.design @empty_generate_array {
-    simulation.scope.decl 0
-    simulation.vpi_object.anchor @owner id 0 type 600 in 0 ordinal 0
-        hierarchy "pkg" debug "pkg"
+    simulation.scope.decl 0 hierarchy "top" vpi_kind 32
+    simulation.vpi_object.anchor @owner id 0 type 32 in 0 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>
+    }>
     simulation.vpi_object.anchor @array id 1 type 133 in 0 parent @owner
-        ordinal 0 hierarchy "pkg.g" debug "g" <{
+        ordinal 0 hierarchy "top.g" debug "g" <{
       sparse_indices = array<i64>
     }>
   }
@@ -150,16 +154,18 @@ module {
 
 module {
   simulation.design @generate_child_missing_index {
-    simulation.scope.decl 0
-    simulation.vpi_object.anchor @owner id 0 type 600 in 0 ordinal 0
-        hierarchy "pkg" debug "pkg"
+    simulation.scope.decl 0 hierarchy "top" vpi_kind 32
+    simulation.vpi_object.anchor @owner id 0 type 32 in 0 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>
+    }>
     simulation.vpi_object.anchor @array id 1 type 133 in 0 parent @owner
-        ordinal 0 hierarchy "pkg.g" debug "g" <{
+        ordinal 0 hierarchy "top.g" debug "g" <{
       sparse_indices = array<i64: -1, 4>
     }>
     // expected-error @+1 {{generate-array child member index is absent from parent}}
     simulation.vpi_object.anchor @scope id 2 type 134 in 0 parent @array
-        ordinal 0 hierarchy "pkg.g[0]" debug "g[0]" <{
+        ordinal 0 hierarchy "top.g[0]" debug "g[0]" <{
       member_indices = array<i64: 0>
     }>
   }
@@ -169,12 +175,14 @@ module {
 
 module {
   simulation.design @duplicate_generate_index {
-    simulation.scope.decl 0
-    simulation.vpi_object.anchor @owner id 0 type 600 in 0 ordinal 0
-        hierarchy "pkg" debug "pkg"
+    simulation.scope.decl 0 hierarchy "top" vpi_kind 32
+    simulation.vpi_object.anchor @owner id 0 type 32 in 0 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>
+    }>
     // expected-error @+1 {{sparse_indices contains a duplicate index}}
     simulation.vpi_object.anchor @array id 1 type 133 in 0 parent @owner
-        ordinal 0 hierarchy "pkg.g" debug "g" <{
+        ordinal 0 hierarchy "top.g" debug "g" <{
       sparse_indices = array<i64: 2, -1, 2>
     }>
   }

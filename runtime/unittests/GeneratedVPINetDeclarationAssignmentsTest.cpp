@@ -81,6 +81,9 @@ TEST(GeneratedDesignDatabase, NetDeclarationAssignments) {
   auto slice = named("top.slice");
   auto delayed = named("top.delayed");
   auto inner = named("top.chosen.inner");
+  EXPECT_EQ(named("top.inactive"), nullptr);
+  EXPECT_EQ(named("top.inactive.hidden"), nullptr);
+  EXPECT_EQ(named("top.inactive.nested.hidden"), nullptr);
   for (auto handle :
        {top, chosen, source, inputNet, output, slice, delayed, inner})
     ASSERT_NE(handle, nullptr);
