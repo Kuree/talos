@@ -4415,9 +4415,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     SymbolRefAttr identity;
     StringAttr modport;
     semantic::SVInstanceBodySymbolOp representative;
+    // The first declaration whose type names the interface with any modport,
+    // else the first other operation, else the interface body itself. Every
+    // modport typespec shares the owner of its interface typespec.
+    Operation *declaration;
   };
   SmallVector<InterfaceTypespec> interfaceTypespecs;
   llvm::DenseSet<Attribute> interfaceTypespecKeys;
+  llvm::DenseMap<Attribute, Operation *> interfaceDeclarations;
   llvm::DenseMap<Attribute, semantic::SVInstanceBodySymbolOp> interfaceBodies;
   llvm::DenseMap<Attribute, semantic::SVInstanceSymbolOp>
       interfaceInstancesByIdentity;
@@ -4456,29 +4461,30 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     return semantic::SVInstanceBodySymbolOp{};
   };
   auto addInterfaceTypespec = [&](SymbolRefAttr identity, StringAttr modport,
-                                  Operation *owner) {
+                                  Operation *declaration) {
     if (!identity || !modport)
       return;
+    Operation *&firstDeclaration = interfaceDeclarations[identity];
+    if (!firstDeclaration)
+      firstDeclaration = declaration;
     Attribute key = builder.getArrayAttr({identity, modport});
     if (!interfaceTypespecKeys.insert(key).second)
       return;
     semantic::SVInstanceBodySymbolOp representative =
         findInterfaceBody(identity);
     if (!representative) {
-      emitError(getSemanticLocation(owner))
+      emitError(getSemanticLocation(declaration))
           << "VPI virtual-interface typespec cannot resolve elaborated "
              "interface identity "
           << identity;
       invalid = true;
       return;
     }
-    interfaceTypespecs.push_back({identity, modport, representative});
+    interfaceTypespecs.push_back(
+        {identity, modport, representative, firstDeclaration});
   };
-  for (SymbolRefAttr identity : interfaceIdentityOrder)
-    addInterfaceTypespec(identity, builder.getStringAttr(""),
-                         interfaceBodies.lookup(identity));
   llvm::DenseSet<Type> inspectedInterfaceTypes;
-  semanticRoot.walk([&](Operation *op) {
+  auto inspectOperation = [&](Operation *op) {
     auto inspectType = [&](Type type) {
       if (!inspectedInterfaceTypes.insert(type).second)
         return;
@@ -4499,7 +4505,25 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       for (Block &block : region)
         for (BlockArgument argument : block.getArguments())
           inspectType(argument.getType());
+  };
+  // A declaration (a symbol: variable, class property, formal argument,
+  // typedef) names the interface where the virtual interface is declared; an
+  // expression, such as a port connection outside the declaring instance's
+  // body, may name it elsewhere. Declarations therefore choose first.
+  semanticRoot.walk([&](Operation *op) {
+    if (isa<SymbolOpInterface>(op))
+      inspectOperation(op);
   });
+  semanticRoot.walk([&](Operation *op) {
+    if (!isa<SymbolOpInterface>(op))
+      inspectOperation(op);
+  });
+  // Declarations come first so that an interface instance a virtual interface
+  // refers to, which also carries its identity, does not stand in for the
+  // declaration. A body no type names still gets its unqualified typespec.
+  for (SymbolRefAttr identity : interfaceIdentityOrder)
+    addInterfaceTypespec(identity, builder.getStringAttr(""),
+                         interfaceBodies.lookup(identity));
   llvm::sort(interfaceTypespecs,
              [](const InterfaceTypespec &left, const InterfaceTypespec &right) {
                if (left.identity != right.identity) {
@@ -4510,6 +4534,30 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                }
                return left.modport.getValue() < right.modport.getValue();
              });
+  // vpiInstance returns "the immediate instance (package, module, interface,
+  // or program) in which the object is instantiated" (IEEE 1800-2023 37.10,
+  // detail 3), and the generated traversal model, from the 37.25 diagram, lets
+  // only an instance iterate typespecs through vpiTypespec. A virtual
+  // interface declared in a class, a subroutine or a statement block
+  // therefore gives its typespec to the nearest enclosing anchored operation
+  // whose kind iterates it, found by walking out from the first declaration
+  // that names it.
+  auto interfaceTypespecOwnerFor = [&](Operation *declaration) -> Operation * {
+    for (Operation *cursor = declaration; cursor;
+         cursor = cursor->getParentOp()) {
+      if (!anchorSymbols.lookup(cursor))
+        continue;
+      const auto *edge = reflection::findVPITraversal(
+          static_cast<uint32_t>(anchorKinds.lookup(cursor)),
+          static_cast<uint32_t>(VPIKind::Typespec),
+          reflection::VPITraversalMode::Iterate);
+      if (edge &&
+          reflection::vpiObjectSetContains(
+              edge->targets, static_cast<uint32_t>(VPIKind::InterfaceTypespec)))
+        return cursor;
+    }
+    return nullptr;
+  };
   for (const InterfaceTypespec &entry : interfaceTypespecs) {
     Type type = semantic::VirtualInterfaceType::get(
         builder.getContext(), entry.identity, entry.modport);
@@ -4529,18 +4577,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       invalid = true;
       continue;
     }
-    FlatSymbolRefAttr owner = ownerAnchorFor(entry.representative);
-    // Statement-backed ownership is emitted in the next chunk. Defer the
-    // complete local typespec instead of collapsing its identity outward or
-    // rejecting otherwise valid source IR.
+    // A virtual-interface body that Slang materialized outside every
+    // instance and that no declaration names describes no VPI object.
+    Operation *owner = interfaceTypespecOwnerFor(entry.declaration);
     if (!owner)
       continue;
     StringAttr symbolName = getSimulationVirtualInterfaceTypespecSymbol(
         entry.identity, entry.modport);
     sim::SimVPITypespecDeclOp::create(
         builder, getSemanticLocation(entry.representative),
-        symbolName.getValue(), nextTypespecId++,
-        scopes.lookup(entry.representative), owner, identity, debug, *target,
+        symbolName.getValue(), nextTypespecId++, scopes.lookup(owner),
+        anchorSymbols.lookup(owner), identity, debug, *target,
         sim::VPITypespecOrigin::Interface, IntegerAttr{}, TypeAttr{},
         IntegerAttr{});
   }

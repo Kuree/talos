@@ -10,10 +10,14 @@
 // Two instances of one interface share the handle type that both virtual
 // interfaces (one through the phy modport) are declared with. Each instance
 // keeps its own storage, so a handle access selects between them by scope.
+// The typespecs belong to the driver, the instance that declares the virtual
+// interfaces (IEEE 1800-2023 37.10, detail 3), not to the interface instance
+// they refer to.
 // CHECK: simulation.scope.decl [[BUS:[0-9]+]] parent 1 hierarchy "top.bus" debug "bus_if" interface "[[IFACE:[^"]+]]"
 // CHECK: simulation.scope.decl [[OTHER:[0-9]+]] parent 1 hierarchy "top.other" debug "bus_if" interface "[[IFACE]]"
-// CHECK: simulation.vpi_typespec.decl @{{__talos_vpi_interface_typespec_[0-9A-F]+_modport_}} id {{[0-9]+}} in [[BUS]]
-// CHECK: simulation.vpi_typespec.decl @{{__talos_vpi_interface_typespec_[0-9A-F]+_modport_[0-9A-F]+}} id {{[0-9]+}} in [[BUS]]
+// CHECK: simulation.scope.decl [[DRIVER:[0-9]+]] parent 1 hierarchy "top.d" debug "driver"
+// CHECK: simulation.vpi_typespec.decl @{{__talos_vpi_interface_typespec_[0-9A-F]+_modport_}} id {{[0-9]+}} in [[DRIVER]]
+// CHECK: simulation.vpi_typespec.decl @{{__talos_vpi_interface_typespec_[0-9A-F]+_modport_[0-9A-F]+}} id {{[0-9]+}} in [[DRIVER]]
 // CHECK-DAG: simulation.storage.decl [[SIGNAL:[0-9]+]] in [[BUS]] : !simulation.logic<1> design hierarchy "top.bus.signal"
 // CHECK-DAG: simulation.net.decl {{[0-9]+}} in [[BUS]] : !simulation.logic<1> design hierarchy "top.bus.ready"
 // CHECK-DAG: simulation.storage.decl {{[0-9]+}} in [[BUS]] : !simulation.logic<1> design hierarchy "top.bus.clk"
