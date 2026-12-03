@@ -3,6 +3,7 @@
 // RUN: %clang -c -fPIC %S/Inputs/37.11/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
+// RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=off -O3 -emit-sim %s -o %t.off.mlir
 // CHECK: array type=vpiModuleArray name=u full=top.u size=3 left=3 right=1
 // CHECK: by index full=top.u[2] out=2
 // CHECK: elements=3

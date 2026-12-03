@@ -4315,9 +4315,8 @@ private:
   }
 
   void importPrimitiveDelay(const slang::ast::TimingControl *delay) {
-    if (!collectVPIReflection || !delay ||
-        (!delay->as_if<slang::ast::DelayControl>() &&
-         !delay->as_if<slang::ast::Delay3Control>()))
+    if (!delay || (!delay->as_if<slang::ast::DelayControl>() &&
+                   !delay->as_if<slang::ast::Delay3Control>()))
       return;
     Block *block = builder.getInsertionBlock();
     Operation *previous = block->empty() ? nullptr : &block->back();
@@ -4325,6 +4324,31 @@ private:
     if (!block->empty() && &block->back() != previous)
       block->back().setAttr("vpi_primitive_authored_delay",
                             builder.getUnitAttr());
+  }
+
+  void importPrimitiveDelay(const slang::ast::PrimitiveInstanceSymbol &node) {
+    const auto *parent = node.getHierarchicalParent();
+    if (!parent ||
+        parent->asSymbol().kind != slang::ast::SymbolKind::InstanceArray)
+      importPrimitiveDelay(node.getDelay());
+  }
+
+  void importPrimitiveDelay(const slang::ast::InstanceArraySymbol &node) {
+    const auto *parent = node.getHierarchicalParent();
+    if (parent &&
+        parent->asSymbol().kind == slang::ast::SymbolKind::InstanceArray)
+      return;
+    // A primitive array has one source delay occurrence. Slang exposes
+    // its bound delay on each elaborated leaf, rather than on the array.
+    const slang::ast::Symbol *leaf = &node;
+    while (const auto *array = leaf->as_if<slang::ast::InstanceArraySymbol>()) {
+      if (array->elements.empty())
+        return;
+      leaf = array->elements.front();
+    }
+    if (const auto *primitive =
+            leaf->as_if<slang::ast::PrimitiveInstanceSymbol>())
+      importPrimitiveDelay(primitive->getDelay());
   }
 
   bool addStaticPropagationDelay(NamedAttrList &attrs,
@@ -9722,34 +9746,11 @@ private:
                     field->getInitializer())
               initializer->visit(*this);
       }
-    } else if constexpr (std::same_as<T, slang::ast::PrimitiveInstanceSymbol>) {
+    } else if constexpr (std::same_as<T, slang::ast::PrimitiveInstanceSymbol> ||
+                         std::same_as<T, slang::ast::InstanceArraySymbol>) {
       this->visitDefault(node);
-      if (!collectVPIReflection)
-        return;
-      const auto *parent = node.getHierarchicalParent();
-      if (!parent ||
-          parent->asSymbol().kind != slang::ast::SymbolKind::InstanceArray)
-        importPrimitiveDelay(node.getDelay());
-    } else if constexpr (std::same_as<T, slang::ast::InstanceArraySymbol>) {
-      this->visitDefault(node);
-      if (!collectVPIReflection)
-        return;
-      const auto *parent = node.getHierarchicalParent();
-      if (parent &&
-          parent->asSymbol().kind == slang::ast::SymbolKind::InstanceArray)
-        return;
-      // A primitive array has one source delay occurrence. Slang exposes
-      // its bound delay on each elaborated leaf, rather than on the array.
-      const slang::ast::Symbol *leaf = &node;
-      while (const auto *array =
-                 leaf->as_if<slang::ast::InstanceArraySymbol>()) {
-        if (array->elements.empty())
-          return;
-        leaf = array->elements.front();
-      }
-      if (const auto *primitive =
-              leaf->as_if<slang::ast::PrimitiveInstanceSymbol>())
-        importPrimitiveDelay(primitive->getDelay());
+      if (collectVPIReflection)
+        importPrimitiveDelay(node);
     } else if constexpr (std::same_as<T, slang::ast::TimingPathSymbol>) {
       // Slang intentionally treats specify-path expressions as resolved
       // metadata rather than ordinary symbol children. Keep the condition and
