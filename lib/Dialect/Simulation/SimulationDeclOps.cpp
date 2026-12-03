@@ -5951,15 +5951,27 @@ LogicalResult SimDesignOp::verifyRegions() {
       auto owner = symbolTable.lookupNearestSymbolFrom<SimVPIObjectAnchorOp>(
           statement, reference);
       using Kind = reflection::VPIObjectKind;
-      if (!reflection::vpiObjectSetContains(
-              reflection::VPIObjectSetID::ImmediateAssertionObjects,
-              statement.getVpiKind()) ||
-          !owner ||
-          (owner.getVpiKind() != uint32_t(Kind::GenScope) &&
-           owner.getVpiKind() != uint32_t(Kind::Package)) ||
-          owner.getEnclosingScopeId() != statement.getScopeId())
+      bool assertion = reflection::vpiObjectSetContains(
+          reflection::VPIObjectSetID::ImmediateAssertionObjects,
+          statement.getVpiKind());
+      auto unit =
+          codeUnits.lookup(statement.getCodeUnitId().value_or(UINT64_MAX));
+      bool process =
+          unit && reflection::vpiObjectSetContains(
+                      reflection::VPIObjectSetID::StaticProcessObjects,
+                      vpiKindForCodeUnit(unit));
+      if (!owner || owner.getEnclosingScopeId() != statement.getScopeId())
         return statement.emitOpError(
-            "requires an exact assertion lexical owner in its enclosing scope");
+            "requires an exact lexical owner in its enclosing scope");
+      bool generated = owner.getVpiKind() == uint32_t(Kind::GenScope);
+      bool package = owner.getVpiKind() == uint32_t(Kind::Package);
+      bool matches =
+          generated && process &&
+          reflection::processMatchesGenerateScope(unit.getHierarchicalName(),
+                                                  owner.getHierarchicalName());
+      if (!matches && !(assertion && (package || (generated && !process))))
+        return statement.emitOpError(
+            "requires an exact lexical owner in its enclosing scope");
     }
     const auto *callback =
         reflection::findVPIStatementCallback(statement.getVpiKind());

@@ -1608,52 +1608,6 @@ bool sequenceFormalAllowsDefault(const Database &database, uint64_t offset) {
              read16(database.data + offset + 30)));
 }
 
-bool effectiveStatementScope(const Database &database, uint32_t sourceIndex,
-                             talos::reflection::TableKind &targetTable,
-                             uint32_t &targetIndex) {
-  if (sourceIndex >= database.statementCount)
-    return false;
-  const uint8_t *source = database.data + database.statements +
-                          uint64_t{sourceIndex} * kStatementSize;
-  uint32_t parent = read32(source + 16);
-  for (uint64_t depth = 0; parent != UINT32_MAX; ++depth) {
-    if (depth >= database.statementCount || parent >= database.statementCount)
-      return false;
-    const uint8_t *record =
-        database.data + database.statements + uint64_t{parent} * kStatementSize;
-    if ((read16(record + 38) & TALOS_RT_DESIGN_STATEMENT_SCOPE) != 0) {
-      targetTable = talos::reflection::TableKind::Statement;
-      targetIndex = parent;
-      return true;
-    }
-    parent = read32(record + 16);
-  }
-
-  uint32_t owner = read32(source + 8);
-  if (owner != UINT32_MAX) {
-    if (owner >= database.objectCount)
-      return false;
-    const uint8_t *record =
-        database.data + database.objects + uint64_t{owner} * kObjectSize;
-    const auto *kind =
-        talos::reflection::findVPIObjectKind(recordVPIKind(record));
-    if (kind && (kind->families &
-                 talos::reflection::vpiFamilyMask(
-                     talos::reflection::VPIObjectFamily::Scope)) != 0) {
-      targetTable = talos::reflection::TableKind::Object;
-      targetIndex = owner;
-      return true;
-    }
-  }
-
-  uint32_t scope = read32(source + 12);
-  if (scope >= database.scopeCount)
-    return false;
-  targetTable = talos::reflection::TableKind::Scope;
-  targetIndex = scope;
-  return true;
-}
-
 uint64_t tableOffset(const Database &database,
                      talos::reflection::TableKind table, uint32_t index) {
   switch (table) {
@@ -3774,6 +3728,93 @@ uint64_t recordedScopeOffset(const Database &database,
     return database.scopes + uint64_t{read32(record + 8)} * kScopeSize;
   }
   return 0;
+}
+
+bool effectiveStatementScope(const Database &database, uint32_t sourceIndex,
+                             talos::reflection::TableKind &targetTable,
+                             uint32_t &targetIndex) {
+  if (sourceIndex >= database.statementCount)
+    return false;
+  const uint8_t *source = database.data + database.statements +
+                          uint64_t{sourceIndex} * kStatementSize;
+  using namespace talos::reflection;
+  bool generatedScope = (read16(source + 38) & statementGeneratedScope) != 0;
+  uint32_t parent = read32(source + 16);
+  for (uint64_t depth = 0; parent != UINT32_MAX; ++depth) {
+    if (depth >= database.statementCount || parent >= database.statementCount)
+      return false;
+    const uint8_t *record =
+        database.data + database.statements + uint64_t{parent} * kStatementSize;
+    if ((read16(record + 38) & TALOS_RT_DESIGN_STATEMENT_SCOPE) != 0) {
+      targetTable = talos::reflection::TableKind::Statement;
+      targetIndex = parent;
+      return !generatedScope;
+    }
+    parent = read32(record + 16);
+  }
+
+  uint32_t owner = read32(source + 8);
+  if (owner != UINT32_MAX) {
+    if (owner >= database.objectCount)
+      return false;
+    const uint8_t *record =
+        database.data + database.objects + uint64_t{owner} * kObjectSize;
+    const auto *kind =
+        talos::reflection::findVPIObjectKind(recordVPIKind(record));
+    if (kind && (kind->families &
+                 talos::reflection::vpiFamilyMask(
+                     talos::reflection::VPIObjectFamily::Scope)) != 0) {
+      targetTable = talos::reflection::TableKind::Object;
+      targetIndex = owner;
+      return !generatedScope;
+    }
+  }
+
+  uint32_t scope = read32(source + 12);
+  if (scope >= database.scopeCount)
+    return false;
+  if (!generatedScope) {
+    targetTable = TableKind::Scope;
+    targetIndex = scope;
+    return true;
+  }
+  if (owner == UINT32_MAX)
+    return false;
+  const uint8_t *process =
+      database.data + database.objects + uint64_t{owner} * kObjectSize;
+  if (recordKind(process) != TALOS_RT_DESIGN_RECORD_PROCESS)
+    return false;
+  constexpr uint16_t scopeSelector = uint16_t(VPIRelationKind::ScopeRel);
+  uint64_t row = lowerBoundRelation(database, TableKind::Statement, sourceIndex,
+                                    scopeSelector, false);
+  if (row == database.relationCount)
+    return false;
+  auto edge = relationAt(database, row);
+  if (!relationMatches(edge, TableKind::Statement, sourceIndex, scopeSelector,
+                       false))
+    return false;
+  uint32_t target = edge.getTargetIndexAndTable();
+  targetTable = unpackTableIndexKind(target);
+  targetIndex = unpackTableIndex(target);
+  uint64_t offset = 0;
+  if ((targetTable != TableKind::Object &&
+       targetTable != TableKind::StaticObject) ||
+      !packedObjectReferenceOffset(database, target, offset) ||
+      objectReferenceVPIKind(database, offset) !=
+          uint32_t(VPIObjectKind::GenScope) ||
+      recordedScopeOffset(database, targetTable, database.data + offset) !=
+          database.scopes + uint64_t{scope} * kScopeSize)
+    return false;
+  // Check the independently retained process hierarchy against the selected
+  // lexical scope. The relation is produced from the source anchor.
+  const uint8_t *generate = database.data + offset;
+  uint64_t generateName = targetTable == TableKind::StaticObject
+                              ? database.strings + read32(generate + 16)
+                              : read64(generate + 40);
+  std::string_view parentName, processName;
+  return getString(database, generateName, parentName) &&
+         getString(database, read64(process + 40), processName) &&
+         processMatchesGenerateScope(processName, parentName);
 }
 
 // Assertion directives keep the physical instance even when a generate or
@@ -8496,7 +8537,8 @@ bool validateDatabaseImpl(const Database &database) {
                    TALOS_RT_DESIGN_STATEMENT_SCOPE |
                    talos::reflection::statementAssertionTimingMask |
                    talos::reflection::statementEventBlockingMask |
-                   talos::reflection::statementJoinTypeMask)) != 0)
+                   talos::reflection::statementJoinTypeMask |
+                   talos::reflection::statementGeneratedScope)) != 0)
       return false;
     previousStatementID = id;
     using namespace talos::reflection;
@@ -8573,6 +8615,12 @@ bool validateDatabaseImpl(const Database &database) {
         (name != 0 &&
          ((!named && !loopScope && !immediateAssertion) || text.empty())))
       return false;
+    if (flags & statementGeneratedScope) {
+      TableKind table;
+      uint32_t lexical = 0;
+      if (!effectiveStatementScope(database, index, table, lexical))
+        return false;
+    }
   }
   std::unordered_set<uint32_t> callObjects;
   std::unordered_set<uint32_t> unclaimedMatchCalls;
@@ -9769,6 +9817,7 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_map<uint64_t, uint64_t> matchLexicalParents;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
+  uint32_t previousStatementScopeChild = UINT32_MAX;
   std::unordered_set<uint64_t> staticLexicalChildren;
   // Marked net records can have a lexical owner (true) or, for an
   // interconnect declared directly in an instance, its scope owner (false).
@@ -11020,6 +11069,7 @@ bool validateDatabaseImpl(const Database &database) {
       if (!automaticGroupComplete())
         return false;
       automaticEdge = edge;
+      previousStatementScopeChild = UINT32_MAX;
       automaticChildCursor =
           edge->automaticRelation ==
                       talos::reflection::VPIAutomaticRelation::DirectChild &&
@@ -11041,6 +11091,20 @@ bool validateDatabaseImpl(const Database &database) {
     case talos::reflection::VPIAutomaticRelation::None:
       break;
     case talos::reflection::VPIAutomaticRelation::DirectChild:
+      if (targetTable == Table::Statement &&
+          selector == uint32_t(Relation::InternalScopeRel)) {
+        Table expectedTable;
+        uint32_t expectedIndex = 0;
+        if (!(read16(target + 38) & TALOS_RT_DESIGN_STATEMENT_SCOPE) ||
+            !effectiveStatementScope(database, targetIndex, expectedTable,
+                                     expectedIndex) ||
+            sourceTable != expectedTable || sourceIndex != expectedIndex ||
+            (previousStatementScopeChild != UINT32_MAX &&
+             targetIndex <= previousStatementScopeChild))
+          return false;
+        previousStatementScopeChild = targetIndex;
+        break;
+      }
       // Assertion inventories include nested scopes and statements. Their
       // physical instance agreement has already been checked above.
       if (assertionInventory)

@@ -202,6 +202,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   struct StatementRecord {
     sim::SimStatementDeclOp declaration;
     Source source;
+    bool hasGeneratedScope = false;
   };
   struct StatementSiteRecord {
     sim::SimStatementSiteDeclOp declaration;
@@ -2845,10 +2846,38 @@ SmallVector<uint8_t> serializeDesignDatabase(
           }
         }
 
+      uint32_t statementKind = statement.getVpiKind();
+      if (targetTable == TableKind::Scope) {
+        const auto *scopeEdge =
+            findVPITraversal(statementKind, uint32_t(VPIRelationKind::ScopeRel),
+                             VPITraversalMode::Handle);
+        if (scopeEdge &&
+            scopeEdge->automaticRelation == VPIAutomaticRelation::ParentScope)
+          if (auto lexical = sim::get<sim::metadata::VpiAnchor>(statement)) {
+            auto anchor = anchorsBySymbol.lookup(lexical.getValue());
+            if (anchor &&
+                anchor.getVpiKind() == uint32_t(VPIObjectKind::GenScope) &&
+                vpiObjectSetContains(scopeEdge->targets, anchor.getVpiKind())) {
+              auto reference = anchorRefs.lookup(anchor);
+              targetTable = reference.table;
+              targetIndex = reference.index;
+              targetKind = reference.vpiKind;
+              entry.hasGeneratedScope = true;
+            }
+          }
+      }
       if (failed(addAutomaticRelation(
               TableKind::Statement, static_cast<uint32_t>(sourceIndex),
-              static_cast<uint32_t>(statement.getVpiKind()), targetTable,
-              targetIndex, targetKind, VPIAutomaticRelation::ParentScope)))
+              statementKind, targetTable, targetIndex, targetKind,
+              VPIAutomaticRelation::ParentScope)))
+        return {};
+      // IEEE 1800-2023 37.12: discover each real statement scope from
+      // the same nearest lexical owner that its vpiScope relation returns.
+      if (statement.getIsScope() &&
+          failed(addAutomaticRelation(
+              targetTable, targetIndex, targetKind, TableKind::Statement,
+              sourceIndex, statementKind, VPIAutomaticRelation::DirectChild,
+              uint32_t(VPIRelationKind::InternalScopeRel))))
         return {};
     }
   }
@@ -7498,6 +7527,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       flags |= TALOS_RT_DESIGN_STATEMENT_PROTECTED;
     if (statement.getIsScope())
       flags |= TALOS_RT_DESIGN_STATEMENT_SCOPE;
+    if (entry.hasGeneratedScope)
+      flags |= statementGeneratedScope;
     if (auto properties =
             statement->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties"))
       for (Attribute attribute : properties.getProperties()) {

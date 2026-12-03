@@ -6873,6 +6873,24 @@ private:
       SET_OP_ATTR(BlockKind,
                   slangir::StatementBlockKindAttr::get(
                       builder.getContext(), convertEnum(node.blockKind)));
+      if (collectVPIReflection && !node.name.empty()) {
+        using namespace slang::syntax;
+        if (const SyntaxNode *syntax = node.getSyntax();
+            syntax && StatementSyntax::isKind(syntax->kind)) {
+          const auto &statement = syntax->as<StatementSyntax>();
+          slang::parsing::Token token;
+          if (statement.label)
+            token = statement.label->name;
+          if (BlockStatementSyntax::isKind(syntax->kind))
+            if (const auto *name = syntax->as<BlockStatementSyntax>().blockName)
+              token = name->name;
+          if (token && token.valueText() == node.name &&
+              token.rawText().starts_with('\\'))
+            attrs.set(
+                "vpi_statement_identifier",
+                builder.getStringAttr(std::string(token.rawText()) + ' '));
+        }
+      }
     } else if constexpr (std::same_as<T, slang::ast::SubroutineSymbol> ||
                          std::same_as<T, slang::ast::MethodPrototypeSymbol>) {
       SET_OP_ATTR(SubroutineKind,

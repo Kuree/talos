@@ -261,6 +261,207 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, StatementScopes) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  unsigned scoped = 0;
+  llvm::SmallVector<uint64_t, 2> generated;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    uint64_t offset = header.getRelationOffset() + i * RelationLayout.size;
+    RelationView row(image.data() + offset);
+    uint32_t packed = row.getTargetIndexAndTable();
+    if (row.getSelector() != vpiInternalScope ||
+        unpackTableIndexKind(packed) != TableKind::Statement)
+      continue;
+    ++scoped;
+    StatementView stmt(image.data() + header.getStatementOffset() +
+                       unpackTableIndex(packed) * StatementLayout.size);
+    EXPECT_NE(stmt.getFlags() & TALOS_RT_DESIGN_STATEMENT_SCOPE, 0u);
+    if (stmt.getFlags() & statementGeneratedScope)
+      generated.push_back(offset);
+  }
+  EXPECT_EQ(scoped, 12u);
+  ASSERT_EQ(generated.size(), 2u);
+  auto rejects = [&](llvm::MutableArrayRef<uint8_t> malformed) {
+    HeaderWriter(malformed.data())
+        .setChecksum(talos_stable_image_checksum(
+            malformed.data(), malformed.size(), field::HeaderChecksum));
+    auto corrupt = execution;
+    corrupt.design_database = malformed.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  };
+  std::array<RelationView, 2> edges{RelationView(image.data() + generated[0]),
+                                    RelationView(image.data() + generated[1])};
+  auto malformed = image;
+  RelationWriter(malformed.data() + generated[0])
+      .setTargetIndexAndTable(edges[1].getTargetIndexAndTable());
+  rejects(malformed);
+
+  // Swap both directions. Reciprocal rows alone cannot prove the process owner.
+  std::array<uint32_t, 2> owners{};
+  for (auto [i, row] : llvm::enumerate(edges))
+    ASSERT_TRUE(tryPackTableIndex(
+        unpackRelationSourceTable(row.getSourceKindAndTable()),
+        row.getSourceIndex(), owners[i]));
+  RelationWriter(malformed.data() + generated[1])
+      .setTargetIndexAndTable(edges[0].getTargetIndexAndTable());
+  unsigned swapped = 0;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    uint64_t offset = header.getRelationOffset() + i * RelationLayout.size;
+    RelationView relation(image.data() + offset);
+    if (relation.getSelector() != vpiScope ||
+        unpackRelationSourceTable(relation.getSourceKindAndTable()) !=
+            TableKind::Statement)
+      continue;
+    for (unsigned side = 0; side != edges.size(); ++side)
+      if (relation.getSourceIndex() ==
+          unpackTableIndex(edges[side].getTargetIndexAndTable())) {
+        ASSERT_EQ(relation.getTargetIndexAndTable(), owners[side]);
+        RelationWriter(malformed.data() + offset)
+            .setTargetIndexAndTable(owners[1 - side]);
+        ++swapped;
+      }
+  }
+  ASSERT_EQ(swapped, 2u);
+  rejects(malformed);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> handles;
+  auto keep = [&](vpiHandle handle) {
+    if (handle)
+      handles.push_back(handle);
+    return handle;
+  };
+  auto named = [&](const char *name) {
+    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  };
+  auto scan = [&](vpiHandle owner, int selector) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, owner)) {
+      if (owner) {
+        auto use = keep(vpi_handle(vpiUse, iterator));
+        EXPECT_EQ(vpi_compare_objects(use, owner), 1);
+      }
+      while (auto item = vpi_scan(iterator))
+        result.push_back(keep(item));
+    }
+    return result;
+  };
+  auto member = [&](llvm::ArrayRef<vpiHandle> objects, const char *name) {
+    auto found = llvm::find_if(objects, [&](auto object) {
+      auto local = vpi_get_str(vpiName, object);
+      return local && std::string_view(local) == name;
+    });
+    return found == objects.end() ? nullptr : *found;
+  };
+  auto checkOwner = [&](vpiHandle child, vpiHandle expected) {
+    auto owner = keep(vpi_handle(vpiScope, child));
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, expected), 1);
+  };
+  auto top = named("top");
+  ASSERT_NE(top, nullptr);
+  auto scopes = scan(top, vpiInternalScope);
+  auto outer = member(scopes, "outer");
+  auto fork = member(scopes, "named_fork");
+  ASSERT_NE(outer, nullptr);
+  ASSERT_NE(fork, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, outer), vpiNamedBegin);
+  EXPECT_EQ(vpi_get(vpiType, fork), vpiNamedFork);
+  EXPECT_EQ(vpi_get(vpiJoinType, fork), vpiJoinAny);
+  checkOwner(outer, top);
+  checkOwner(fork, top);
+  EXPECT_EQ(llvm::count_if(scopes,
+                           [](auto object) {
+                             return vpi_get(vpiType, object) == vpiFork;
+                           }),
+            0);
+
+  auto nested = scan(outer, vpiInternalScope);
+  ASSERT_EQ(nested.size(), 3u);
+  auto namedNested = member(nested, "nested");
+  ASSERT_NE(namedNested, nullptr);
+  checkOwner(namedNested, outer);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, namedNested), "top.outer.nested");
+  auto unnamedScope = llvm::find_if(
+      nested, [](auto child) { return vpi_get(vpiType, child) == vpiBegin; });
+  ASSERT_NE(unnamedScope, nested.end());
+  auto unnamed = *unnamedScope;
+  auto action = member(nested, "action");
+  ASSERT_NE(action, nullptr);
+  checkOwner(action, outer);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, action), "top.outer.labeled.action");
+  EXPECT_EQ(vpi_get_str(vpiFullName, unnamed), nullptr);
+  auto hidden = scan(unnamed, vpiInternalScope);
+  ASSERT_EQ(hidden.size(), 1u);
+  EXPECT_STREQ(vpi_get_str(vpiName, hidden.front()), "in_unnamed");
+  EXPECT_EQ(vpi_get_str(vpiFullName, hidden.front()), nullptr);
+  checkOwner(hidden.front(), unnamed);
+
+  auto worker = named("top.worker");
+  ASSERT_NE(worker, nullptr);
+  auto taskScopes = scan(worker, vpiInternalScope);
+  ASSERT_EQ(taskScopes.size(), 1u);
+  checkOwner(taskScopes.front(), worker);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, taskScopes.front()),
+               "top.worker.in_task");
+
+  auto left = named("top.left");
+  auto right = named("top.right");
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  auto leftScopes = scan(left, vpiInternalScope);
+  auto rightScopes = scan(right, vpiInternalScope);
+  ASSERT_EQ(leftScopes.size(), 1u);
+  ASSERT_EQ(rightScopes.size(), 1u);
+  EXPECT_EQ(vpi_compare_objects(leftScopes.front(), rightScopes.front()), 0);
+  for (auto [owner, scope, fullName, nestedName] :
+       {std::tuple{left, leftScopes.front(), "top.left.\\same.dot ", "\\end "},
+        std::tuple{right, rightScopes.front(), "top.right.\\same.dot ",
+                   "nested_right"}}) {
+    EXPECT_STREQ(vpi_get_str(vpiName, scope), "same.dot");
+    EXPECT_STREQ(vpi_get_str(vpiFullName, scope), fullName);
+    checkOwner(scope, owner);
+    auto children = scan(scope, vpiInternalScope);
+    ASSERT_EQ(children.size(), 1u);
+    EXPECT_STREQ(vpi_get_str(vpiName, children.front()),
+                 owner == left ? "end" : "nested_right");
+    auto composed = std::string(fullName) + "." + nestedName;
+    EXPECT_STREQ(vpi_get_str(vpiFullName, children.front()), composed.c_str());
+    checkOwner(children.front(), scope);
+  }
+
+  vpiHandle unit = nullptr;
+  for (auto root : scan(nullptr, vpiInstance))
+    if (vpi_get(vpiType, root) == vpiPackage && vpi_get(vpiUnit, root))
+      unit = root;
+  ASSERT_NE(unit, nullptr);
+  auto unitWorker = member(scan(unit, vpiInternalScope), "unit_work");
+  ASSERT_NE(unitWorker, nullptr);
+  auto unitScopes = scan(unitWorker, vpiInternalScope);
+  ASSERT_EQ(unitScopes.size(), 1u);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, unitScopes.front()),
+               "$unit::unit_work.unit_block");
+  checkOwner(unitScopes.front(), unitWorker);
+  EXPECT_EQ(named("$unit::unit_work.unit_block"), nullptr);
+  for (auto handle : handles)
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, ForkJoinTypes) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

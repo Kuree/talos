@@ -102,6 +102,7 @@ module attributes {
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=92 ordinal=0 target_table=0 target=1
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=92 ordinal=1 target_table=1 target=3
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=92 ordinal=2 target_table=1 target=6
+// DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=92 ordinal=3 target_table=2 target=1
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=99 ordinal=0 target_table=1 target=0
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=99 ordinal=1 target_table=1 target=1
 // DATABASE-NEXT: relation source_table=0 source=0 source_type=32 mode=iterate selector=99 ordinal=2 target_table=1 target=2

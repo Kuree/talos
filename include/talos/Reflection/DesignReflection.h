@@ -76,6 +76,24 @@ inline constexpr uint16_t statementJoinTypeCode(uint16_t flags) {
   return (flags & statementJoinTypeMask) >> statementJoinTypeShift;
 }
 
+// A generated process retains its enclosing generate scope in vpiScope.
+inline constexpr uint16_t statementGeneratedScope = UINT16_C(1) << 9;
+
+inline constexpr bool processMatchesGenerateScope(std::string_view process,
+                                                  std::string_view scope) {
+  if (scope.empty() || process.substr(0, scope.size()) != scope)
+    return false;
+  process.remove_prefix(scope.size());
+  constexpr std::string_view suffix = ".$code_unit_";
+  if (process.substr(0, suffix.size()) != suffix)
+    return false;
+  process.remove_prefix(suffix.size());
+  for (char digit : process)
+    if (digit < '0' || digit > '9')
+      return false;
+  return !process.empty();
+}
+
 // Assertion formals and clocking IO encode IEEE 1800-2023 37.48, 37.51 and
 // 37.53 directions in StaticObject.Flags. The property-formal input bit is
 // unchanged.

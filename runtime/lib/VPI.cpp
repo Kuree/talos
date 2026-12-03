@@ -3101,62 +3101,51 @@ bool globalTimeExponent(VPIState *state, int32_t &exponent) {
 
 bool fullNameForStatement(__vpiHandle *handle, std::string &name) {
   TALOS_RT_TRY {
-    std::vector<std::string> components;
+    auto *context = handle->owner->context;
+    std::vector<std::string_view> components;
     talos_rt_design_cursor_v1 cursor = handle->cursor;
     while (true) {
       const uint8_t *data = nullptr;
       uint64_t size = 0;
-      if (talos_rt_cached_design_name(handle->owner->context, cursor, &data,
-                                      &size) != TALOS_RT_OK)
+      if (talos_rt_cached_design_name(context, cursor, &data, &size) !=
+          TALOS_RT_OK)
         return false;
-      if (size != 0)
-        components.emplace_back(reinterpret_cast<const char *>(data),
-                                static_cast<size_t>(size));
+      if (size)
+        components.emplace_back(reinterpret_cast<const char *>(data), size);
+      else {
+        bool scope = false;
+        if (talos_rt_cached_vpi_statement_is_scope(context, cursor, &scope) !=
+                TALOS_RT_OK ||
+            scope)
+          return false;
+      }
+      // A named assertion is a hierarchy component even though its action
+      // uses the nearest enclosing lexical scope (IEEE 1800-2023 23.6).
       talos_rt_design_cursor_v1 parent{};
-      talos_rt_status status = talos_rt_cached_vpi_statement_parent(
-          handle->owner->context, cursor, &parent);
+      auto status =
+          talos_rt_cached_vpi_statement_parent(context, cursor, &parent);
       if (status == TALOS_RT_EOF)
         break;
       if (status != TALOS_RT_OK)
         return false;
       cursor = parent;
     }
-    talos_rt_design_cursor_v1 base{};
-    uint32_t baseType = 0;
-    bool useCodeUnit = false;
-    talos_rt_design_cursor_v1 owner{};
-    talos_rt_status ownerStatus = talos_rt_cached_vpi_statement_owner(
-        handle->owner->context, handle->cursor, &owner);
-    if (ownerStatus == TALOS_RT_OK &&
-        talos_rt_cached_vpi_type(handle->owner->context, owner, &baseType) ==
-            TALOS_RT_OK) {
-      using VPIKind = talos::reflection::VPIObjectKind;
-      useCodeUnit = baseType == static_cast<uint16_t>(VPIKind::Task) ||
-                    baseType == static_cast<uint16_t>(VPIKind::Function);
-      if (useCodeUnit)
-        base = owner;
-    } else if (ownerStatus != TALOS_RT_EOF) {
+    bool statement = false;
+    if (talos_rt_cached_vpi_statement_enclosing_scope(
+            context, cursor, &cursor, &statement) != TALOS_RT_OK ||
+        statement)
       return false;
-    }
-    if (!useCodeUnit) {
-      if (talos_rt_cached_vpi_statement_scope(
-              handle->owner->context, handle->cursor, &base) != TALOS_RT_OK ||
-          talos_rt_cached_vpi_type(handle->owner->context, base, &baseType) !=
-              TALOS_RT_OK)
-        return false;
-    }
     const uint8_t *baseName = nullptr;
     uint64_t baseNameSize = 0;
-    if (talos_rt_cached_design_name(handle->owner->context, base, &baseName,
+    uint32_t baseType = 0;
+    if (talos_rt_cached_design_name(context, cursor, &baseName,
                                     &baseNameSize) != TALOS_RT_OK ||
-        baseNameSize == 0)
+        baseNameSize == 0 ||
+        talos_rt_cached_vpi_type(context, cursor, &baseType) != TALOS_RT_OK)
       return false;
-    name.assign(reinterpret_cast<const char *>(baseName),
-                static_cast<size_t>(baseNameSize));
-    using VPIKind = talos::reflection::VPIObjectKind;
-    bool namespaceBase =
-        !useCodeUnit && (baseType == static_cast<uint16_t>(VPIKind::Package) ||
-                         baseType == static_cast<uint16_t>(VPIKind::ClassDefn));
+    name.assign(reinterpret_cast<const char *>(baseName), baseNameSize);
+    const bool namespaceBase =
+        baseType == vpiPackage || baseType == vpiClassDefn;
     bool first = true;
     for (auto component = components.rbegin(); component != components.rend();
          ++component) {
@@ -16390,6 +16379,14 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
     if (property == vpiFullName && handle->statement) {
       if (!fullNameForStatement(handle, scratch))
         return nullptr;
+      return scratch.data();
+    }
+    if (property == vpiName && handle->statement) {
+      if (scratch.size() > 2 && scratch.front() == '\\' &&
+          scratch.back() == ' ') {
+        scratch.pop_back();
+        scratch.erase(0, 1);
+      }
       return scratch.data();
     }
     if (property == vpiName && !localName) {

@@ -118,6 +118,28 @@ static bool isMethodCall(semantic::SVCallExpressionOp call,
          owner->second->getParentOfType<semantic::SVClassTypeOp>();
 }
 
+// Slang's hierarchy spelling retains the terminating space on a named
+// block's escaped identifier. Keep that one component in the statement row.
+static StringAttr statementName(Operation *source, StringAttr name) {
+  if (!name || name.empty())
+    return name;
+  if (auto spelling =
+          source->getAttrOfType<StringAttr>("vpi_statement_identifier")) {
+    StringRef text = spelling.getValue();
+    if (text.size() > 2 && text.front() == '\\' && text.back() == ' ' &&
+        text.drop_front().drop_back() == name.getValue())
+      return spelling;
+  }
+  StringRef path = getHierarchyName(source);
+  if (path.size() < name.size() + 2)
+    return name;
+  StringRef tail = path.take_back(name.size() + 2);
+  if (tail.front() == '\\' && tail.back() == ' ' &&
+      tail.drop_front().drop_back() == name.getValue())
+    return StringAttr::get(name.getContext(), tail);
+  return name;
+}
+
 // Only actual statement occurrences enter this inventory. In particular an
 // expression used as a statement does not become a task call just because
 // its result is discarded, and declaration initialization is not an invented
@@ -154,7 +176,7 @@ statementShape(Operation *source,
         return std::nullopt;
       if (auto name = declaration->getAttrOfType<StringAttr>("name");
           name && !name.empty())
-        result->name = name;
+        result->name = statementName(declaration, name);
       result->sourceAlias = children.back();
       return result;
     }
@@ -193,13 +215,13 @@ statementShape(Operation *source,
         auto assertion = statementShape(children.front(), semanticSymbols);
         if (!assertion)
           return std::nullopt;
-        assertion->name = name;
+        assertion->name = statementName(declaration, name);
         assertion->sourceAlias = children.front();
         return assertion;
       }
       if (name && !name.empty()) {
         shape.kind = sequential ? Kind::NamedBegin : Kind::NamedFork;
-        shape.name = name;
+        shape.name = statementName(declaration, name);
         shape.isScope = true;
       }
       for (Operation *item : getChildren(declaration))
@@ -611,6 +633,15 @@ LogicalResult materializeProceduralStatements(
     }
     auto codeUnit = units.declarations.lookup(source);
     const uint64_t scopeID = codeUnit.getScopeId();
+    FlatSymbolRefAttr generateScope;
+    if (procedure)
+      for (Operation *parent = source->getParentOp();
+           parent && !isa<semantic::SVInstanceBodySymbolOp>(parent);
+           parent = parent->getParentOp())
+        if (isa<semantic::SVGenerateBlockSymbolOp>(parent)) {
+          generateScope = sim::get<sim::metadata::VpiAnchor>(parent);
+          break;
+        }
     struct Work {
       Operation *source;
       Owner owner;
@@ -692,6 +723,8 @@ LogicalResult materializeProceduralStatements(
           builder, location, id, builder.getI64IntegerAttr(unit.id), scopeID,
           targetKind, parentID, shape->name,
           scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
+      if (generateScope)
+        sim::set<sim::metadata::VpiAnchor>(declaration, generateScope);
       // A physical instance ID does not identify a generate or package
       // scope. Keep the exact lexical anchor for the assertion inventory.
       if (reflection::vpiObjectSetContains(
