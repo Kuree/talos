@@ -3924,13 +3924,27 @@ nativeCheckpoint:
       NativeAOTMutexScope mutexScope(context);
       if (!timedCheckpoint) {
         if (generatedBranchCheckpoint) {
+          // The callback runs the rest of the coordinator's step, NBA commit
+          // included. Runtime work of this slot below that commit runs first
+          // (IEEE 1800-2023 4.4.2, 4.5): the activation may have been
+          // runtime-driven, and the callback runs foreign code that can wake
+          // runtime processes (35.5.3, 38.34). So the continuation asks at
+          // its cuts, as a runtime-driven coordinator call does, and a yield
+          // leaves its ready bits and staging to the coordinator call that
+          // the ingress raised below makes.
+          uint32_t *runtimeYield = plan->runtime_yield;
           do {
             {
               // Outlined cold leaves may also query transient managed values.
               ManagedExecutionScope managedExecution(context);
               status = managedExecution.getStatus();
-              if (status == TALOS_RT_OK)
+              if (status == TALOS_RT_OK) {
+                if (runtimeYield)
+                  *runtimeYield = TALOS_RT_RUNTIME_YIELD_ALLOWED;
                 status = checkpointCallback(context);
+                if (runtimeYield)
+                  *runtimeYield = TALOS_RT_RUNTIME_YIELD_COMMIT;
+              }
             }
             {
               ContextMutexLock lock(context);
