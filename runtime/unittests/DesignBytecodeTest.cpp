@@ -1966,6 +1966,32 @@ std::vector<uint8_t> makeStaticNBABytecode() {
   return bytes;
 }
 
+// makeStaticNBABytecode through static NBA site 1, into a handle `width` bits
+// wide: up to 64 bits takes the scalar capture, wider the byte capture.
+std::vector<uint8_t> makeStaticSiteNBABytecode(uint32_t width) {
+  constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
+  constexpr size_t layoutOffset = functionOffset + 96;
+  constexpr size_t codeOffset = layoutOffset + layoutTableSize(10);
+  constexpr size_t operandOffset = codeOffset + 11 * 32;
+  constexpr size_t intrinsicOffset = operandOffset + 13 * 8 + 32 + 24;
+  constexpr size_t siteOffset = intrinsicOffset + 5 * 16;
+  std::vector<uint8_t> bytes = makeStaticNBABytecode();
+  put64(bytes, functionOffset + 24, 5);
+  instruction(bytes, codeOffset, 0, TALOS_RT_DB_LOAD_FRAME,
+              TALOS_RT_DESCRIPTOR_STORAGE, 8, 0, 0, 0, width, 0);
+  // The high value word of the 65-bit constant is 1.
+  instruction(bytes, codeOffset, 2, TALOS_RT_DB_CONSTANT, 0, 0, 0, 0, 0, 0, 8);
+  instruction(bytes, codeOffset, 3, TALOS_RT_DB_INTRINSIC, 0, 0, 0, 0, 0, 0, 3);
+  instruction(bytes, codeOffset, 4, TALOS_RT_DB_TERMINATE);
+  put32(bytes, intrinsicOffset + 3 * 16, TALOS_RT_INTRINSIC_V1_STATIC_NBA);
+  put32(bytes, intrinsicOffset + 3 * 16 + 4, 3);
+  put32(bytes, siteOffset + 3 * 16 + 8, 3);
+  put32(bytes, operandOffset + 10 * 8, 0);
+  put32(bytes, operandOffset + 10 * 8 + 4, 0);
+  put64(bytes, 32, imageChecksum(bytes));
+  return bytes;
+}
+
 std::vector<uint8_t> makeAutomaticSpawnBytecode(uint32_t childRank = 0) {
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 2 * 96;
@@ -16285,6 +16311,76 @@ TEST(DesignBytecode, StaticHandleNBARemainsBoundedAndApplies) {
   EXPECT_EQ(unknown[8], 0u);
   EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, SplitPlaneStaticNBACommitsAfterRejoin) {
+  // IEEE 1800-2023 4.5, 10.4.2: an NBA issued while a VPI observer keeps the
+  // runtime's own copy of the state apart from the generated planes commits
+  // in the NBA region, after the observer may have left and the rejoin freed
+  // that copy. The queued update names the generated planes, which outlive
+  // the copy and hold every clean root's current value.
+  for (uint32_t width : {8u, 65u}) {
+    SCOPED_TRACE(width);
+    Fixture fixture;
+    fixture.bytecode = makeStaticSiteNBABytecode(width);
+    fixture.execution.bytecode = fixture.bytecode.data();
+    fixture.execution.bytecode_size = fixture.bytecode.size();
+    fixture.execution.checksum = imageChecksum(fixture.bytecode);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    std::array<uint64_t, 2> value{}, unknown{};
+    auto *v = reinterpret_cast<uint8_t *>(value.data());
+    auto *u = reinterpret_cast<uint8_t *>(unknown.data());
+    ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 65),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, width),
+              TALOS_RT_OK);
+    uint32_t fast = 0;
+    talos_rt_native_schedule_plan plan{};
+    plan.state_value = v;
+    plan.state_unknown = u;
+    plan.state_bit_count = 65;
+    plan.specialization_fast = &fast;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT;
+    context->nativeSchedulePlan = &plan;
+    context->nativeScheduleRunning = true;
+    talos_rt_aot_observation_demand_changed_unlocked(context, true);
+    ASSERT_FALSE(context->stateValue.shared());
+
+    uint64_t root = talos_rt_v1_native_state_static_handle(1);
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+        TALOS_RT_OK);
+    void *frame = nullptr;
+    uint64_t frameSize = 0;
+    ASSERT_EQ(talos_rt_v1_process_instance_frame(instance, &frame, &frameSize),
+              TALOS_RT_OK);
+    std::memcpy(frame, &root, sizeof(root));
+    talos_rt_fragment_action_v1 action{};
+    ASSERT_EQ(talos_rt_v1_process_instance_execute(
+                  instance, context, TALOS_RT_TIER_BYTECODE, &action),
+              TALOS_RT_OK);
+    ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+    EXPECT_EQ(context->scheduledNBAs.front().valuePlane, v);
+    EXPECT_EQ(context->scheduledNBAs.front().unknownPlane, u);
+
+    talos_rt_aot_observation_demand_changed_unlocked(context, false);
+    refreshNativeStaticSpecializationFastUnlocked(context);
+    ASSERT_TRUE(context->stateValue.shared());
+    context->nativeScheduleRunning = false;
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(value[0], width == 8 ? 0xf0u : UINT64_C(0x123456789abcdef0));
+    EXPECT_EQ(value[1], width == 8 ? 0u : 1u);
+    EXPECT_EQ(unknown[0], 0x30u);
+    EXPECT_EQ(unknown[1], 0u);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
 }
 
 TEST(DesignBytecode, SpawnRetainsStableAutomaticHandlesAndReclaimsTaskState) {

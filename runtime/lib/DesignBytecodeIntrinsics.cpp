@@ -120,13 +120,15 @@ static uint64_t managedScratchPlaneSize(const Layout &layout) {
              : ((uint64_t{layout.width} + 63) / 64) * 8;
 }
 
-/// The state planes a reference path captures. The path designates the
-/// variable itself for as long as it lives, also while its task waits (IEEE
-/// 1800-2023 13.5.2). Bound generated planes keep one address for the whole
-/// run and hold the current value of every clean root. The runtime's own copy
-/// can be a separate buffer, for example while a VPI observer is registered,
-/// and rejoining the generated planes frees it (CanonicalPlane::bind). A path
-/// made in between must not keep that address.
+/// The state planes a reference path, a queued NBA or a driver transaction
+/// captures. The path designates the variable itself for as long as it lives,
+/// also while its task waits (IEEE 1800-2023 13.5.2), and the update commits
+/// in a later region or time slot (4.5, 10.4.2). Bound generated planes keep
+/// one address for the whole run and hold the current value of every clean
+/// root. The runtime's own copy can be a separate buffer, for example while a
+/// VPI observer is registered, and rejoining the generated planes frees it
+/// (CanonicalPlane::bind). A capture made in between must not keep that
+/// address.
 static std::pair<uint8_t *, uint8_t *>
 referenceStatePlanes(talos_rt_context *context, uint64_t stateBitCount) {
   uint8_t *value =
@@ -171,6 +173,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return writeScalar(image, frame, outputRegister(index), value)
                ? TALOS_RT_OK
                : TALOS_RT_INVALID_BYTECODE;
+  };
+  // The planes a queued update or driver transaction keeps until it commits.
+  auto queuedValuePlane = [&] {
+    return referenceStatePlanes(context, context->execution->state_bit_count)
+        .first;
+  };
+  auto queuedUnknownPlane = [&] {
+    return referenceStatePlanes(context, context->execution->state_bit_count)
+        .second;
   };
   auto realInput = [&](uint32_t index) -> std::optional<double> {
     uint32_t reg = inputRegister(index);
@@ -3237,8 +3248,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     Logic value = readLogic(frame.data, valueLayout);
     auto suppress = [&] {
       return talos_rt_v1_scheduler_inertial_driver(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+          context, queuedValuePlane(), queuedUnknownPlane(),
           context->execution->state_bit_count, UINT64_MAX, value.width,
           *codeUnit, static_cast<uint32_t>(*component),
           static_cast<uint32_t>(*flags), *rise, *fall, *turnoff, nullptr,
@@ -3282,8 +3292,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         selectedUnknown[bitIndex / 8] |= mask;
     }
     return talos_rt_v1_scheduler_inertial_driver(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+        context, queuedValuePlane(), queuedUnknownPlane(),
         context->execution->state_bit_count, stable, width, *codeUnit,
         static_cast<uint32_t>(*component), static_cast<uint32_t>(*flags), *rise,
         *fall, *turnoff, selectedValue.data(), selectedUnknown.data());
@@ -3346,8 +3355,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                                               inputRegister(index + 2))));
     if (site.inputCount == 14)
       return talos_rt_v1_scheduler_inertial_path_driver(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+          context, queuedValuePlane(), queuedUnknownPlane(),
           context->execution->state_bit_count, stable, value.width, *codeUnit,
           static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
           static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*flags),
@@ -3374,8 +3382,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               static_cast<uint8_t>(1u << (bitIndex % 8));
     }
     return talos_rt_v1_scheduler_inertial_path_driver_pulse(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+        context, queuedValuePlane(), queuedUnknownPlane(),
         context->execution->state_bit_count, stable, value.width, *codeUnit,
         static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
         static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*flags),
@@ -3442,8 +3449,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                                               inputRegister(index + 2))));
     if (site.inputCount == 15)
       return talos_rt_v1_scheduler_inertial_path_storage(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+          context, queuedValuePlane(), queuedUnknownPlane(),
           context->execution->state_bit_count, stable, value.width, *siteID,
           static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
           static_cast<uint32_t>(*groupCount),
@@ -3472,8 +3478,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               static_cast<uint8_t>(1u << (bitIndex % 8));
     }
     return talos_rt_v1_scheduler_inertial_path_storage_pulse(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+        context, queuedValuePlane(), queuedUnknownPlane(),
         context->execution->state_bit_count, stable, value.width, *siteID,
         static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
         static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*nonblocking),
@@ -3540,8 +3545,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_HANDLE;
     auto suppress = [&] {
       return talos_rt_v1_scheduler_inertial_driver_strength_pair(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+          context, queuedValuePlane(), queuedUnknownPlane(),
           context->execution->state_bit_count, UINT64_MAX, UINT64_MAX,
           low.width, *codeUnit, static_cast<uint32_t>(*component), *rise, *fall,
           *turnoff, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -3581,8 +3585,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     Planes highPlanes = extract(high);
     Planes transitionPlanes = extract(transition);
     return talos_rt_v1_scheduler_inertial_driver_strength_pair(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+        context, queuedValuePlane(), queuedUnknownPlane(),
         context->execution->state_bit_count, lowSelection->stable,
         highSelection->stable, width, *codeUnit,
         static_cast<uint32_t>(*component), *rise, *fall, *turnoff,
@@ -3707,8 +3710,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                     1u << ((transitionIndex * width + bitIndex) % 8));
         }
       return talos_rt_v1_scheduler_inertial_path_strength_pair_pulse(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+          context, queuedValuePlane(), queuedUnknownPlane(),
           context->execution->state_bit_count, lowSelection->stable,
           highSelection->stable, width, *codeUnit,
           static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
@@ -3721,8 +3723,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           masks[2].data(), masks[3].data(), pulseTransitions.data());
     }
     return talos_rt_v1_scheduler_inertial_path_strength_pair(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        reinterpret_cast<uint8_t *>(context->stateUnknown.data()),
+        context, queuedValuePlane(), queuedUnknownPlane(),
         context->execution->state_bit_count, lowSelection->stable,
         highSelection->stable, width, *codeUnit,
         static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
@@ -3820,10 +3821,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       if (!start || !lower || !upper || !valid || !rootWidth)
         return TALOS_RT_INVALID_BYTECODE;
       return talos_rt_v1_power_nba_view(
-          context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-          value.fourState
-              ? reinterpret_cast<uint8_t *>(context->stateUnknown.data())
-              : nullptr,
+          context, queuedValuePlane(),
+          value.fourState ? queuedUnknownPlane() : nullptr,
           context->execution->state_bit_count, backing, *rootWidth,
           static_cast<int64_t>(*start), static_cast<int64_t>(*lower),
           static_cast<int64_t>(*upper), static_cast<uint32_t>(*valid),
@@ -3831,10 +3830,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           value.fourState ? unknown.data() : nullptr, &guard);
     }
     return talos_rt_v1_power_nba_after(
-        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
-        value.fourState
-            ? reinterpret_cast<uint8_t *>(context->stateUnknown.data())
-            : nullptr,
+        context, queuedValuePlane(),
+        value.fourState ? queuedUnknownPlane() : nullptr,
         context->execution->state_bit_count, backing, visible, value.width,
         *delay, bits.data(), value.fourState ? unknown.data() : nullptr,
         &guard);
@@ -3936,12 +3933,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                 ? extractScalarBits(value.unknown, static_cast<uint64_t>(first),
                                     selectedWidth)
                 : 0;
-        uint8_t *valuePlane =
-            reinterpret_cast<uint8_t *>(context->stateValue.data());
+        uint8_t *valuePlane = queuedValuePlane();
         uint8_t *unknownPlane =
-            value.fourState
-                ? reinterpret_cast<uint8_t *>(context->stateUnknown.data())
-                : nullptr;
+            value.fourState ? queuedUnknownPlane() : nullptr;
         return talos_rt_v1_scheduler_static_nba(
             context, staticSiteID, valuePlane, unknownPlane,
             context->execution->state_bit_count, stable, selectedWidth,
@@ -3989,12 +3983,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       if (!driver && staticSiteID != UINT64_MAX && !stringValue &&
           !managedValue && boundedStatic && context->nativeSchedulePlan &&
           !context->nativeScheduleDeoptimized) {
-        uint8_t *valuePlane =
-            reinterpret_cast<uint8_t *>(context->stateValue.data());
+        uint8_t *valuePlane = queuedValuePlane();
         uint8_t *unknownPlane =
-            value.fourState
-                ? reinterpret_cast<uint8_t *>(context->stateUnknown.data())
-                : nullptr;
+            value.fourState ? queuedUnknownPlane() : nullptr;
         return talos_rt_v1_scheduler_static_nba(
             context, staticSiteID, valuePlane, unknownPlane,
             context->execution->state_bit_count, stable, update.bitWidth,
