@@ -3042,6 +3042,31 @@ talos_rt_v1_scheduler_enter_periodic_aot(talos_rt_context *context,
                                                           nullptr, nullptr);
 }
 
+// IEEE 1800-2023 4.4.3.2, 4.10 (Table 4-1), 38.36.2: a timed VPI callback
+// due in the slot of a generated clock edge (cbAfterDelay, cbNextSimTime)
+// runs in Pre-Active, before the edge's Active events, as the runtime
+// scheduler runs it on entering a slot. The edge then stays generated only in
+// an environment that the slot-end drain keeps
+// (talos_rt_v1_scheduler_drain_periodic_aot); otherwise the runtime takes
+// over the slot.
+[[gnu::cold, gnu::noinline]] static talos_rt_status
+runPreActiveVPIUnlocked(talos_rt_context *context) {
+  if (context->schedulerRunningFinals || context->vpiTimeCallbackActive ||
+      context->schedulerFinishRequested.load(std::memory_order_relaxed))
+    return TALOS_RT_TIER_UNAVAILABLE;
+  talos_rt_status status =
+      talos_rt_vpi_dispatch_time_callbacks_unlocked(context);
+  if (status != TALOS_RT_OK)
+    return status;
+  if (context->destroyPending ||
+      context->schedulerFinishRequested.load(std::memory_order_relaxed) ||
+      (context->nativeScopedWrite &&
+       context->nativeScopedWrite->aliasReprepare) ||
+      !nativePeriodicAOTEnvironmentClean(context))
+    return TALOS_RT_TIER_UNAVAILABLE;
+  return TALOS_RT_OK;
+}
+
 extern "C" talos_rt_status talos_rt_v1_scheduler_enter_sampled_periodic_aot(
     talos_rt_context *context, uint64_t time,
     const talos_rt_execution_descriptor_v1 *execution,
@@ -3050,8 +3075,12 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_enter_sampled_periodic_aot(
       lockedNativeAOTContext != context || time < context->schedulerTime)
     return TALOS_RT_INVALID_LIFECYCLE;
   context->schedulerTime = time;
-  return enterSchedulerTimeSlotUnlocked(
+  talos_rt_status status = enterSchedulerTimeSlotUnlocked(
       context, execution && execution == context->execution ? copy : nullptr);
+  if (status == TALOS_RT_OK && context->nextVPITimeCallback &&
+      *context->nextVPITimeCallback <= time) [[unlikely]]
+    return runPreActiveVPIUnlocked(context);
+  return status;
 }
 
 extern "C" talos_rt_status
