@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 namespace talos::reflection {
 
@@ -19,6 +20,40 @@ inline constexpr uint32_t expressionOneStep = UINT32_C(1) << 5;
 // A source-only operator with unsubstituted let formals.
 inline constexpr uint32_t expressionLetTemplate = UINT32_C(1) << 6;
 inline constexpr uint16_t vpiOneStepConstant = 9;
+inline constexpr uint16_t vpiIntegerConstant = 7;
+
+// IEEE 1800-2023 5.7.1. The compact constant code preserves the written
+// fill digit even when the numeric result has a different width or state
+// domain. The two low bits use the same value and unknown planes as Packed.
+inline constexpr uint16_t unbasedLiteralCodeBase = 0x100;
+inline constexpr uint16_t vpiUnbasedLiteralCode(std::string_view spelling) {
+  if (spelling.size() != 2 || spelling[0] != '\'')
+    return 0;
+  switch (spelling[1]) {
+  case '0':
+    return unbasedLiteralCodeBase;
+  case '1':
+    return unbasedLiteralCodeBase | 1;
+  case 'x':
+  case 'X':
+    return unbasedLiteralCodeBase | 2;
+  case 'z':
+  case 'Z':
+    return unbasedLiteralCodeBase | 3;
+  default:
+    return 0;
+  }
+}
+
+inline constexpr bool isVPIUnbasedLiteralCode(uint32_t code) {
+  return (code & ~uint32_t{3}) == unbasedLiteralCodeBase;
+}
+
+inline constexpr uint32_t vpiUnbasedLiteralPlanes(uint32_t code,
+                                                  bool fourState) {
+  uint32_t planes = code & 3;
+  return !fourState && (planes & 2) ? 0 : planes;
+}
 
 // A let template has no instantiated variable for a written formal
 // reference. Its contextual operand is the declaration handle itself.

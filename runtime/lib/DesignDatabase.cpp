@@ -4577,7 +4577,10 @@ bool validateExpressions(
             : code == talos::reflection::vpiTimeConstant
                 ? FrozenValueKind::TimeLiteral
                 : FrozenValueKind::RealLiteral;
-        if (size || (!floatingLiteral && code != 7) ||
+        bool unbased = talos::reflection::isVPIUnbasedLiteralCode(code);
+        if (size ||
+            (!floatingLiteral && !unbased &&
+             code != talos::reflection::vpiIntegerConstant) ||
             !expressionFrozen(database, value, frozen) ||
             (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                 uint32_t(expectedKind) ||
@@ -4589,7 +4592,33 @@ bool validateExpressions(
                 bool(frozen.kindAndFlags &
                      talos::reflection::frozenValueFourState))
           return false;
-        frozenReferenced[value] = 1;
+        auto &referenceFlags = frozenReferenced[value];
+        if (unbased) {
+          uint32_t expected = talos::reflection::vpiUnbasedLiteralPlanes(
+              code, (flags & TALOS_RT_DESIGN_SEMANTIC_FOUR_STATE) &&
+                        !(flags & TALOS_RT_DESIGN_SEMANTIC_PROJECTED));
+          // Bit zero tracks use. The other bits memoize validated fill
+          // patterns on the shared, interned packed value.
+          uint8_t checked = uint8_t(1u << (1 + expected));
+          if (!(referenceFlags & checked)) {
+            uint64_t bytes = (width - 1) / 8 + 1;
+            if (bytes > UINT64_MAX / 2 || frozen.payloadSize != 2 * bytes)
+              return false;
+            uint8_t lastMask = uint8_t((1u << ((width - 1) % 8 + 1)) - 1);
+            for (unsigned bank = 0; bank != 2; ++bank) {
+              const uint8_t *plane = frozen.payload + bank * bytes;
+              bool set = (expected >> bank) & 1;
+              if (!std::all_of(plane, plane + bytes - 1,
+                               [set](uint8_t byte) {
+                                 return byte == (set ? 255 : 0);
+                               }) ||
+                  plane[bytes - 1] != (set ? lastMask : 0))
+                return false;
+            }
+            referenceFlags |= checked;
+          }
+        }
+        referenceFlags |= 1;
       } else {
         if (!minTypMax && read32(node + 28) != UINT32_MAX)
           return false;
@@ -13305,7 +13334,11 @@ talos_rt_status designVPIFixedProperty(const Database &database,
              uint32_t(talos::reflection::VPIObjectKind::IndexedPartSelect))) {
       outValue->kind =
           uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
-      outValue->payload = read16(node + 2);
+      uint16_t code = read16(node + 2);
+      outValue->payload =
+          selector == 40 && talos::reflection::isVPIUnbasedLiteralCode(code)
+              ? talos::reflection::vpiIntegerConstant
+              : code;
       return TALOS_RT_OK;
     }
     if (selector == 41 &&

@@ -14402,7 +14402,10 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
           std::min<uint64_t>(expression.bitWidth, INT32_MAX));
     if (property == vpiOpType || property == vpiConstType ||
         property == vpiIndexedPartSelectType)
-      return expression.code;
+      return property == vpiConstType &&
+                     talos::reflection::isVPIUnbasedLiteralCode(expression.code)
+                 ? vpiIntConst
+                 : expression.code;
     if (property == vpiConstantSelect)
       return expression.constantSelect;
     if (property == vpiSigned) {
@@ -15433,6 +15436,11 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       bool matchProjection = expression.sourceFlags ==
                              talos::reflection::expressionMatchProjection;
       if (item.kind == vpiConstant && !matchProjection) {
+        if (talos::reflection::isVPIUnbasedLiteralCode(expression.code)) {
+          char spelling[] = {'\'', "01xz"[expression.code & 3]};
+          append(std::string_view(spelling, sizeof(spelling)));
+          continue;
+        }
         __vpiHandle literal;
         literal.owner = handle->owner;
         literal.cursor = item.cursor;

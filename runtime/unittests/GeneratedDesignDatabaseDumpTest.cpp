@@ -4,6 +4,7 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
@@ -3468,6 +3469,141 @@ TEST(GeneratedDesignDatabase, CompilationUnitLetsRead) {
 
 TEST(GeneratedDesignDatabase, CompilationUnitLetsWritable) {
   checkCompilationUnitLets(true);
+}
+
+static void checkLetFillLiterals(bool twoState) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(twoState, encoded, execution));
+  if (!twoState) {
+    // Change the source digit while keeping its original numeric payload.
+    std::vector<uint8_t> image(encoded.designDatabase.begin(),
+                               encoded.designDatabase.end());
+    HeaderView header(image.data());
+    SemanticDirectoryView directory(image.data() + header.getReserved());
+    bool changed = false;
+    for (uint64_t index = 0; index != directory.getExpressionNodeCount();
+         ++index) {
+      auto *record = image.data() + directory.getExpressionNodeOffset() +
+                     index * ExpressionNodeLayout.size;
+      ExpressionNodeView node(record);
+      if (node.getKind() != vpiConstant ||
+          node.getCode() != vpiUnbasedLiteralCode("'1"))
+        continue;
+      ExpressionNodeWriter(record).setCode(vpiUnbasedLiteralCode("'0"));
+      changed = true;
+      break;
+    }
+    ASSERT_TRUE(changed);
+    HeaderWriter(image.data()).setChecksum(imageChecksum(image));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  }
+
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto checkLiteral = [](vpiHandle literal, const char *text,
+                         const char *bits) {
+    ASSERT_NE(literal, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, literal), vpiConstant);
+    EXPECT_EQ(vpi_get(vpiConstType, literal), vpiIntConst);
+    EXPECT_EQ(vpi_get(vpiSize, literal), std::strlen(bits));
+    EXPECT_EQ(vpi_get(vpiSigned, literal), 0);
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, literal), text);
+    s_vpi_value value{};
+    value.format = vpiBinStrVal;
+    vpi_get_value(literal, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_STREQ(value.value.str, bits);
+  };
+  auto operands = [](vpiHandle expression) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(vpiOperand, expression))
+      while (auto operand = vpi_scan(iterator))
+        result.push_back(operand);
+    return result;
+  };
+  auto body = [](const char *name) {
+    auto declaration = talos::test::findVPIUnitMember(vpiLetDecl, name);
+    if (!declaration)
+      return vpiHandle{};
+    auto expression = vpi_handle(vpiExpr, declaration);
+    vpi_release_handle(declaration);
+    return expression;
+  };
+  for (auto [name, text, bits] : {std::tuple{"keep_bits", "'1", "1"},
+                                  std::tuple{"add_zero", "'0", "0"}}) {
+    auto expression = body(name);
+    ASSERT_NE(expression, nullptr);
+    auto items = operands(expression);
+    ASSERT_EQ(items.size(), 2u);
+    ASSERT_NO_FATAL_FAILURE(checkLiteral(items[1], text, bits));
+    const char *spelling = vpi_get_str(vpiDecompile, expression);
+    ASSERT_NE(spelling, nullptr);
+    EXPECT_TRUE(llvm::StringRef(spelling).ends_with(text));
+    for (auto handle : items)
+      vpi_release_handle(handle);
+    vpi_release_handle(expression);
+  }
+  auto conditional = body("select_unknown");
+  ASSERT_NE(conditional, nullptr);
+  auto branches = operands(conditional);
+  ASSERT_EQ(branches.size(), 3u);
+  ASSERT_NO_FATAL_FAILURE(
+      checkLiteral(branches[1], "'x", twoState ? "0" : "x"));
+  ASSERT_NO_FATAL_FAILURE(
+      checkLiteral(branches[2], "'z", twoState ? "0" : "z"));
+  const char *spelling = vpi_get_str(vpiDecompile, conditional);
+  ASSERT_NE(spelling, nullptr);
+  EXPECT_TRUE(llvm::StringRef(spelling).ends_with(" ? 'x : 'z"));
+
+  auto defaulted = talos::test::findVPIUnitMember(vpiLetDecl, "default_mask");
+  ASSERT_NE(defaulted, nullptr);
+  auto formal =
+      talos::test::findVPINamedMember(defaulted, vpiSeqFormalDecl, "mask");
+  ASSERT_NE(formal, nullptr);
+  auto defaultValue = vpi_handle(vpiExpr, formal);
+  ASSERT_NE(defaultValue, nullptr);
+  auto defaultOperands = operands(defaultValue);
+  ASSERT_EQ(defaultOperands.size(), 2u);
+  ASSERT_NO_FATAL_FAILURE(checkLiteral(defaultOperands[1], "'1", "1"));
+
+  vpiHandle top = vpi_handle_by_name(const_cast<char *>("top"), nullptr);
+  ASSERT_NE(top, nullptr);
+  vpiHandle processes = vpi_iterate(vpiProcess, top);
+  ASSERT_NE(processes, nullptr);
+  vpiHandle process = vpi_scan(processes);
+  ASSERT_NE(process, nullptr);
+  vpiHandle block = vpi_handle(vpiStmt, process);
+  ASSERT_NE(block, nullptr);
+  vpiHandle statements = vpi_iterate(vpiStmt, block);
+  ASSERT_NE(statements, nullptr);
+  vpiHandle assignment = vpi_scan(statements);
+  ASSERT_NE(assignment, nullptr);
+  vpiHandle widened = vpi_handle(vpiRhs, assignment);
+  ASSERT_NO_FATAL_FAILURE(checkLiteral(widened, "'1", "1111111111"));
+
+  for (const auto *group : {&branches, &defaultOperands})
+    for (auto handle : *group)
+      vpi_release_handle(handle);
+  for (auto handle :
+       {conditional, defaulted, formal, defaultValue, top, processes, process,
+        block, statements, assignment, widened})
+    vpi_release_handle(handle);
+}
+
+TEST(GeneratedDesignDatabase, LetFillLiterals) { checkLetFillLiterals(false); }
+
+TEST(GeneratedDesignDatabase, LetFillLiteralsTwoState) {
+  checkLetFillLiterals(true);
 }
 
 static void checkCompilationUnitImports(bool writable) {

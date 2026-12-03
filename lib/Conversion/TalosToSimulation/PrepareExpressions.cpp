@@ -2001,6 +2001,9 @@ VPIExpressionMaterializer::resolveImpl(
                           : "real_literal_spelling";
       occurrence->setAttr(key, node.source->getAttr(key));
     }
+    if (node.kind == uint32_t(Kind::Constant))
+      if (auto spelling = node.source->getAttr("unbased_literal_spelling"))
+        occurrence->setAttr("unbased_literal_spelling", spelling);
     if (reflection::isVPIClockingReference(node.kind))
       occurrence->setAttr("clocking_reference_name",
                           node.source->getAttr("member_name"));

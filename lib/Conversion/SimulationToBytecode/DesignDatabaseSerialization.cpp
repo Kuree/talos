@@ -6135,13 +6135,16 @@ SmallVector<uint8_t> serializeDesignDatabase(
           if (!semantic || !frozen)
             return {};
           uint16_t code = node.getVpiKind() == uint32_t(VPIObjectKind::Constant)
-                              ? (node.getSourceOnly() ? 10 : 7)
+                              ? (node.getSourceOnly() ? 10 : vpiIntegerConstant)
                               : uint16_t(node.getOpType().value_or(
                                     node.getIndexedDirection().value_or(0)));
           if (node->hasAttr("time_literal_spelling"))
             code = vpiTimeConstant;
           else if (node->hasAttr("real_literal_spelling"))
             code = vpiRealConstant;
+          else if (auto spelling = node->getAttrOfType<StringAttr>(
+                       "unbased_literal_spelling"))
+            code = vpiUnbasedLiteralCode(spelling.getValue());
           if (auto flags = node.getSourceFlags(); flags && *flags)
             frozen = *flags;
           if (node.getVpiKind() == uint32_t(VPIObjectKind::Constant) &&

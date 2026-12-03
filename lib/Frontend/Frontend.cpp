@@ -5797,6 +5797,14 @@ private:
                       annotated ? formatDataConstant(*annotated, twoState)
                                 : formatDataConstant(node.getValue(),
                                                      twoState)));
+      if constexpr (std::same_as<T, slang::ast::UnbasedUnsizedIntegerLiteral>) {
+        if (collectVPIReflection) {
+          char spelling[] = {'\'', node.getLiteralValue().toChar()};
+          attrs.set(
+              "unbased_literal_spelling",
+              builder.getStringAttr(StringRef(spelling, sizeof(spelling))));
+        }
+      }
       if (twoState) {
         // Wildcard comparisons consume a pattern, not a runtime X/Z value.
         // Preserve the source spelling of literals and of the constant
@@ -8032,8 +8040,10 @@ private:
         return bool(valueReference(node.as<slang::syntax::NameSyntax>()));
       return node.kind == SyntaxKind::IntegerLiteralExpression ||
              node.kind == SyntaxKind::IntegerVectorExpression ||
-             (let && (node.kind == SyntaxKind::RealLiteralExpression ||
-                      node.kind == SyntaxKind::TimeLiteralExpression));
+             (let &&
+              (node.kind == SyntaxKind::UnbasedUnsizedLiteralExpression ||
+               node.kind == SyntaxKind::RealLiteralExpression ||
+               node.kind == SyntaxKind::TimeLiteralExpression));
     };
     return supported(supported, syntax);
   }

@@ -400,6 +400,18 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
+  auto timeSpelling = (*this)->getAttr("time_literal_spelling");
+  auto realSpelling = (*this)->getAttr("real_literal_spelling");
+  uint16_t unbasedCode = 0;
+  if (auto rawSpelling = (*this)->getAttr("unbased_literal_spelling")) {
+    auto spelling = dyn_cast<StringAttr>(rawSpelling);
+    if (spelling)
+      unbasedCode = reflection::vpiUnbasedLiteralCode(spelling.getValue());
+    if (!unbasedCode || getVpiKind() != uint32_t(Kind::Constant) ||
+        sourceOnly || timeSpelling || realSpelling)
+      return emitOpError(
+          "requires a typed constant with an exact unbased literal digit");
+  }
   if (reflection::isVPIClockingReference(getVpiKind()) ||
       (*this)->hasAttr("clocking_reference_name")) {
     auto name = (*this)->getAttrOfType<StringAttr>("clocking_reference_name");
@@ -413,8 +425,6 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
           "clocking reference requires exact source-only name metadata");
     return success();
   }
-  auto timeSpelling = (*this)->getAttr("time_literal_spelling");
-  auto realSpelling = (*this)->getAttr("real_literal_spelling");
   if (timeSpelling || realSpelling) {
     auto text =
         dyn_cast<StringAttr>(timeSpelling ? timeSpelling : realSpelling);
@@ -526,6 +536,23 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       value && (value.getType() != getTypeAttr().getValue() ||
                 value.getIsSigned() != getVpiTypeAttr().getIsSigned()))
     return emitOpError("literal planes must match the exact result type");
+  if (unbasedCode) {
+    auto planes = dyn_cast<ArrayAttr>(getImmutableValueAttr().getValue());
+    auto projected = getVpiTypeAttr().getProjected();
+    uint32_t expected = reflection::vpiUnbasedLiteralPlanes(
+        unbasedCode, getVpiTypeAttr().getIsFourState() &&
+                         !(projected && projected.getValue()));
+    if (!planes || planes.size() != 2)
+      return emitOpError(
+          "unbased literal requires packed value and unknown planes");
+    for (unsigned index = 0; index != 2; ++index) {
+      auto plane = dyn_cast<IntegerAttr>(planes[index]);
+      if (!plane || ((expected >> index) & 1 ? !plane.getValue().isAllOnes()
+                                             : !plane.getValue().isZero()))
+        return emitOpError(
+            "unbased literal planes must match the written fill digit");
+    }
+  }
   if (auto operation = getOpType();
       operation && !sourceOnly && *operation != concatOp &&
       *operation != multiConcatOp &&
