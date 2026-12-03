@@ -4280,7 +4280,7 @@ static void checkElaboratedImports(bool writable) {
                      header.getRelationOffset() + index * RelationLayout.size);
     rows += row.getSelector() == vpiImport;
   }
-  EXPECT_EQ(rows, 21u);
+  EXPECT_EQ(rows, 25u);
 
   talos_rt_context *runtime = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
@@ -4309,26 +4309,37 @@ static void checkElaboratedImports(bool writable) {
     vpi_release_handle(use);
     std::vector<std::string> names;
     while (vpiHandle imported = vpi_scan(imports)) {
-      auto name = vpi_get_str(vpiFullName, imported);
-      ASSERT_NE(name, nullptr);
-      names.emplace_back(name);
-      vpiHandle original = nullptr;
-      if (vpi_get(vpiType, imported) == uint32_t(VPIObjectKind::NettypeDecl)) {
-        auto [package, member] = llvm::StringRef(names.back()).rsplit("::");
-        auto owner = lookup((package + "::").str().c_str());
-        ASSERT_NE(owner, nullptr);
-        original = talos::test::findVPINamedMember(
-            owner, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
-            member.str().c_str());
-        vpi_release_handle(owner);
-      } else {
-        original = lookup(names.back().c_str());
-      }
-      ASSERT_NE(original, nullptr) << names.back();
-      EXPECT_EQ(vpi_compare_objects(original, imported), 1);
       auto local = vpi_get_str(vpiName, imported);
       ASSERT_NE(local, nullptr);
       std::string localName(local);
+      auto canonicalName = llvm::find_if(expected, [&](llvm::StringRef name) {
+        return name.rsplit("::").second == localName;
+      });
+      ASSERT_NE(canonicalName, expected.end()) << localName;
+      names.push_back(*canonicalName);
+      uint32_t kind = vpi_get(vpiType, imported);
+      bool nettype = kind == uint32_t(VPIObjectKind::NettypeDecl);
+      bool typespec =
+          vpiObjectSetContains(VPIObjectSetID::TypedefTargetObjects, kind);
+      vpiHandle original = nullptr;
+      if (nettype || typespec) {
+        auto provider = llvm::StringRef(*canonicalName).rsplit("::").first;
+        auto owner = lookup((provider + "::").str().c_str());
+        ASSERT_NE(owner, nullptr);
+        auto selector =
+            nettype ? static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel)
+            : kind == vpiTypeParameter ? vpiTypeParameter
+                                       : vpiTypedef;
+        original =
+            talos::test::findVPINamedMember(owner, selector, localName.c_str());
+        vpi_release_handle(owner);
+      } else {
+        EXPECT_STREQ(vpi_get_str(vpiFullName, imported),
+                     canonicalName->c_str());
+        original = lookup(canonicalName->c_str());
+      }
+      ASSERT_NE(original, nullptr) << names.back();
+      EXPECT_EQ(vpi_compare_objects(original, imported), 1);
       EXPECT_EQ(lookup(localName.c_str(), scope), nullptr);
       if (writable && names.back() == "routine_origin::routine_value") {
         s_vpi_value value{};
@@ -4376,10 +4387,11 @@ static void checkElaboratedImports(bool writable) {
                                "leaf_origin::EXPLICIT_ACTIVE",
                                "leaf_origin::HEADER_WIDTH"});
     std::string branch = std::string(instance) + ".active";
-    checkNamedScope(branch.c_str(), {"implicit_origin::incoming",
-                                     "implicit_origin::wildcard_only",
-                                     "local_origin::GENERATE_WIDTH",
-                                     "local_origin::callee_value"});
+    checkNamedScope(
+        branch.c_str(),
+        {"implicit_origin::incoming", "implicit_origin::wildcard_only",
+         "local_origin::GENERATE_WIDTH", "local_origin::callee_value",
+         "pattern_origin::byte_key_t", "pattern_origin::nibble_t"});
     for (const char *suffix :
          {".connected", ".by_wildcard", ".distinct_wildcard"})
       checkNamedScope((branch + suffix).c_str(), {});

@@ -43,6 +43,12 @@ package implicit_origin;
   int wildcard_only = 37;
 endpackage
 
+package pattern_origin;
+  typedef logic [3:0] nibble_t;
+  typedef logic [7:0] shadow_t;
+  localparam type byte_key_t = logic [7:0];
+endpackage
+
 module sink(input int incoming);
 endmodule
 
@@ -59,6 +65,14 @@ module leaf import leaf_origin::*;
     import local_origin::*;
     import implicit_origin::*;
     import implicit_origin::wildcard_only;
+    import pattern_origin::nibble_t, pattern_origin::shadow_t;
+    import pattern_origin::byte_key_t;
+    typedef struct packed { pattern_origin::nibble_t field; } shape_t;
+    shape_t shape = '{nibble_t:4'h3};
+    typedef struct packed { logic [7:0] shadow_t; } collision_t;
+    collision_t collision = '{shadow_t:8'h42};
+    typedef struct packed { pattern_origin::byte_key_t field; } keyed_t;
+    keyed_t using_type_parameter = '{byte_key_t:8'h2};
     sink connected(.incoming);
     sink by_wildcard(.*);
     wildcard_sink distinct_wildcard(.*);
