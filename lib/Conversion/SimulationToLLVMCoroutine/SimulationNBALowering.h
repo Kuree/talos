@@ -40,6 +40,11 @@ struct NativeStaticNBAPlan {
   // Sites only a clocked kernel's cold body stages, which runs only before
   // every armed block is armed (schedule.pre_arming_nba).
   llvm::DenseSet<uint64_t> preArmingSites;
+  // Semantic origins whose every NBA is reached by an initial procedure's
+  // first activation before any suspension. They execute before the eval
+  // coordinator first runs and commit before its stagings, so outside the
+  // shared runtime calendar they do not open their root's generated queue.
+  llvm::DenseSet<uint64_t> startupOrigins;
   // Constant in-range targets certified by handle dataflow at every copy of
   // the site. A missing entry retains the captured dynamic destination.
   llvm::DenseMap<uint64_t, uint64_t> siteFixedOffsets;

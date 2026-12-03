@@ -7,11 +7,15 @@
 // RUN: diff -u %t.generic.out %t.auto.out
 // RUN: FileCheck %s < %t.auto.out
 
-// A wide merge-safe array still needs ordered ownership when initialization
-// and a clocked loop both enqueue updates (IEEE 1800-2023 4.6(b), 10.4.2).
-// This is the multiplier pipeline shape that previously passed admission
-// only to disable the entire generated eval plan after LLVM lowering.
-module native_tier1_wide_nba_initializer_checkpoint;
+// A wide merge-safe array needs ordered ownership when initialization and a
+// clocked loop both enqueue updates (IEEE 1800-2023 4.6(b), 10.4.2). The
+// initial block's NBAs run in its first activation, before the eval
+// coordinator first runs (9.2, 9.2.1, 4.5), and commit before the
+// coordinator's: the clocked loop stays generated without an actor
+// checkpoint. This is the
+// multiplier pipeline shape that once passed admission only to disable the
+// entire generated eval plan after LLVM lowering.
+module native_tier1_wide_nba_initializer;
   logic clk = 0;
   logic [65:0] pipeReg [3];
   logic [65:0] result = 1;
@@ -32,7 +36,7 @@ module native_tier1_wide_nba_initializer_checkpoint;
   end
 endmodule
 
-// LLVM: call i32 @talos_rt_v1_scheduler_execute_aot_actor
+// LLVM-NOT: call i32 @talos_rt_v1_scheduler_execute_aot_actor
 // LLVM: define {{.*}}i32 @__talos_eval_dispatch_v1
 // LLVM: call i32 @talos_rt_v1_native_state_bind_shared
 // CHECK: pipeline 4 3 2

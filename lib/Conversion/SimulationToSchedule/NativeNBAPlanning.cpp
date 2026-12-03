@@ -296,6 +296,9 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   struct FunctionSites {
     SmallVector<sim::SimFuncOp> callees;
     llvm::DenseMap<uint64_t, unsigned> sites;
+    // A call this call closure cannot follow: DPI imports, class methods, or
+    // an unresolved callee.
+    bool foreignCalls = false;
   };
   llvm::DenseMap<Operation *, FunctionSites> functionSites;
   SmallVector<sim::SimFuncOp> siteFunctions =
@@ -321,10 +324,18 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
                                 ? site.getId()
                                 : origin->second];
             }
-          if (auto call = dyn_cast<sim::SimCallOp>(operation); call && symbols)
-            if (auto callee = symbols->lookup<sim::SimFuncOp>(
-                    call.getCalleeAttr().getAttr()))
+          if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+            auto callee = symbols ? symbols->lookup<sim::SimFuncOp>(
+                                        call.getCalleeAttr().getAttr())
+                                  : sim::SimFuncOp();
+            if (callee)
               facts.callees.push_back(callee);
+            else
+              facts.foreignCalls = true;
+          }
+          if (isa<sim::SimDPICallOp, sim::SimClassDirectCallOp,
+                  sim::SimClassVirtualCallOp>(operation))
+            facts.foreignCalls = true;
         });
       });
   for (auto [function, facts] : llvm::zip_equal(siteFunctions, siteFacts)) {
@@ -414,6 +425,113 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
                               callees, writesFor(function)))
       plan.mergeSafeRoots[mapped->second] = false;
   }
+  // IEEE 1800-2023 9.2.1: "An initial procedure shall execute only once"; it
+  // is enabled at the beginning of a simulation (9.2), in the time zero slot
+  // (4.5), where the root initializer starts it. The runtime gives every
+  // never-started process its first activation before the eval coordinator
+  // first runs, a legal Active order (initial and always procedures have no
+  // implied order, 9.2). An NBA that activation reaches without suspending
+  // therefore executes before every generated staging, and the runtime
+  // barrier commits its updates before the coordinator commits its own:
+  // execution order (4.6(b)). The proof is lost by anything that can run the
+  // NBA later or leave the activation first: a suspension or task call on
+  // some path to it (#0 resumes after the coordinator ran), intra-assignment
+  // timing, a reactive home region (a program's NBAs commit in Re-NBA,
+  // 24.3.1), a call outside the resolved call closure, or a start other than
+  // the root initializer's.
+  llvm::DenseMap<Operation *, bool> foreignClosures;
+  auto reachesForeignCall = [&](sim::SimFuncOp function) {
+    auto known = foreignClosures.find(function.getOperation());
+    if (known != foreignClosures.end())
+      return known->second;
+    SmallVector<sim::SimFuncOp> pending{function};
+    llvm::SmallPtrSet<Operation *, 8> visited;
+    bool foreign = false;
+    while (!foreign && !pending.empty()) {
+      sim::SimFuncOp current = pending.pop_back_val();
+      if (!visited.insert(current.getOperation()).second)
+        continue;
+      const FunctionSites &facts = functionSites.at(current.getOperation());
+      foreign = facts.foreignCalls;
+      llvm::append_range(pending, facts.callees);
+    }
+    foreignClosures[function.getOperation()] = foreign;
+    return foreign;
+  };
+  // Blocks only the first activation runs: reachable from the entry without
+  // crossing a suspension, and unreachable from any resumption.
+  llvm::DenseMap<Operation *, llvm::SmallPtrSet<Block *, 8>> startupBlocks;
+  auto startupBlocksOf =
+      [&](sim::SimFuncOp function) -> const llvm::SmallPtrSet<Block *, 8> & {
+    auto [entry, inserted] = startupBlocks.try_emplace(function.getOperation());
+    if (!inserted || function.getBody().empty())
+      return entry->second;
+    auto suspends = [](Block *block) {
+      return block->empty() || sim::isSuspensionOp(&block->back());
+    };
+    llvm::SmallPtrSet<Block *, 8> first, later;
+    SmallVector<Block *> pending{&function.getBody().front()};
+    SmallVector<Block *> resumed;
+    while (!pending.empty()) {
+      Block *block = pending.pop_back_val();
+      if (!first.insert(block).second)
+        continue;
+      if (suspends(block))
+        llvm::append_range(resumed, block->getSuccessors());
+      else
+        llvm::append_range(pending, block->getSuccessors());
+    }
+    while (!resumed.empty()) {
+      Block *block = resumed.pop_back_val();
+      if (later.insert(block).second)
+        llvm::append_range(resumed, block->getSuccessors());
+    }
+    for (Block *block : first)
+      if (!later.contains(block))
+        entry->second.insert(block);
+    return entry->second;
+  };
+  auto startupOnly = [&](sim::SimNBAEnqueueOp enqueue) {
+    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    auto function = enqueue->getParentOfType<sim::SimFuncOp>();
+    if (!site || site.getTiming() || enqueue.getDelay() || !function ||
+        function.getEntryKind() != sim::EntryKind::Initial ||
+        function.getHomeRegion() != sim::EventRegion::Active ||
+        !spawnCounts.lookup(function.getSymName()) ||
+        potentiallyRepeatedSpawns.contains(function.getSymName()) ||
+        callees.contains(function.getOperation()) ||
+        reachesForeignCall(function))
+      return false;
+    Operation *top = function.getBody().findAncestorOpInRegion(*enqueue);
+    if (!top || !startupBlocksOf(function).contains(top->getBlock()))
+      return false;
+    // A suspension is a block terminator; check the prefix all the same.
+    return llvm::none_of(
+        llvm::make_range(top->getBlock()->begin(), top->getIterator()),
+        [](Operation &prior) {
+          return prior
+              .walk([](Operation *op) {
+                return sim::isSuspensionOp(op) ? WalkResult::interrupt()
+                                               : WalkResult::advance();
+              })
+              .wasInterrupted();
+        });
+  };
+  llvm::DenseSet<uint64_t> laterOrigins;
+  for (sim::SimNBAEnqueueOp enqueue : enqueues) {
+    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    if (!site || !plan.siteRoots.count(site.getId()))
+      continue;
+    auto origin = plan.siteSemanticOrigins.find(site.getId());
+    uint64_t semantic = origin == plan.siteSemanticOrigins.end()
+                            ? site.getId()
+                            : origin->second;
+    (startupOnly(enqueue) ? plan.startupOrigins : laterOrigins)
+        .insert(semantic);
+  }
+  for (uint64_t origin : laterOrigins)
+    plan.startupOrigins.erase(origin);
+
   // A root whose intermediate NBA values nothing observes may merge any
   // number of updates, in any order relative to other roots.
 

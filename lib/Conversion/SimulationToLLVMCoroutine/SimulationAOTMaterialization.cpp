@@ -1445,10 +1445,17 @@ FailureOr<bool> makeNativeEvalPlan(
               semanticOrigin(stage.getSite()));
       });
     }
+    // A startup origin commits through the runtime barrier before the
+    // coordinator's queue, in execution order, unless the shared calendar
+    // queues it (LRM 4.6(b), 10.4.2; NativeStaticNBAPlan::startupOrigins).
+    bool sharedCalendar =
+        schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
     SmallVector<uint8_t> orderedRootClosed(staticNBAPlan.roots.size(), 1);
     for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
       if (site.root >= orderedRootClosed.size() ||
-          !generatedOrigins[site.root].contains(semanticOrigin(site.site))) {
+          (!generatedOrigins[site.root].contains(semanticOrigin(site.site)) &&
+           (sharedCalendar || !staticNBAPlan.startupOrigins.contains(
+                                  semanticOrigin(site.site))))) {
         if (site.root < orderedRootClosed.size())
           orderedRootClosed[site.root] = 0;
       }
@@ -1893,6 +1900,20 @@ FailureOr<bool> makeNativeEvalPlan(
             staticNBAPlan.unchangedSafeRoots[root]);
   };
   bool trackFIFO = llvm::any_of(orderedNBARoots, tracksPending);
+  // Outside the shared calendar a startup NBA commits through the runtime
+  // barrier (NativeStaticNBAPlan::startupOrigins). On the runtime's slow path
+  // it sets no dirty bit, so only the runtime query sees it pending: drop an
+  // unchanged capture of its root only where that query runs (LRM 4.6(b)).
+  llvm::DenseSet<uint32_t> startupRoots;
+  if (!sharedCalendar)
+    for (const talos_rt_static_nba_site &site : staticNBAPlan.sites) {
+      auto origin = staticNBAPlan.siteSemanticOrigins.find(site.site);
+      if (staticNBAPlan.startupOrigins.contains(
+              origin == staticNBAPlan.siteSemanticOrigins.end()
+                  ? site.site
+                  : origin->second))
+        startupRoots.insert(site.root);
+    }
   size_t fifoWords = (nbaRoots.size() + 63) / 64;
   auto fifoWord = [&](OpBuilder &b, Location loc, uint32_t root) -> Value {
     Value base = LLVM::AddressOfOp::create(b, loc, pointer, fifoPendingName);
@@ -3201,6 +3222,7 @@ FailureOr<bool> makeNativeEvalPlan(
         bool ownPending = tracksPending(root->second);
         bool inertCandidate =
             (readHold || width > 64 || sharedCalendar) &&
+            (ownPending || !startupRoots.contains(root->second)) &&
             fixedTarget != staticNBAPlan.siteFixedOffsets.end() &&
             (readHold || staticNBAPlan.canDiscardUnchanged(
                              root->second, site, fixedTarget->second, width)) &&

@@ -1431,6 +1431,17 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       return origin == staticNBAPlan.siteSemanticOrigins.end() ? site
                                                                : origin->second;
     };
+    // LRM 4.6(b), 10.4.2: a startup NBA executes before the coordinator first
+    // runs and the runtime barrier commits it before the coordinator commits
+    // its queue, in execution order. The shared calendar instead queues it
+    // beside generated records (runtimeQueueRoots below).
+    bool sharedCalendar =
+        ::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
+            module);
+    auto startupClosed = [&](uint64_t site) {
+      return !sharedCalendar &&
+             staticNBAPlan.startupOrigins.contains(semanticOrigin(site));
+    };
     SmallVector<sim::SimFuncOp> admittedBodies;
     SmallVector<bool> clockedBodies;
     if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
@@ -1580,7 +1591,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       auto root = site ? staticNBAPlan.siteRoots.find(site.getId())
                        : staticNBAPlan.siteRoots.end();
       if (root == staticNBAPlan.siteRoots.end() ||
-          root->second >= queuePayloadSupported.size())
+          root->second >= queuePayloadSupported.size() ||
+          startupClosed(site.getId()))
         return;
       auto width = detail::nativeStateWidth(enqueue.getValue().getType());
       // Queue staging splits the enclosing block, which a structured
@@ -1617,7 +1629,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     SmallVector<uint8_t> orderedRootClosed(staticNBAPlan.roots.size(), 1);
     for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
       if (site.root < orderedRootClosed.size() &&
-          !generatedOrigins[site.root].contains(semanticOrigin(site.site)))
+          !generatedOrigins[site.root].contains(semanticOrigin(site.site)) &&
+          !startupClosed(site.site))
         orderedRootClosed[site.root] = 0;
     // LRM 4.6(b), 10.4.2: the common calendar can preserve source execution
     // order across runtime and generated owners by sharing the actual queue.
@@ -1650,6 +1663,16 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                      << enqueue->getParentOfType<sim::SimFuncOp>().getSymName()
                      << " source=" << enqueue.getLoc() << '\n';
       });
+    if (detailedTiming && !sharedCalendar &&
+        !staticNBAPlan.startupOrigins.empty()) {
+      llvm::SmallDenseSet<uint32_t, 8> startupRoots;
+      for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
+        if (startupClosed(site.site))
+          startupRoots.insert(site.root);
+      llvm::errs() << "talos NBA startup origins: origins="
+                   << staticNBAPlan.startupOrigins.size()
+                   << " roots=" << startupRoots.size() << '\n';
+    }
     // IEEE 1800-2023 4.6(b), 10.4.2: the ordered queue must hold every
     // update whose order is observable.
     // A merge-safe root keeps its accumulator and cannot reveal that order.
