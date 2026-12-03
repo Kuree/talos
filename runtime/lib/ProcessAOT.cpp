@@ -99,13 +99,9 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
       talos_rt_covergroup_strobes_pending_unlocked(context) ||
       context->vpiObservationDemand)
     return false;
-  auto anyOverride = [](const std::vector<uint64_t> &mask) {
-    return std::any_of(mask.begin(), mask.end(),
-                       [](uint64_t word) { return word != 0; });
-  };
   // A held VPI put on a net (IEEE 1800-2023 38.34) marks its roots
   // persistently dirty, which the check above already sees.
-  return !anyOverride(context->forceMask) && !anyOverride(context->assignMask);
+  return !context->forceBitCount && !context->assignBitCount;
 }
 
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
@@ -687,7 +683,11 @@ static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
 // executeAOTNode); left, each would be published to on every later change of
 // its signals. A wait with any other runtime registration keeps it.
 void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
-  if (!context->nativeSchedulePlan || context->nativeScheduleDeoptimized) {
+  // Without static or guarded fanout, no wait is ever owned by it.
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || context->nativeScheduleDeoptimized ||
+      !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                       TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT))) {
     context->nativeFannedOutSubscriptionsStale = false;
     return;
   }
@@ -765,16 +765,12 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
     // addressing proof needs no closed actor inventory or AOT plan. A force
     // or procedural assign still owns its bits (LRM 10.6.1/10.6.2), and an
     // observer's captured view must not be replaced with the live plane.
-    auto any = [](const std::vector<uint64_t> &mask) {
-      return std::any_of(mask.begin(), mask.end(),
-                         [](uint64_t word) { return word != 0; });
-    };
     // A held VPI put on a net (38.34) likewise keeps its drives on the store
     // path that can leave the held bits alone.
     *context->nativeStateSpecializationFast =
         !context->observerForcesCanonicalPlane && context->observerDepth == 0 &&
         !context->vpiObservationDemand && !context->observedWriters &&
-        !any(context->forceMask) && !any(context->assignMask) &&
+        !context->forceBitCount && !context->assignBitCount &&
         context->netDepositHolds.empty();
     return;
   }
@@ -3129,8 +3125,8 @@ static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
       !context->activeLogicalProcessToken && !context->coverage &&
       !context->saif && vpiQuietBeforeNBA(context) && !context->powerNBAs &&
       !context->clockOccurrences && !context->exactEvents &&
-      !context->prioritySignalPending && context->forceMask.empty() &&
-      context->assignMask.empty() && context->stateValue.shared() &&
+      !context->prioritySignalPending && !context->overridesActive() &&
+      context->stateValue.shared() &&
       reinterpret_cast<const uint8_t *>(context->stateValue.data()) ==
           context->nativeSchedulePlan->state_value &&
       (!context->nativeSchedulePlan->state_unknown ||
@@ -3597,10 +3593,6 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
   }
   auto needsTransientHandoff = [&] {
     ContextMutexLock lock(context);
-    auto anyOverride = [](const std::vector<uint64_t> &mask) {
-      return std::any_of(mask.begin(), mask.end(),
-                         [](uint64_t word) { return word != 0; });
-    };
     return context->nativeScheduleExternalWritePending ||
            (context->nativeScopedWrite &&
             context->nativeScopedWrite->aliasReprepare) ||
@@ -3611,9 +3603,8 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
            talos_rt_generated_deferred_reports_pending(context) ||
            ((context->preponedSlotHooks & kVPISignalSlotHook) &&
             talos_rt_vpi_signals_pending()) ||
-           context->vpiObservationDemand || anyOverride(context->forceMask) ||
-           anyOverride(context->assignMask) ||
-           context->postponedHooksDisarmed ||
+           context->vpiObservationDemand || context->forceBitCount ||
+           context->assignBitCount || context->postponedHooksDisarmed ||
            context->postponedObserversPending;
   };
   auto runTransientHandoff = [&](bool &reachedBoundary) {

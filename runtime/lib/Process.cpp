@@ -5076,8 +5076,8 @@ static bool commitSharedScalarNBA(talos_rt_context *context,
                                   const ScheduledNBA &update, bool &changed,
                                   bool *held) {
   if (update.packedPlaneBit == UINT64_MAX || !update.inlinePacked ||
-      !context->forceMask.empty() || !context->assignMask.empty() ||
-      context->powerNBAs || context->clockOccurrences || context->exactEvents ||
+      context->overridesActive() || context->powerNBAs ||
+      context->clockOccurrences || context->exactEvents ||
       !sharesPackedNBAImage(context, update))
     return false;
   // This is one ordinary FIFO record. Compare against CURRENT at its own

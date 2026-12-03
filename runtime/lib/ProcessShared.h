@@ -101,7 +101,7 @@ inline bool cleanCalendarOwnsFanout(const talos_rt_context *context) {
     if (!forwarded ||
         !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS) ||
         context->vpiObservationDemand || context->exactEvents ||
-        !context->forceMask.empty() || !context->assignMask.empty() ||
+        context->overridesActive() ||
         !context->nativeConditionalSignalWaiters.empty() ||
         !context->designConditionalSignalWaiters.empty())
       return false;

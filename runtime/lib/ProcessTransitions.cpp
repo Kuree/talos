@@ -2683,8 +2683,8 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
   const auto *plan = context->nativeSchedulePlan;
   if (context->scalarNBAFanoutMasks.empty() || !context->packedNBAChanges ||
       !plan || !plan->state_value || context->activeLogicalProcessToken ||
-      context->vpiState || context->powerNBAs || !context->forceMask.empty() ||
-      !context->assignMask.empty() || !context->stateValue.shared() ||
+      context->vpiState || context->powerNBAs || context->overridesActive() ||
+      !context->stateValue.shared() ||
       plan->state_bit_count != context->nativeStateBitCount ||
       plan->state_value != context->nativeStateValue ||
       plan->state_unknown != context->nativeStateUnknown ||
@@ -2960,7 +2960,7 @@ bool publishNativeSignalTransitionUnlocked(
       (!context->nativeSchedulePlan || context->stateValue.shared()) &&
       staticOnlyPublicationEnvironment(context) &&
       !staticSignalObjectWatched(context, publishedStaticID);
-  if (unconsumed && context->forceMask.empty() && context->assignMask.empty() &&
+  if (unconsumed && !context->overridesActive() &&
       context->stateValue.shared() && context->stateUnknown.shared() &&
       (cleanCalendarOwnsFanout<true>(context) ||
        canUseStaticAOTFanout(context))) {
@@ -3032,9 +3032,9 @@ bool publishNativeSignalTransitionUnlocked(
   std::vector<uint8_t> overriddenNegedge;
   // A held VPI put on a net (IEEE 1800-2023 38.34) overrides its drivers the
   // same way until one changes; the native store that saw the change has
-  // already ended the hold. A put allocates forceMask, so this path runs.
-  if (!establishesOverride &&
-      (!context->forceMask.empty() || !context->assignMask.empty())) {
+  // already ended the hold. overridesActive() counts the hold, and the put
+  // allocated forceMask, so this path runs.
+  if (!establishesOverride && (context->overridesActive())) {
     size_t byteCount = static_cast<size_t>((bitWidth + 7) / 8);
     for (uint64_t bit = 0; bit != bitWidth; ++bit) {
       uint64_t absolute = 0;
@@ -3384,10 +3384,10 @@ bool staticTransitionTakesOrdinaryPath(const talos_rt_context *context) {
 // (9.4.2), so the OR of the per-write masks selects the same waiters.
 bool publicationBatchCanMerge(const talos_rt_context *context) {
   return context->schedulerStatus == TALOS_RT_OK &&
-         context->forceMask.empty() && context->assignMask.empty() &&
-         !context->coverage && !context->saif && !context->clockOccurrences &&
-         !context->exactEvents && !context->vpiObservationDemand &&
-         !context->observerDepth && !context->observerForcesCanonicalPlane &&
+         !context->overridesActive() && !context->coverage && !context->saif &&
+         !context->clockOccurrences && !context->exactEvents &&
+         !context->vpiObservationDemand && !context->observerDepth &&
+         !context->observerForcesCanonicalPlane &&
          context->signalValueSnapshots.empty() &&
          context->pendingNativeComputedWaiters.empty() &&
          context->pendingDesignComputedWaiters.empty() &&
@@ -3951,7 +3951,7 @@ extern "C" void talos_rt_v1_native_frame_store_wide(
       ContextMutexLock lock(context);
       auto at = sharedFrameStoreOffset(context, valuePlane, unknownPlane,
                                        stateBits, handle, width, flags);
-      if (at && context->forceMask.empty() && context->assignMask.empty()) {
+      if (at && !context->overridesActive()) {
         uint64_t change = 0, hiddenUnknown = 0;
         for (unsigned low = 0; low < width; low += 64) {
           unsigned i = low / 64, count = std::min(64u, width - low);
@@ -4036,8 +4036,8 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
       context->schedulerStatus != TALOS_RT_OK ||
       publicationBatchContext == context ||
       !staticOnlyPublicationEnvironment(context) ||
-      !context->forceMask.empty() || !context->assignMask.empty() ||
-      !context->stateValue.shared() || !context->stateUnknown.shared() ||
+      context->overridesActive() || !context->stateValue.shared() ||
+      !context->stateUnknown.shared() ||
       plan->state_value !=
           reinterpret_cast<const uint8_t *>(context->stateValue.data()) ||
       (plan->state_unknown &&
@@ -4158,8 +4158,7 @@ static void publishPeriodicTransition(talos_rt_context *context,
   if (routedOnly && !context->vpiObservationDemand && !context->saif &&
       !context->coverage && !context->clockOccurrences &&
       !context->exactEvents && context->stateValue.shared() &&
-      context->signalValueSnapshots.empty() && context->forceMask.empty() &&
-      context->assignMask.empty() &&
+      context->signalValueSnapshots.empty() && !context->overridesActive() &&
       nativeStaticSpecializationEnvironmentClean(context)) {
     // This clock has only exact runtime fanout entries. The projected clock
     // has already updated the shared image. No computed predicate observes
@@ -4270,7 +4269,7 @@ static void schedulerStaticTransition(talos_rt_context *context,
           !(context->nativeScheduleStaticStateFanoutEdges[staticState] &
             ~(1u << TALOS_RT_WAIT_EDGE_CHANGE)) &&
           context->stateValue.shared() && context->stateUnknown.shared() &&
-          context->forceMask.empty() && context->assignMask.empty() &&
+          !context->overridesActive() &&
           staticOnlyPublicationEnvironment(context) &&
           !staticSignalObjectWatched(context, staticState) &&
           cleanCalendarOwnsFanout<true>(context)) {

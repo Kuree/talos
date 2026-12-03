@@ -1183,7 +1183,7 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
           continue;
         }
         if (assign) {
-          context->assignMask[limb] |= mask;
+          context->setAssignBits(limb, mask);
           context->assignValue[limb] = nextV
                                            ? context->assignValue[limb] | mask
                                            : context->assignValue[limb] & ~mask;
@@ -1196,7 +1196,7 @@ nativeOverride(talos_rt_context *context, uint8_t *globalValue,
             nextU = oldU;
           }
         } else {
-          context->forceMask[limb] |= mask;
+          context->setForceBits(limb, mask);
         }
         context->stateValue[limb] = nextV ? context->stateValue[limb] | mask
                                           : context->stateValue[limb] & ~mask;
@@ -1301,10 +1301,10 @@ extern "C" talos_rt_status talos_rt_v1_native_release_override(
         bool nextV = oldV, nextU = oldU;
         if (assign) {
           if (limb < context->assignMask.size())
-            context->assignMask[limb] &= ~mask;
+            context->clearAssignBits(limb, mask);
         } else {
           if (limb < context->forceMask.size())
-            context->forceMask[limb] &= ~mask;
+            context->clearForceBits(limb, mask);
         }
         bool forced = limb < context->forceMask.size() &&
                       (context->forceMask[limb] & mask) != 0;
@@ -1517,7 +1517,7 @@ extern "C" talos_rt_status talos_rt_v1_native_state_load_plane(
     if (bitWidth > 64 && globalOffset >= 0 &&
         static_cast<uint64_t>(globalOffset) <= rootWidth &&
         bitWidth <= rootWidth - static_cast<uint64_t>(globalOffset) &&
-        context->forceMask.empty() && context->assignMask.empty() &&
+        !context->overridesActive() &&
         !(context->observerForcesCanonicalPlane &&
           context->conditionPublication)) {
       uint64_t source = rootOffset + static_cast<uint64_t>(globalOffset);
@@ -1739,8 +1739,7 @@ static talos_rt_status nativeStateStorePlane(
     // overridden bits), take whole words (two-tier B5).
     if (globalOffset >= 0 && static_cast<uint64_t>(globalOffset) <= rootWidth &&
         bitWidth <= rootWidth - static_cast<uint64_t>(globalOffset) &&
-        (!canonical || (bitWidth > 64 && context->forceMask.empty() &&
-                        context->assignMask.empty()))) {
+        (!canonical || (bitWidth > 64 && !context->overridesActive()))) {
       uint64_t destination = rootOffset + static_cast<uint64_t>(globalOffset);
       for (uint64_t bit = 0; bit < bitWidth; bit += 64) {
         uint64_t width = std::min<uint64_t>(64, bitWidth - bit);

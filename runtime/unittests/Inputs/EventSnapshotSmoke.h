@@ -109,6 +109,7 @@ inline int runEventSnapshotSmoke(bool bytecode, bool maskedNBA = false,
     auto &mask = assign ? context->assignMask : context->forceMask;
     mask.assign(4, 0);
     storePackedBits(mask, 80, 1, 1);
+    context->recountOverrideBits();
   }
   if (talos_rt_v1_native_state_register_static(context, 7, 96, 65) !=
       TALOS_RT_OK)

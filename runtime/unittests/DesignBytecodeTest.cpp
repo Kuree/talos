@@ -17452,6 +17452,7 @@ TEST(DesignBytecode, BlockingStorePreservesSparseTransitionCoordinates) {
             TALOS_RT_OK);
   context->forceMask.resize(2);
   context->forceMask[0] = UINT64_C(1) << 1;
+  context->recountOverrideBits();
 
   struct {
     talos_rt_wait_record_v1 wait;

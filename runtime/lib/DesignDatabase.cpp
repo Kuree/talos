@@ -14376,7 +14376,7 @@ extern "C" talos_rt_status talos_rt_v1_design_force(
         context->forceMask.assign(context->stateValue.size(), 0);
       for (uint64_t bit = 0; bit != bitWidth; ++bit) {
         uint64_t absolute = stateOffset + bit;
-        context->forceMask[absolute / 64] |= uint64_t{1} << (absolute % 64);
+        context->setForceBits(absolute / 64, uint64_t{1} << (absolute % 64));
       }
     }
     talos_rt_status status =
@@ -14454,7 +14454,7 @@ talos_rt_v1_design_release(talos_rt_context *context,
       uint64_t limb = absolute / 64;
       uint64_t mask = uint64_t{1} << (absolute % 64);
       if (limb < context->forceMask.size())
-        context->forceMask[limb] &= ~mask;
+        context->clearForceBits(limb, mask);
       bool assigned = limb < context->assignMask.size() &&
                       (context->assignMask[limb] & mask) != 0;
       bool retained = limb < context->continuousMask.size() &&

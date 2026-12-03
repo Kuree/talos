@@ -3496,6 +3496,46 @@ struct talos_rt_context {
   std::unordered_map<uint64_t, std::vector<uint64_t>> netDepositGroups;
   uint64_t nextNetDepositGroup = 0;
   std::vector<uint64_t> netDepositMask;
+  // How many bits of forceMask / assignMask are set. A release leaves the
+  // mask allocated, so whether any override remains is read from these
+  // counts, never by scanning the masks. Change the masks' bits only through
+  // the methods below. Kept last so that adding them moved no hot field.
+  uint64_t forceBitCount = 0;
+  uint64_t assignBitCount = 0;
+  void setForceBits(size_t limb, uint64_t bits) {
+    forceBitCount += __builtin_popcountll(bits & ~forceMask[limb]);
+    forceMask[limb] |= bits;
+  }
+  void clearForceBits(size_t limb, uint64_t bits) {
+    forceBitCount -= __builtin_popcountll(bits & forceMask[limb]);
+    forceMask[limb] &= ~bits;
+  }
+  void setAssignBits(size_t limb, uint64_t bits) {
+    assignBitCount += __builtin_popcountll(bits & ~assignMask[limb]);
+    assignMask[limb] |= bits;
+  }
+  void clearAssignBits(size_t limb, uint64_t bits) {
+    assignBitCount -= __builtin_popcountll(bits & assignMask[limb]);
+    assignMask[limb] &= ~bits;
+  }
+  // Whether a force, procedural assign or held net put (whose put allocates
+  // forceMask) can override any design bit: the override-aware store and
+  // publication paths run only while this holds, and resume their fast
+  // forms once the last override is released.
+  bool overridesActive() const {
+    return forceBitCount || assignBitCount || !netDepositHolds.empty();
+  }
+  // Recount after code that wrote the masks directly (unit tests).
+  void recountOverrideBits() {
+    auto count = [](const std::vector<uint64_t> &mask) {
+      uint64_t total = 0;
+      for (uint64_t word : mask)
+        total += __builtin_popcountll(word);
+      return total;
+    };
+    forceBitCount = count(forceMask);
+    assignBitCount = count(assignMask);
+  }
   talos_rt_context();
   ~talos_rt_context();
 };

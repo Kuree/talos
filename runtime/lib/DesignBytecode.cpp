@@ -3807,7 +3807,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             if (isOverride) {
               uint64_t limb = storageBit / 64;
               if (isAssignOverride) {
-                context->assignMask[limb] |= forceMask;
+                context->setAssignBits(limb, forceMask);
                 setBit(context->assignValue, storageBit, newValue);
                 setBit(context->assignUnknown, storageBit, newUnknown);
                 if (forced) {
@@ -3815,7 +3815,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                   newUnknown = oldUnknown;
                 }
               } else {
-                context->forceMask[limb] |= forceMask;
+                context->setForceBits(limb, forceMask);
               }
             }
             if (!realValue && !equalStringContents) {
@@ -4122,10 +4122,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           bool newUnknown = oldUnknown;
           if (releaseAssign) {
             if (limb < context->assignMask.size())
-              context->assignMask[limb] &= ~mask;
+              context->clearAssignBits(limb, mask);
           } else {
             if (limb < context->forceMask.size())
-              context->forceMask[limb] &= ~mask;
+              context->clearForceBits(limb, mask);
           }
           bool forced = limb < context->forceMask.size() &&
                         (context->forceMask[limb] & mask) != 0;

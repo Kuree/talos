@@ -1412,6 +1412,7 @@ TEST(RuntimeInternals, FramedStorePublishesEffectivePlanesAndRetainsDriver) {
     write(0, 8, 0x5a, 0x44);
     EXPECT_EQ(loadPackedBits(context->stateUnknown, 3, 8), 0x44u);
     context->forceMask.assign(1, uint64_t{0x0c} << 3);
+    context->recountOverrideBits();
     write(0, 8, 0xff, 0);
     EXPECT_EQ(loadPackedBits(context->stateValue, 3, 8), 0xfbu);
     EXPECT_EQ(loadPackedBits(context->stateUnknown, 3, 8), 4u);
@@ -1480,6 +1481,7 @@ TEST(RuntimeInternals, WideFrameStorePreservesFourStateWindows) {
     // still use the checked effective value. A null X/Z buffer writes knowns.
     context->forceMask.assign(4, 0);
     storePackedBits(context->forceMask, 72, 1, 1);
+    context->recountOverrideBits();
     auto forcedValue = loadPackedBits(context->stateValue, 72, 1);
     auto forcedUnknown = loadPackedBits(context->stateUnknown, 72, 1);
     input.fill(0xff);
@@ -1530,6 +1532,7 @@ TEST(RuntimeInternals, PackedPublicationPreservesUnchangedAndForcedBits) {
         context->stateValue.assign(4, UINT64_C(0x9696969696969696));
         context->stateUnknown.assign(4, UINT64_C(0x6969696969696969));
         context->forceMask.assign(4, forced ? UINT64_C(0x2222222222222222) : 0);
+        context->recountOverrideBits();
         auto expectedValue = context->stateValue;
         auto expectedUnknown = context->stateUnknown;
         std::array<uint8_t, 16> changed{}, value{}, unknown{};
@@ -6240,8 +6243,10 @@ TEST(Scheduler, AOTStaticEvalIslandIsDistinctFromFullyStatic) {
   EXPECT_FALSE(canUseStaticAOTFanout(context));
   context->activeComputedObserverWaiterCount = 0;
   context->forceMask.assign(1, 1);
+  context->recountOverrideBits();
   EXPECT_FALSE(canUseStaticAOTFanout(context));
   context->forceMask.clear();
+  context->recountOverrideBits();
   context->nativeScheduleExternalWritePending = true;
   EXPECT_FALSE(canUseStaticAOTFanout(context));
   context->nativeScheduleExternalWritePending = false;
@@ -6506,6 +6511,7 @@ TEST(Scheduler, GenericSpecializationUsesBoundPlanesAndScopedOverrides) {
   EXPECT_EQ(allowed(2), 0u);
   context->observerForcesCanonicalPlane = false;
   context->forceMask[0] = 0;
+  context->recountOverrideBits();
   refreshNativeStaticSpecializationFastUnlocked(context);
   EXPECT_EQ(fast, 1u);
   talos_rt_aot_observation_demand_changed_unlocked(context, true);
@@ -6691,9 +6697,11 @@ TEST(Scheduler, StaticSpecializationRootBatchMatchesScalarQueries) {
       context->observerForcesCanonicalPlane = mode & 4;
       context->forceMask.assign(2, 0);
       context->assignMask.assign(2, 0);
+      context->recountOverrideBits();
       if (mode & 8) {
         context->forceMask[1] = 1;
         context->assignMask[1] = UINT64_C(1) << 56;
+        context->recountOverrideBits();
       }
       context->nativeScheduleTransientDirtyMask.assign(2, 0);
       context->nativeSchedulePersistentDirtyMask.assign(2, 0);
@@ -7326,6 +7334,7 @@ TEST(Scheduler, InactiveVPIUsesSharedPlanesAndReadersDetachAtBoundaries) {
     EXPECT_EQ(fast, 0u);
     context->nativeScheduleExternalWritePending = false;
     context->forceMask.assign(1, 1);
+    context->recountOverrideBits();
     refreshNativeStaticSpecializationFastUnlocked(context);
     EXPECT_EQ(fast, 0u);
     EXPECT_EQ(stateFast, 0u);
@@ -7853,6 +7862,61 @@ TEST(Scheduler, NativeOverrideWakesWaitersOnTheForcedValue) {
   EXPECT_EQ(context->stateValue[0] & 0xffu, 1u);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(schedulerResumeCount, 1u);
+
+  talos_rt_v1_context_destroy(context);
+}
+
+// The override counts follow the force and assign bits (IEEE 1800-2023
+// 10.6.1, 10.6.2): forcing bits that are already forced adds nothing, and
+// after the last release the masks stay allocated while no override remains.
+TEST(Scheduler, NativeOverrideCountsTrackMaskBitsAcrossRelease) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 16;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 16),
+            TALOS_RT_OK);
+  uint64_t root = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_NE(root, UINT64_MAX);
+  uint8_t globalValue[2] = {};
+  uint8_t globalUnknown[2] = {};
+  constexpr uint8_t ones[2] = {0xff, 0xff};
+  constexpr uint8_t zeros[2] = {};
+  auto override = [&](uint64_t width, uint32_t assign) {
+    return talos_rt_v1_native_override(context, globalValue, globalUnknown, 16,
+                                       root, width, TALOS_RT_DESCRIPTOR_STORAGE,
+                                       assign, ones, zeros);
+  };
+  auto release = [&](uint64_t width, uint32_t assign) {
+    return talos_rt_v1_native_release_override(
+        context, globalValue, globalUnknown, 16, root, width,
+        TALOS_RT_DESCRIPTOR_STORAGE, assign);
+  };
+  EXPECT_FALSE(context->overridesActive());
+
+  ASSERT_EQ(override(8, 0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 8u);
+  EXPECT_TRUE(context->overridesActive());
+  ASSERT_EQ(override(16, 0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 16u);
+  ASSERT_EQ(override(16, 0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 16u);
+  ASSERT_EQ(override(16, 1), TALOS_RT_OK);
+  EXPECT_EQ(context->assignBitCount, 16u);
+
+  ASSERT_EQ(release(8, 0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 8u);
+  ASSERT_EQ(release(16, 0), TALOS_RT_OK);
+  ASSERT_EQ(release(16, 0), TALOS_RT_OK);
+  EXPECT_EQ(context->forceBitCount, 0u);
+  EXPECT_TRUE(context->overridesActive());
+  ASSERT_EQ(release(16, 1), TALOS_RT_OK);
+  EXPECT_EQ(context->assignBitCount, 0u);
+  EXPECT_FALSE(context->overridesActive());
+  EXPECT_FALSE(context->forceMask.empty());
+  EXPECT_FALSE(context->assignMask.empty());
 
   talos_rt_v1_context_destroy(context);
 }
@@ -10649,6 +10713,7 @@ TEST(RuntimeInternals, PrivateNBABatchPreservesMasksTransientsAndFallback) {
               TALOS_RT_OK);
     context->vpiObservationDemand = false;
     context->forceMask.assign(1, 8);
+    context->recountOverrideBits();
     EXPECT_EQ(
         talos_rt_v1_static_nba_batch_guard(context, &plan, TALOS_RT_REGION_NBA),
         0u);
@@ -10659,6 +10724,7 @@ TEST(RuntimeInternals, PrivateNBABatchPreservesMasksTransientsAndFallback) {
     EXPECT_EQ(staged[0].valid, 1u);
     EXPECT_EQ(ingress | changed, 0u);
     context->forceMask.clear();
+    context->recountOverrideBits();
     ASSERT_EQ(talos_rt_v1_static_nba_commit_batch(
                   context, candidates, 3, TALOS_RT_REGION_NBA, &changed),
               TALOS_RT_OK);
@@ -11061,6 +11127,7 @@ TEST(Scheduler, GeneratedFixedNBASlotsShareBarrierAndSnapshotWithoutQueue) {
   context->stateUnknown[0] = 0x80;
   context->forceMask.assign(2, 0);
   context->forceMask[0] = 0x20;
+  context->recountOverrideBits();
   values = {0, 0};
   unknowns = {0x80, 0};
   valid = {1, 1};
@@ -11076,6 +11143,7 @@ TEST(Scheduler, GeneratedFixedNBASlotsShareBarrierAndSnapshotWithoutQueue) {
   EXPECT_EQ(dirtyRoots | dirtySummary, 0u);
   EXPECT_EQ(nextDueNBABarrierRegionUnlocked(context), UINT32_MAX);
   context->forceMask.clear();
+  context->recountOverrideBits();
 
   // A runtime handover can detach the canonical planes from generated storage.
   // Both images must receive the fixed-slot commit before its publication.
@@ -12571,6 +12639,7 @@ TEST(Scheduler, GeneratedNBA256CommitHonorsOverrideMask) {
   ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
   context->forceMask.assign(4, 0);
   context->forceMask[0] = 0xff;
+  context->recountOverrideBits();
   ASSERT_FALSE(context->nativeScheduleDirtyRootsPresent);
 
   generated.value[0] = 0x55;
@@ -12644,25 +12713,30 @@ TEST(Scheduler, PersistentDirtyRootSurvivesPartialAndOverlappingRelease) {
   context->forceMask[0] = firstForce;
   context->forceMask[1] = secondForce | assigned;
   context->assignMask[1] = assigned;
+  context->recountOverrideBits();
   context->stateValue[0] |= firstForce;
   context->stateValue[1] |= secondForce;
   talos_rt_aot_external_write_range_unlocked(context, 0, 128, true);
 
   context->forceMask[0] &= ~firstForce;
+  context->recountOverrideBits();
   talos_rt_aot_release_range_unlocked(context, 1, 1);
   EXPECT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 1u);
 
   context->forceMask[1] &= ~secondForce;
+  context->recountOverrideBits();
   talos_rt_aot_release_range_unlocked(context, 70, 1);
   EXPECT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 1u);
 
   // Releasing force reveals the still-active procedural assignment.
   context->forceMask[1] &= ~assigned;
+  context->recountOverrideBits();
   context->stateValue[1] |= assigned;
   talos_rt_aot_release_range_unlocked(context, 90, 1);
   EXPECT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 1u);
 
   context->assignMask[1] &= ~assigned;
+  context->recountOverrideBits();
   talos_rt_aot_release_range_unlocked(context, 90, 1);
   EXPECT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 0u);
   EXPECT_EQ(valuePlane[0] & firstForce, firstForce);
@@ -12693,12 +12767,14 @@ TEST(Scheduler, PersistentReleaseReconcilesRetainedValueToGeneratedPlane) {
   ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
 
   context->forceMask.assign(1, 0xff);
+  context->recountOverrideBits();
   context->stateValue[0] = 0xa5;
   talos_rt_aot_external_write_range_unlocked(context, 0, 8, true);
   ASSERT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 1u);
   EXPECT_EQ(valuePlane, 0x11);
 
   context->forceMask[0] = 0;
+  context->recountOverrideBits();
   talos_rt_aot_release_range_unlocked(context, 0, 8);
   EXPECT_EQ(context->nativeSchedulePersistentDirtyRoots.count(1), 0u);
   EXPECT_EQ(valuePlane, 0xa5);
@@ -15800,6 +15876,7 @@ TEST(RuntimeInternals, PackedCanonicalReadMergesOnlyOverriddenBits) {
       context->forceMask.assign(4, UINT64_C(0x1111111111111111));
     if (masks & 2)
       context->assignMask.assign(4, UINT64_C(0x4848484848484848));
+    context->recountOverrideBits();
     for (uint32_t plane = 0; plane != 2; ++plane) {
       const auto &canonical =
           plane ? context->stateUnknown : context->stateValue;
@@ -15858,8 +15935,10 @@ TEST(RuntimeInternals, WidePlaneStoresPreserveBoundsMasksAndContinuousValues) {
               talos_rt_v1_native_state_register_static(context, 1, 53, 130),
               TALOS_RT_OK);
           context->observerForcesCanonicalPlane = canonical;
-          if (forced)
+          if (forced) {
             context->forceMask.assign(3, UINT64_C(0x2222222222222222));
+            context->recountOverrideBits();
+          }
           for (uint32_t plane = 0; plane != 2; ++plane) {
             std::array<uint8_t, 23> global;
             global.fill(0x96);
@@ -19733,6 +19812,7 @@ TEST_F(EventSnapshotRuntime, InvalidLaterTargetDoesNotCancelEarlierQueue) {
   publish(0, 0, 1);
   context->forceMask.assign(4, 0);
   context->forceMask[0] |= UINT64_C(1) << 48;
+  context->recountOverrideBits();
   EXPECT_EQ(talos_rt_v1_event_snapshot_flush(context), TALOS_RT_INVALID_DESIGN);
   ASSERT_EQ(context->scheduledNBAs.size(), 1u);
   EXPECT_FALSE(context->scheduledNBAs.front().cancelled);
@@ -19821,6 +19901,7 @@ TEST_F(EventSnapshotRuntime, FailedSamplerOrProtectedLaterTargetIsAtomic) {
   publish(0, 0, 1);
   context->forceMask.assign(4, 0);
   context->forceMask[0] |= UINT64_C(1) << 48;
+  context->recountOverrideBits();
   EXPECT_EQ(talos_rt_v1_event_snapshot_flush(context), TALOS_RT_INVALID_DESIGN);
   EXPECT_EQ(loadPackedBits(context->stateValue, 32, 1), 0u);
   EXPECT_EQ(loadPackedBits(context->stateValue, 48, 1), 0u);
@@ -20066,9 +20147,11 @@ TEST_F(EventSnapshotRuntime, NativeNBAQualifiesFromCommittedHeldBit) {
         set(160, 1, 0);
         context->forceMask.clear();
         context->assignMask.clear();
+        context->recountOverrideBits();
         auto &mask = assign ? context->assignMask : context->forceMask;
         mask.assign(4, 0);
         storePackedBits(mask, 80, 1, 1);
+        context->recountOverrideBits();
         uint64_t publication = staticSource ? sourceRoot : 16;
         uint64_t capture = staticSource ? 16 : sourceRoot;
         ASSERT_EQ(install(1, capture, {{target, 65, 1}}, {publication},
@@ -20235,9 +20318,11 @@ TEST_F(EventSnapshotRuntime, MaskedNativeNBARecordsAppliedFSMState) {
     set(16, 2, 2);
     context->forceMask.clear();
     context->assignMask.clear();
+    context->recountOverrideBits();
     auto &mask = assign ? context->assignMask : context->forceMask;
     mask.assign(4, 0);
     storePackedBits(mask, 17, 1, 1);
+    context->recountOverrideBits();
     const uint8_t rhs = 1, unknown = 0;
     ASSERT_EQ(talos_rt_v1_scheduler_nba(
                   context, reinterpret_cast<uint8_t *>(nativeValue.data()),

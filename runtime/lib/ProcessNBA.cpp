@@ -837,8 +837,8 @@ talos_rt_v1_scheduler_generic_nba_words(talos_rt_context *context,
       context->nativeScheduleDirtyRootsPresent ||
       context->nativeScheduleExternalWritePending ||
       context->vpiObservationDemand || context->powerNBAs || context->saif ||
-      context->coverage || !context->forceMask.empty() ||
-      !context->assignMask.empty() || !context->scheduledDesignNBAs.empty() ||
+      context->coverage || context->overridesActive() ||
+      !context->scheduledDesignNBAs.empty() ||
       !context->scheduledInertialPathNBAs.empty() ||
       !context->stateValue.shared() ||
       reinterpret_cast<const uint8_t *>(context->stateValue.data()) !=
@@ -866,7 +866,7 @@ talos_rt_v1_eval_nba_runtime_pending(talos_rt_context *context,
          !context->scheduledDesignNBAs.empty() ||
          !context->scheduledInertialPathNBAs.empty() ||
          context->staticNBAAccumulatorsPending || context->powerNBAs ||
-         !context->forceMask.empty() || !context->assignMask.empty() ||
+         context->overridesActive() ||
          (context->nativeScheduleDirtyRootsPresent &&
           (!context->stateValue.shared() ||
            context->nativeSchedulePersistentDirtyRoots.count(state) ||
@@ -3918,7 +3918,7 @@ talos_rt_status tryCommitGeneratedNBA256Unlocked(talos_rt_context *context,
                                reinterpret_cast<const uint8_t *>(plane.data()),
                                offset, width);
   };
-  if (!context->forceMask.empty() || !context->assignMask.empty())
+  if (context->overridesActive())
     for (uint64_t local = 0; local < root.bit_width; local += 64) {
       uint64_t planeBit = staticState->bitOffset + local;
       if ((loadOverrideMask(context->forceMask, planeBit, 64) |
@@ -4719,8 +4719,7 @@ static bool sharedOrderedPacketImage(const talos_rt_context *context,
          context->stateValue.shared() &&
          (context->stateUnknown.shared() ||
           (context->twoState() && !plan->state_unknown)) &&
-         !context->powerNBAs && context->assignMask.empty() &&
-         context->forceMask.empty() &&
+         !context->powerNBAs && !context->overridesActive() &&
          reinterpret_cast<const uint8_t *>(context->stateValue.data()) ==
              plan->state_value &&
          reinterpret_cast<const uint8_t *>(context->stateUnknown.data()) ==

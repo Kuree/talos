@@ -2470,8 +2470,8 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
         publications.push_back(
             {destination, bit(context->stateValue, destination),
              bit(context->stateUnknown, destination), nextValue, nextUnknown});
-        context->forceMask[destination / 64] |= uint64_t{1}
-                                                << (destination % 64);
+        context->setForceBits(destination / 64,
+                              uint64_t{1} << (destination % 64));
         // Every alias of a forced net must leave the clean native path, even
         // when forcing the value already present produces no transition.
         talos_rt_aot_external_write_range_unlocked(context, destination, 1,
@@ -2728,7 +2728,7 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
         if (destination / 64 < context->forceMask.size()) {
           uint64_t mask = uint64_t{1} << (destination % 64);
           forced |= (context->forceMask[destination / 64] & mask) != 0;
-          context->forceMask[destination / 64] &= ~mask;
+          context->clearForceBits(destination / 64, mask);
           releasedBits.push_back(destination);
         }
       // IEEE 1800-2023 38.34: a release frees a net from a forced value; a

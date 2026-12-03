@@ -46,7 +46,7 @@ talos_rt_v1_observed_writer_guard(talos_rt_context *context,
                                   const uint32_t *actors, uint64_t count) {
   if (!context || (count && !actors) || context->nativeScheduleDeoptimized ||
       !context->nativeScheduleTransientDirtyRoots.empty() ||
-      !context->forceMask.empty() || !context->assignMask.empty())
+      context->overridesActive())
     return 0;
   auto *observed = context->observedWriters.get();
   if (!observed)
