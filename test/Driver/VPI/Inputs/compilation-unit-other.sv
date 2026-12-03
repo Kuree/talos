@@ -24,6 +24,8 @@ endpackage
 `else
   int same;
   int items[4:2];
+  event unit_pulse;
+  event unit_events[-1:0][6:5];
   wire [1:0] unit_net;
   parameter int WHICH = 22;
   typedef enum int {THERE = 2} Word;
@@ -43,6 +45,10 @@ module second_scope(output wire [1:0] readback);
   assign other_net = 2'b10;
   assign readback = other_net;
 `else
+  int scalar_pulses = 0;
+  int array_pulses = 0;
+  always @($unit::unit_pulse) scalar_pulses++;
+  always @($unit::unit_events[-1][6]) array_pulses++;
   assign unit_net = 2'b10;
   assign readback = unit_net;
 `endif

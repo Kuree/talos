@@ -12,6 +12,8 @@ import p::*;
 
 int same;
 int items[2];
+event unit_pulse;
+event unit_events[-1:0][6:5];
 wire [1:0] unit_net;
 wire [1:0] unit_array[2:1];
 nettype p::net_payload UnitNetType;
@@ -50,6 +52,12 @@ endprogram
 
 module top;
   wire [1:0] readback;
+  int scalar_pulses = 0;
+  int array_pulses = 0;
+  int sibling_pulses = 0;
+  always @($unit::unit_pulse) scalar_pulses++;
+  always @($unit::unit_events[-1][6]) array_pulses++;
+  always @($unit::unit_events[-1][5]) sibling_pulses++;
   assign unit_net = 2'b01;
   second_scope other(readback);
   net_receiver receiver(.pin(unit_net));
@@ -65,8 +73,16 @@ module top;
     if (other.call_unit_fn(200, observed) != 220 || observed != 20) $fatal;
     if ($unit::local_fn(10, observed) != 12 || observed != 2) $fatal;
     if (other.call_unit_fn(200, observed) != 221 || observed != 21) $fatal;
+    ->> $unit::unit_pulse;
     #1;
     if (receiver.pin !== 2'b01 || readback !== 2'b10) $fatal;
+    if (scalar_pulses != 1 || array_pulses != 0 || sibling_pulses != 0) $fatal;
+    ->> $unit::unit_events[-1][6];
+    #1;
+    if (scalar_pulses != 1 || array_pulses != 1 || sibling_pulses != 0) $fatal;
+`ifndef JOIN_UNITS
+    if (other.scalar_pulses != 0 || other.array_pulses != 0) $fatal;
+`endif
     $finish;
   end
 endmodule

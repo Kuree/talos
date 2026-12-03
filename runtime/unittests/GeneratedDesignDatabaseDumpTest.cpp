@@ -2855,7 +2855,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_NE(instances, nullptr);
   std::vector<vpiHandle> units, variables, typespecs, functions, counters,
       classes;
-  std::vector<vpiHandle> unitNets, unitNettypes;
+  std::vector<vpiHandle> unitNets, unitNettypes, unitEvents, unitEventElements;
   vpiHandle receiverNet = nullptr;
   std::vector<int> parameters;
   unsigned included = 0, other = 0, localClasses = 0, nestedClasses = 0;
@@ -2875,6 +2875,110 @@ static void checkCompilationUnits(bool joined, bool writable) {
       EXPECT_EQ(vpi_handle(vpiModule, member), nullptr);
       vpi_release_handle(owner);
     };
+    // IEEE 1800-2023 37.27. Iterated declarations and indexed event
+    // occurrences retain their exact lexical compilation-unit instance.
+    auto events = vpi_iterate(vpiNamedEvent, instance);
+    ASSERT_NE(events, nullptr);
+    auto scalar = vpi_scan(events);
+    ASSERT_NE(scalar, nullptr);
+    EXPECT_EQ(vpi_scan(events), nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, scalar), "$unit::unit_pulse");
+    checkOwner(scalar);
+    EXPECT_EQ(vpi_get(vpiArrayMember, scalar), 0);
+    auto scalarScope = vpi_handle(vpiScope, scalar);
+    ASSERT_NE(scalarScope, nullptr);
+    EXPECT_EQ(vpi_compare_objects(scalarScope, instance), 1);
+    vpi_release_handle(scalarScope);
+    auto scalarType = vpi_handle(vpiTypespec, scalar);
+    ASSERT_NE(scalarType, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, scalarType), vpiEventTypespec);
+    vpi_release_handle(scalarType);
+    EXPECT_EQ(vpi_iterate(vpiIndex, scalar), nullptr);
+    unitEvents.push_back(scalar);
+
+    auto eventArrays = vpi_iterate(vpiNamedEventArray, instance);
+    ASSERT_NE(eventArrays, nullptr);
+    auto array = vpi_scan(eventArrays);
+    ASSERT_NE(array, nullptr);
+    EXPECT_EQ(vpi_scan(eventArrays), nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, array), "$unit::unit_events");
+    checkOwner(array);
+    auto arrayType = vpi_handle(vpiTypespec, array);
+    ASSERT_NE(arrayType, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, arrayType), vpiArrayTypespec);
+    EXPECT_EQ(lookup("unit_pulse", instance), nullptr);
+    EXPECT_EQ(lookup("$unit::unit_pulse"), nullptr);
+    EXPECT_EQ(lookup("unit_events", instance), nullptr);
+    EXPECT_EQ(lookup("unit_events[-1][6]", instance), nullptr);
+    EXPECT_EQ(lookup("$unit::unit_events[-1][6]"), nullptr);
+
+    PLI_INT32 coordinates[] = {-1, 6};
+    auto selected = vpi_handle_by_multi_index(array, 2, coordinates);
+    ASSERT_NE(selected, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, selected),
+                 "$unit::unit_events[-1][6]");
+    checkOwner(selected);
+    EXPECT_EQ(vpi_get(vpiArrayMember, selected), 1);
+    auto elementType = vpi_handle(vpiTypespec, selected);
+    ASSERT_NE(elementType, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, elementType), vpiEventTypespec);
+    vpi_release_handle(elementType);
+    auto items = vpi_iterate(vpiNamedEvent, array);
+    ASSERT_NE(items, nullptr);
+    for (int outer : {-1, 0}) {
+      for (int inner : {6, 5}) {
+        auto item = vpi_scan(items);
+        ASSERT_NE(item, nullptr);
+        std::string name = "$unit::unit_events[" + std::to_string(outer) +
+                           "][" + std::to_string(inner) + "]";
+        EXPECT_STREQ(vpi_get_str(vpiFullName, item), name.c_str());
+        PLI_INT32 index[] = {outer, inner};
+        auto indexed = vpi_handle_by_multi_index(array, 2, index);
+        ASSERT_NE(indexed, nullptr);
+        EXPECT_EQ(vpi_compare_objects(item, indexed), 1);
+        vpi_release_handle(indexed);
+        vpi_release_handle(item);
+      }
+    }
+    EXPECT_EQ(vpi_scan(items), nullptr);
+    auto parent = vpi_handle(vpiParent, selected);
+    ASSERT_NE(parent, nullptr);
+    EXPECT_EQ(vpi_compare_objects(parent, array), 1);
+    auto integerValue = [](vpiHandle expression) {
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(expression, &value);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      return value.value.integer;
+    };
+    auto indices = vpi_iterate(vpiIndex, selected);
+    ASSERT_NE(indices, nullptr);
+    for (int index : {6, -1}) {
+      auto coordinate = vpi_scan(indices);
+      ASSERT_NE(coordinate, nullptr);
+      EXPECT_EQ(integerValue(coordinate), index);
+      vpi_release_handle(coordinate);
+    }
+    EXPECT_EQ(vpi_scan(indices), nullptr);
+    auto ranges = vpi_iterate(vpiRange, array);
+    ASSERT_NE(ranges, nullptr);
+    for (auto [left, right] : {std::pair{-1, 0}, std::pair{6, 5}}) {
+      auto range = vpi_scan(ranges);
+      ASSERT_NE(range, nullptr);
+      auto lower = vpi_handle(vpiLeftRange, range);
+      auto upper = vpi_handle(vpiRightRange, range);
+      ASSERT_NE(lower, nullptr);
+      ASSERT_NE(upper, nullptr);
+      EXPECT_EQ(integerValue(lower), left);
+      EXPECT_EQ(integerValue(upper), right);
+      for (auto handle : {lower, upper, range})
+        vpi_release_handle(handle);
+    }
+    EXPECT_EQ(vpi_scan(ranges), nullptr);
+    unitEventElements.push_back(selected);
+    for (auto handle : {parent, arrayType, array})
+      vpi_release_handle(handle);
+
     vpiHandle classDeclarations = vpi_iterate(vpiClassDefn, instance);
     ASSERT_NE(classDeclarations, nullptr);
     vpiHandle klass = vpi_scan(classDeclarations);
@@ -3038,6 +3142,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_EQ(typespecs.size(), unitCount);
   ASSERT_EQ(unitNets.size(), unitCount);
   ASSERT_EQ(unitNettypes.size(), unitCount);
+  ASSERT_EQ(unitEvents.size(), unitCount);
+  ASSERT_EQ(unitEventElements.size(), unitCount);
   ASSERT_NE(receiverNet, nullptr);
   EXPECT_EQ(included, 1u);
   EXPECT_EQ(other, joined ? 1u : 0u);
@@ -3056,6 +3162,9 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(classes[0], classes[1]), 0);
     EXPECT_EQ(vpi_compare_objects(unitNets[0], unitNets[1]), 0);
     EXPECT_EQ(vpi_compare_objects(unitNettypes[0], unitNettypes[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(unitEvents[0], unitEvents[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(unitEventElements[0], unitEventElements[1]),
+              0);
   }
   if (writable) {
     for (auto [ordinal, variable] : llvm::enumerate(variables)) {
@@ -3128,6 +3237,10 @@ static void checkCompilationUnits(bool joined, bool writable) {
     vpi_release_handle(net);
   for (vpiHandle nettype : unitNettypes)
     vpi_release_handle(nettype);
+  for (vpiHandle event : unitEvents)
+    vpi_release_handle(event);
+  for (vpiHandle member : unitEventElements)
+    vpi_release_handle(member);
   vpiHandle packageClass =
       talos::test::findVPINamedMember(package, vpiClassDefn, "LocalClass");
   ASSERT_NE(packageClass, nullptr);
