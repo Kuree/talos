@@ -5017,22 +5017,26 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     enumTypespecsByIdentity[identity] = symbol;
   }
 
-  // Resolve imports by semantic symbol identity. Package declarations and
-  // compilation-unit declarations share the physical design root.
+  constexpr uint32_t importSelector =
+      static_cast<uint32_t>(reflection::VPIRelationKind::ImportRel);
+  // Keep imports on their exact lexical scope. Package declarations and
+  // compilation units can have identical physical scope IDs.
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SmallVector<Operation *>>>
-      packageImports;
+      scopeImports;
   llvm::DenseMap<Operation *, IntegerAttr> importedEnumConstants;
   if (preserveVPIMethodBindings) {
     SymbolTableCollection importSymbols;
     for (Operation *scope : anchorSources) {
-      if (!isa<semantic::SVCompilationUnitSymbolOp,
-               semantic::SVPackageSymbolOp>(scope))
-        continue;
       auto references = scope->getAttrOfType<ArrayAttr>("vpi_scope_imports");
-      if (!references && isa<semantic::SVCompilationUnitSymbolOp>(scope))
-        references = scope->getAttrOfType<ArrayAttr>("talos.vpi_unit_imports");
       if (!references)
         continue;
+      // IEEE 1800-2023 37.12 detail 4: vpiImport iterates from a scope.
+      auto anchor = anchorDeclarations.lookup(scope);
+      if (!anchor ||
+          !reflection::findVPITraversal(anchor.getVpiKind(), importSelector,
+                                        reflection::VPITraversalMode::Iterate))
+        return scope->emitOpError("VPI imports require a lexical scope"),
+               failure();
       SmallVector<Operation *> targets;
       for (Attribute attribute : references) {
         auto reference = dyn_cast<SymbolRefAttr>(attribute);
@@ -5048,8 +5052,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         if (isa<semantic::SVEnumValueSymbolOp>(target))
           importedEnumConstants.try_emplace(target);
       }
-      packageImports.emplace_back(anchorDeclarations.lookup(scope),
-                                  std::move(targets));
+      scopeImports.emplace_back(anchor, std::move(targets));
     }
   }
 
@@ -6729,14 +6732,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   // IEEE 1800-2023 37.12 detail 4. Each import exposes the original package
   // declaration, including its ownership and any live storage.
   SymbolTableCollection importTargets;
-  constexpr uint32_t importSelector =
-      static_cast<uint32_t>(reflection::VPIRelationKind::ImportRel);
-  const auto *importEdge =
-      reflection::findVPITraversal(uint32_t(VPIKind::Package), importSelector,
-                                   reflection::VPITraversalMode::Iterate);
-  for (const auto &[package, targets] : packageImports) {
+  for (auto &[scope, targets] : scopeImports) {
+    const auto *importEdge =
+        reflection::findVPITraversal(scope.getVpiKind(), importSelector,
+                                     reflection::VPITraversalMode::Iterate);
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
-                                            FlatSymbolRefAttr::get(package));
+                                            FlatSymbolRefAttr::get(scope));
     llvm::SmallDenseSet<Attribute> seen;
     uint32_t ordinal = 0;
     for (Operation *target : targets) {
@@ -6773,7 +6774,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           !seen.insert(reference).second)
         continue;
       sim::SimVPIRelationDeclOp::create(
-          builder, package->getLoc(), owner, importSelector,
+          builder, scope.getLoc(), owner, importSelector,
           sim::VPIRelationMode::Iterate, ordinal++, reference);
     }
   }

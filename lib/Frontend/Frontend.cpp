@@ -1675,18 +1675,34 @@ public:
     }
   }
 
-  void collectPackageScopeImports(const slang::ast::Scope &scope,
-                                  Operation *owner) {
+  void queueImportScope(const slang::ast::Symbol &import) {
+    const auto *scope = import.getParentScope();
+    if (!scope || scope->isUninstantiated())
+      return;
+    Operation *owner = emittedSymbolOperations.lookup(&scope->asSymbol());
+    if (isa_and_nonnull<slangir::CompilationUnitSymbolOp,
+                        slangir::PackageSymbolOp, slangir::InstanceBodySymbolOp,
+                        slangir::GenerateBlockSymbolOp,
+                        slangir::SubroutineSymbolOp>(owner) &&
+        queuedImportScopes.insert(scope).second)
+      importScopesForVPI.emplace_back(scope, owner);
+  }
+
+  void collectScopeImports(const slang::ast::Scope &scope, Operation *owner) {
     using namespace slang::ast;
     using namespace slang::syntax;
+    // IEEE 1800-2023 37.12 detail 4: an import iterates "only objects
+    // actually referenced through the import", so an explicit import that no
+    // reference resolves through has no vpiImport object. Slang keys explicit
+    // uses by source syntax and records every name a wildcard import binds in
+    // the scope; both can include uses that elaboration does not keep
+    // (tmp/slang-upstream/ISSUES.md row 4).
     llvm::SmallPtrSet<const Symbol *, 8> imported;
     for (const ExplicitImportSymbol &item :
          scope.membersOfType<ExplicitImportSymbol>()) {
       const auto *syntax = item.getSyntax();
       if (!syntax)
         continue;
-      // Named packages and compilation units are unique lexical occurrences.
-      // Slang's explicit-use information is keyed by source syntax.
       auto [read, written] = compilation.isReferenced(*syntax);
       if (read || written)
         if (const Symbol *target = item.importedSymbol())
@@ -1734,7 +1750,7 @@ public:
     std::multimap<std::string, const slang::ast::Symbol *> worklist;
     size_t nextPending = 0;
     size_t nextDependency = 0;
-    size_t nextPackageScope = 0;
+    size_t nextImportScope = 0;
     auto schedule = [&](const slang::ast::Symbol *symbol) {
       if (!emittedSymbolPaths.contains(symbol) &&
           scheduled.insert(symbol).second) {
@@ -1767,11 +1783,10 @@ public:
     // contents for every newly discovered dependency layer.
     while (nextPending != pendingReferences.size() ||
            nextDependency != semanticDependencies.size() ||
-           nextPackageScope != packageScopesForVPI.size() ||
-           !worklist.empty()) {
-      while (nextPackageScope != packageScopesForVPI.size()) {
-        auto [scope, owner] = packageScopesForVPI[nextPackageScope++];
-        collectPackageScopeImports(*scope, owner);
+           nextImportScope != importScopesForVPI.size() || !worklist.empty()) {
+      while (nextImportScope != importScopesForVPI.size()) {
+        auto [scope, owner] = importScopesForVPI[nextImportScope++];
+        collectScopeImports(*scope, owner);
       }
       while (nextPending != pendingReferences.size())
         schedule(pendingReferences[nextPending++].target);
@@ -9595,12 +9610,11 @@ private:
     if constexpr (std::derived_from<Node, slang::ast::Symbol>) {
       currentSymbolPath.push_back(getInternalSymbolName(node).getValue().str());
       emittedSymbolPaths.try_emplace(&node, currentSymbolPath);
-      [[maybe_unused]] bool isNew =
-          emittedSymbolOperations.try_emplace(&node, operation).second;
-      if constexpr (std::same_as<BareNode, slang::ast::CompilationUnitSymbol> ||
-                    std::same_as<BareNode, slang::ast::PackageSymbol>)
-        if (collectVPIReflection && isNew)
-          packageScopesForVPI.emplace_back(&node, operation);
+      emittedSymbolOperations.try_emplace(&node, operation);
+      if constexpr (std::same_as<BareNode, slang::ast::ExplicitImportSymbol> ||
+                    std::same_as<BareNode, slang::ast::WildcardImportSymbol>)
+        if (collectVPIReflection)
+          queueImportScope(node);
     }
     for (const PendingReferenceSeed &pending : currentPendingReferences)
       pendingReferences.push_back({operation, pending.target,
@@ -10660,7 +10674,8 @@ private:
   SmallVector<PendingReference, 0> pendingReferences;
   SmallVector<PendingReferenceArray, 0> pendingReferenceArrays;
   SmallVector<std::pair<const slang::ast::Scope *, Operation *>, 0>
-      packageScopesForVPI;
+      importScopesForVPI;
+  llvm::SmallPtrSet<const slang::ast::Scope *, 8> queuedImportScopes;
   SmallVector<const slang::ast::Symbol *, 0> semanticDependencies;
   SmallVector<PendingReferenceSeed, 2> currentPendingReferences;
   SmallVector<PendingReferenceArraySeed, 2> currentPendingReferenceArrays;

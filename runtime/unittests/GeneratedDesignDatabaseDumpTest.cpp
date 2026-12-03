@@ -4268,6 +4268,137 @@ TEST(GeneratedDesignDatabase, CompilationUnitImportsWritable) {
   checkCompilationUnitImports(true);
 }
 
+static void checkElaboratedImports(bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+  HeaderView header(encoded.designDatabase.data());
+  unsigned rows = 0;
+  for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
+    RelationView row(encoded.designDatabase.data() +
+                     header.getRelationOffset() + index * RelationLayout.size);
+    rows += row.getSelector() == vpiImport;
+  }
+  EXPECT_EQ(rows, 21u);
+
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto lookup = [](const char *name, vpiHandle scope = nullptr) {
+    return vpi_handle_by_name(const_cast<char *>(name), scope);
+  };
+  auto checkImports = [&](vpiHandle scope,
+                          const std::vector<std::string> &expected) {
+    ASSERT_NE(scope, nullptr);
+    vpiHandle imports = vpi_iterate(vpiImport, scope);
+    if (expected.empty()) {
+      EXPECT_EQ(imports, nullptr);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      return;
+    }
+    ASSERT_NE(imports, nullptr);
+    auto use = vpi_handle(vpiUse, imports);
+    ASSERT_NE(use, nullptr);
+    EXPECT_EQ(vpi_compare_objects(use, scope), 1);
+    vpi_release_handle(use);
+    std::vector<std::string> names;
+    while (vpiHandle imported = vpi_scan(imports)) {
+      auto name = vpi_get_str(vpiFullName, imported);
+      ASSERT_NE(name, nullptr);
+      names.emplace_back(name);
+      vpiHandle original = nullptr;
+      if (vpi_get(vpiType, imported) == uint32_t(VPIObjectKind::NettypeDecl)) {
+        auto [package, member] = llvm::StringRef(names.back()).rsplit("::");
+        auto owner = lookup((package + "::").str().c_str());
+        ASSERT_NE(owner, nullptr);
+        original = talos::test::findVPINamedMember(
+            owner, static_cast<PLI_INT32>(VPIRelationKind::NetTypedefRel),
+            member.str().c_str());
+        vpi_release_handle(owner);
+      } else {
+        original = lookup(names.back().c_str());
+      }
+      ASSERT_NE(original, nullptr) << names.back();
+      EXPECT_EQ(vpi_compare_objects(original, imported), 1);
+      auto local = vpi_get_str(vpiName, imported);
+      ASSERT_NE(local, nullptr);
+      std::string localName(local);
+      EXPECT_EQ(lookup(localName.c_str(), scope), nullptr);
+      if (writable && names.back() == "routine_origin::routine_value") {
+        s_vpi_value value{};
+        value.format = vpiIntVal;
+        value.value.integer = 17;
+        vpi_put_value(imported, &value, nullptr, vpiNoDelay);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+        vpi_get_value(original, &value);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+        EXPECT_EQ(value.value.integer, 17);
+      }
+      vpi_release_handle(original);
+      vpi_release_handle(imported);
+    }
+    llvm::sort(names);
+    EXPECT_EQ(names, expected);
+  };
+  auto checkNamedScope = [&](const char *name,
+                             const std::vector<std::string> &expected) {
+    SCOPED_TRACE(name);
+    auto scope = lookup(name);
+    ASSERT_NE(scope, nullptr);
+    checkImports(scope, expected);
+    for (const auto &imported : expected) {
+      auto localName = llvm::StringRef(imported).rsplit("::").second;
+      std::string qualified = std::string(name) + "." + localName.str();
+      EXPECT_EQ(lookup(qualified.c_str()), nullptr);
+    }
+    vpi_release_handle(scope);
+  };
+  auto roots = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(roots, nullptr);
+  unsigned units = 0;
+  while (auto root = vpi_scan(roots)) {
+    if (vpi_get(vpiType, root) == vpiPackage && vpi_get(vpiUnit, root)) {
+      ++units;
+      checkImports(root, {"unit_origin::UNIT_WIDTH"});
+    }
+    vpi_release_handle(root);
+  }
+  EXPECT_EQ(units, 1u);
+  checkNamedScope("top", {"local_origin::signal_t"});
+  for (const char *instance : {"top.used", "top.clone"}) {
+    checkNamedScope(instance, {"leaf_origin::ACTIVE_WIDTH",
+                               "leaf_origin::EXPLICIT_ACTIVE",
+                               "leaf_origin::HEADER_WIDTH"});
+    std::string branch = std::string(instance) + ".active";
+    checkNamedScope(branch.c_str(), {"implicit_origin::incoming",
+                                     "implicit_origin::wildcard_only",
+                                     "local_origin::GENERATE_WIDTH",
+                                     "local_origin::callee_value"});
+    for (const char *suffix :
+         {".connected", ".by_wildcard", ".distinct_wildcard"})
+      checkNamedScope((branch + suffix).c_str(), {});
+    checkNamedScope((branch + ".routine").c_str(),
+                    {"routine_origin::routine_value"});
+  }
+  checkNamedScope("top.iface",
+                  {"local_origin::IFACE_WIDTH", "local_origin::signal_t"});
+  checkNamedScope("top.prog", {"local_origin::PROGRAM_WIDTH"});
+}
+
+TEST(GeneratedDesignDatabase, ElaboratedImportsRead) {
+  checkElaboratedImports(false);
+}
+
+TEST(GeneratedDesignDatabase, ElaboratedImportsWritable) {
+  checkElaboratedImports(true);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitClassIdentities) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};
