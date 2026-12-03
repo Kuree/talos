@@ -5216,6 +5216,15 @@ static auto nativeOrderingKey(const talos_rt_context &context,
                     rank, sequence};
 }
 
+// IEEE 1800-2023 4.4, 4.5, 9.4.2: an eval cut that must run foreign or
+// Pre-NBA work returns the continuation to the plan entry. The plan stays
+// installed: run_aot runs the work on the runtime side and re-enters it, so
+// generated ready bits and staged NBAs are not lost to a snapshot deopt.
+static talos_rt_status evalCutHandoffUnlocked(talos_rt_context *context) {
+  context->nativeScheduleEvalCutHandoff = true;
+  return TALOS_RT_TIER_UNAVAILABLE;
+}
+
 // A generated pre-NBA call drains only Active and Inactive (1800-2023
 // 4.4.2, 4.5). If the earlier calendars are empty, a small set of simple
 // waiters can be ordered directly. SIZE_MAX is the NBA cut, nullopt asks
@@ -5328,6 +5337,28 @@ static talos_rt_status recordSlotProgress(talos_rt_context *context) {
     return context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
   ++context->schedulerSlotProgress;
   return TALOS_RT_OK;
+}
+
+/// A coordinator the runtime itself called stopped at an eval cut with
+/// TIER_UNAVAILABLE (evalCutHandoffUnlocked): it needs foreign or Pre-NBA
+/// work run first, and nothing above it exports a continuation. IEEE
+/// 1800-2023 4.4.3.3: the Pre-NBA point precedes the NBA commit, so run it
+/// now, then call the coordinator again (its staged state is generated
+/// memory, as at a yield). Other work (a timed callback, a pending stop, an
+/// unscoped actor) is selected by the next iteration of the loop. Any other
+/// TIER_UNAVAILABLE stays an error.
+static talos_rt_status
+resumeAbortedCoordinatorUnlocked(talos_rt_context *context) {
+  if (!context->nativeScheduleEvalCutHandoff)
+    return TALOS_RT_TIER_UNAVAILABLE;
+  context->nativeScheduleEvalCutHandoff = false;
+  context->nativeScheduleClockIngressPending = true;
+  if (!vpiPreNBASyncDueUnlocked(context))
+    return TALOS_RT_OK;
+  ContextMutexLock lock(context);
+  talos_rt_status status = talos_rt_vpi_dispatch_sync_callbacks_unlocked(
+      context, TALOS_RT_VPI_SYNC_PRE_NBA);
+  return status == TALOS_RT_OK ? recordSlotProgress(context) : status;
 }
 
 template <typename Readmit>
@@ -5694,7 +5725,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // exports captured NBAs before invoking foreign code; never advance
         // the NBA or recapture its RHS here (4.9.4/10.4.2).
         if (options.stopBeforeNBA)
-          return TALOS_RT_TIER_UNAVAILABLE;
+          return evalCutHandoffUnlocked(context);
         talos_rt_status status =
             talos_rt_vpi_dispatch_time_callbacks_unlocked(context);
         if (status != TALOS_RT_OK)
@@ -5771,7 +5802,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // the eval continuation exports its captured NBAs first.
         if (options.stopBeforeNBA && context->vpiState &&
             talos_rt_vpi_termination_pending(context))
-          return TALOS_RT_TIER_UNAVAILABLE;
+          return evalCutHandoffUnlocked(context);
         enterFinalPhaseUnlocked(context);
         if (context->schedulerStatus != TALOS_RT_OK)
           return context->schedulerStatus;
@@ -5838,6 +5869,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                   ? TALOS_RT_RUNTIME_YIELD_COMMIT
                   : TALOS_RT_RUNTIME_YIELD_ALLOWED,
               !options.nativePlan);
+          if (status == TALOS_RT_TIER_UNAVAILABLE)
+            status = resumeAbortedCoordinatorUnlocked(context);
           if (status != TALOS_RT_OK)
             return status;
           continue;
@@ -6462,9 +6495,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
       // between (LRM 4.4-4.5, 10.4.2). A due VPI Pre-NBA point precedes the
       // continuation's captured NBA events (4.4.3.3) and runs foreign code:
       // as for a timed callback above, the continuation exports them, and
-      // the runtime runs the rest of the simulation.
+      // the runtime runs the work and re-enters the plan (run_aot).
       if (options.stopBeforeNBA && vpiPreNBASyncPending)
-        return TALOS_RT_TIER_UNAVAILABLE;
+        return evalCutHandoffUnlocked(context);
       if (options.returnGeneratedIngress || options.stopBeforeNBA)
         return TALOS_RT_OK;
       ContextMutexLock lock(context);
@@ -6489,6 +6522,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           : firstCut                        ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
                                             : TALOS_RT_RUNTIME_YIELD_ALLOWED,
           !options.nativePlan);
+      if (status == TALOS_RT_TIER_UNAVAILABLE)
+        status = resumeAbortedCoordinatorUnlocked(context);
       if (status != TALOS_RT_OK)
         return status;
       continue;
@@ -6672,7 +6707,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             // LRM 38.34/4.9.4: export pending captures before unknown foreign
             // effects. Return before consuming a wait, ready bit or source
             // continuation, including the compiled-node execution below.
-            return TALOS_RT_TIER_UNAVAILABLE;
+            return evalCutHandoffUnlocked(context);
         }
         if (candidate.suspendedAOTActorSlot != UINT32_MAX &&
             candidate.callers.empty()) {

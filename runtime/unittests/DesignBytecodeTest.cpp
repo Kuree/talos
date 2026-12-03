@@ -15381,6 +15381,110 @@ TEST(VPI, TimersShareCalendarAndSupportCancellationAndRearming) {
   talos_rt_v1_context_destroy(context);
 }
 
+namespace {
+// A runtime-calendar plan in miniature: one generated owner whose ready bit is
+// pending, an NBA it stages, and the NBA cut it asks the runtime to prepare.
+struct EvalCutPlanState {
+  std::array<talos_rt_process_instance_v1 *, 1> actors{};
+  uint32_t ownerReady = 1;
+  uint32_t ownerRuns = 0;
+  bool staged = false;
+  uint32_t commits = 0;
+  uint32_t runs = 0;
+  uint32_t timerRuns = 0;
+};
+
+talos_rt_status evalCutPlanBind(void *opaque, talos_rt_context *, uint32_t slot,
+                                talos_rt_process_instance_v1 *instance) {
+  auto *state = static_cast<EvalCutPlanState *>(opaque);
+  if (!state || slot != 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  state->actors[0] = instance;
+  return TALOS_RT_OK;
+}
+
+talos_rt_status evalCutPlanRun(void *opaque, talos_rt_context *context) {
+  auto *state = static_cast<EvalCutPlanState *>(opaque);
+  ++state->runs;
+  if (state->ownerReady) {
+    state->ownerReady = 0;
+    ++state->ownerRuns;
+    state->staged = true;
+  }
+  uint32_t region = UINT32_MAX;
+  // The coordinator's NBA cut (IEEE 1800-2023 4.5): a due timed VPI callback
+  // makes the runtime return the continuation to the plan entry.
+  talos_rt_status status =
+      talos_rt_v1_scheduler_prepare_eval_nba(context, &region);
+  if (status != TALOS_RT_OK)
+    return status;
+  if (state->staged) {
+    state->staged = false;
+    ++state->commits;
+  }
+  return TALOS_RT_OK;
+}
+
+PLI_INT32 evalCutTimerCallback(p_cb_data data) {
+  ++reinterpret_cast<EvalCutPlanState *>(data->user_data)->timerRuns;
+  return 0;
+}
+} // namespace
+
+// IEEE 1800-2023 4.4, 4.5, 9.4.2, 38.36.2: a timed callback due at an eval
+// cut runs foreign code, so the cut returns its continuation to the plan
+// entry (TALOS_RT_TIER_UNAVAILABLE). That is a handoff, not evidence against
+// the generated schedule: the runtime runs the callback and re-enters the
+// plan, which runs its pending owner once and commits its staged NBA once. A
+// snapshot deoptimization would instead leave the generated owner's ready bit
+// and staged NBA with no one to run them.
+TEST(VPI, EvalCutTimedCallbackHandsOffWithoutDeoptimizing) {
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(context), TALOS_RT_OK);
+  EvalCutPlanState state;
+  talos_rt_native_schedule_plan plan{};
+  plan.size = sizeof(plan);
+  plan.graph_layout_checksum = fixture.execution.checksum;
+  plan.mutable_state = &state;
+  plan.mutable_state_size = sizeof(state);
+  plan.actor_capacity = 1;
+  plan.bind = evalCutPlanBind;
+  plan.run = evalCutPlanRun;
+  plan.fallback_snapshot = planSnapshot;
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  // The cut is only reachable from a runtime-calendar plan's generated code;
+  // stand in for its flags after the structural validation.
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+                TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  s_vpi_time delay{};
+  delay.type = vpiSimTime;
+  s_cb_data callback{};
+  callback.reason = cbAfterDelay;
+  callback.cb_rtn = evalCutTimerCallback;
+  callback.time = &delay;
+  callback.user_data = reinterpret_cast<PLI_BYTE8 *>(&state);
+  ASSERT_NE(vpi_register_cb(&callback), nullptr);
+
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(state.timerRuns, 1u);
+  EXPECT_EQ(state.ownerRuns, 1u);
+  EXPECT_EQ(state.commits, 1u);
+  EXPECT_EQ(state.runs, 2u);
+  EXPECT_FALSE(context->nativeScheduleDeoptimized);
+  EXPECT_EQ(context->signalDiagnostics.aotFallbacks, 0u);
+  EXPECT_EQ(context->nativeSchedulePlan, &plan);
+  // The next entry runs the generated plan, not the runtime scheduler.
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(state.runs, 3u);
+  EXPECT_FALSE(context->nativeScheduleDeoptimized);
+  talos_rt_v1_context_destroy(context);
+}
+
 std::vector<std::pair<uint64_t, PLI_INT32>> syncProbeCalls;
 
 PLI_INT32 syncProbeCallback(p_cb_data data) {

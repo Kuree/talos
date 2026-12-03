@@ -3645,6 +3645,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
   auto needsTransientHandoff = [&] {
     ContextMutexLock lock(context);
     return context->nativeScheduleExternalWritePending ||
+           context->nativeScheduleEvalCutHandoff ||
            (context->nativeScopedWrite &&
             context->nativeScopedWrite->aliasReprepare) ||
            (context->observedWriters &&
@@ -3663,6 +3664,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
       ContextMutexLock lock(context);
       context->postponedHooksDisarmed = false;
       context->postponedObserversPending = false;
+      context->nativeScheduleEvalCutHandoff = false;
       if (context->nativeScopedWrite)
         context->nativeScopedWrite->aliasReprepare = false;
       if (plan->state_bit_count != 0 &&
