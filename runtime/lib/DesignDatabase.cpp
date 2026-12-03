@@ -4483,6 +4483,7 @@ bool validateExpressions(
   }
   uint64_t nextNode = 0, nextOperand = 0, nextShape = 0;
   std::unordered_set<std::string> templateKeys;
+  std::vector<bool> symbolicBoundTemplates;
   for (uint32_t index = 0; index != database.expressionTemplateCount; ++index) {
     const uint8_t *recipe = database.data + database.expressionTemplates +
                             uint64_t{index} * kExpressionTemplateSize;
@@ -4721,8 +4722,34 @@ bool validateExpressions(
       using Bound = talos::reflection::VPITemporalBound;
       auto readBound = [&](uint32_t child) -> Bound {
         uint32_t operand = readOperand(child);
-        if (operand & kExpressionOperandLeafFlag)
-          return {};
+        if (operand & kExpressionOperandLeafFlag) {
+          uint32_t leafIndex = operand & ~kExpressionOperandLeafFlag;
+          if (definitionDefault || leafIndex >= leaves)
+            return {};
+          const uint8_t *shape =
+              database.data + database.expressionLeafShapes +
+              (nextShape + leafIndex) * kExpressionLeafShapeSize;
+          if (!talos::reflection::isVPIAssertionFormal(read16(shape + 4)))
+            return {};
+          uint32_t semantic = read32(shape);
+          if (semantic != UINT32_MAX) {
+            if (semantic >= database.semanticTypeCount)
+              return {};
+            uint32_t kind = read32(database.data + database.semanticTypes +
+                                   uint64_t{semantic} * kSemanticTypeSize) &
+                            0xff;
+            if (kind != TALOS_RT_DESIGN_SEMANTIC_SHORT_INT &&
+                kind != TALOS_RT_DESIGN_SEMANTIC_INT &&
+                kind != TALOS_RT_DESIGN_SEMANTIC_LONG_INT)
+              return {};
+          }
+          if (symbolicBoundTemplates.empty())
+            symbolicBoundTemplates.resize(database.expressionTemplateCount);
+          symbolicBoundTemplates[index] = true;
+          // Bound leaves are occurrence slots. Compare their formal identities
+          // after applying the root's leaf bindings.
+          return {Bound::Symbolic, leafIndex};
+        }
         const uint8_t *bound = expressionNode(database, recipe, operand);
         if (!bound || read16(bound) != uint16_t(Kind::Constant))
           return {};
@@ -5484,9 +5511,38 @@ bool validateExpressions(
     if (!formalProjection && !talos::reflection::vpiObjectSetContains(
                                  edge->targets, uint32_t(rootKind)))
       return false;
+    bool hasSymbolicBounds = !symbolicBoundTemplates.empty() &&
+                             symbolicBoundTemplates[read32(root + 4)];
+    if (hasSymbolicBounds && !assertionBody)
+      return false;
     for (uint32_t ordinal = 0; ordinal != read32(recipe + 8); ++ordinal) {
       const uint8_t *node = expressionNode(database, recipe, ordinal);
       Kind kind = static_cast<Kind>(read16(node));
+      if (hasSymbolicBounds && kind == Kind::Operation &&
+          read32(node + 4) == UINT32_MAX &&
+          (talos::reflection::expressionSourceFlags(read32(node + 28)) &
+           talos::reflection::expressionTemporal)) {
+        uint32_t code = read16(node + 2);
+        uint32_t first = talos::reflection::firstVPITemporalBound(code);
+        uint64_t previous = 0;
+        for (uint32_t child = first; child < read32(node + 12); ++child) {
+          uint32_t operand = read32(
+              database.data + database.expressionOperands +
+              (uint64_t{read32(recipe + 12)} + read32(node + 8) + child) *
+                  kExpressionOperandSize);
+          if (!(operand & kExpressionOperandLeafFlag))
+            continue;
+          ExpressionLeafInfo leaf;
+          if (!expressionLeaf(database, root,
+                              operand & ~kExpressionOperandLeafFlag, leaf) ||
+              !isStaticObjectOffset(database, leaf.cursor) ||
+              talos::reflection::decodeAssertionFormalDirection(
+                  read16(database.data + leaf.cursor + 30)) != 5 ||
+              (previous == leaf.cursor && code != 90 && code != 91))
+            return false;
+          previous = leaf.cursor;
+        }
+      }
       if (kind == Kind::Operation && read32(node + 4) == UINT32_MAX &&
           read32(node + 28) == talos::reflection::expressionLetTemplate &&
           !letTemplateRoot)

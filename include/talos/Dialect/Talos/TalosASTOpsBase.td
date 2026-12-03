@@ -40,6 +40,9 @@ def TalosVerifyRepetitionMetadata
     : NativeOpTrait<"VerifyRepetitionMetadata">;
 def TalosVerifySequenceRangeMetadata
     : NativeOpTrait<"VerifySequenceRangeMetadata">;
+def TalosLexicalAssertionBody : NativeOpTrait<"LexicalAssertionBody">;
+def TalosVerifyLexicalSequenceDelays
+    : NativeOpTrait<"VerifyLexicalSequenceDelays">;
 def TalosVerifyAssertionDeclarationMetadata
     : NativeOpTrait<"VerifyAssertionDeclarationMetadata">;
 def TalosVerifyAssertionInvocationMetadata
@@ -996,11 +999,13 @@ class TalosSimpleAssertionASTNodeOp<string mnemonic>
     OptionalAttr<TalosSVSequenceRepetitionKind>:$repetition_kind,
     OptionalAttr<I64Attr>:$repetition_min,
     OptionalAttr<I64Attr>:$repetition_max,
-    BoolAttr:$repetition_is_unbounded
+    BoolAttr:$repetition_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [TalosVerifyRepetitionMetadata]>;
 
 class TalosSequenceConcatAssertionASTNodeOp<string mnemonic>
-    : TalosAssertionASTNodeOp<mnemonic, (ins DictArrayAttr:$delays)>;
+    : TalosAssertionASTNodeOp<mnemonic, (ins DictArrayAttr:$delays),
+        [TalosVerifyLexicalSequenceDelays]>;
 
 class TalosSequenceWithMatchAssertionASTNodeOp<string mnemonic>
     : TalosAssertionASTNodeOp<mnemonic, (ins
@@ -1009,7 +1014,8 @@ class TalosSequenceWithMatchAssertionASTNodeOp<string mnemonic>
     OptionalAttr<TalosSVSequenceRepetitionKind>:$repetition_kind,
     OptionalAttr<I64Attr>:$repetition_min,
     OptionalAttr<I64Attr>:$repetition_max,
-    BoolAttr:$repetition_is_unbounded
+    BoolAttr:$repetition_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [TalosVerifyRepetitionMetadata]>;
 
 class TalosUnaryAssertionASTNodeOp<string mnemonic>
@@ -1018,7 +1024,8 @@ class TalosUnaryAssertionASTNodeOp<string mnemonic>
     BoolAttr:$has_range,
     OptionalAttr<I64Attr>:$range_min,
     OptionalAttr<I64Attr>:$range_max,
-    BoolAttr:$range_is_unbounded
+    BoolAttr:$range_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [TalosVerifySequenceRangeMetadata]>;
 
 class TalosBinaryAssertionASTNodeOp<string mnemonic>
@@ -1381,7 +1388,8 @@ def SVSourceConcatenationOp
 }
 
 def SVAssertionBodyOp
-    : TalosASTNodeOp<"sv.source.assertion_body", [HasParent<"::mlir::ModuleOp">],
+    : TalosASTNodeOp<"sv.source.assertion_body",
+        [HasParent<"::mlir::ModuleOp">, TalosLexicalAssertionBody],
         (ins SymbolRefAttr:$declaration)> {
   let summary = "lexical body of a sequence or property declaration";
   let description = [{

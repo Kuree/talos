@@ -958,6 +958,59 @@ public:
   }
 };
 
+template <typename ConcreteType>
+class LexicalAssertionBody
+    : public TraitBase<ConcreteType, LexicalAssertionBody> {};
+
+inline LogicalResult verifyLexicalAssertionBounds(Operation *op,
+                                                  Attribute bounds) {
+  auto values = dyn_cast<ArrayAttr>(bounds);
+  bool insideBody = false;
+  for (auto *parent = op->getParentOp(); parent; parent = parent->getParentOp())
+    if (parent->hasTrait<LexicalAssertionBody>()) {
+      insideBody = true;
+      break;
+    }
+  if (!insideBody || !values || values.empty() || values.size() > 2)
+    return op->emitOpError("symbolic bounds require a lexical assertion body");
+  bool symbolic = false;
+  for (auto [index, value] : llvm::enumerate(values)) {
+    if (isa<SymbolRefAttr>(value)) {
+      symbolic = true;
+      continue;
+    }
+    if (auto number = dyn_cast<IntegerAttr>(value);
+        number && number.getType().isInteger(64) &&
+        !number.getValue().isNegative())
+      continue;
+    if (index == 1 && isa<UnitAttr>(value))
+      continue; // Written '$'.
+    return op->emitOpError("invalid lexical assertion bound");
+  }
+  if (!symbolic)
+    return op->emitOpError("requires at least one symbolic assertion bound");
+  return success();
+}
+
+template <typename ConcreteType>
+class VerifyLexicalSequenceDelays
+    : public TraitBase<ConcreteType, VerifyLexicalSequenceDelays> {
+public:
+  static LogicalResult verifyTrait(Operation *op) {
+    for (Attribute value : cast<ConcreteType>(op).getDelays()) {
+      auto delay = cast<DictionaryAttr>(value);
+      if (auto bounds = delay.get("lexical_bounds")) {
+        if (delay.contains("min") || delay.contains("max") ||
+            delay.contains("is_unbounded"))
+          return op->emitOpError("symbolic delay also has a numeric range");
+        if (failed(verifyLexicalAssertionBounds(op, bounds)))
+          return failure();
+      }
+    }
+    return success();
+  }
+};
+
 inline LogicalResult verifySequenceRange(Operation *op, StringRef label,
                                          bool present, bool unbounded,
                                          bool hasMinimum, bool hasMaximum,
@@ -983,6 +1036,13 @@ class VerifyRepetitionMetadata
 public:
   static LogicalResult verifyTrait(Operation *op) {
     ConcreteType concrete = cast<ConcreteType>(op);
+    if (auto bounds = concrete.getLexicalBoundsAttr()) {
+      if (!concrete.getHasRepetition() || !concrete.getRepetitionKind() ||
+          concrete.getRepetitionMin() || concrete.getRepetitionMax() ||
+          concrete.getRepetitionIsUnbounded())
+        return op->emitOpError("invalid symbolic repetition metadata");
+      return verifyLexicalAssertionBounds(op, bounds);
+    }
     return verifySequenceRange(op, "repetition", concrete.getHasRepetition(),
                                concrete.getRepetitionIsUnbounded(),
                                concrete.getRepetitionMin().has_value(),
@@ -998,6 +1058,12 @@ class VerifySequenceRangeMetadata
 public:
   static LogicalResult verifyTrait(Operation *op) {
     ConcreteType concrete = cast<ConcreteType>(op);
+    if (auto bounds = concrete.getLexicalBoundsAttr()) {
+      if (!concrete.getHasRange() || concrete.getRangeMin() ||
+          concrete.getRangeMax() || concrete.getRangeIsUnbounded())
+        return op->emitOpError("invalid symbolic property range metadata");
+      return verifyLexicalAssertionBounds(op, bounds);
+    }
     return verifySequenceRange(
         op, "range", concrete.getHasRange(), concrete.getRangeIsUnbounded(),
         concrete.getRangeMin().has_value(), concrete.getRangeMax().has_value(),

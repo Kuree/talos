@@ -39,6 +39,9 @@ def SlangVerifyRepetitionMetadata
     : NativeOpTrait<"VerifyRepetitionMetadata">;
 def SlangVerifySequenceRangeMetadata
     : NativeOpTrait<"VerifySequenceRangeMetadata">;
+def SlangLexicalAssertionBody : NativeOpTrait<"LexicalAssertionBody">;
+def SlangVerifyLexicalSequenceDelays
+    : NativeOpTrait<"VerifyLexicalSequenceDelays">;
 def SlangVerifyAssertionDeclarationMetadata
     : NativeOpTrait<"VerifyAssertionDeclarationMetadata">;
 def SlangVerifyAssertionInvocationMetadata
@@ -984,11 +987,13 @@ class SlangSimpleAssertionASTNodeOp<string mnemonic>
     OptionalAttr<SlangSequenceRepetitionKind>:$repetition_kind,
     OptionalAttr<I64Attr>:$repetition_min,
     OptionalAttr<I64Attr>:$repetition_max,
-    BoolAttr:$repetition_is_unbounded
+    BoolAttr:$repetition_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [SlangVerifyRepetitionMetadata]>;
 
 class SlangSequenceConcatAssertionASTNodeOp<string mnemonic>
-    : SlangAssertionASTNodeOp<mnemonic, (ins DictArrayAttr:$delays)>;
+    : SlangAssertionASTNodeOp<mnemonic, (ins DictArrayAttr:$delays),
+        [SlangVerifyLexicalSequenceDelays]>;
 
 class SlangSequenceWithMatchAssertionASTNodeOp<string mnemonic>
     : SlangAssertionASTNodeOp<mnemonic, (ins
@@ -997,7 +1002,8 @@ class SlangSequenceWithMatchAssertionASTNodeOp<string mnemonic>
     OptionalAttr<SlangSequenceRepetitionKind>:$repetition_kind,
     OptionalAttr<I64Attr>:$repetition_min,
     OptionalAttr<I64Attr>:$repetition_max,
-    BoolAttr:$repetition_is_unbounded
+    BoolAttr:$repetition_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [SlangVerifyRepetitionMetadata]>;
 
 class SlangUnaryAssertionASTNodeOp<string mnemonic>
@@ -1006,7 +1012,8 @@ class SlangUnaryAssertionASTNodeOp<string mnemonic>
     BoolAttr:$has_range,
     OptionalAttr<I64Attr>:$range_min,
     OptionalAttr<I64Attr>:$range_max,
-    BoolAttr:$range_is_unbounded
+    BoolAttr:$range_is_unbounded,
+    OptionalAttr<ArrayAttr>:$lexical_bounds
   ), [SlangVerifySequenceRangeMetadata]>;
 
 class SlangBinaryAssertionASTNodeOp<string mnemonic>
@@ -1349,7 +1356,8 @@ def SourceConcatenationOp
 }
 
 def AssertionBodyOp
-    : SlangASTNodeOp<"sv.source.assertion_body", [HasParent<"::mlir::ModuleOp">],
+    : SlangASTNodeOp<"sv.source.assertion_body",
+        [HasParent<"::mlir::ModuleOp">, SlangLexicalAssertionBody],
         (ins SymbolRefAttr:$declaration)> {
   let summary = "lexical body of a sequence or property declaration";
   let description = [{

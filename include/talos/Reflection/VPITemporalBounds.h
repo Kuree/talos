@@ -8,7 +8,7 @@
 namespace talos::reflection {
 
 struct VPITemporalBound {
-  enum Kind { Invalid, Finite, Unbounded } kind = Invalid;
+  enum Kind { Invalid, Finite, Unbounded, Symbolic } kind = Invalid;
   uint64_t value = 0;
 };
 
@@ -38,15 +38,24 @@ bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
   if (first >= count)
     return true;
   VPITemporalBound lower = readBound(first);
-  if (lower.kind != VPITemporalBound::Finite)
+  if (lower.kind != VPITemporalBound::Finite &&
+      lower.kind != VPITemporalBound::Symbolic)
     return false;
   if (code == 89)
-    return lower.value != 1;
+    return lower.kind == VPITemporalBound::Symbolic || lower.value != 1;
   if (first + 1 == count)
     return true;
   VPITemporalBound upper = readBound(first + 1);
   if (upper.kind == VPITemporalBound::Unbounded)
     return !(code == 90 && strong) && !(code == 91 && !strong);
+  if (upper.kind == VPITemporalBound::Invalid)
+    return false;
+  // A declaration has no numeric value for a formal. Its actual value and
+  // order are checked at binding. The symbolic value identifies the formal.
+  if (lower.kind == VPITemporalBound::Symbolic ||
+      upper.kind == VPITemporalBound::Symbolic)
+    return lower.kind != upper.kind || lower.value != upper.value ||
+           code == 90 || code == 91;
   if (upper.kind != VPITemporalBound::Finite)
     return false;
   return upper.value > lower.value ||

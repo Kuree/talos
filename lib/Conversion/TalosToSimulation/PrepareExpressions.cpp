@@ -359,6 +359,7 @@ struct TemporalOperands {
   std::optional<bool> strength;
   SmallVector<Operation *, 3> expressions;
   SmallVector<std::optional<int64_t>, 2> bounds;
+  ArrayAttr lexicalBounds;
   unsigned leftSequenceCount = 0;
   SmallVector<Operation *> firstOperandMatchItems;
 };
@@ -409,6 +410,7 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
       result.strength = op == Operator::SUntil || op == Operator::SUntilWith;
   } else if (auto unary = dyn_cast<semantic::SVUnaryAssertionExprOp>(source)) {
     using Operator = semantic::SVAssertionUnaryOperator;
+    result.lexicalBounds = unary.getLexicalBoundsAttr();
     switch (unary.getOperatorKind()) {
     case Operator::Not:
       result.code = 3;
@@ -417,8 +419,9 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
     case Operator::SNextTime:
       result.code = 89;
       result.strength = unary.getOperatorKind() == Operator::SNextTime;
-      if (int64_t bound = unary.getRangeMin().value_or(1); bound != 1)
-        result.bounds.push_back(bound);
+      if (!result.lexicalBounds)
+        if (int64_t bound = unary.getRangeMin().value_or(1); bound != 1)
+          result.bounds.push_back(bound);
       break;
     case Operator::Always:
     case Operator::SAlways:
@@ -427,8 +430,10 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
       auto op = unary.getOperatorKind();
       result.code = op == Operator::Always || op == Operator::SAlways ? 90 : 91;
       result.strength = op == Operator::SAlways || op == Operator::SEventually;
-      result.bounds.push_back(unary.getRangeMin().value_or(0));
-      result.bounds.push_back(unary.getRangeMax());
+      if (!result.lexicalBounds) {
+        result.bounds.push_back(unary.getRangeMin().value_or(0));
+        result.bounds.push_back(unary.getRangeMax());
+      }
       break;
     }
     }
@@ -448,11 +453,14 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
     result.code = repetition == Repetition::Consecutive ? 60
                   : repetition == Repetition::GoTo      ? 61
                                                         : 59;
-    int64_t lower = simple.getRepetitionMin().value_or(0);
-    auto upper = simple.getRepetitionMax();
-    result.bounds.push_back(lower);
-    if (upper != lower)
-      result.bounds.push_back(upper);
+    result.lexicalBounds = simple.getLexicalBoundsAttr();
+    if (!result.lexicalBounds) {
+      int64_t lower = simple.getRepetitionMin().value_or(0);
+      auto upper = simple.getRepetitionMax();
+      result.bounds.push_back(lower);
+      if (upper != lower)
+        result.bounds.push_back(upper);
+    }
   } else if (auto sequence =
                  dyn_cast<semantic::SVSequenceConcatExprOp>(source)) {
     auto children = getChildren(sequence);
@@ -464,7 +472,8 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
     auto delay = cast<DictionaryAttr>(delays[count - 1]);
     auto minimum = delay.getAs<IntegerAttr>("min");
     auto maximum = delay.getAs<IntegerAttr>("max");
-    if (!minimum)
+    result.lexicalBounds = delay.getAs<ArrayAttr>("lexical_bounds");
+    if (!minimum && !result.lexicalBounds)
       return std::nullopt;
     bool binary = count > 1;
     result.code = binary ? 54 : 53;
@@ -473,10 +482,12 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
       result.leftSequenceCount = count - 1;
     }
     result.expressions.push_back(children[count - 1]);
-    result.bounds.push_back(minimum.getInt());
-    if (!maximum || maximum.getInt() != minimum.getInt())
-      result.bounds.push_back(maximum ? std::optional(maximum.getInt())
-                                      : std::nullopt);
+    if (minimum) {
+      result.bounds.push_back(minimum.getInt());
+      if (!maximum || maximum.getInt() != minimum.getInt())
+        result.bounds.push_back(maximum ? std::optional(maximum.getInt())
+                                        : std::nullopt);
+    }
     return result;
   } else if (isa<semantic::SVFirstMatchAssertionExprOp,
                  semantic::SVSequenceWithMatchExprOp>(source)) {
@@ -492,11 +503,14 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
           children.size() != matched.getMatchItemCount() + 1)
         return std::nullopt;
       result.code = 60; // vpiConsecutiveRepeatOp
-      int64_t lower = matched.getRepetitionMin().value_or(0);
-      auto upper = matched.getRepetitionMax();
-      result.bounds.push_back(lower);
-      if (upper != lower)
-        result.bounds.push_back(upper);
+      result.lexicalBounds = matched.getLexicalBoundsAttr();
+      if (!result.lexicalBounds) {
+        int64_t lower = matched.getRepetitionMin().value_or(0);
+        auto upper = matched.getRepetitionMax();
+        result.bounds.push_back(lower);
+        if (upper != lower)
+          result.bounds.push_back(upper);
+      }
     }
     result.expressions.push_back(children.front());
     llvm::append_range(result.firstOperandMatchItems,
@@ -634,8 +648,9 @@ static SequenceClockPartition partitionSequenceClocks(Operation *expression,
         auto delay = dyn_cast<DictionaryAttr>(delays[ordinal]);
         auto minimum = delay ? delay.getAs<IntegerAttr>("min") : IntegerAttr{};
         auto maximum = delay ? delay.getAs<IntegerAttr>("max") : IntegerAttr{};
-        if (!minimum || minimum.getInt() < 0 ||
-            (maximum && maximum.getInt() < minimum.getInt()))
+        bool symbolic = delay && delay.contains("lexical_bounds");
+        if (!symbolic && (!minimum || minimum.getInt() < 0 ||
+                          (maximum && maximum.getInt() < minimum.getInt())))
           return std::nullopt;
         auto part = self(self, child, clock);
         if (!part)
@@ -643,8 +658,8 @@ static SequenceClockPartition partitionSequenceClocks(Operation *expression,
         auto [first, last] = *part;
         if (ordinal == 0) {
           joined = *part;
-          if (delay.contains("source_range") || minimum.getInt() != 0 ||
-              !maximum || maximum.getInt() != 0) {
+          if (symbolic || delay.contains("source_range") ||
+              minimum.getInt() != 0 || !maximum || maximum.getInt() != 0) {
             auto &segment = result.segments[first];
             segment.body =
                 addBody({source, delay, noSequencePart, segment.body});
@@ -660,7 +675,7 @@ static SequenceClockPartition partitionSequenceClocks(Operation *expression,
           if (first != last)
             joined.second = last;
         } else {
-          if (!maximum || minimum.getInt() != maximum.getInt() ||
+          if (symbolic || !maximum || minimum.getInt() != maximum.getInt() ||
               minimum.getInt() > 1)
             return std::nullopt;
           following.strictHandoff = minimum.getInt() == 1;
@@ -877,6 +892,39 @@ VPIExpressionMaterializer::resolveImpl(
     }
     return success(succeeded(appendChild(index, std::move(operand))));
   };
+  bool missingLexicalBound = false;
+  auto appendLexicalBounds = [&](size_t index, Operation *source,
+                                 ArrayAttr bounds) -> LogicalResult {
+    if (!lexicalAssertion)
+      return source->emitError("symbolic bound requires a lexical assertion");
+    bool propertyRange = plan[index].code == 90 || plan[index].code == 91;
+    SmallVector<Attribute, 2> values(bounds.begin(), bounds.end());
+    if (propertyRange && values.size() == 1)
+      values.push_back(values.front());
+    else if (!propertyRange && values.size() == 2 && values[0] == values[1])
+      values.pop_back();
+    for (Attribute value : values) {
+      if (auto formal = dyn_cast<SymbolRefAttr>(value)) {
+        auto *declaration = sourceSymbols.lookupSymbolIn(module, formal);
+        auto endpoint = declarations.resolveDeclaration(declaration);
+        if (!endpoint || !reflection::isVPIAssertionFormal(endpoint->kind)) {
+          missingLexicalBound = true;
+          return success();
+        }
+        Planned operand{source, endpoint};
+        operand.kind = endpoint->kind;
+        if (failed(appendChild(index, std::move(operand))))
+          return failure();
+      } else {
+        auto number = dyn_cast<IntegerAttr>(value);
+        if (failed(appendTemporalBound(index, source,
+                                       number ? std::optional(number.getInt())
+                                              : std::nullopt)))
+          return failure();
+      }
+    }
+    return success();
+  };
   if (clockingSkew) {
     bool implicit = isa<semantic::SVClockingBlockSymbolOp>(expression);
     bool oneStep = isa<semantic::SVOneStepDelayControlOp>(expression) ||
@@ -942,6 +990,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (failed(child) || failed(self(self, *child, partition, operand)))
         return failure();
     }
+    if (auto bounds = body.delay.getAs<ArrayAttr>("lexical_bounds"))
+      return appendLexicalBounds(index, body.source, bounds);
     auto minimum = body.delay.getAs<IntegerAttr>("min");
     auto maximum = body.delay.getAs<IntegerAttr>("max");
     if (failed(appendTemporalBound(index, body.source, minimum.getInt())))
@@ -1129,8 +1179,11 @@ VPIExpressionMaterializer::resolveImpl(
       }
       pendingMatchItems.erase(pending);
     }
-    if (partitioned)
+    if (partitioned) {
+      if (missingLexicalBound)
+        return unsupported();
       continue;
+    }
     plan[index].source = source;
     if ((plan[index].clockEvent || proceduralEvent) &&
         isa<semantic::SVMemberAccessExpressionOp>(source) &&
@@ -1454,9 +1507,6 @@ VPIExpressionMaterializer::resolveImpl(
         flags |= reflection::expressionStrengthKnown |
                  (*strength ? reflection::expressionStrong : 0);
       plan[index].sourceFlags = flags;
-      if (!reflection::validVPITemporalArity(code, children.size() +
-                                                       temporal->bounds.size()))
-        return unsupported();
     } else if (isa<semantic::SVClockingAssertionExprOp>(source)) {
       if (plan[index].sequenceOnly)
         return unsupported();
@@ -1700,13 +1750,23 @@ VPIExpressionMaterializer::resolveImpl(
         pendingMatchItems[*appended] =
             std::move(temporal->firstOperandMatchItems);
     }
-    if (temporal)
-      for (auto bound : temporal->bounds) {
-        if (bound && *bound < 0)
-          return unsupported();
-        if (failed(appendTemporalBound(index, source, bound)))
+    if (temporal) {
+      if (auto bounds = temporal->lexicalBounds) {
+        if (failed(appendLexicalBounds(index, source, bounds)))
           return failure();
+        if (missingLexicalBound)
+          return unsupported();
+      } else {
+        for (auto bound : temporal->bounds) {
+          if (bound && *bound < 0)
+            return unsupported();
+          if (failed(appendTemporalBound(index, source, bound)))
+            return failure();
+        }
       }
+      if (!reflection::validVPITemporalArity(code, plan[index].children.size()))
+        return unsupported();
+    }
   }
   // Keep ordinary expression nodes and declaration identities intact. The
   // projection's private subject edge adds context only for the item list.

@@ -442,7 +442,14 @@ TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
   EXPECT_EQ(integer(delayOperands[2]), 1);
   auto symbolic = member(owner, vpiSequenceDecl, "symbolic");
   ASSERT_NE(symbolic, nullptr);
-  EXPECT_EQ(vpi_handle(vpiExpr, symbolic), nullptr);
+  auto symbolicBound = member(symbolic, vpiSeqFormalDecl, "wait_count");
+  ASSERT_NE(symbolicBound, nullptr);
+  auto symbolicDelay = keep(vpi_handle(vpiExpr, symbolic));
+  ASSERT_NE(symbolicDelay, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, symbolicDelay), vpiCycleDelayOp);
+  auto symbolicOperands = scan(symbolicDelay, vpiOperand);
+  ASSERT_EQ(symbolicOperands.size(), 3u);
+  EXPECT_EQ(vpi_compare_objects(symbolicOperands.back(), symbolicBound), 1);
 
   for (std::string_view name : {"untyped_body", "sequence_body"}) {
     SCOPED_TRACE(name);
@@ -585,6 +592,176 @@ TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
     auto expression = keep(vpi_handle(selector, guardSpec));
     ASSERT_NE(expression, nullptr);
     EXPECT_EQ(vpi_compare_objects(expression, guardFormals[index]), 1);
+  }
+  for (auto handle : retained)
+    vpi_release_handle(handle);
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+
+  auto image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  std::optional<uint64_t> lagBound, leadingBound;
+  for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
+    ExpressionRootBindingView root(image.data() +
+                                   directory.getExpressionRootBindingOffset() +
+                                   i * ExpressionRootBindingLayout.size);
+    uint32_t packed = root.getOwnerIndexAndTable();
+    if (root.getSelector() != vpiExpr ||
+        unpackTableIndexKind(packed) != TableKind::StaticObject ||
+        root.getTemplateIndex() == UINT32_MAX)
+      continue;
+    StaticObjectView owner(image.data() + directory.getStaticObjectOffset() +
+                           unpackTableIndex(packed) * StaticObjectLayout.size);
+    if (owner.getVPIKind() != vpiSequenceDecl)
+      continue;
+    std::string_view name(reinterpret_cast<const char *>(
+        image.data() + header.getStringOffset() + owner.getName()));
+    if (name != "$unit::lag" && name != "$unit::leading")
+      continue;
+    ExpressionTemplateView recipe(
+        image.data() + directory.getExpressionTemplateOffset() +
+        root.getTemplateIndex() * ExpressionTemplateLayout.size);
+    ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset() +
+                            recipe.getFirstNode() * ExpressionNodeLayout.size);
+    EXPECT_GT(node.getLine(), 0u);
+    uint32_t first = recipe.getFirstOperand() + node.getFirstOperand();
+    ASSERT_GT(node.getOperandCount(), 0u);
+    ExpressionOperandView bound(
+        image.data() + directory.getExpressionOperandOffset() +
+        (first + node.getOperandCount() - 1) * ExpressionOperandLayout.size);
+    constexpr uint32_t leaf = uint32_t{1} << 31;
+    ASSERT_NE(bound.getTarget() & leaf, 0u);
+    uint64_t offset = directory.getExpressionLeafOffset() +
+                      (root.getFirstLeaf() + (bound.getTarget() & ~leaf)) *
+                          ExpressionLeafLayout.size;
+    (name == "$unit::lag" ? lagBound : leadingBound) = offset;
+  }
+  ASSERT_TRUE(lagBound);
+  ASSERT_TRUE(leadingBound);
+  auto foreign = ExpressionLeafView(image.data() + *leadingBound).getTarget();
+  ASSERT_NE(foreign, ExpressionLeafView(image.data() + *lagBound).getTarget());
+  // Both formals have the same declared type and name. Their owners differ.
+  ExpressionLeafWriter(image.data() + *lagBound).setTarget(foreign);
+  HeaderWriter(image.data())
+      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                               field::HeaderChecksum));
+  auto corrupt = execution;
+  corrupt.design_database = image.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> retained;
+  auto keep = [&](vpiHandle value) {
+    if (value)
+      retained.push_back(value);
+    return value;
+  };
+  auto member = [&](vpiHandle owner, int selector, std::string_view name) {
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto item = vpi_scan(iterator)) {
+        auto *local = vpi_get_str(vpiName, keep(item));
+        if (local && local == name) {
+          vpi_release_handle(iterator);
+          return item;
+        }
+      }
+    return vpiHandle{};
+  };
+  auto units = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(units, nullptr);
+  vpiHandle unit = nullptr;
+  while (auto item = vpi_scan(units))
+    if (vpi_get(vpiType, keep(item)) == vpiPackage && vpi_get(vpiUnit, item))
+      unit = item;
+  ASSERT_NE(unit, nullptr);
+  struct Bound {
+    const char *formal = nullptr;
+    std::optional<int> number = std::nullopt;
+  };
+  auto check = [&](const char *name, int operation, unsigned boundOffset,
+                   std::initializer_list<Bound> bounds, bool property = false,
+                   vpiHandle container = nullptr) {
+    SCOPED_TRACE(name);
+    auto declaration =
+        member(container ? container : unit,
+               property ? vpiPropertyDecl : vpiSequenceDecl, name);
+    ASSERT_NE(declaration, nullptr);
+    auto source =
+        property ? keep(vpi_handle(vpiPropertySpec, declaration)) : declaration;
+    ASSERT_NE(source, nullptr);
+    auto body = keep(vpi_handle(property ? vpiPropertyExpr : vpiExpr, source));
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, body), operation);
+    auto iterator = vpi_iterate(vpiOperand, body);
+    ASSERT_NE(iterator, nullptr);
+    for (unsigned i = 0; i != boundOffset; ++i)
+      ASSERT_NE(keep(vpi_scan(iterator)), nullptr);
+    for (const auto &expected : bounds) {
+      auto operand = keep(vpi_scan(iterator));
+      ASSERT_NE(operand, nullptr);
+      if (expected.formal) {
+        auto formal =
+            member(declaration, property ? vpiPropFormalDecl : vpiSeqFormalDecl,
+                   expected.formal);
+        ASSERT_NE(formal, nullptr);
+        EXPECT_EQ(vpi_compare_objects(operand, formal), 1);
+      } else if (expected.number) {
+        s_vpi_value value{};
+        value.format = vpiIntVal;
+        vpi_get_value(operand, &value);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+        EXPECT_EQ(value.value.integer, *expected.number);
+      } else {
+        EXPECT_EQ(vpi_get(vpiConstType, operand), vpiUnboundedConst);
+      }
+    }
+    EXPECT_EQ(vpi_scan(iterator), nullptr);
+  };
+  check("lag", vpiCycleDelayOp, 2, {{"n"}});
+  check("leading", vpiUnaryCycleDelayOp, 1, {{"n"}});
+  check("same_bounds", vpiCycleDelayOp, 2, {{"n"}});
+  check("range_bounds", vpiCycleDelayOp, 2, {{"n"}, {"m"}});
+  check("mixed_bounds", vpiCycleDelayOp, 2, {{nullptr, 0}, {"n"}});
+  check("open_bounds", vpiCycleDelayOp, 2, {{"n"}, {}});
+  check("untyped_upper", vpiCycleDelayOp, 2, {{"n"}, {"m"}});
+  check("repeat_count", vpiConsecutiveRepeatOp, 1, {{"n"}});
+  check("matched_count", vpiConsecutiveRepeatOp, 1, {{"n"}});
+  check("goto_count", vpiGotoRepeatOp, 1, {{"n"}});
+  check("repeat_range", vpiRepeatOp, 1, {{"n"}, {"m"}});
+  check("next_bound", vpiNexttimeOp, 1, {{"n"}}, true);
+  check("always_bounds", vpiAlwaysOp, 1, {{"n"}, {"n"}}, true);
+  check("eventually_bounds", vpiEventuallyOp, 1, {{"n"}, {"m"}}, true);
+  check("star_delay", vpiCycleDelayOp, 2, {{nullptr, 0}, {}});
+  check("plus_delay", vpiCycleDelayOp, 2, {{nullptr, 1}, {}});
+  check("star_repeat", vpiConsecutiveRepeatOp, 1, {{nullptr, 0}, {}});
+  check("plus_repeat", vpiConsecutiveRepeatOp, 1, {{nullptr, 1}, {}});
+  check("same_clock", vpiCycleDelayOp, 2, {{"n"}});
+  char topName[] = "top";
+  auto top = keep(vpi_handle_by_name(topName, nullptr));
+  ASSERT_NE(top, nullptr);
+  check("module_delay", vpiCycleDelayOp, 2, {{"n"}}, false, top);
+  check("module_next", vpiNexttimeOp, 1, {{"n"}}, true, top);
+  for (const char *name : {"computed_bound", "symbolic_handoff"}) {
+    SCOPED_TRACE(name);
+    auto declaration = member(unit, vpiSequenceDecl, name);
+    ASSERT_NE(declaration, nullptr);
+    EXPECT_EQ(vpi_handle(vpiExpr, declaration), nullptr);
   }
   for (auto handle : retained)
     vpi_release_handle(handle);

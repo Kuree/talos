@@ -1867,6 +1867,30 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       using Bound = reflection::VPITemporalBound;
       auto bound = [&](uint32_t index) -> Bound {
         const auto &endpoint = operands->second[index];
+        if (reflection::isVPIAssertionFormal(endpoint.kind)) {
+          auto formal =
+              dyn_cast_if_present<SimVPIObjectAnchorOp>(endpoint.operation);
+          if (!formal || !lexicalAssertion(expression, /*bodyOnly=*/true))
+            return {};
+          auto type = endpoint.semantic;
+          if (type && type.getKind() != VPITypeKind::ShortInt &&
+              type.getKind() != VPITypeKind::Int &&
+              type.getKind() != VPITypeKind::LongInt)
+            return {};
+          auto properties =
+              formal->getAttrOfType<VPIPropertySetAttr>("vpi_properties");
+          if (!properties ||
+              !llvm::any_of(
+                  properties.getProperties(), [](Attribute attribute) {
+                    auto property = cast<VPIPropertyAttr>(attribute);
+                    auto value = dyn_cast<IntegerAttr>(property.getValue());
+                    return property.getSelector().getInt() == 20 && value &&
+                           value.getInt() == 5; // vpiNoDirection
+                  }))
+            return {};
+          return {Bound::Symbolic,
+                  reinterpret_cast<uintptr_t>(endpoint.operation)};
+        }
         auto literal =
             dyn_cast_if_present<SimVPIExpressionDeclOp>(endpoint.operation);
         if (literal && literal.getVpiKind() == uint32_t(Kind::Constant) &&

@@ -1962,6 +1962,13 @@ private:
   /// only one reached through elaborated code makes the AST unusable.
   template <typename Node>
   void recordInvalidNode(const Node &node, StringRef kind) {
+    if constexpr (std::same_as<Node, slang::ast::InvalidAssertionExpr>) {
+      if (lexicalAssertionTiming &&
+          lexicalAssertionTiming->recovered.contains(&node)) {
+        node.child->visit(*this);
+        return;
+      }
+    }
     // A symbol records the scope it belongs to. An expression or a statement
     // does not, so for those the scope being visited is what stands in for it.
     const slang::ast::Scope *scope = nullptr;
@@ -3336,19 +3343,25 @@ private:
   }
 
   template <typename Op>
-  void addRepetition(
-      NamedAttrList &attrs,
-      const std::optional<slang::ast::SequenceRepetition> &repetition) {
+  void
+  addRepetition(NamedAttrList &attrs,
+                const std::optional<slang::ast::SequenceRepetition> &repetition,
+                ArrayAttr lexicalBounds) {
     OperationName operationName(Op::getOperationName(), builder.getContext());
     attrs.set(Op::getHasRepetitionAttrName(operationName),
               builder.getBoolAttr(repetition.has_value()));
     attrs.set(Op::getRepetitionIsUnboundedAttrName(operationName),
-              builder.getBoolAttr(repetition && !repetition->range.max));
+              builder.getBoolAttr(!lexicalBounds && repetition &&
+                                  !repetition->range.max));
     if (!repetition)
       return;
     attrs.set(Op::getRepetitionKindAttrName(operationName),
               slangir::SequenceRepetitionKindAttr::get(
                   builder.getContext(), convertEnum(repetition->kind)));
+    if (lexicalBounds) {
+      attrs.set(Op::getLexicalBoundsAttrName(operationName), lexicalBounds);
+      return;
+    }
     attrs.set(Op::getRepetitionMinAttrName(operationName),
               builder.getI64IntegerAttr(repetition->range.min));
     if (repetition->range.max)
@@ -7947,15 +7960,28 @@ private:
            Op::getLocalVariableSymbolsAttrName(operationName)});
     } else if constexpr (std::same_as<T, slang::ast::SimpleAssertionExpr>) {
       SET_OP_ATTR(IsNull, builder.getBoolAttr(node.isNullExpr));
-      addRepetition<Op>(attrs, node.repetition);
+      addRepetition<Op>(attrs, node.repetition,
+                        lexicalAssertionTiming
+                            ? lexicalAssertionTiming->ranges.lookup(&node)
+                            : ArrayAttr{});
     } else if constexpr (std::same_as<T, slang::ast::SequenceConcatExpr>) {
       SmallVector<Attribute> delays;
-      for (const auto &element : node.elements) {
+      ArrayRef<ArrayAttr> lexicalBounds;
+      if (lexicalAssertionTiming) {
+        auto found = lexicalAssertionTiming->delays.find(&node);
+        if (found != lexicalAssertionTiming->delays.end())
+          lexicalBounds = found->second.bounds;
+      }
+      for (auto [index, element] : llvm::enumerate(node.elements)) {
         NamedAttrList delay;
-        delay.set("min", builder.getI64IntegerAttr(element.delay.min));
-        delay.set("is_unbounded", builder.getBoolAttr(!element.delay.max));
-        if (element.delay.max)
-          delay.set("max", builder.getI64IntegerAttr(*element.delay.max));
+        if (!lexicalBounds.empty() && lexicalBounds[index]) {
+          delay.set("lexical_bounds", lexicalBounds[index]);
+        } else {
+          delay.set("min", builder.getI64IntegerAttr(element.delay.min));
+          delay.set("is_unbounded", builder.getBoolAttr(!element.delay.max));
+          if (element.delay.max)
+            delay.set("max", builder.getI64IntegerAttr(*element.delay.max));
+        }
         if (std::optional<TypeAttr> range = sourceRangeAttr(element.delayRange))
           delay.set("source_range", *range);
         delays.push_back(DictionaryAttr::get(builder.getContext(), delay));
@@ -7964,15 +7990,24 @@ private:
     } else if constexpr (std::same_as<T, slang::ast::SequenceWithMatchExpr>) {
       SET_OP_ATTR(MatchItemCount,
                   builder.getI64IntegerAttr(node.matchItems.size()));
-      addRepetition<Op>(attrs, node.repetition);
+      addRepetition<Op>(attrs, node.repetition,
+                        lexicalAssertionTiming
+                            ? lexicalAssertionTiming->ranges.lookup(&node)
+                            : ArrayAttr{});
     } else if constexpr (std::same_as<T, slang::ast::UnaryAssertionExpr>) {
       SET_OP_ATTR(OperatorKind,
                   slangir::AssertionUnaryOperatorAttr::get(
                       builder.getContext(), convertEnum(node.op)));
       SET_OP_ATTR(HasRange, builder.getBoolAttr(node.range.has_value()));
+      auto lexicalBounds = lexicalAssertionTiming
+                               ? lexicalAssertionTiming->ranges.lookup(&node)
+                               : ArrayAttr{};
       SET_OP_ATTR(RangeIsUnbounded,
-                  builder.getBoolAttr(node.range && !node.range->max));
-      if (node.range)
+                  builder.getBoolAttr(!lexicalBounds && node.range &&
+                                      !node.range->max));
+      if (lexicalBounds)
+        SET_OP_ATTR(LexicalBounds, lexicalBounds);
+      else if (node.range)
         addSequenceRange<Op>(attrs, *node.range);
     } else if constexpr (std::same_as<T, slang::ast::BinaryAssertionExpr>) {
       // IEEE 1800-2023 16.12.22 b), c): the antecedent of |-> shall be
@@ -8368,6 +8403,16 @@ private:
   using LexicalAssertionFormals =
       llvm::DenseMap<const slang::ast::SimpleAssertionExpr *,
                      LexicalAssertionFormal>;
+  struct LexicalAssertionTiming {
+    struct Concatenation {
+      SmallVector<ArrayAttr> bounds;
+      slang::SourceRange source;
+    };
+    llvm::DenseMap<const slang::ast::SequenceConcatExpr *, Concatenation>
+        delays;
+    llvm::DenseMap<const slang::ast::AssertionExpr *, ArrayAttr> ranges;
+    llvm::SmallPtrSet<const slang::ast::InvalidAssertionExpr *, 4> recovered;
+  };
 
   void importLexicalAssertionFormal(LexicalAssertionFormal reference) {
     const auto &formal = *reference.formal;
@@ -8392,82 +8437,158 @@ private:
                                   const slang::ast::ASTContext &context) {
     using namespace slang;
     using namespace slang::syntax;
-    // Slang's bound timing ranges are numeric. A bound involving a formal
-    // has no value in the source declaration.
-    bool needsActual = false;
-    auto checkBound = [&](const SyntaxNode *bound) {
-      if (!bound || needsActual)
-        return;
+    auto bareName = [](const ExpressionSyntax *expression) {
+      while (auto *group =
+                 expression->template as_if<ParenthesizedExpressionSyntax>())
+        expression = group->expression;
+      return expression->template as_if<IdentifierNameSyntax>();
+    };
+    auto findFormal =
+        [&](std::string_view name) -> const ast::AssertionPortSymbol * {
+      auto *symbol = context.scope->find(name);
+      auto *formal =
+          symbol ? symbol->template as_if<ast::AssertionPortSymbol>() : nullptr;
+      return formal && formal->getParentScope() == context.scope ? formal
+                                                                 : nullptr;
+    };
+    auto usesFormal = [&](const ExpressionSyntax *expression) {
+      bool found = false;
       AllSyntaxVisitor checkNames([&](const SyntaxNode &node) {
-        std::string_view identifier;
-        if (const auto *name = node.as_if<IdentifierNameSyntax>())
-          identifier = name->identifier.valueText();
-        else if (const auto *name = node.as_if<IdentifierSelectNameSyntax>())
-          identifier = name->identifier.valueText();
-        if (!identifier.empty())
-          needsActual |= llvm::any_of(context.assertionInstance->argumentMap,
-                                      [&](const auto &formal) {
-                                        return formal.first->name == identifier;
-                                      });
+        if (const auto *name = node.template as_if<IdentifierNameSyntax>())
+          found |= findFormal(name->identifier.valueText()) != nullptr;
+        else if (const auto *name =
+                     node.template as_if<IdentifierSelectNameSyntax>())
+          found |= findFormal(name->identifier.valueText()) != nullptr;
       });
-      checkNames.visit(*bound);
+      if (expression)
+        checkNames.visit(*expression);
+      return found;
+    };
+    // The written symbolic range is independent of the provisional numeric
+    // Slang range. A failed bind does not represent 0 or an unbounded maximum.
+    llvm::DenseMap<const SyntaxNode *, ArrayAttr> writtenRanges;
+    bool unsupportedBound = false;
+    auto captureBounds = [&](const SyntaxNode &owner,
+                             const ExpressionSyntax *lower,
+                             const ExpressionSyntax *upper) {
+      bool lowerSymbolic = usesFormal(lower), upperSymbolic = usesFormal(upper);
+      if (unsupportedBound || (!lowerSymbolic && !upperSymbolic))
+        return;
+      auto operand = [&](const ExpressionSyntax &source, bool symbolic,
+                         bool upper) -> Attribute {
+        if (symbolic) {
+          auto *name = bareName(&source);
+          auto *formal =
+              name ? findFormal(name->identifier.valueText()) : nullptr;
+          if (!formal || formal->isLocalVar())
+            return {};
+          const auto &type = formal->declaredType.getType().getCanonicalType();
+          if (!type.isUntypedType()) {
+            auto *integer = type.template as_if<ast::PredefinedIntegerType>();
+            if (!integer ||
+                (integer->integerKind != ast::PredefinedIntegerType::ShortInt &&
+                 integer->integerKind != ast::PredefinedIntegerType::Int &&
+                 integer->integerKind != ast::PredefinedIntegerType::LongInt))
+              return {};
+          }
+          auto emitted = emittedSymbolPaths.find(formal);
+          if (emitted == emittedSymbolPaths.end())
+            return {};
+          ArrayRef<std::string> path = emitted->second;
+          llvm::SmallVector<FlatSymbolRefAttr> nested;
+          for (StringRef component : path.drop_front())
+            nested.push_back(
+                FlatSymbolRefAttr::get(builder.getContext(), component));
+          return SymbolRefAttr::get(builder.getContext(), path.front(), nested);
+        }
+        bitmask<ast::ASTFlags> flags =
+            ast::ASTFlags::AssertionDelayOrRepetition;
+        if (upper)
+          flags |= ast::ASTFlags::AllowUnboundedLiteral;
+        const auto &value = ast::Expression::bind(source, context, flags);
+        if (upper && value.type->isUnbounded())
+          return builder.getUnitAttr();
+        auto number = context.evalInteger(value);
+        return number && *number >= 0 ? builder.getI64IntegerAttr(*number)
+                                      : Attribute{};
+      };
+      llvm::SmallVector<Attribute, 2> values{
+          operand(*lower, lowerSymbolic, false)};
+      if (upper)
+        values.push_back(operand(*upper, upperSymbolic, true));
+      if (llvm::any_of(values, [](Attribute value) { return !value; }))
+        unsupportedBound = true;
+      else
+        writtenRanges.try_emplace(&owner, builder.getArrayAttr(values));
+    };
+    auto captureRange = [&](const SelectorSyntax *selector) {
+      if (!selector)
+        return;
+      if (const auto *single = selector->template as_if<BitSelectSyntax>())
+        captureBounds(*selector, single->expr, nullptr);
+      else if (const auto *range =
+                   selector->template as_if<RangeSelectSyntax>())
+        captureBounds(*selector, range->left, range->right);
     };
     AllSyntaxVisitor checkTiming([&](const SyntaxNode &node) {
-      if (const auto *delay = node.as_if<DelayedSequenceElementSyntax>()) {
-        checkBound(delay->delayVal);
-        checkBound(delay->range);
+      if (const auto *delay =
+              node.template as_if<DelayedSequenceElementSyntax>()) {
+        if (delay->delayVal)
+          captureBounds(*delay, delay->delayVal, nullptr);
+        else
+          captureRange(delay->range);
       } else if (const auto *repetition =
-                     node.as_if<SequenceRepetitionSyntax>())
-        checkBound(repetition->selector);
-      else if (const auto *unary = node.as_if<UnarySelectPropertyExprSyntax>())
-        checkBound(unary->selector);
+                     node.template as_if<SequenceRepetitionSyntax>()) {
+        captureRange(repetition->selector);
+      } else if (const auto *unary =
+                     node.template as_if<UnarySelectPropertyExprSyntax>()) {
+        captureRange(unary->selector);
+      }
     });
     checkTiming.visit(syntax);
-    if (needsActual)
+    if (unsupportedBound)
       return;
 
-    // Slang leaves an invalid value for a formal with no actual. The
-    // surrounding assertion still has its written syntax and match list.
-    auto recoverFormal = [&](const ast::SimpleAssertionExpr &simple)
-        -> std::optional<LexicalAssertionFormal> {
-      const SyntaxNode *node = simple.syntax;
+    auto authoredSyntax = [&](const SyntaxNode *node) -> const SyntaxNode * {
       const SyntaxNode *ancestor = node;
       while (ancestor && ancestor != &syntax)
         ancestor = ancestor->parent;
       if (!ancestor)
-        return std::nullopt; // A nested expansion has its own declaration.
+        return nullptr; // A nested expansion has its own declaration.
       while (node) {
-        if (auto *spec = node->as_if<PropertySpecSyntax>()) {
+        if (auto *spec = node->template as_if<PropertySpecSyntax>()) {
           if (spec->clocking || spec->disable)
-            return std::nullopt;
+            break;
           node = spec->expr;
-        } else if (auto *property = node->as_if<SimplePropertyExprSyntax>()) {
+        } else if (auto *property =
+                       node->template as_if<SimplePropertyExprSyntax>()) {
           node = property->expr;
-        } else if (auto *sequence = node->as_if<SimpleSequenceExprSyntax>()) {
-          node = sequence->expr;
-        } else if (auto *paren =
-                       node->as_if<ParenthesizedSequenceExprSyntax>()) {
+        } else if (auto *paren = node->template as_if<
+                                 ParenthesizedSequenceExprSyntax>()) {
           if (paren->matchList || paren->repetition)
-            return std::nullopt;
+            break;
           node = paren->expr;
-        } else if (auto *paren =
-                       node->as_if<ParenthesizedPropertyExprSyntax>()) {
+        } else if (auto *paren = node->template as_if<
+                                 ParenthesizedPropertyExprSyntax>()) {
           if (paren->matchList)
-            return std::nullopt;
+            break;
           node = paren->expr;
-        } else if (auto *paren = node->as_if<ParenthesizedExpressionSyntax>()) {
-          node = paren->expression;
         } else {
           break;
         }
       }
-      auto *name = node ? node->as_if<IdentifierNameSyntax>() : nullptr;
-      if (!name)
-        return std::nullopt;
-      const auto *symbol = context.scope->find(name->identifier.valueText());
-      auto *formal =
-          symbol ? symbol->as_if<ast::AssertionPortSymbol>() : nullptr;
-      if (!formal || formal->getParentScope() != context.scope)
+      return node;
+    };
+    // An unbound formal leaves an invalid value below an otherwise intact
+    // assertion. Restore its name only when it belongs to the written body.
+    auto recoverFormal = [&](const ast::SimpleAssertionExpr &simple)
+        -> std::optional<LexicalAssertionFormal> {
+      auto *source = authoredSyntax(simple.syntax);
+      auto *sequence =
+          source ? source->template as_if<SimpleSequenceExprSyntax>() : nullptr;
+      auto *name = sequence ? bareName(sequence->expr) : nullptr;
+      auto *formal = name ? findFormal(name->identifier.valueText()) : nullptr;
+      if (!formal)
         return std::nullopt;
       auto kind = formal->declaredType.getType().getCanonicalType().kind;
       if (kind != ast::SymbolKind::UntypedType &&
@@ -8476,19 +8597,105 @@ private:
         return std::nullopt;
       return LexicalAssertionFormal{formal, name->sourceRange()};
     };
+
+    auto takeBounds = [&](const SyntaxNode *key) -> ArrayAttr {
+      auto found = writtenRanges.find(key);
+      if (found == writtenRanges.end())
+        return {};
+      auto bounds = found->second;
+      writtenRanges.erase(found);
+      return bounds;
+    };
+    auto recordTiming = [&](LexicalAssertionTiming &timing,
+                            const ast::AssertionExpr &expression,
+                            const SyntaxNode *origin) {
+      auto *source = authoredSyntax(origin);
+      if (!source)
+        return false;
+      if (auto *concat = expression.template as_if<ast::SequenceConcatExpr>()) {
+        auto *delayed = source->template as_if<DelayedSequenceExprSyntax>();
+        if (!delayed)
+          return false;
+        size_t first = delayed->first ? 1 : 0;
+        if (concat->elements.size() != delayed->elements.size() + first)
+          return false;
+        llvm::SmallVector<ArrayAttr> ranges;
+        ranges.resize(concat->elements.size());
+        bool recovered = false;
+        for (auto [index, element] : llvm::enumerate(delayed->elements)) {
+          const SyntaxNode *key = element->delayVal
+                                      ? static_cast<const SyntaxNode *>(element)
+                                      : element->range;
+          ranges[index + first] = takeBounds(key);
+          recovered |= bool(ranges[index + first]);
+        }
+        if (recovered)
+          timing.delays.try_emplace(
+              concat, LexicalAssertionTiming::Concatenation{
+                          std::move(ranges), delayed->sourceRange()});
+        return recovered;
+      }
+      const SelectorSyntax *selector = nullptr;
+      if (auto *simple = source->template as_if<SimpleSequenceExprSyntax>()) {
+        if (simple->repetition)
+          selector = simple->repetition->selector;
+      } else if (auto *group =
+                     source
+                         ->template as_if<ParenthesizedSequenceExprSyntax>()) {
+        if (group->repetition)
+          selector = group->repetition->selector;
+      } else if (auto *unary =
+                     source->template as_if<UnarySelectPropertyExprSyntax>()) {
+        selector = unary->selector;
+      }
+      if (auto bounds = takeBounds(selector)) {
+        timing.ranges.try_emplace(&expression, bounds);
+        return true;
+      }
+      return false;
+    };
+
     const auto &body = ast::AssertionExpr::bind(syntax, context);
     // Unsupported forms can leave an invalid nested expression even when
     // the outer assertion node is valid. Do not import that provisional AST.
     struct Check : ast::ASTVisitor<Check, ast::VisitFlags::AllGood |
                                               ast::VisitFlags::Bad> {
-      explicit Check(decltype(recoverFormal) &recover) : recover(recover) {}
+      Check(decltype(recoverFormal) &recover, decltype(recordTiming) &record)
+          : recover(recover), record(record) {}
       decltype(recoverFormal) &recover;
+      decltype(recordTiming) &record;
       LexicalAssertionFormals formals;
+      LexicalAssertionTiming timing;
       bool invalid = false;
-      void handle(const ast::InvalidAssertionExpr &) { invalid = true; }
+      void handle(const ast::InvalidAssertionExpr &invalidExpr) {
+        // A failed bind of a single cycle delay still retains its concat.
+        if (invalidExpr.child &&
+            invalidExpr.child->template as_if<ast::SequenceConcatExpr>() &&
+            record(timing, *invalidExpr.child, invalidExpr.syntax)) {
+          timing.recovered.insert(&invalidExpr);
+          invalidExpr.child->visit(*this);
+        } else {
+          invalid = true;
+        }
+      }
+      void handle(const ast::SequenceConcatExpr &expression) {
+        if (!timing.delays.count(&expression))
+          record(timing, expression, expression.syntax);
+        for (const auto &element : expression.elements)
+          element.sequence->visit(*this);
+      }
+      void handle(const ast::SequenceWithMatchExpr &expression) {
+        record(timing, expression, expression.syntax);
+        expression.visitExprs(*this);
+      }
+      void handle(const ast::UnaryAssertionExpr &expression) {
+        record(timing, expression, expression.syntax);
+        expression.expr.visit(*this);
+      }
       void handle(const ast::InvalidExpression &) { invalid = true; }
       void handle(const ast::InvalidTimingControl &) { invalid = true; }
       void handle(const ast::SimpleAssertionExpr &simple) {
+        record(timing, simple, simple.syntax);
         if (!simple.expr.bad()) {
           simple.expr.visit(*this);
         } else if (auto formal = recover(simple)) {
@@ -8508,9 +8715,9 @@ private:
           if (const auto *initializer = local->getInitializer())
             initializer->visit(*this);
       }
-    } check(recoverFormal);
+    } check(recoverFormal, recordTiming);
     body.visit(check);
-    if (check.invalid)
+    if (check.invalid || !writtenRanges.empty())
       return;
 
     const auto &declaration = context.scope->asSymbol();
@@ -8526,9 +8733,12 @@ private:
     builder.setInsertionPointToStart(&record.getBody().emplaceBlock());
     const auto *saved = lexicalAssertionScope;
     const auto *savedFormals = lexicalAssertionFormals;
+    const auto *savedTiming = lexicalAssertionTiming;
     lexicalAssertionScope = context.scope;
     lexicalAssertionFormals = &check.formals;
+    lexicalAssertionTiming = &check.timing;
     body.visit(*this);
+    lexicalAssertionTiming = savedTiming;
     lexicalAssertionFormals = savedFormals;
     lexicalAssertionScope = saved;
   }
@@ -9650,6 +9860,13 @@ private:
     SET_OP_ATTR(NodeId, builder.getI64IntegerAttr(id));
 
     slang::SourceRange range = getSourceRange(node);
+    if constexpr (std::same_as<BareNode, slang::ast::SequenceConcatExpr>) {
+      if (!range.start().valid() && lexicalAssertionTiming) {
+        auto found = lexicalAssertionTiming->delays.find(&node);
+        if (found != lexicalAssertionTiming->delays.end())
+          range = found->second.source;
+      }
+    }
     Location location = sourceLocation(range.start());
     if (range.start().valid() && !isCompilerOwned(range.start())) {
       if (std::optional<TypeAttr> expandedRange = sourceRangeAttr(range))
@@ -10848,6 +11065,7 @@ private:
   const slang::ast::AssertionInstanceDetails *assertionDefaults = nullptr;
   const slang::ast::Scope *lexicalAssertionScope = nullptr;
   const LexicalAssertionFormals *lexicalAssertionFormals = nullptr;
+  const LexicalAssertionTiming *lexicalAssertionTiming = nullptr;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  AssertionClock>
       assertionClocks;
