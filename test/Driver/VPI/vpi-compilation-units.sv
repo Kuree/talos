@@ -22,6 +22,7 @@ UnitNetType outer_array[1:0];
 interconnect unit_inferred;
 interconnect unit_interconnect[1:0];
 parameter int WHICH = 11;
+parameter type UnitType = int;
 typedef enum int {HERE = 1} Word;
 class LocalClass;
   int property_value;
@@ -50,8 +51,11 @@ program memory_prog;
   int items[2];
 endprogram
 
-module top;
+module top #(parameter type ModuleType = shortint);
   wire [1:0] readback;
+  UnitType unit_typed;
+  ModuleType module_typed;
+  p::PackageType package_typed;
   int scalar_pulses = 0;
   int array_pulses = 0;
   int sibling_pulses = 0;

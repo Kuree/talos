@@ -12956,14 +12956,17 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   if (relationStatus != TALOS_RT_EOF)
     return nullptr;
   if (type == vpiInstance && edge && handle->form == VPIObjectForm::Design &&
-      (sourceType == vpiClassDefn || subroutineInstance)) {
+      (sourceType == vpiClassDefn || sourceType == vpiTypeParameter ||
+       subroutineInstance)) {
     talos_rt_design_cursor_v1 instance{};
     uint32_t instanceType = 0;
-    if (talos_rt_cached_vpi_lexical_instance(handle->owner->context,
-                                             handle->cursor, instance,
-                                             instanceType) == TALOS_RT_OK)
+    auto status = talos_rt_cached_vpi_lexical_instance(
+        handle->owner->context, handle->cursor, instance, instanceType);
+    if (status == TALOS_RT_OK)
       return makeHandle(handle->owner, instance, instanceType);
-    return nullptr;
+    // Definition-member type parameters can use their physical instance.
+    if (status != TALOS_RT_EOF || sourceType != vpiTypeParameter)
+      return nullptr;
   }
   if (type == vpiSimNet &&
       (handle->form == VPIObjectForm::Design || indexedSimNet)) {

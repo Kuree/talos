@@ -16665,8 +16665,8 @@ talos_rt_status talos_rt_cached_vpi_lexical_instance(
   const Database *database = cachedDatabase(context);
   if (!database)
     return TALOS_RT_INVALID_HANDLE;
-  // IEEE 1800-2023 37.10 and 37.31. Reuse exact lexical ownership for
-  // subroutines and classes. The checkpoint detects cycles without storage.
+  // IEEE 1800-2023 37.10, 37.25, and 37.31. Follow exact lexical owners.
+  // The checkpoint detects cycles without storage.
   talos_rt_design_cursor_v1 owner = declaration;
   uint64_t checkpoint = owner.offset, checkpointDistance = 1, traversed = 0;
   for (;;) {

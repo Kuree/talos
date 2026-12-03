@@ -4,6 +4,7 @@ package p;
   int package_items[2];
   wire package_net;
   interconnect package_inferred;
+  parameter type PackageType = byte;
   typedef logic [1:0] net_payload[2:1];
   class LocalClass;
   endclass
@@ -28,6 +29,7 @@ endpackage
   event unit_events[-1:0][6:5];
   wire [1:0] unit_net;
   parameter int WHICH = 22;
+  parameter type UnitType = bit;
   typedef enum int {THERE = 2} Word;
   nettype p::net_payload UnitNetType;
   class OtherClass;
@@ -41,6 +43,9 @@ endpackage
 `endif
 
 module second_scope(output wire [1:0] readback);
+`ifndef JOIN_UNITS
+  UnitType unit_typed;
+`endif
 `ifdef JOIN_UNITS
   assign other_net = 2'b10;
   assign readback = other_net;

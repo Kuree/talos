@@ -2696,6 +2696,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
     uint32_t kind = unpackRelationSourceKind(row.getSourceKindAndTable());
     if (kind == vpiPackage || kind == vpiInterface || kind == vpiProgram)
       EXPECT_NE(row.getSelector(), vpiMemory);
+    if (kind == vpiTypeParameter)
+      EXPECT_NE(row.getSelector(), vpiInstance);
   }
   for (uint64_t i = 0; i != header.getIndexCount(); ++i) {
     IndexView entry(encoded.designDatabase.data() + header.getIndexOffset() +
@@ -2792,6 +2794,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
                            "items[0]",
                            "Word",
                            "WHICH",
+                           "UnitType",
+                           "$unit::UnitType",
                            "LocalClass",
                            "local_fn",
                            "local_fn.local_fn",
@@ -2854,7 +2858,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
   vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
   ASSERT_NE(instances, nullptr);
   std::vector<vpiHandle> units, variables, typespecs, functions, counters,
-      classes;
+      classes, typeParameters;
   std::vector<vpiHandle> unitNets, unitNettypes, unitEvents, unitEventElements;
   vpiHandle receiverNet = nullptr;
   std::vector<int> parameters;
@@ -3095,9 +3099,16 @@ static void checkCompilationUnits(bool joined, bool writable) {
       other += local == "other";
       EXPECT_NE(local, "imported");
     }
-    vpiHandle parameter = vpi_iterate(vpiParameter, instance);
-    ASSERT_NE(parameter, nullptr);
-    vpiHandle which = vpi_scan(parameter);
+    vpiHandle parameterIterator = vpi_iterate(vpiParameter, instance);
+    ASSERT_NE(parameterIterator, nullptr);
+    vpiHandle which = nullptr, typeParameter = nullptr;
+    while (auto parameter = vpi_scan(parameterIterator)) {
+      vpiHandle &slot = vpi_get(vpiType, parameter) == vpiTypeParameter
+                            ? typeParameter
+                            : which;
+      ASSERT_EQ(slot, nullptr);
+      slot = parameter;
+    }
     ASSERT_NE(which, nullptr);
     EXPECT_STREQ(vpi_get_str(vpiFullName, which), "$unit::WHICH");
     checkOwner(which);
@@ -3105,7 +3116,29 @@ static void checkCompilationUnits(bool joined, bool writable) {
     value.format = vpiIntVal;
     vpi_get_value(which, &value);
     parameters.push_back(value.value.integer);
-    EXPECT_EQ(vpi_scan(parameter), nullptr);
+    vpi_release_handle(which);
+    auto typed =
+        talos::test::findVPINamedMember(instance, vpiTypeParameter, "UnitType");
+    ASSERT_NE(typeParameter, nullptr);
+    ASSERT_NE(typed, nullptr);
+    EXPECT_EQ(vpi_compare_objects(typeParameter, typed), 1);
+    EXPECT_EQ(vpi_get(vpiType, typeParameter), vpiTypeParameter);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, typeParameter), "$unit::UnitType");
+    EXPECT_EQ(lookup("UnitType", instance), nullptr);
+    checkOwner(typeParameter);
+    auto scopeOfType = vpi_handle(vpiScope, typeParameter);
+    ASSERT_NE(scopeOfType, nullptr);
+    EXPECT_EQ(vpi_compare_objects(scopeOfType, instance), 1);
+    auto declaredType = vpi_handle(vpiTypespec, typeParameter);
+    auto defaultType = vpi_handle(vpiExpr, typeParameter);
+    ASSERT_NE(declaredType, nullptr);
+    ASSERT_NE(defaultType, nullptr);
+    int expectedType = hasArrays ? vpiIntTypespec : vpiBitTypespec;
+    EXPECT_EQ(vpi_get(vpiType, declaredType), expectedType);
+    EXPECT_EQ(vpi_get(vpiType, defaultType), expectedType);
+    for (auto handle : {typed, scopeOfType, declaredType, defaultType})
+      vpi_release_handle(handle);
+    typeParameters.push_back(typeParameter);
     vpiHandle aliases = vpi_iterate(vpiTypedef, instance);
     ASSERT_NE(aliases, nullptr);
     vpiHandle word = vpi_scan(aliases);
@@ -3140,6 +3173,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
   ASSERT_EQ(units.size(), unitCount);
   ASSERT_EQ(variables.size(), unitCount);
   ASSERT_EQ(typespecs.size(), unitCount);
+  ASSERT_EQ(typeParameters.size(), unitCount);
   ASSERT_EQ(unitNets.size(), unitCount);
   ASSERT_EQ(unitNettypes.size(), unitCount);
   ASSERT_EQ(unitEvents.size(), unitCount);
@@ -3157,6 +3191,7 @@ static void checkCompilationUnits(bool joined, bool writable) {
     EXPECT_EQ(vpi_compare_objects(units[0], units[1]), 0);
     EXPECT_EQ(vpi_compare_objects(variables[0], variables[1]), 0);
     EXPECT_EQ(vpi_compare_objects(typespecs[0], typespecs[1]), 0);
+    EXPECT_EQ(vpi_compare_objects(typeParameters[0], typeParameters[1]), 0);
     EXPECT_EQ(vpi_compare_objects(functions[0], functions[1]), 0);
     EXPECT_EQ(vpi_compare_objects(counters[0], counters[1]), 0);
     EXPECT_EQ(vpi_compare_objects(classes[0], classes[1]), 0);
@@ -3183,6 +3218,21 @@ static void checkCompilationUnits(bool joined, bool writable) {
   }
   vpiHandle package = lookup("p::");
   ASSERT_NE(package, nullptr);
+  vpiHandle top = lookup("top");
+  ASSERT_NE(top, nullptr);
+  for (auto [instance, name] :
+       {std::pair{package, "PackageType"}, std::pair{top, "ModuleType"}}) {
+    SCOPED_TRACE(name);
+    auto parameter =
+        talos::test::findVPINamedMember(instance, vpiTypeParameter, name);
+    ASSERT_NE(parameter, nullptr);
+    auto owner = vpi_handle(vpiInstance, parameter);
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, instance), 1);
+    vpi_release_handle(owner);
+    vpi_release_handle(parameter);
+  }
+  vpi_release_handle(top);
   ASSERT_NO_FATAL_FAILURE(
       checkMemory(package, "package_items", "p::package_items", 0, 2));
   vpiHandle emptyMemory = lookup("empty_memory::");
@@ -3252,6 +3302,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
   vpi_release_handle(package);
   for (vpiHandle klass : classes)
     vpi_release_handle(klass);
+  for (vpiHandle parameter : typeParameters)
+    vpi_release_handle(parameter);
 }
 
 TEST(GeneratedDesignDatabase, SeparateCompilationUnits) {
@@ -4634,6 +4686,9 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
   vpiHandle alias = talos::test::findVPIUnitMember(vpiTypedef, "word");
   ASSERT_NE(definition, nullptr);
   ASSERT_NE(alias, nullptr);
+  vpiHandle unit = vpi_handle(vpiInstance, definition);
+  ASSERT_NE(unit, nullptr);
+  EXPECT_EQ(vpi_get(vpiUnit, unit), 1);
   vpiHandle types = vpi_iterate(vpiClassTypespec, definition);
   ASSERT_NE(types, nullptr);
   vpiHandle canonical = vpi_scan(types);
@@ -4650,6 +4705,10 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
     EXPECT_EQ(vpi_scan(iterator), nullptr);
     EXPECT_EQ(vpi_get(vpiType, value), vpiParameter);
     EXPECT_EQ(vpi_get(vpiType, type), vpiTypeParameter);
+    vpiHandle typeInstance = vpi_handle(vpiInstance, type);
+    ASSERT_NE(typeInstance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(typeInstance, unit), 1);
+    vpi_release_handle(typeInstance);
     EXPECT_STREQ(vpi_get_str(vpiName, value), "P");
     EXPECT_STREQ(vpi_get_str(vpiName, type), "T");
     EXPECT_STREQ(vpi_get_str(vpiFullName, type), "$unit::C::T");
@@ -4687,6 +4746,10 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
     EXPECT_EQ(vpi_get(vpiType, type), vpiTypeParameter);
     EXPECT_EQ(vpi_get(vpiLocalParam, type), 0);
     EXPECT_STREQ(vpi_get_str(vpiName, type), "T");
+    vpiHandle typeInstance = vpi_handle(vpiInstance, type);
+    ASSERT_NE(typeInstance, nullptr);
+    EXPECT_EQ(vpi_compare_objects(typeInstance, unit), 1);
+    vpi_release_handle(typeInstance);
     vpiHandle declared = vpi_handle(vpiTypespec, type);
     ASSERT_NE(declared, nullptr);
     int effectiveKind = vpi_get(vpiType, declared);
@@ -4702,6 +4765,7 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
     EXPECT_EQ(vpi_free_object(type), 1);
     EXPECT_EQ(vpi_free_object(specialization), 1);
   }
+  vpi_release_handle(unit);
   llvm::sort(effectiveKinds);
   EXPECT_EQ(effectiveKinds, (std::vector<int>{vpiIntTypespec, vpiBitTypespec}));
   EXPECT_EQ(vpi_free_object(generic), 1);
