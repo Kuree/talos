@@ -1062,7 +1062,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const PreparedScopeDeclarations &scopes,
     const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
     bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
-    PreparedProceduralTypes &proceduralTypes,
+    PreparedScopedDeclarations &scopedDeclarations,
     PreparedConcurrentAssertions &assertions,
     llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
     OpBuilder &builder) {
@@ -1657,6 +1657,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   };
 
   SmallVector<Operation *> anchorSources;
+  SmallVector<std::pair<Operation *, ArrayAttr>> importSources;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
       clockingExpressions;
@@ -1687,6 +1688,11 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       if (auto id = operation->getAttrOfType<IntegerAttr>("node_id"))
         if (auto found = assertionClocks.find(id); found != assertionClocks.end())
           found->second = operation;
+    if (preserveVPIMethodBindings) {
+      if (auto imports =
+              operation->getAttrOfType<ArrayAttr>("vpi_scope_imports"))
+        importSources.emplace_back(operation, imports);
+    }
     std::optional<VPIKind> kind = sourceAnchorKind(operation);
     if (!kind)
       return;
@@ -3882,7 +3888,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         alias->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName);
     FlatSymbolRefAttr symbol = aliasSymbols.lookup(alias);
     if (block) {
-      proceduralTypes.typespecs.push_back(
+      scopedDeclarations.typespecs.push_back(
           {alias, block, symbol, nextTypespecId++, scopes.lookup(alias),
            hierarchy.str(), debug.str(), *target,
            sim::VPITypespecOrigin::Typedef, sourceTypeIdentity});
@@ -5002,7 +5008,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     FlatSymbolRefAttr symbol =
         FlatSymbolRefAttr::get(builder.getContext(), symbolName);
     if (inventory.block) {
-      proceduralTypes.typespecs.push_back(
+      scopedDeclarations.typespecs.push_back(
           {enumValue, inventory.block, symbol, nextTypespecId++,
            scopes.lookup(enumValue), hierarchy.str(), name.str(), target,
            sim::VPITypespecOrigin::AnonymousEnum, sourceTypeIdentity});
@@ -5017,43 +5023,39 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     enumTypespecsByIdentity[identity] = symbol;
   }
 
-  constexpr uint32_t importSelector =
-      static_cast<uint32_t>(reflection::VPIRelationKind::ImportRel);
-  // Keep imports on their exact lexical scope. Package declarations and
-  // compilation units can have identical physical scope IDs.
-  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SmallVector<Operation *>>>
-      scopeImports;
-  llvm::DenseMap<Operation *, IntegerAttr> importedEnumConstants;
-  if (preserveVPIMethodBindings) {
-    SymbolTableCollection importSymbols;
-    for (Operation *scope : anchorSources) {
-      auto references = scope->getAttrOfType<ArrayAttr>("vpi_scope_imports");
-      if (!references)
+  // Keep the exact lexical owner. Procedural blocks acquire their VPI IDs
+  // later, while a package or instance already has an immutable anchor.
+  SmallVector<std::pair<Operation *, SmallVector<Operation *>>> scopeImports;
+  DenseMap<Operation *, sim::SimVPIEnumConstDeclOp> importedEnumConstants;
+  SymbolTableCollection importSymbols;
+  for (auto [source, references] : importSources) {
+    Operation *owner = source;
+    if (!isa<semantic::SVStatementBlockSymbolOp>(source)) {
+      auto anchor = anchorDeclarations.lookup(source);
+      if (!anchor)
         continue;
-      // IEEE 1800-2023 37.12 detail 4: vpiImport iterates from a scope.
-      auto anchor = anchorDeclarations.lookup(scope);
-      if (!anchor ||
-          !reflection::findVPITraversal(anchor.getVpiKind(), importSelector,
-                                        reflection::VPITraversalMode::Iterate))
-        return scope->emitOpError("VPI imports require a lexical scope"),
+      if (!reflection::findVPITraversal(
+              anchor.getVpiKind(),
+              uint32_t(reflection::VPIRelationKind::ImportRel),
+              reflection::VPITraversalMode::Iterate))
+        return source->emitOpError("VPI imports require a lexical scope"),
                failure();
-      SmallVector<Operation *> targets;
-      for (Attribute attribute : references) {
-        auto reference = dyn_cast<SymbolRefAttr>(attribute);
-        Operation *target =
-            reference ? importSymbols.lookupSymbolIn(module, reference)
-                      : nullptr;
-        if (!target ||
-            !target->getParentOfType<semantic::SVPackageSymbolOp>()) {
-          scope->emitOpError("VPI import must reference a package declaration");
-          return failure();
-        }
-        targets.push_back(target);
-        if (isa<semantic::SVEnumValueSymbolOp>(target))
-          importedEnumConstants.try_emplace(target);
-      }
-      scopeImports.emplace_back(anchor, std::move(targets));
+      owner = anchor;
     }
+    SmallVector<Operation *> targets;
+    for (Attribute attribute : references) {
+      auto reference = dyn_cast<SymbolRefAttr>(attribute);
+      Operation *target =
+          reference ? importSymbols.lookupSymbolIn(module, reference) : nullptr;
+      if (!target || !target->getParentOfType<semantic::SVPackageSymbolOp>())
+        return source->emitOpError(
+                   "VPI import must reference a package declaration"),
+               failure();
+      targets.push_back(target);
+      if (isa<semantic::SVEnumValueSymbolOp>(target))
+        importedEnumConstants.try_emplace(target);
+    }
+    scopeImports.emplace_back(owner, std::move(targets));
   }
 
   uint64_t nextEnumConstId = 0;
@@ -5075,7 +5077,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       continue;
     }
     if (pendingTypespecSymbols.contains(typespec)) {
-      proceduralTypes.constants.push_back(
+      scopedDeclarations.constants.push_back(
           {enumValue, nextEnumConstId++, nextEnumOrdinal[inventory.identity]++,
            typespec, name.str(), inventory.constant.getValue().str(), *frozen});
     } else {
@@ -5085,7 +5087,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           inventory.constant.getValue(), *frozen);
       if (auto imported = importedEnumConstants.find(enumValue);
           imported != importedEnumConstants.end())
-        imported->second = declaration.getIdAttr();
+        imported->second = declaration;
     }
   }
 
@@ -6733,13 +6735,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   // declaration, including its ownership and any live storage.
   SymbolTableCollection importTargets;
   for (auto &[scope, targets] : scopeImports) {
-    const auto *importEdge =
-        reflection::findVPITraversal(scope.getVpiKind(), importSelector,
-                                     reflection::VPITraversalMode::Iterate);
-    auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
-                                            FlatSymbolRefAttr::get(scope));
-    llvm::SmallDenseSet<Attribute> seen;
-    uint32_t ordinal = 0;
+    PreparedScopedDeclarations::Imports imports{scope, {}};
     for (Operation *target : targets) {
       sim::VPIObjectRefAttr reference;
       uint32_t kind = 0;
@@ -6757,9 +6753,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         symbol = nettype;
         kind = uint32_t(VPIKind::NettypeDecl);
       } else if (auto literal = importedEnumConstants.lookup(target)) {
-        reference = sim::VPIObjectRefAttr::get(
-            builder.getContext(), sim::VPIObjectRefKind::EnumConstant, literal);
-        kind = uint32_t(VPIKind::EnumConst);
+        // Retained enum declarations can be renumbered during statement
+        // inventory. Bind the final ID when emitting the relation.
+        imports.targets.emplace_back(literal);
+        continue;
       } else if (isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(
                      target)) {
         if (auto endpoint = directEndpointForPath(getHierarchyName(target))) {
@@ -6769,14 +6766,13 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       }
       if (symbol)
         reference = sim::VPIObjectRefAttr::get(builder.getContext(), symbol);
-      if (!reference ||
-          !reflection::vpiObjectSetContains(importEdge->targets, kind) ||
-          !seen.insert(reference).second)
-        continue;
-      sim::SimVPIRelationDeclOp::create(
-          builder, scope.getLoc(), owner, importSelector,
-          sim::VPIRelationMode::Iterate, ordinal++, reference);
+      if (reference &&
+          reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::ImportedDeclarationObjects, kind))
+        imports.targets.emplace_back(reference);
     }
+    if (!imports.targets.empty())
+      scopedDeclarations.imports.push_back(std::move(imports));
   }
 
   // Emit only exact whole formal objects here. Ref/interface selections use

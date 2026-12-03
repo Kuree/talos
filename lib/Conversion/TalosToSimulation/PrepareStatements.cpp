@@ -749,10 +749,10 @@ LogicalResult materializeProceduralStatements(
   return success();
 }
 
-LogicalResult materializeProceduralTypes(ModuleOp module,
-                                         sim::SimDesignOp design,
-                                         const PreparedProceduralTypes &types,
-                                         OpBuilder &builder) {
+LogicalResult
+materializeScopedDeclarations(ModuleOp module, sim::SimDesignOp design,
+                              const PreparedScopedDeclarations &declarations,
+                              OpBuilder &builder) {
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
   for (auto statement : design.getOps<sim::SimStatementDeclOp>())
     statements[statement.getId()] = statement;
@@ -769,7 +769,7 @@ LogicalResult materializeProceduralTypes(ModuleOp module,
       return;
     auto *source = symbols.lookupSymbolIn(module, reference);
     if (!isa_and_nonnull<semantic::SVStatementBlockSymbolOp>(source)) {
-      block.emitError("procedural type owner has no exact source block symbol");
+      block.emitError("procedural scope has no exact source block symbol");
       invalid = true;
       return;
     }
@@ -784,7 +784,7 @@ LogicalResult materializeProceduralTypes(ModuleOp module,
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
   llvm::DenseSet<Attribute> emitted;
-  for (const auto &plan : types.typespecs) {
+  for (const auto &plan : declarations.typespecs) {
     auto owner = scopes.lookup(plan.block);
     // Unsupported statement ancestors have no immutable scope. Preserve no
     // outward substitute; locals using this type remain unavailable too.
@@ -800,7 +800,7 @@ LogicalResult materializeProceduralTypes(ModuleOp module,
         owner.getIdAttr());
     emitted.insert(plan.symbol);
   }
-  for (const auto &plan : types.constants) {
+  for (const auto &plan : declarations.constants) {
     if (!emitted.contains(plan.typespec))
       continue;
     sim::SimVPIEnumConstDeclOp::create(
@@ -828,6 +828,34 @@ LogicalResult materializeProceduralTypes(ModuleOp module,
              [](auto a, auto b) { return a.getId() < b.getId(); });
   for (auto [id, constant] : llvm::enumerate(retainedConstants))
     constant.setIdAttr(builder.getI64IntegerAttr(id));
+  for (const auto &imports : declarations.imports) {
+    sim::VPIObjectRefAttr source;
+    if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(imports.owner))
+      source = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                          FlatSymbolRefAttr::get(anchor));
+    else if (auto block = scopes.lookup(imports.owner))
+      source = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                          sim::VPIObjectRefKind::Statement,
+                                          block.getIdAttr());
+    if (!source)
+      continue;
+    llvm::SmallDenseSet<Attribute> seen;
+    uint32_t ordinal = 0;
+    for (auto target : imports.targets) {
+      sim::VPIObjectRefAttr reference;
+      if (auto *literal = std::get_if<sim::SimVPIEnumConstDeclOp>(&target))
+        reference = sim::VPIObjectRefAttr::get(
+            builder.getContext(), sim::VPIObjectRefKind::EnumConstant,
+            literal->getIdAttr());
+      else
+        reference = std::get<sim::VPIObjectRefAttr>(target);
+      if (seen.insert(reference).second)
+        sim::SimVPIRelationDeclOp::create(builder, imports.owner->getLoc(),
+                                          source, uint32_t(Relation::ImportRel),
+                                          sim::VPIRelationMode::Iterate,
+                                          ordinal++, reference);
+    }
+  }
   return success();
 }
 

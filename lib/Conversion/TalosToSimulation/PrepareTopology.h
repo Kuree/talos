@@ -18,6 +18,8 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
+#include <variant>
+
 namespace talos::simlowering {
 
 struct DescriptorInfo {
@@ -90,9 +92,8 @@ bool isStaticFormal(mlir::Operation *operation);
 /// Whether an operation is nested inside an executable semantic code unit.
 bool isNestedInCodeUnit(mlir::Operation *operation);
 
-/// Frozen type declarations whose exact statement owner is assigned after
-/// procedural statement inventory. These are source plans, not runtime types.
-struct PreparedProceduralTypes {
+/// Frozen types and imports finalized after exact statement owners exist.
+struct PreparedScopedDeclarations {
   struct Typespec {
     mlir::Operation *source;
     mlir::Operation *block;
@@ -114,14 +115,22 @@ struct PreparedProceduralTypes {
     std::string value;
     sim::FrozenConstantAttr immutableValue;
   };
+  using ImportTarget =
+      std::variant<sim::VPIObjectRefAttr, sim::SimVPIEnumConstDeclOp>;
+  struct Imports {
+    // An anchored lexical scope or the source symbol of a procedural block.
+    mlir::Operation *owner;
+    mlir::SmallVector<ImportTarget, 4> targets;
+  };
   mlir::SmallVector<Typespec> typespecs;
   mlir::SmallVector<EnumConstant> constants;
+  mlir::SmallVector<Imports> imports;
 };
 
 mlir::LogicalResult
-materializeProceduralTypes(mlir::ModuleOp module, sim::SimDesignOp design,
-                           const PreparedProceduralTypes &types,
-                           mlir::OpBuilder &builder);
+materializeScopedDeclarations(mlir::ModuleOp module, sim::SimDesignOp design,
+                              const PreparedScopedDeclarations &declarations,
+                              mlir::OpBuilder &builder);
 
 struct PreparedConcurrentAssertion {
   ir::SVConcurrentAssertionStatementOp source;
@@ -148,7 +157,7 @@ mlir::FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     const PreparedScopeDeclarations &scopes,
     const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
     bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
-    PreparedProceduralTypes &proceduralTypes,
+    PreparedScopedDeclarations &scopedDeclarations,
     PreparedConcurrentAssertions &assertions,
     llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
         &primitiveTerminals,

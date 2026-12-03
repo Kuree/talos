@@ -1680,10 +1680,11 @@ public:
     if (!scope || scope->isUninstantiated())
       return;
     Operation *owner = emittedSymbolOperations.lookup(&scope->asSymbol());
-    if (isa_and_nonnull<slangir::CompilationUnitSymbolOp,
-                        slangir::PackageSymbolOp, slangir::InstanceBodySymbolOp,
-                        slangir::GenerateBlockSymbolOp,
-                        slangir::SubroutineSymbolOp>(owner) &&
+    if (isa_and_nonnull<
+            slangir::CompilationUnitSymbolOp, slangir::PackageSymbolOp,
+            slangir::InstanceBodySymbolOp, slangir::GenerateBlockSymbolOp,
+            slangir::SubroutineSymbolOp, slangir::StatementBlockSymbolOp>(
+            owner) &&
         queuedImportScopes.insert(scope).second)
       importScopesForVPI.emplace_back(scope, owner);
   }

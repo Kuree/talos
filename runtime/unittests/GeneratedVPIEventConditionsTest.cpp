@@ -261,6 +261,128 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, ProceduralImports) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  unsigned imports = 0;
+  uint64_t statementOffset = 0;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    RelationView row(image.data() + header.getRelationOffset() +
+                     i * RelationLayout.size);
+    if (row.getSelector() != vpiImport)
+      continue;
+    ++imports;
+    ASSERT_EQ(unpackRelationSourceTable(row.getSourceKindAndTable()),
+              TableKind::Statement);
+    ASSERT_LT(row.getSourceIndex(), header.getStatementCount());
+    uint64_t offset = header.getStatementOffset() +
+                      row.getSourceIndex() * StatementLayout.size;
+    StatementView statement(image.data() + offset);
+    EXPECT_NE(statement.getFlags() & TALOS_RT_DESIGN_STATEMENT_SCOPE, 0u);
+    if (statement.getVPIKind() == vpiBegin && !statementOffset)
+      statementOffset = offset;
+  }
+  EXPECT_EQ(imports, 6u);
+  ASSERT_NE(statementOffset, 0u);
+  auto malformed = image;
+  StatementView statement(malformed.data() + statementOffset);
+  StatementWriter(malformed.data() + statementOffset)
+      .setFlags(statement.getFlags() & ~TALOS_RT_DESIGN_STATEMENT_SCOPE);
+  HeaderWriter(malformed.data())
+      .setChecksum(talos_stable_image_checksum(
+          malformed.data(), malformed.size(), field::HeaderChecksum));
+  auto corrupt = execution;
+  corrupt.design_database = malformed.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> handles;
+  auto keep = [&](vpiHandle handle) {
+    if (handle)
+      handles.push_back(handle);
+    return handle;
+  };
+  auto named = [&](const char *name) {
+    return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
+  };
+  auto scan = [&](vpiHandle owner, int selector) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, owner)) {
+      auto use = keep(vpi_handle(vpiUse, iterator));
+      EXPECT_EQ(vpi_compare_objects(use, owner), 1);
+      while (auto item = vpi_scan(iterator))
+        result.push_back(keep(item));
+    }
+    return result;
+  };
+  auto firstPackage = named("first_origin::");
+  ASSERT_NE(firstPackage, nullptr);
+  auto aliases = scan(firstPackage, vpiTypedef);
+  ASSERT_EQ(aliases.size(), 1u);
+  auto enumValues = scan(aliases.front(), vpiEnumConst);
+  ASSERT_EQ(enumValues.size(), 1u);
+  EXPECT_STREQ(vpi_get_str(vpiName, enumValues.front()), "READY");
+  auto checkImports = [&](vpiHandle owner, llvm::ArrayRef<vpiHandle> expected) {
+    auto retained = scan(owner, vpiImport);
+    ASSERT_EQ(retained.size(), expected.size());
+    for (auto [actual, original] : llvm::zip_equal(retained, expected)) {
+      ASSERT_NE(original, nullptr);
+      EXPECT_EQ(vpi_compare_objects(actual, original), 1);
+      auto local = vpi_get_str(vpiName, actual);
+      ASSERT_NE(local, nullptr);
+      std::string localName(local);
+      EXPECT_EQ(vpi_handle_by_name(localName.data(), owner), nullptr);
+    }
+  };
+  auto top = named("top");
+  ASSERT_NE(top, nullptr);
+  auto processes = scan(top, vpiProcess);
+  ASSERT_EQ(processes.size(), 1u);
+  auto outer = keep(vpi_handle(vpiStmt, processes.front()));
+  ASSERT_NE(outer, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, outer), vpiNamedBegin);
+  EXPECT_STREQ(vpi_get_str(vpiName, outer), "outer");
+  auto blocks = scan(outer, vpiStmt);
+  ASSERT_EQ(blocks.size(), 5u);
+  EXPECT_EQ(vpi_get(vpiType, blocks[0]), vpiBegin);
+  EXPECT_EQ(vpi_get(vpiType, blocks[1]), vpiBegin);
+  EXPECT_EQ(vpi_get(vpiType, blocks[2]), vpiNamedFork);
+  EXPECT_EQ(vpi_get(vpiType, blocks[3]), vpiFork);
+  EXPECT_EQ(vpi_get(vpiType, blocks[4]), vpiBegin);
+  EXPECT_EQ(vpi_compare_objects(blocks[0], blocks[1]), 0);
+  checkImports(top, {});
+  checkImports(outer, {named("ancestor::inherited_value")});
+  checkImports(blocks[0], {enumValues.front(), named("first_origin::same")});
+  checkImports(blocks[1], {named("second_origin::same")});
+  checkImports(blocks[2], {named("fork_origin::named_value")});
+  checkImports(blocks[3], {named("fork_origin::unnamed_value")});
+  checkImports(blocks[4], {});
+  for (auto [index, block] : llvm::enumerate(blocks)) {
+    auto statements = scan(block, vpiStmt);
+    ASSERT_EQ(statements.size(), 1u);
+    auto scope = keep(vpi_handle(vpiScope, statements.front()));
+    ASSERT_NE(scope, nullptr);
+    // The final begin has no declaration. Its child belongs to outer.
+    EXPECT_EQ(vpi_compare_objects(scope, index == 4 ? outer : block), 1);
+  }
+  for (auto handle : handles)
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitDirectives) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

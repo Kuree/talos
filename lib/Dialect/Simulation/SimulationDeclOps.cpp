@@ -6522,6 +6522,13 @@ LogicalResult SimDesignOp::verifyRegions() {
         relation.getSource(), "source", sourceIdentity, &physicalSource);
     if (failed(sourceKind))
       return failure();
+    if (relation.getSelector() ==
+        uint32_t(reflection::VPIRelationKind::ImportRel))
+      if (auto statement =
+              dyn_cast_if_present<SimStatementDeclOp>(physicalSource);
+          statement && !statement.getIsScope().value_or(false))
+        return relation.emitOpError(
+            "statement imports require a lexical scope");
     FailureOr<uint32_t> targetKind =
         resolveKind(relation.getTarget(), "target", targetIdentity);
     if (failed(targetKind))

@@ -3478,14 +3478,14 @@ void TalosSimPreparePass::runOnOperation() {
   if (invalid)
     return abort();
 
-  PreparedProceduralTypes proceduralTypes;
+  PreparedScopedDeclarations scopedDeclarations;
   PreparedConcurrentAssertions assertions;
   llvm::DenseMap<Operation *, FlatSymbolRefAttr> primitiveTerminals;
   FailureOr<llvm::StringMap<DescriptorInfo>> preparedDescriptors =
       materializeDesignDescriptors(
           module, design, semanticRoot, *portAliases, *scopes, *classes,
           designPrecisionFs, preserveVPIMethodBindings, preserveVPIBoxBindings,
-          proceduralTypes, assertions, primitiveTerminals, builder);
+          scopedDeclarations, assertions, primitiveTerminals, builder);
   if (failed(preparedDescriptors))
     return abort();
   llvm::StringMap<DescriptorInfo> &descriptors = *preparedDescriptors;
@@ -6165,8 +6165,8 @@ void TalosSimPreparePass::runOnOperation() {
   if (failed(materializeProceduralStatements(
           design, *preparedUnits, semanticSymbols, assertions, builder)))
     return abort();
-  if (failed(
-          materializeProceduralTypes(module, design, proceduralTypes, builder)))
+  if (failed(materializeScopedDeclarations(module, design, scopedDeclarations,
+                                           builder)))
     return abort();
   // A declaration initializer has its own executable helper, but no source
   // activation. Retain its exact static object before inventorying its calls;

@@ -9999,6 +9999,9 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
     ++expectedOrdinal;
     if (selector == uint32_t(talos::reflection::VPIRelationKind::ImportRel)) {
+      if (sourceTable == talos::reflection::TableKind::Statement &&
+          !(read16(sourceRecord + 38) & TALOS_RT_DESIGN_STATEMENT_SCOPE))
+        return false;
       if (ordinal == 0) {
         transientImports.clear();
         currentImports = &transientImports;
