@@ -1026,6 +1026,12 @@ static void checkConstructorConstAssignments(
 
 void TalosSimPreparePass::runOnOperation() {
   ModuleOp module = getOperation();
+  // Assertion declaration bodies supply reflection of the written syntax.
+  // Keep them outside process, event monitor, and capture inventories.
+  Block assertionMetadata;
+  for (auto body :
+       llvm::make_early_inc_range(module.getOps<semantic::SVAssertionBodyOp>()))
+    body->moveBefore(&assertionMetadata, assertionMetadata.end());
   // IEEE 1800-2023 27.5 and 37.85. Slang conversion already drops inactive
   // arms. Normalize direct Talos input before indexing any source identities.
   module.walk<WalkOrder::PreOrder>([](semantic::SVGenerateBlockSymbolOp block) {
@@ -11021,7 +11027,8 @@ void TalosSimPreparePass::runOnOperation() {
           design, *preparedUnits, *preparedCaptures, descriptors, builder)))
     return abort();
   if (failed(materializeProceduralExpressionRelations(
-          design, *preparedUnits, descriptors, assertions, builder)))
+          design, *preparedUnits, descriptors, assertions, assertionMetadata,
+          builder)))
     return abort();
   if (preserveVPIMethodBindings &&
       (failed(materializeVPISpecify(

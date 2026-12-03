@@ -653,6 +653,8 @@ public:
         converter, &context);
     patterns.add<
         ConcreteASTNodeConversion<slangir::LetTemplateOp, ir::SVLetTemplateOp>,
+        ConcreteASTNodeConversion<slangir::AssertionBodyOp,
+                                  ir::SVAssertionBodyOp>,
         ConcreteASTNodeConversion<slangir::LetFormalReferenceOp,
                                   ir::SVLetFormalReferenceOp>,
         ConcreteASTNodeConversion<slangir::SourceConcatenationOp,

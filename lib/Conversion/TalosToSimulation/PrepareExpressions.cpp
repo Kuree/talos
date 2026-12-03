@@ -761,6 +761,10 @@ VPIExpressionMaterializer::resolveImpl(
     Operation *lexicalOwner) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
+  bool lexicalAssertion =
+      (ownerKind == uint32_t(Kind::SequenceDecl) ||
+       ownerKind == uint32_t(Kind::PropertySpec)) &&
+      expression->getParentOfType<semantic::SVAssertionBodyOp>();
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
     return std::nullopt;
   };
@@ -1712,9 +1716,9 @@ VPIExpressionMaterializer::resolveImpl(
     for (auto &child : node.children)
       child = projected(child);
   size_t rootIndex = projected(0);
-  auto legal = [](uint32_t sourceKind, uint32_t selector,
-                  sim::VPIRelationMode mode, uint32_t targetKind,
-                  bool lexical) {
+  auto legal = [lexicalAssertion](uint32_t sourceKind, uint32_t selector,
+                                  sim::VPIRelationMode mode,
+                                  uint32_t targetKind, bool lexical) {
     const auto *edge = reflection::findVPITraversal(
         sourceKind, selector,
         mode == sim::VPIRelationMode::Handle
@@ -1723,6 +1727,10 @@ VPIExpressionMaterializer::resolveImpl(
     return edge && !edge->statementContainment &&
            edge->automaticRelation == reflection::VPIAutomaticRelation::None &&
            (reflection::vpiObjectSetContains(edge->targets, targetKind) ||
+            (lexicalAssertion &&
+             reflection::isVPIAssertionFormalOperandSlot(
+                 sourceKind, selector, mode == sim::VPIRelationMode::Iterate,
+                 targetKind)) ||
             (lexical &&
              reflection::isVPILetFormalSlot(
                  sourceKind, selector, mode == sim::VPIRelationMode::Iterate,
@@ -2140,7 +2148,8 @@ static Operation *propertyDisable(Operation *property) {
 
 static LogicalResult materializeAssertionExpressions(
     sim::SimDesignOp design, const PreparedConcurrentAssertions &assertions,
-    VPIExpressionMaterializer &materializer, OpBuilder &builder) {
+    Block &assertionMetadata, VPIExpressionMaterializer &materializer,
+    OpBuilder &builder) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   if (assertions.entries.empty() && assertions.propertyDeclarations.empty() &&
@@ -2149,6 +2158,20 @@ static LogicalResult materializeAssertionExpressions(
     return success();
 
   SymbolTableCollection symbols;
+  auto module = design->getParentOfType<ModuleOp>();
+  llvm::DenseMap<Operation *, Operation *> lexicalBodies;
+  for (auto metadata :
+       assertionMetadata.getOps<semantic::SVAssertionBodyOp>()) {
+    auto *declaration =
+        symbols.lookupSymbolIn(module, metadata.getDeclarationAttr());
+    auto children = getChildren(metadata);
+    if (!isa_and_nonnull<semantic::SVSequenceSymbolOp,
+                         semantic::SVPropertySymbolOp>(declaration) ||
+        children.size() != 1 ||
+        !lexicalBodies.try_emplace(declaration, children.front()).second)
+      return metadata.emitOpError(
+          "requires one exact assertion declaration and body");
+  }
   llvm::DenseMap<Operation *, sim::SimVPIObjectAnchorOp> declarations;
   for (auto [source, anchor] : assertions.propertyDeclarations)
     declarations[source] = anchor;
@@ -2199,10 +2222,8 @@ static LogicalResult materializeAssertionExpressions(
         dyn_cast_or_null<semantic::SVAssertionInstanceExpressionOp>(expression);
     if (!instance)
       return sim::SimVPIObjectAnchorOp{};
-    auto module = instance->getParentOfType<ModuleOp>();
-    return module ? declarations.lookup(symbols.lookupSymbolIn(
-                        module, instance.getReferencedSymbolAttr()))
-                  : sim::SimVPIObjectAnchorOp{};
+    return declarations.lookup(
+        symbols.lookupSymbolIn(module, instance.getReferencedSymbolAttr()));
   };
   auto isSequenceFormal = [](Operation *formal) {
     auto type =
@@ -2230,10 +2251,8 @@ static LogicalResult materializeAssertionExpressions(
       return failure();
 
     auto call = cast<semantic::SVAssertionInstanceExpressionOp>(expression);
-    auto module = call->getParentOfType<ModuleOp>();
     auto callee = dyn_cast_or_null<semantic::SVPropertySymbolOp>(
-        module ? symbols.lookupSymbolIn(module, call.getReferencedSymbolAttr())
-               : nullptr);
+        symbols.lookupSymbolIn(module, call.getReferencedSymbolAttr()));
     if (!callee)
       return success();
     auto declarationSlots = callee.getPortSymbolsAttr();
@@ -2295,8 +2314,7 @@ static LogicalResult materializeAssertionExpressions(
                         uint64_t ordinal) -> LogicalResult {
     auto port = create(formal, kind, anchor, ordinal, getDebugName(formal));
     setDeclarationType(formal, port);
-    if (anchor.getVpiKind() == uint32_t(Kind::LetDecl))
-      materializer.registerLexicalDeclaration(formal, port);
+    materializer.registerLexicalDeclaration(formal, port);
     using Direction = semantic::SVArgumentDirection;
     uint32_t directionValue = 5; // vpiNoDirection
     if (formal.getIsLocalVariable()) {
@@ -2365,7 +2383,9 @@ static LogicalResult materializeAssertionExpressions(
       materializer.registerLexicalDeclaration(child, declaration);
     }
   };
-  auto noFormalBody = [&](auto source) -> Operation * {
+  auto declarationBody = [&](auto source) -> Operation * {
+    if (auto *body = lexicalBodies.lookup(source))
+      return body;
     if (!source.getHasDefaultInstance() || source.getPortCount() != 0)
       return nullptr;
     auto module = source->template getParentOfType<ModuleOp>();
@@ -2403,13 +2423,12 @@ static LogicalResult materializeAssertionExpressions(
       return failure();
   }
   for (auto [source, anchor] : assertions.sequenceDeclarations) {
-    // IEEE 1800-2023 37.53 ties vpiExpr to the declaration. Only the
-    // default instance of this exact zero-port sequence has no substitution.
+    // IEEE 1800-2023 37.53 ties vpiExpr to the lexical declaration.
     if (failed(emitFormals(source, anchor, Kind::SeqFormalDecl, 0)))
       return failure();
     emitLocals(source, anchor, source.getPortCount());
     if (failed(emitExpression(anchor, uint32_t(Rel::ExprRel),
-                              noFormalBody(source), true)))
+                              declarationBody(source), true)))
       return failure();
   }
   for (auto [source, anchor] : assertions.propertyDeclarations) {
@@ -2417,9 +2436,7 @@ static LogicalResult materializeAssertionExpressions(
     if (failed(emitFormals(source, anchor, Kind::PropFormalDecl, 1)))
       return failure();
     emitLocals(source, anchor, source.getPortCount() + 1);
-    Operation *body = noFormalBody(source);
-    // The imported default instance substitutes actuals. It represents the
-    // lexical declaration only when there are no formals to substitute.
+    Operation *body = declarationBody(source);
     auto parts = splitPropertySpec(body);
     if (!parts.clock)
       if (auto block =
@@ -3096,7 +3113,8 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
 LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
-    const PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
+    const PreparedConcurrentAssertions &assertions, Block &assertionMetadata,
+    OpBuilder &builder) {
   using Relation = reflection::VPIRelationKind;
   using Mode = reflection::VPITraversalMode;
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
@@ -3129,8 +3147,8 @@ LogicalResult materializeProceduralExpressionRelations(
       uses[relation.getSource()].push_back(relation.getTarget());
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
-  if (failed(materializeAssertionExpressions(design, assertions, materializer,
-                                             builder)))
+  if (failed(materializeAssertionExpressions(
+          design, assertions, assertionMetadata, materializer, builder)))
     return failure();
   for (const auto &occurrence : assertions.entries) {
     Operation *clock = occurrence.clock;

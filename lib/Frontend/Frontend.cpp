@@ -1457,8 +1457,9 @@ public:
                    const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
                    ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
                    bool collectVPIReflection)
-      : builder(module.getContext()), sourceManager(sourceManager),
-        compilation(compilation), analysisManager(analysisManager),
+      : builder(module.getContext()), moduleBody(*module.getBody()),
+        sourceManager(sourceManager), compilation(compilation),
+        analysisManager(analysisManager),
         sdfAnnotations(sdfAnnotations), twoState(twoState),
         compilerBuffers(compilerBuffers), enableUPF(enableUPF),
         collectVPIReflection(collectVPIReflection),
@@ -6023,7 +6024,15 @@ private:
 
     if constexpr (std::same_as<T, slang::ast::NamedValueExpression> ||
                   std::same_as<T, slang::ast::HierarchicalValueExpression>) {
-      setReferencedSymbol<Op>(attrs, node.symbol);
+      const slang::ast::Symbol *symbol = &node.symbol;
+      if (lexicalAssertionScope)
+        if (auto *local =
+                node.symbol
+                    .template as_if<slang::ast::LocalAssertionVarSymbol>();
+            local && local->formalPort &&
+            local->formalPort->getParentScope() == lexicalAssertionScope)
+          symbol = local->formalPort;
+      setReferencedSymbol<Op>(attrs, *symbol);
       if (node.symbol.kind == slang::ast::SymbolKind::ClockVar)
         addStaticClockingVariable(
             attrs, node.symbol.template as<slang::ast::ClockVarSymbol>());
@@ -7975,9 +7984,10 @@ private:
       // warns about both kinds, so the error is raised here.
       bool overlapped =
           node.op == slang::ast::BinaryAssertionOperator::OverlappedImplication;
-      if (overlapped ||
-          node.op ==
-              slang::ast::BinaryAssertionOperator::NonOverlappedImplication) {
+      if (!lexicalAssertionScope &&
+          (overlapped ||
+           node.op ==
+               slang::ast::BinaryAssertionOperator::NonOverlappedImplication)) {
         auto nondegeneracy = node.left.checkNondegeneracy();
         if (nondegeneracy.status.has(
                 slang::ast::NondegeneracyStatus::AdmitsNoMatch) &&
@@ -8349,6 +8359,86 @@ private:
     builder.setInsertionPointToStart(&node.getBody().emplaceBlock());
     importOriginalValueExpression(syntax, context, valueReference, true);
     return true;
+  }
+
+  template <typename Syntax>
+  void importLexicalAssertionBody(const Syntax &syntax,
+                                  const slang::ast::ASTContext &context) {
+    using namespace slang;
+    using namespace slang::syntax;
+    // Slang's bound timing ranges are numeric. A bound involving a formal
+    // has no value in the source declaration.
+    bool needsActual = false;
+    auto checkBound = [&](const SyntaxNode *bound) {
+      if (!bound || needsActual)
+        return;
+      AllSyntaxVisitor checkNames([&](const SyntaxNode &node) {
+        std::string_view identifier;
+        if (const auto *name = node.as_if<IdentifierNameSyntax>())
+          identifier = name->identifier.valueText();
+        else if (const auto *name = node.as_if<IdentifierSelectNameSyntax>())
+          identifier = name->identifier.valueText();
+        if (!identifier.empty())
+          needsActual |= llvm::any_of(context.assertionInstance->argumentMap,
+                                      [&](const auto &formal) {
+                                        return formal.first->name == identifier;
+                                      });
+      });
+      checkNames.visit(*bound);
+    };
+    AllSyntaxVisitor checkTiming([&](const SyntaxNode &node) {
+      if (const auto *delay = node.as_if<DelayedSequenceElementSyntax>()) {
+        checkBound(delay->delayVal);
+        checkBound(delay->range);
+      } else if (const auto *repetition =
+                     node.as_if<SequenceRepetitionSyntax>())
+        checkBound(repetition->selector);
+      else if (const auto *unary = node.as_if<UnarySelectPropertyExprSyntax>())
+        checkBound(unary->selector);
+    });
+    checkTiming.visit(syntax);
+    if (needsActual)
+      return;
+    const auto &body = ast::AssertionExpr::bind(syntax, context);
+    // Unsupported forms can leave an invalid nested expression even when
+    // the outer assertion node is valid. Do not import that provisional AST.
+    struct Check : ast::ASTVisitor<Check, ast::VisitFlags::AllGood |
+                                              ast::VisitFlags::Bad> {
+      bool invalid = false;
+      void handle(const ast::InvalidAssertionExpr &) { invalid = true; }
+      void handle(const ast::InvalidExpression &) { invalid = true; }
+      void handle(const ast::InvalidTimingControl &) { invalid = true; }
+      void handle(const ast::AssertionInstanceExpression &instance) {
+        if (!instance.isRecursiveProperty)
+          instance.body.visit(*this);
+        for (const auto &[formal, value] : instance.arguments) {
+          (void)formal;
+          std::visit([&](const auto *actual) { actual->visit(*this); }, value);
+        }
+        for (const auto *local : instance.localVars)
+          if (const auto *initializer = local->getInitializer())
+            initializer->visit(*this);
+      }
+    } check;
+    body.visit(check);
+    if (check.invalid)
+      return;
+
+    const auto &declaration = context.scope->asSymbol();
+    auto attrs = originalSourceAttributes(syntax.sourceRange());
+    attrs.set("declaration", getSemanticSymbolReference(declaration));
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToEnd(&moduleBody);
+    auto record = slangir::AssertionBodyOp::create(
+        builder, sourceLocation(syntax.sourceRange().start()), TypeRange{},
+        ValueRange{}, attrs.getAttrs());
+    pendingReferences.push_back(
+        {record, &declaration, builder.getStringAttr("declaration"), {}});
+    builder.setInsertionPointToStart(&record.getBody().emplaceBlock());
+    const auto *saved = lexicalAssertionScope;
+    lexicalAssertionScope = context.scope;
+    body.visit(*this);
+    lexicalAssertionScope = saved;
   }
 
   // Bind literal syntax only. References preserve their exact declaration;
@@ -9979,7 +10069,8 @@ private:
                              slang::syntax::PropertyDeclarationSyntax>;
       const auto *source = node.getSyntax();
       const auto *syntax = source ? &source->template as<Syntax>() : nullptr;
-      if ((syntax && !syntax->variables.empty()) ||
+      bool retainBody = collectVPIReflection && syntax && !node.ports.empty();
+      if (retainBody || (syntax && !syntax->variables.empty()) ||
           llvm::any_of(node.ports, [](const auto *formal) {
             return formal->defaultValueSyntax != nullptr;
           }))
@@ -9996,7 +10087,7 @@ private:
         auto typeContext = lexical;
         typeContext.assertionInstance = &defaults;
         auto &comp = lexical.getCompilation();
-        if (!syntax->variables.empty())
+        if (retainBody || !syntax->variables.empty())
           for (const auto *formal : node.ports) {
             const auto &type = formal->declaredType.getType();
             // A type query of a data formal uses its declared type. The
@@ -10030,6 +10121,12 @@ private:
             assertionLocalSources.try_emplace({&node, declarator}, local);
             importNode<slangir::LocalAssertionVarSymbolOp>(*local, true);
           }
+        }
+        if (retainBody) {
+          if constexpr (std::same_as<T, slang::ast::SequenceSymbol>)
+            importLexicalAssertionBody(*syntax->seqExpr, typeContext);
+          else
+            importLexicalAssertionBody(*syntax->propertySpec, typeContext);
         }
       }
       if (canMakeDefaultAssertionInstance(node))
@@ -10577,6 +10674,7 @@ private:
       assertionLocalSources;
 
   OpBuilder builder;
+  Block &moduleBody;
   const slang::SourceManager &sourceManager;
   const slang::ast::Compilation &compilation;
   const slang::analysis::AnalysisManager &analysisManager;
@@ -10648,6 +10746,7 @@ private:
   const slang::ast::ProceduralBlockSymbol *currentAssertionProcedure = nullptr;
   ImportedAssertionClock *activeAssertionClock = nullptr;
   const slang::ast::AssertionInstanceDetails *assertionDefaults = nullptr;
+  const slang::ast::Scope *lexicalAssertionScope = nullptr;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  AssertionClock>
       assertionClocks;

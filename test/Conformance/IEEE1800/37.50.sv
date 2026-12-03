@@ -7,7 +7,7 @@
 // CHECK: top.inferred_a type=vpiAssert full=top.inferred_a inferred=1 event=negedge {{\\?}}clk disable=null property=vpiPropertySpec else=null
 // CHECK: top.cov_s type=vpiCover cover_sequence=1
 // CHECK: top.cov_p type=vpiCover cover_sequence=0
-// CHECK: bound type=vpiPropertyInst declaration=p first=a second=b distinct=1 definition_disable=null
+// CHECK: bound type=vpiPropertyInst declaration=p first=a second=b distinct=1 definition_disable=vpiPropFormalDecl
 
 // Detail 1: inferred_a's event is the default clocking's negedge clk, not the explicit posedge clk.
 module top;

@@ -4663,10 +4663,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
             ? anchorsBySymbol.lookup(
                   relation.getTarget().getSymbol().getValue())
             : sim::SimVPIObjectAnchorOp{};
-    bool bareFormal =
-        formal &&
-        formal.getVpiKind() == uint32_t(VPIObjectKind::SeqFormalDecl) &&
-        relation.getSelector() == uint32_t(VPIRelationKind::ExprRel);
+    bool bareFormal = formal && isVPIAssertionFormal(formal.getVpiKind()) &&
+                      relation.getMode() == sim::VPIRelationMode::Handle;
     if (bareFormal ||
         ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
          compactExpressionGroups.contains(relation.getSource())) ||
@@ -6046,8 +6044,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
-        if (!index && (semantic || object->vpiKind !=
-                                       uint32_t(VPIObjectKind::SeqFormalDecl)))
+        if (!index && (semantic || !isVPIAssertionFormal(object->vpiKind)))
           return std::nullopt;
         type = index.value_or(UINT32_MAX);
       }

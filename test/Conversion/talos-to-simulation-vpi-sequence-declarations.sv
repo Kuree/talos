@@ -35,7 +35,8 @@ endmodule
 // CHECK: simulation.vpi_expression.decl {{.*}}type 39 in 1 owned_by <kind = symbol, symbol = @[[PLAIN]]> selector 102 handle ordinal 0 <{op_type = 54 : i32
 // CHECK: type 679 in 1 parent @[[WITH_DEFAULT]] ordinal 0 hierarchy "" debug "expected"
 // CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 1 hierarchy "" debug "first"
-// CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 2 hierarchy "" debug "second"
+// CHECK: simulation.vpi_object.anchor @[[SECOND:[a-zA-Z_0-9]+]] {{.*}} type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 2 hierarchy "" debug "second"
 // CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 3 hierarchy "" debug "typed_from_local"
 // CHECK: type 612 in 1 parent @[[WITH_DEFAULT]] ordinal 4 hierarchy "" debug "typed_from_formal"
-// CHECK-NOT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[WITH_DEFAULT]]> selector 102
+// CHECK: simulation.vpi_expression.decl @[[BODY:[a-zA-Z_0-9]+]] {{.*}}type 39 {{.*}}owned_by <kind = symbol, symbol = @[[WITH_DEFAULT]]> selector 102 handle ordinal 0 <{op_type = 54 : i32
+// CHECK: simulation.vpi_relation.decl <kind = symbol, symbol = @[[BODY]]> selector 97 iterate ordinal 0 to <kind = symbol, symbol = @[[SECOND]]>

@@ -273,6 +273,174 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+
+  auto image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  std::vector<uint64_t> directBindings;
+  for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
+    ExpressionRootBindingView root(image.data() +
+                                   directory.getExpressionRootBindingOffset() +
+                                   i * ExpressionRootBindingLayout.size);
+    uint32_t packed = root.getOwnerIndexAndTable();
+    if (root.getSelector() != vpiExpr ||
+        unpackTableIndexKind(packed) != TableKind::StaticObject)
+      continue;
+    StaticObjectView owner(image.data() + directory.getStaticObjectOffset() +
+                           unpackTableIndex(packed) * StaticObjectLayout.size);
+    if (owner.getVPIKind() != vpiSequenceDecl ||
+        std::string_view(reinterpret_cast<const char *>(
+            image.data() + header.getStringOffset() + owner.getName())) !=
+            "$unit::direct")
+      continue;
+    EXPECT_EQ(root.getTemplateIndex(), UINT32_MAX);
+    directBindings.push_back(directory.getExpressionLeafOffset() +
+                             root.getFirstLeaf() * ExpressionLeafLayout.size);
+  }
+  ASSERT_EQ(directBindings.size(), 2u);
+  uint32_t otherFormal =
+      ExpressionLeafView(image.data() + directBindings[1]).getTarget();
+  ASSERT_NE(otherFormal,
+            ExpressionLeafView(image.data() + directBindings[0]).getTarget());
+  // A same-named, same-typed formal in the other compilation unit is invalid.
+  ExpressionLeafWriter(image.data() + directBindings[0]).setTarget(otherFormal);
+  HeaderWriter(image.data())
+      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                               field::HeaderChecksum));
+  auto corrupt = execution;
+  corrupt.design_database = image.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> retained;
+  auto keep = [&](vpiHandle handle) {
+    if (handle)
+      retained.push_back(handle);
+    return handle;
+  };
+  auto scan = [&](vpiHandle owner, int selector) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto item = vpi_scan(iterator))
+        result.push_back(keep(item));
+    return result;
+  };
+  auto member = [&](vpiHandle owner, int selector, std::string_view name) {
+    for (auto object : scan(owner, selector))
+      if (auto *local = vpi_get_str(vpiName, object); local && local == name)
+        return object;
+    return vpiHandle{};
+  };
+  auto integer = [](vpiHandle value) {
+    s_vpi_value data{};
+    data.format = vpiIntVal;
+    vpi_get_value(value, &data);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return data.value.integer;
+  };
+  std::vector<int> defaults;
+  std::vector<vpiHandle> directFormals;
+  vpiHandle owner = nullptr;
+  for (auto unit : scan(nullptr, vpiInstance)) {
+    if (vpi_get(vpiType, unit) != vpiPackage || !vpi_get(vpiUnit, unit))
+      continue;
+    auto direct = member(unit, vpiSequenceDecl, "direct");
+    ASSERT_NE(direct, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, direct), "$unit::direct");
+    auto formals = scan(direct, vpiSeqFormalDecl);
+    ASSERT_EQ(formals.size(), 1u);
+    directFormals.push_back(formals.front());
+    auto body = keep(vpi_handle(vpiExpr, direct));
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_compare_objects(body, formals.front()), 1);
+    auto defaultExpr = keep(vpi_handle(vpiExpr, formals.front()));
+    ASSERT_NE(defaultExpr, nullptr);
+    defaults.push_back(integer(defaultExpr));
+    if (member(unit, vpiSequenceDecl, "delayed"))
+      owner = unit;
+  }
+  std::sort(defaults.begin(), defaults.end());
+  ASSERT_EQ(defaults, (std::vector<int>{0, 1}));
+  EXPECT_EQ(vpi_compare_objects(directFormals[0], directFormals[1]), 0);
+  ASSERT_NE(owner, nullptr);
+  char hidden[] = "$unit::direct";
+  EXPECT_EQ(vpi_handle_by_name(hidden, nullptr), nullptr);
+
+  auto delayed = member(owner, vpiSequenceDecl, "delayed");
+  ASSERT_NE(delayed, nullptr);
+  auto concat = keep(vpi_handle(vpiExpr, delayed));
+  ASSERT_NE(concat, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, concat), vpiCycleDelayOp);
+  auto delayFormals = scan(delayed, vpiSeqFormalDecl);
+  auto delayOperands = scan(concat, vpiOperand);
+  ASSERT_EQ(delayFormals.size(), 2u);
+  ASSERT_EQ(delayOperands.size(), 3u);
+  EXPECT_EQ(vpi_compare_objects(delayOperands[0], delayFormals[0]), 1);
+  EXPECT_EQ(vpi_compare_objects(delayOperands[1], delayFormals[1]), 1);
+  EXPECT_EQ(integer(delayOperands[2]), 1);
+  auto symbolic = member(owner, vpiSequenceDecl, "symbolic");
+  ASSERT_NE(symbolic, nullptr);
+  EXPECT_EQ(vpi_handle(vpiExpr, symbolic), nullptr);
+
+  auto property = member(owner, vpiPropertyDecl, "checked");
+  ASSERT_NE(property, nullptr);
+  auto propertyFormals = scan(property, vpiPropFormalDecl);
+  ASSERT_EQ(propertyFormals.size(), 2u);
+  auto spec = keep(vpi_handle(vpiPropertySpec, property));
+  ASSERT_NE(spec, nullptr);
+  auto clock = keep(vpi_handle(vpiClockingEvent, spec));
+  ASSERT_NE(clock, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, clock), vpiPosedgeOp);
+  auto disable = keep(vpi_handle(vpiDisableCondition, spec));
+  ASSERT_NE(disable, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, disable), "$unit::reset");
+  auto implication = keep(vpi_handle(vpiPropertyExpr, spec));
+  ASSERT_NE(implication, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, implication), vpiNonOverlapImplyOp);
+  auto propertyOperands = scan(implication, vpiOperand);
+  ASSERT_EQ(propertyOperands.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(propertyOperands[0], propertyFormals[0]), 1);
+  EXPECT_EQ(vpi_compare_objects(propertyOperands[1], propertyFormals[1]), 1);
+
+  auto fixed = member(owner, vpiPropertyDecl, "fixed_value");
+  ASSERT_NE(fixed, nullptr);
+  auto fixedSpec = keep(vpi_handle(vpiPropertySpec, fixed));
+  ASSERT_NE(fixedSpec, nullptr);
+  auto fixedBody = keep(vpi_handle(vpiPropertyExpr, fixedSpec));
+  ASSERT_NE(fixedBody, nullptr);
+  EXPECT_STREQ(vpi_get_str(vpiFullName, fixedBody), "$unit::hold_value");
+
+  auto formalGuard = member(owner, vpiPropertyDecl, "formal_guard");
+  ASSERT_NE(formalGuard, nullptr);
+  auto guardSpec = keep(vpi_handle(vpiPropertySpec, formalGuard));
+  ASSERT_NE(guardSpec, nullptr);
+  auto guardFormals = scan(formalGuard, vpiPropFormalDecl);
+  ASSERT_EQ(guardFormals.size(), 2u);
+  for (auto [index, selector] :
+       llvm::enumerate(std::array{vpiDisableCondition, vpiPropertyExpr})) {
+    auto expression = keep(vpi_handle(selector, guardSpec));
+    ASSERT_NE(expression, nullptr);
+    EXPECT_EQ(vpi_compare_objects(expression, guardFormals[index]), 1);
+  }
+  for (auto handle : retained)
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, StatementScopes) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

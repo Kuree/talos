@@ -1506,16 +1506,20 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       }
       auto target = endpoints.find(relation.getTarget());
-      bool letFormal = target != endpoints.end() &&
-                       target->second.kind == uint32_t(Kind::SeqFormalDecl);
-      if (letFormal) {
+      bool formalOperand =
+          target != endpoints.end() &&
+          reflection::isVPIAssertionFormal(target->second.kind);
+      if (formalOperand) {
         auto formal =
             dyn_cast_if_present<SimVPIObjectAnchorOp>(target->second.operation);
-        if (!letTemplate || !formal ||
-            formal.getParentAttr() != FlatSymbolRefAttr::get(letDeclaration) ||
-            (templateRoot != letDeclaration &&
+        auto declaration =
+            letTemplate ? letDeclaration : lexicalAssertion(expression);
+        if (!formal || !declaration ||
+            formal.getParentAttr() != FlatSymbolRefAttr::get(declaration) ||
+            (letTemplate && templateRoot != declaration &&
              formal.getOwnerOrdinal() >= templateRoot.getOwnerOrdinal()))
-          return relation.emitOpError("requires a visible formal of this let");
+          return relation.emitOpError(
+              "requires a formal of its exact declaration");
       }
       bool sourceOnlyChild =
           target != endpoints.end() &&
@@ -1596,7 +1600,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return expression.emitOpError(
             "named event requires an event operand slot");
       bool borrowed = sequenceLeaf || clockDeclaration || namedEvent ||
-                      letFormal ||
+                      formalOperand ||
                       (letTemplate && target != endpoints.end() &&
                        borrowedLeafType(target->second));
       bool virtualClockPrefix =

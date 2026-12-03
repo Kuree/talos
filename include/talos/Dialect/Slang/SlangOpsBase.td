@@ -1348,4 +1348,14 @@ def SourceConcatenationOp
   let hasVerifier = 1;
 }
 
+def AssertionBodyOp
+    : SlangASTNodeOp<"sv.source.assertion_body", [HasParent<"::mlir::ModuleOp">],
+        (ins SymbolRefAttr:$declaration)> {
+  let summary = "lexical body of a sequence or property declaration";
+  let description = [{
+    Owns the written body independently of executable assertion instances.
+    Kept at module level so lowering can isolate this metadata.
+  }];
+}
+
 #endif // TALOS_DIALECT_SLANG_SLANGOPSBASE_TD

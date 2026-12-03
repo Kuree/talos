@@ -3875,8 +3875,7 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
     if (findSemanticRootBinding(database, packed, out.semantic))
       return true;
     out.semantic = UINT32_MAX;
-    return out.kind ==
-           uint32_t(talos::reflection::VPIObjectKind::SeqFormalDecl);
+    return talos::reflection::isVPIAssertionFormal(out.kind);
   }
   uint32_t binding = 0, memberIndex = payload;
   if (tag == 0) {
@@ -4401,7 +4400,7 @@ bool originalBuiltinTypeDefault(const Database &database, uint32_t index,
 bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
-    std::vector<std::pair<uint64_t, uint64_t>> &matchOwners,
+    std::vector<std::pair<uint64_t, uint64_t>> &assertionLexicalUses,
     std::vector<std::pair<uint32_t, uint32_t>> &letFormalProofs,
     const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets,
     std::unordered_map<uint32_t, uint64_t> &specifyTermSignals,
@@ -4799,7 +4798,10 @@ bool validateExpressions(
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE;
           } else if (sequenceDecl || matchCall)
             valid = semantic == UINT32_MAX;
-          else if (letTemplate && childKind == uint32_t(Kind::SeqFormalDecl))
+          else if ((letTemplate &&
+                    childKind == uint32_t(Kind::SeqFormalDecl)) ||
+                   (temporal &&
+                    talos::reflection::isVPIAssertionFormal(childKind)))
             valid =
                 semantic == UINT32_MAX || semantic < database.semanticTypeCount;
           else if (letTemplate)
@@ -4940,6 +4942,10 @@ bool validateExpressions(
             talos::reflection::findVPITraversal(uint32_t(kind), selector, mode);
         if (!edge || !(talos::reflection::vpiObjectSetContains(edge->targets,
                                                                childKind) ||
+                       (!definitionDefault &&
+                        talos::reflection::isVPIAssertionFormalOperandSlot(
+                            uint32_t(kind), selector, mode == Mode::Iterate,
+                            childKind)) ||
                        (letTemplate && talos::reflection::isVPILetFormalSlot(
                                            uint32_t(kind), selector,
                                            mode == Mode::Iterate, childKind))))
@@ -5195,6 +5201,11 @@ bool validateExpressions(
     bool letScope = !definitionDefault && selector == uint16_t(Rel::ExprRel) &&
                     (ownerKind == uint32_t(Kind::LetDecl) ||
                      ownerKind == uint32_t(Kind::SeqFormalDecl));
+    bool assertionScope =
+        !definitionDefault && !iterate &&
+        ((ownerKind == uint32_t(Kind::SequenceDecl) &&
+          selector == uint16_t(Rel::ExprRel)) ||
+         (ownerKind == uint32_t(Kind::PropertySpec) && propertyExpression));
     bool letTemplateRoot =
         recipe &&
         read16(expressionNode(database, recipe, 0)) ==
@@ -5235,12 +5246,18 @@ bool validateExpressions(
         }
       } else if (!expressionLeaf(database, root, leafIndex, leaf))
         return false;
-      if (leaf.kind == uint32_t(Kind::SeqFormalDecl)) {
+      if (talos::reflection::isVPIAssertionFormal(leaf.kind)) {
         uint32_t formal = 0;
-        if (!letScope || (recipe && !letTemplateRoot) ||
-            !packedObjectReferenceForCursor(database, leaf.cursor, formal))
+        if (assertionScope) {
+          assertionLexicalUses.emplace_back(owner, leaf.cursor);
+        } else if (leaf.kind != uint32_t(Kind::SeqFormalDecl) || !letScope ||
+                   (recipe && !letTemplateRoot) ||
+                   !packedObjectReferenceForCursor(database, leaf.cursor,
+                                                   formal)) {
           return false;
-        letFormalProofs.emplace_back(read32(root), formal);
+        } else {
+          letFormalProofs.emplace_back(read32(root), formal);
+        }
       }
       if ((pathDelay || timingCheckDelay) &&
           leaf.kind == uint32_t(Kind::SpecParam) &&
@@ -5273,6 +5290,9 @@ bool validateExpressions(
           return false;
       } else if (!talos::reflection::vpiObjectSetContains(edge->targets,
                                                           leaf.kind) &&
+                 !(assertionScope &&
+                   talos::reflection::isVPIAssertionFormalOperandSlot(
+                       ownerKind, selector, iterate, leaf.kind)) &&
                  !(letScope && talos::reflection::isVPILetFormalSlot(
                                    ownerKind, selector, iterate, leaf.kind)))
         return false;
@@ -5450,7 +5470,7 @@ bool validateExpressions(
             !(read16(database.data + value.cursor + 30) &
               TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
           return false;
-        matchOwners.emplace_back(owner, value.cursor);
+        assertionLexicalUses.emplace_back(owner, value.cursor);
         continue;
       }
       if (kind == Kind::SequenceInst) {
@@ -9317,15 +9337,16 @@ bool validateDatabaseImpl(const Database &database) {
     previousAttributeObject = attribute;
   }
   std::sort(attributeTargets.begin(), attributeTargets.end());
-  std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
+  std::vector<std::pair<uint64_t, uint64_t>> assertionLexicalUses;
   std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
   if (!unprovenPrimitiveWrites.empty())
     return false;
   std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
   std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           matchOwners, letFormalProofs, attributeTargets,
-                           specifyTermSignals, primitiveDelayArities))
+                           assertionLexicalUses, letFormalProofs,
+                           attributeTargets, specifyTermSignals,
+                           primitiveDelayArities))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -9814,7 +9835,7 @@ bool validateDatabaseImpl(const Database &database) {
   std::vector<bool> compactAssertionOwners, objectAssertionOwners;
   std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> letFormalOwners;
   uint64_t ownedAssertionOccurrences = 0, propertyDeclarationLinks = 0;
-  std::unordered_map<uint64_t, uint64_t> matchLexicalParents;
+  std::unordered_map<uint64_t, uint64_t> assertionLexicalParents;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   uint32_t previousStatementScopeChild = UINT32_MAX;
@@ -10941,9 +10962,9 @@ bool validateDatabaseImpl(const Database &database) {
           sourceKind == uint32_t(Kind::LetDecl))
         letFormalOwners.try_emplace(packedTarget,
                                     std::pair{sourceReference, ordinal});
-      if (!matchOwners.empty() &&
-          (ownsSpec || ownsInstance || ownsAssertionLocal))
-        matchLexicalParents.emplace(targetOffset, sourceOffset);
+      if (!assertionLexicalUses.empty() &&
+          (ownsSpec || ownsInstance || ownsAssertionLocal || ownsFormal))
+        assertionLexicalParents.emplace(targetOffset, sourceOffset);
     }
     const bool generateInventory =
         iterate && sourceKind == uint32_t(Kind::GenScope);
@@ -11521,7 +11542,7 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
     }
   }
-  for (auto [owner, local] : matchOwners) {
+  for (auto [owner, declarationObject] : assertionLexicalUses) {
     using Kind = talos::reflection::VPIObjectKind;
     Kind kind = static_cast<Kind>(objectReferenceVPIKind(database, owner));
     // At most a property instance and specification intervene between the
@@ -11529,15 +11550,15 @@ bool validateDatabaseImpl(const Database &database) {
     for (unsigned depth = 0; depth != 2 && (kind == Kind::PropertySpec ||
                                             kind == Kind::PropertyInst);
          ++depth) {
-      auto parent = matchLexicalParents.find(owner);
-      if (parent == matchLexicalParents.end())
+      auto parent = assertionLexicalParents.find(owner);
+      if (parent == assertionLexicalParents.end())
         return false;
       owner = parent->second;
       kind = static_cast<Kind>(objectReferenceVPIKind(database, owner));
     }
-    auto declaration = matchLexicalParents.find(local);
+    auto declaration = assertionLexicalParents.find(declarationObject);
     if ((kind != Kind::PropertyDecl && kind != Kind::SequenceDecl) ||
-        declaration == matchLexicalParents.end() ||
+        declaration == assertionLexicalParents.end() ||
         declaration->second != owner)
       return false;
   }

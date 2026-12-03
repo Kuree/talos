@@ -86,6 +86,29 @@ inline constexpr bool isVPILetFormalSlot(uint32_t source, uint32_t selector,
            selector == uint32_t(Rel::ExprRel)));
 }
 
+// A written assertion formal has no storage in the lexical declaration.
+// A contextual expression may refer to its declaration instead.
+inline constexpr bool isVPIAssertionFormalOperandSlot(uint32_t source,
+                                                      uint32_t selector,
+                                                      bool iterate,
+                                                      uint32_t target) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  if (!isVPIAssertionFormal(target))
+    return false;
+  if (iterate)
+    return source == uint32_t(Kind::Operation) &&
+           selector == uint32_t(Rel::OperandRel);
+  if (source == uint32_t(Kind::SequenceDecl))
+    return target == uint32_t(Kind::SeqFormalDecl) &&
+           selector == uint32_t(Rel::ExprRel);
+  return source == uint32_t(Kind::PropertySpec) &&
+         target == uint32_t(Kind::PropFormalDecl) &&
+         (selector == uint32_t(Kind::PropertyExpr) ||
+          selector == uint32_t(Rel::ClockingEventRel) ||
+          selector == uint32_t(Rel::DisableConditionRel));
+}
+
 inline constexpr bool isVPIClockingSkewSlot(uint32_t kind, uint32_t selector) {
   return isVPIClockingObject(kind) &&
          (selector == uint32_t(VPIRelationKind::InputSkewRel) ||

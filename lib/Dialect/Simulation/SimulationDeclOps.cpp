@@ -6684,6 +6684,33 @@ LogicalResult SimDesignOp::verifyRegions() {
             expression.getSourceFlags() == reflection::expressionLetTemplate;
       }
     }
+    bool assertionFormalSlot = reflection::isVPIAssertionFormalOperandSlot(
+        *sourceKind, relation.getSelector(),
+        mode == reflection::VPITraversalMode::Iterate, *targetKind);
+    if (assertionFormalSlot) {
+      using Kind = reflection::VPIObjectKind;
+      auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getTarget()));
+      auto *owner = symbolDeclaration(relation.getSource());
+      if (auto anchor = dyn_cast_if_present<SimVPIObjectAnchorOp>(owner)) {
+        auto declaration = anchor;
+        if (anchor.getVpiKind() == uint32_t(Kind::PropertySpec))
+          declaration = anchor.getParentAttr()
+                            ? dyn_cast_if_present<SimVPIObjectAnchorOp>(
+                                  symbolDeclaration(VPIObjectRefAttr::get(
+                                      getContext(), anchor.getParentAttr())))
+                            : SimVPIObjectAnchorOp{};
+        assertionFormalSlot =
+            declaration && target &&
+            (declaration.getVpiKind() == uint32_t(Kind::PropertyDecl) ||
+             declaration.getVpiKind() == uint32_t(Kind::SequenceDecl)) &&
+            target.getParentAttr() == FlatSymbolRefAttr::get(declaration);
+      } else {
+        // Nested operand ownership is checked with the expression graph.
+        assertionFormalSlot =
+            target && isa_and_nonnull<SimVPIExpressionDeclOp>(owner);
+      }
+    }
     if (!edge || edge->statementContainment ||
         (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
          !(declaredNetConnection &&
@@ -6693,7 +6720,7 @@ LogicalResult SimDesignOp::verifyRegions() {
            edge->automaticRelation ==
                reflection::VPIAutomaticRelation::DirectChild)) ||
         !(reflection::vpiObjectSetContains(edge->targets, *targetKind) ||
-          letFormalSlot))
+          letFormalSlot || assertionFormalSlot))
       return relation.emitOpError(
           "is not a legal non-containment traversal in the generated VPI "
           "model");
