@@ -2522,6 +2522,7 @@ struct VPIValueSource {
   uint64_t selectionBitOffset = 0;
   uint32_t exactType = 0;
   bool hasSemanticCursor = false;
+  bool zeroReplication = false;
   bool primitiveValue = false;
   uint16_t primitiveStrength = 0;
   const talos::reflection::VPIValuePolicyDescriptor *policy = nullptr;
@@ -2594,6 +2595,15 @@ bool valueSourceFor(
     return false;
   }
   if (source.exactType == vpiOperation && !source.hasSemanticCursor) {
+    VPIExpressionInfo expression{};
+    source.zeroReplication =
+        source.form == VPIObjectForm::Design &&
+        talos_rt_cached_vpi_expression(handle->owner->context, source.cursor,
+                                       &expression) == TALOS_RT_OK &&
+        talos::reflection::isVPIZeroReplication(
+            expression.kind, expression.code, expression.sourceFlags);
+    if (source.zeroReplication)
+      return true;
     setError(handle->owner, "original expression has no elaborated result type",
              vpiNotice);
     return false;
@@ -2672,6 +2682,10 @@ bool valueRequirementsSatisfied(
 bool resolveObjectTypeValueFormat(__vpiHandle *handle,
                                   const VPIValueSource &source,
                                   PLI_INT32 &format) {
+  if (source.zeroReplication) {
+    format = vpiVectorVal;
+    return true;
+  }
   if (source.primitiveValue) {
     format = vpiScalarVal;
     return true;
@@ -6695,7 +6709,9 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                          std::vector<uint64_t> &value,
                          std::vector<uint64_t> &unknown,
                          VPIExpressionPhase *phase = nullptr) {
-  if (rootInfo.sourceOnly) {
+  if (rootInfo.sourceOnly &&
+      !talos::reflection::isVPIZeroReplication(rootInfo.kind, rootInfo.code,
+                                               rootInfo.sourceFlags)) {
     setError(handle->owner, "source expression has no elaborated result value",
              vpiNotice);
     return false;
@@ -6791,6 +6807,13 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
           pending.push_back({child, expression, 0, {}});
         else if (!readLeaf(child, kind))
           return false;
+        continue;
+      }
+      if (talos::reflection::isVPIZeroReplication(
+              current.info.kind, current.info.code, current.info.sourceFlags)) {
+        // The retained operands have been read once. They contribute no bits.
+        results.emplace(current.cursor.offset, Evaluated{});
+        pending.pop_back();
         continue;
       }
       Evaluated result;
@@ -14116,6 +14139,12 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       return vpiUndefined;
     if (info.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
         !info.type_offset && !info.bit_width) {
+      VPIExpressionInfo expression{};
+      if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                         &expression) == TALOS_RT_OK &&
+          talos::reflection::isVPIZeroReplication(
+              expression.kind, expression.code, expression.sourceFlags))
+        return 0;
       setError(handle->owner,
                "original expression has no elaborated result type", vpiNotice);
       return vpiUndefined;
@@ -14393,6 +14422,9 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       return vpiUndefined;
     if (expression.sourceOnly &&
         (property == vpiSize || property == vpiSigned)) {
+      if (talos::reflection::isVPIZeroReplication(
+              expression.kind, expression.code, expression.sourceFlags))
+        return 0;
       setError(handle->owner, "source expression has no elaborated result type",
                vpiNotice);
       return vpiUndefined;

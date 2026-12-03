@@ -3980,6 +3980,12 @@ bool validClockingDelayLiteral(const VPIFrozenValue &value) {
 }
 // Elaboration constancy is a syntactic property. Unknown/out-of-range constant
 // indices remain constant even when they do not currently denote an object.
+bool isZeroReplicationNode(const uint8_t *node) {
+  return node && read32(node + 4) == UINT32_MAX &&
+         talos::reflection::isVPIZeroReplication(read16(node), read16(node + 2),
+                                                 read32(node + 28));
+}
+
 bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
                                  const uint8_t *recipe, uint32_t operand,
                                  bool authoredPathDelay = false) {
@@ -4014,7 +4020,8 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
            kind != talos::reflection::VPIObjectKind::PartSelect &&
            kind != talos::reflection::VPIObjectKind::IndexedPartSelect &&
            !talos::reflection::isVPIBitSelection(uint32_t(kind))) ||
-          (!delayList && read32(expression + 4) == UINT32_MAX))
+          (!delayList && read32(expression + 4) == UINT32_MAX &&
+           !isZeroReplicationNode(expression)))
         return false;
       uint64_t first = uint64_t{read32(recipe + 12)} + read32(expression + 8);
       uint32_t start = 0, end = read32(expression + 12);
@@ -4137,7 +4144,8 @@ evaluateIntegerExpression(const Database &database, const uint8_t *root,
     }
     uint64_t width = 0;
     uint32_t flags = 0;
-    if (!expressionIntegral(database, semantic, width, flags) ||
+    if ((!isZeroReplicationNode(node) &&
+         !expressionIntegral(database, semantic, width, flags)) ||
         width > UINT32_MAX)
       return std::nullopt;
     Shape shape{width, bool(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED),
@@ -4246,7 +4254,8 @@ bool expressionKnownInteger(const Database &database, const uint8_t *root,
                             const uint8_t *recipe, uint32_t operand,
                             int64_t &result) {
   auto evaluated = evaluateIntegerExpression(database, root, recipe, operand);
-  if (!evaluated || talos::designbytecode::anyUnknown(evaluated->value))
+  if (!evaluated || !evaluated->value.width ||
+      talos::designbytecode::anyUnknown(evaluated->value))
     return false;
   const auto &value = evaluated->value;
   bool negative = evaluated->negative();
@@ -4535,6 +4544,10 @@ bool validateExpressions(
       bool letTemplate =
           sourceOnly && kind == Kind::Operation &&
           sourceFlags == talos::reflection::expressionLetTemplate;
+      bool zero = isZeroReplicationNode(node);
+      if (sourceFlags == talos::reflection::expressionZeroReplication &&
+          (!zero || definitionDefault || ordinal == 0))
+        return false;
       bool plainOperator =
           sourceOnly && kind == Kind::Operation && !sourceFlags;
       uint32_t firstBound = temporal
@@ -4554,7 +4567,8 @@ bool validateExpressions(
               size || read32(node + 28) != UINT32_MAX)
             return false;
         } else if (kind != Kind::Operation ||
-                   (!letTemplate && !validExpressionSourceFlags(sourceFlags))) {
+                   (!letTemplate && !zero &&
+                    !validExpressionSourceFlags(sourceFlags))) {
           return false;
         } else if (temporal) {
           bool strength = sourceFlags & expressionStrengthKnown;
@@ -4563,7 +4577,7 @@ bool validateExpressions(
               (strength && !vpiTemporalOperatorHasStrength(code) &&
                !vpiTemporalSequenceOperator(code)))
             return false;
-        } else if ((!letTemplate && read32(node + 28) != UINT32_MAX) ||
+        } else if ((!letTemplate && !zero && read32(node + 28) != UINT32_MAX) ||
                    (delayList ? !validVPIPathDelayListArity(size)
                               : !validVPISourceOnlyArity(code, size))) {
           return false;
@@ -4687,10 +4701,12 @@ bool validateExpressions(
               readBound))
         return false;
       bool seenDefault = false;
+      bool positiveReplicationData = false;
       for (uint32_t child = 0; child != size; ++child) {
         uint32_t operand = readOperand(child);
         uint32_t childKind = 0;
         const uint8_t *childNode = nullptr;
+        bool zeroChild = false;
         if (operand & kExpressionOperandLeafFlag) {
           uint32_t leafIndex = operand & ~kExpressionOperandLeafFlag;
           if (leafIndex >= leaves || leafUsed[leafIndex]++)
@@ -4772,6 +4788,13 @@ bool validateExpressions(
           if (operand <= ordinal || operand >= count || owned[operand]++)
             return false;
           childNode = expressionNode(database, recipe, operand);
+          zeroChild = isZeroReplicationNode(childNode);
+          if (zeroChild && ((sourceOnly && !zero) ||
+                            !talos::reflection::isVPIConcatenationDataOperand(
+                                uint32_t(kind), code, child)))
+            return false;
+          if (zero && !zeroChild && read32(childNode + 4) == UINT32_MAX)
+            return false;
           bool oneStep =
               read16(childNode) == uint16_t(Kind::Constant) &&
               read16(childNode + 2) == talos::reflection::vpiOneStepConstant;
@@ -4781,7 +4804,7 @@ bool validateExpressions(
                !realArithmetic && !delayList &&
                !(matchProjection && child == 0)))
             return false;
-          if (read32(childNode + 4) == UINT32_MAX &&
+          if (!zeroChild && read32(childNode + 4) == UINT32_MAX &&
               (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
                                child < firstBound && !oneStep &&
                                !(kind == Kind::SequenceInst && child != 0))))
@@ -4793,6 +4816,8 @@ bool validateExpressions(
                read32(childNode + 28) != read32(node + 28)))
             return false;
         }
+        if (zero && child != 0 && !zeroChild)
+          positiveReplicationData = true;
         uint32_t selector =
             kind == Kind::Operation ? uint32_t(Rel::OperandRel)
             : child == 0            ? uint32_t(Rel::ParentRel)
@@ -4868,6 +4893,8 @@ bool validateExpressions(
                                            mode == Mode::Iterate, childKind))))
           return false;
       }
+      if (zero && !positiveReplicationData)
+        return false;
     }
     if (nextLocalOperand != operands ||
         std::find(owned.begin(), owned.end(), 0) != owned.end() ||
@@ -5383,6 +5410,16 @@ bool validateExpressions(
         if (read32(node + 12) - 1 != count->second)
           return false;
       }
+      if (isZeroReplicationNode(node)) {
+        uint64_t first = uint64_t{read32(recipe + 12)} + read32(node + 8);
+        uint32_t operand = read32(database.data + database.expressionOperands +
+                                  first * kExpressionOperandSize);
+        int64_t multiplier = 0;
+        if (!expressionKnownInteger(database, root, recipe, operand,
+                                    multiplier) ||
+            multiplier != 0)
+          return false;
+      }
       if (kind == Kind::Constant || read32(node + 4) == UINT32_MAX)
         continue;
       uint64_t width = 0;
@@ -5489,6 +5526,10 @@ bool validateExpressions(
         uint64_t sum = 0;
         for (uint32_t child = repeated ? 1 : 0; child != read32(node + 12);
              ++child) {
+          uint32_t operand = operandAt(child);
+          if (!(operand & kExpressionOperandLeafFlag) &&
+              isZeroReplicationNode(expressionNode(database, recipe, operand)))
+            continue;
           uint64_t bits = 0;
           uint32_t typeFlags = 0;
           if (!typeAt(child, bits, typeFlags) || bits > UINT64_MAX - sum)

@@ -400,6 +400,12 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
   uint32_t flags = getSourceFlags().value_or(0);
+  bool zero = reflection::isVPIZeroReplication(getVpiKind(),
+                                               getOpType().value_or(0), flags);
+  if (flags == reflection::expressionZeroReplication &&
+      (!zero || !sourceOnly || getDefinitionAttr()))
+    return emitOpError(
+        "zero replication requires source-only instance metadata");
   auto timeSpelling = (*this)->getAttr("time_literal_spelling");
   auto realSpelling = (*this)->getAttr("real_literal_spelling");
   uint16_t unbasedCode = 0;
@@ -562,7 +568,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   if (flags && !oneStep && !minTypMax &&
       (!sourceOnly || getDefinitionAttr() ||
        !(kind == Kind::Operation
-             ? (flags == reflection::expressionLetTemplate ||
+             ? (flags == reflection::expressionLetTemplate || zero ||
                 reflection::validExpressionSourceFlags(flags))
              : reflection::validVPIAssertionStructureFlags(getVpiKind(),
                                                            flags))))
@@ -861,6 +867,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
   // Resolve only immutable arithmetic. This walk precedes the complete
   // ownership proof, so it checks cycles, exact operand ordering, arity and
   // effective type context before invoking the pure evaluator.
+  auto zeroReplication = [](const Endpoint &operand) {
+    auto expression =
+        dyn_cast_if_present<SimVPIExpressionDeclOp>(operand.operation);
+    return expression && expression.getSourceOnly() &&
+           reflection::isVPIZeroReplication(
+               expression.getVpiKind(), expression.getOpType().value_or(0),
+               expression.getSourceFlags().value_or(0));
+  };
   auto evaluateInteger =
       [&](const Endpoint &requested) -> std::optional<VPIConstantValue> {
     DenseMap<Operation *, std::optional<VPIConstantValue>> values;
@@ -870,7 +884,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         -> std::optional<SmallVector<const Endpoint *, 3>> {
       auto expression =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(node.operation);
-      if (!expression || expression.getSourceOnly() ||
+      bool zero = zeroReplication(node);
+      if (!expression || (expression.getSourceOnly() && !zero) ||
           node.kind != uint32_t(Kind::Operation) || !expression.getOpType())
         return std::nullopt;
       auto descriptor =
@@ -905,9 +920,15 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             result[relation.getOrdinal()])
           return std::nullopt;
         auto found = endpoints.find(relation.getTarget());
-        if (found == endpoints.end() ||
-            (!(minTypMax && isFloating(found->second.semantic)) &&
-             (!isIntegral(found->second.semantic) || !found->second.width)))
+        if (found == endpoints.end())
+          return std::nullopt;
+        if (zeroReplication(found->second)) {
+          if (!reflection::isVPIConcatenationDataOperand(
+                  node.kind, *expression.getOpType(), relation.getOrdinal()))
+            return std::nullopt;
+        } else if ((!(minTypMax && isFloating(found->second.semantic)) &&
+                    (!isIntegral(found->second.semantic) ||
+                     !found->second.width)))
           return std::nullopt;
         result[relation.getOrdinal()] = &found->second;
       }
@@ -926,7 +947,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       if (constantLeaf(*node) || values.contains(node->operation))
         continue;
       auto operands = operandsFor(*node);
-      if (!operands || !node->semantic || !isIntegral(node->semantic))
+      bool zero = zeroReplication(*node);
+      if (!operands || (!zero && !isIntegral(node->semantic)))
         return std::nullopt;
       auto expression = cast<SimVPIExpressionDeclOp>(node->operation);
       auto active = ArrayRef(*operands);
@@ -956,9 +978,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         inputs.push_back(std::move(*value));
         auto child =
             dyn_cast_if_present<SimVPIExpressionDeclOp>(operand->operation);
-        shapes.push_back({operand->width, operand->semantic.getIsSigned(),
-                          operand->semantic.getIsFourState(),
-                          child ? uint32_t(child.getOpType().value_or(0)) : 0});
+        shapes.push_back(
+            {operand->width,
+             operand->semantic && operand->semantic.getIsSigned(),
+             operand->semantic && operand->semantic.getIsFourState(),
+             child ? uint32_t(child.getOpType().value_or(0)) : 0});
       }
       values[node->operation] =
           minTypMax ? std::optional(resizeVPIConstant(
@@ -966,8 +990,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                           node->semantic.getIsFourState()))
                     : evaluateVPIIntegralConstant(
                           *expression.getOpType(),
-                          {node->width, node->semantic.getIsSigned(),
-                           node->semantic.getIsFourState()},
+                          {node->width, !zero && node->semantic.getIsSigned(),
+                           !zero && node->semantic.getIsFourState()},
                           inputs, shapes);
       visiting.erase(node->operation);
     }
@@ -1101,6 +1125,25 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (owner == endpoints.end() || !scopes.count(*expression.getScopeId()))
       return expression.emitOpError("requires exact retained owner and scope");
     bool ownerExpression = isa<SimVPIExpressionDeclOp>(owner->second.operation);
+    bool zero = reflection::isVPIZeroReplication(
+        expression.getVpiKind(), expression.getOpType().value_or(0),
+        expression.getSourceFlags().value_or(0));
+    if (zero) {
+      auto concat =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
+      if (!concat ||
+          (concat.getSourceOnly() &&
+           !reflection::isVPIZeroReplication(
+               concat.getVpiKind(), concat.getOpType().value_or(0),
+               concat.getSourceFlags().value_or(0))) ||
+          expression.getSelector() != uint32_t(Relation::OperandRel) ||
+          expression.getMode() != VPIRelationMode::Iterate ||
+          !reflection::isVPIConcatenationDataOperand(
+              concat.getVpiKind(), concat.getOpType().value_or(0),
+              expression.getOrdinal()))
+        return expression.emitOpError(
+            "zero replication requires an enclosing concatenation");
+    }
     if (expression.getVpiKind() == uint32_t(Kind::ClockingBlock) &&
         (!ownerExpression || owner->second.kind != uint32_t(Kind::NamedEvent) ||
          expression.getSelector() != uint32_t(Relation::PrefixRel)))
@@ -1380,6 +1423,19 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
           cast<SimVPIExpressionDeclOp>(target->second.operation)
               .getSourceOnly();
+      bool zeroChild =
+          target != endpoints.end() && zeroReplication(target->second);
+      if (zeroChild &&
+          ((expression.getSourceOnly() && !zero) ||
+           !reflection::isVPIConcatenationDataOperand(
+               expression.getVpiKind(), code, relation.getOrdinal())))
+        return relation.emitOpError(
+            "zero replication requires a concatenated data operand");
+      if (zero && !zeroChild &&
+          (target == endpoints.end() || !target->second.width ||
+           !isIntegral(target->second.semantic)))
+        return relation.emitOpError(
+            "zero replication requires integral operands");
       if (target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::DelayControl) &&
           ((!isa_and_nonnull<SimVPIExpressionDeclOp>(
@@ -1462,7 +1518,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            isRealArithmetic(expression)) &&
           isFloating(target->second.semantic);
       if (target == endpoints.end() ||
-          (!borrowed && !virtualClockPrefix && !floatingDelay &&
+          (!zeroChild && !borrowed && !virtualClockPrefix && !floatingDelay &&
            !floatingOperand &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
@@ -1635,6 +1691,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
               : !reflection::validVPISourceOnlyArity(code, count))
         return expression.emitOpError(
             "source-only operator requires its exact ordered operands");
+      if (zero && (knownInteger(operands->second.front()) != 0 ||
+                   !llvm::any_of(ArrayRef(operands->second).drop_front(),
+                                 [](const Endpoint &operand) {
+                                   return operand.width != 0;
+                                 })))
+        return expression.emitOpError("zero replication requires a zero "
+                                      "multiplier and positive-width data");
       using Bound = reflection::VPITemporalBound;
       auto bound = [&](uint32_t index) -> Bound {
         const auto &endpoint = operands->second[index];
@@ -1753,11 +1816,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       if (sum > UINT64_MAX / multiplier || sum * multiplier != width)
         return expression.emitOpError(
             "concatenation result width disagrees with operands");
-      bool fourState =
-          llvm::any_of(ArrayRef<Endpoint>(operands).drop_front(repeated),
-                       [](const Endpoint &operand) {
-                         return operand.semantic.getIsFourState();
-                       });
+      bool fourState = llvm::any_of(
+          ArrayRef<Endpoint>(operands).drop_front(repeated),
+          [](const Endpoint &operand) {
+            return operand.width && operand.semantic.getIsFourState();
+          });
       if (expression.getVpiTypeAttr().getIsSigned() ||
           expression.getVpiTypeAttr().getIsFourState() != fourState)
         return expression.emitOpError("concatenation requires unsigned result "

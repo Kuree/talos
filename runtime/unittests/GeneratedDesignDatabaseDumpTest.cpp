@@ -3721,6 +3721,180 @@ TEST(GeneratedDesignDatabase, LetConcatenationsWritable) {
   checkLetConcatenations(true);
 }
 
+static void checkZeroReplications(bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+  if (!writable) {
+    // The first zero repetition has a constant zero multiplier and a
+    // constant one data operand. Swap the operands of this otherwise valid
+    // node so image validation must reprove the zero multiplier.
+    std::vector<uint8_t> image(encoded.designDatabase.begin(),
+                               encoded.designDatabase.end());
+    HeaderView header(image.data());
+    SemanticDirectoryView directory(image.data() + header.getReserved());
+    bool changed = false;
+    for (uint64_t index = 0; index != directory.getExpressionTemplateCount();
+         ++index) {
+      ExpressionTemplateView recipe(image.data() +
+                                    directory.getExpressionTemplateOffset() +
+                                    index * ExpressionTemplateLayout.size);
+      for (uint64_t n = recipe.getFirstNode(), end = n + recipe.getNodeCount();
+           n != end; ++n) {
+        ExpressionNodeView node(image.data() +
+                                directory.getExpressionNodeOffset() +
+                                n * ExpressionNodeLayout.size);
+        if (!isVPIZeroReplication(node.getKind(), node.getCode(),
+                                  node.getFrozenValueIndex()) ||
+            node.getOperandCount() != 2)
+          continue;
+        auto *operand =
+            image.data() + directory.getExpressionOperandOffset() +
+            (uint64_t{recipe.getFirstOperand()} + node.getFirstOperand()) *
+                ExpressionOperandLayout.size;
+        uint32_t multiplier = ExpressionOperandView(operand).getTarget();
+        uint32_t data =
+            ExpressionOperandView(operand + ExpressionOperandLayout.size)
+                .getTarget();
+        if (data >= recipe.getNodeCount())
+          continue;
+        ExpressionNodeView literal(image.data() +
+                                   directory.getExpressionNodeOffset() +
+                                   (uint64_t{recipe.getFirstNode()} + data) *
+                                       ExpressionNodeLayout.size);
+        if (literal.getKind() != vpiConstant ||
+            literal.getFrozenValueIndex() >= directory.getFrozenValueCount())
+          continue;
+        FrozenValueView frozen(image.data() + directory.getFrozenValueOffset() +
+                               uint64_t{literal.getFrozenValueIndex()} *
+                                   FrozenValueLayout.size);
+        if (frozen.getBitWidth() != 1 || frozen.getPayloadSize() != 2)
+          continue;
+        auto *bits = image.data() + directory.getFrozenValuePayloadOffset() +
+                     frozen.getPayloadOffset();
+        if (bits[0] != 1 || bits[1] != 0)
+          continue;
+        ExpressionOperandWriter(operand).setTarget(data);
+        ExpressionOperandWriter(operand + ExpressionOperandLayout.size)
+            .setTarget(multiplier);
+        changed = true;
+        break;
+      }
+      if (changed)
+        break;
+    }
+    ASSERT_TRUE(changed);
+    HeaderWriter(image.data()).setChecksum(imageChecksum(image));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  }
+
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto collect = [](PLI_INT32 selector, vpiHandle owner) {
+    std::vector<vpiHandle> elements;
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto element = vpi_scan(iterator))
+        elements.push_back(element);
+    return elements;
+  };
+  auto readInt = [](vpiHandle object) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(object, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+  auto checkZero = [](vpiHandle object) {
+    ASSERT_NE(object, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, object), vpiOperation);
+    EXPECT_EQ(vpi_get(vpiOpType, object), vpiMultiConcatOp);
+    EXPECT_EQ(vpi_get(vpiSize, object), 0);
+    EXPECT_EQ(vpi_get(vpiSigned, object), 0);
+    s_vpi_value value{};
+    value.format = vpiBinStrVal;
+    vpi_get_value(object, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_STREQ(value.value.str, "");
+    value.format = vpiObjTypeVal;
+    vpi_get_value(object, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_EQ(value.format, vpiVectorVal);
+  };
+  auto top = vpi_handle_by_name(const_cast<char *>("top"), nullptr);
+  ASSERT_NE(top, nullptr);
+  auto processes = collect(vpiProcess, top);
+  ASSERT_EQ(processes.size(), 1u);
+  auto block = vpi_handle(vpiStmt, processes.front());
+  ASSERT_NE(block, nullptr);
+  auto statements = collect(vpiStmt, block);
+  std::vector<vpiHandle> assignments;
+  for (auto statement : statements)
+    if (vpi_get(vpiType, statement) == vpiAssignment)
+      assignments.push_back(statement);
+  ASSERT_EQ(assignments.size(), 4u);
+
+  auto concat = vpi_handle(vpiRhs, assignments[0]);
+  ASSERT_NE(concat, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, concat), vpiConcatOp);
+  EXPECT_EQ(vpi_get(vpiSize, concat), 2);
+  EXPECT_EQ(readInt(concat), 2);
+  auto items = collect(vpiOperand, concat);
+  ASSERT_EQ(items.size(), 2u);
+  ASSERT_NO_FATAL_FAILURE(checkZero(items[0]));
+  auto ignored = collect(vpiOperand, items[0]);
+  ASSERT_EQ(ignored.size(), 2u);
+  EXPECT_EQ(readInt(ignored[0]), 0);
+  EXPECT_EQ(readInt(ignored[1]), 1);
+  const char *spelling = vpi_get_str(vpiDecompile, concat);
+  ASSERT_NE(spelling, nullptr);
+  EXPECT_TRUE(llvm::StringRef(spelling).contains("1'b1"));
+
+  auto nested = vpi_handle(vpiRhs, assignments[1]);
+  ASSERT_NE(nested, nullptr);
+  EXPECT_EQ(readInt(nested), 5);
+  auto outer = collect(vpiOperand, nested);
+  ASSERT_EQ(outer.size(), 2u);
+  // The let call is reflected as its expanded concatenation: slang keeps no
+  // call (Import/let-invocation-arguments-slang-xfail.sv).
+  EXPECT_EQ(vpi_get(vpiType, outer[1]), vpiOperation);
+  EXPECT_EQ(readInt(outer[1]), 1);
+
+  auto repeat = vpi_handle(vpiRhs, assignments[2]);
+  ASSERT_NE(repeat, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, repeat), vpiMultiConcatOp);
+  EXPECT_EQ(readInt(repeat), 3);
+  auto operands = collect(vpiOperand, repeat);
+  ASSERT_EQ(operands.size(), 2u);
+  EXPECT_EQ(readInt(operands[0]), 2);
+  auto count = collect(vpiOperand, operands[0]);
+  ASSERT_EQ(count.size(), 2u);
+  ASSERT_NO_FATAL_FAILURE(checkZero(count[0]));
+
+  for (const auto *group :
+       {&processes, &statements, &items, &ignored, &outer, &operands, &count})
+    for (auto handle : *group)
+      vpi_release_handle(handle);
+  for (auto handle : {top, block, concat, nested, repeat})
+    vpi_release_handle(handle);
+}
+
+TEST(GeneratedDesignDatabase, ZeroReplicationsRead) {
+  checkZeroReplications(false);
+}
+
+TEST(GeneratedDesignDatabase, ZeroReplicationsWritable) {
+  checkZeroReplications(true);
+}
+
 static void checkCompilationUnitImports(bool writable) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};

@@ -62,7 +62,7 @@ inline std::optional<Logic> evaluateConcatenation(
   if ((code != 33 && !repeated) || count < (repeated ? 2u : 1u))
     return std::nullopt;
   for (uint32_t index = 0; index != count; ++index)
-    if (!shapes[index].width || shapes[index].width > UINT32_MAX ||
+    if (shapes[index].width > UINT32_MAX ||
         values[index].width != shapes[index].width ||
         values[index].value.size() != limbCount(values[index].width) ||
         values[index].unknown.size() != limbCount(values[index].width))
@@ -70,7 +70,7 @@ inline std::optional<Logic> evaluateConcatenation(
   uint64_t repetitions = 1;
   if (repeated) {
     const Logic &multiplier = values[0];
-    if (anyUnknown(multiplier) ||
+    if (!multiplier.width || anyUnknown(multiplier) ||
         (shapes[0].isSigned && bit(multiplier.value, multiplier.width - 1)))
       return std::nullopt;
     for (size_t limb = 1; limb != multiplier.value.size(); ++limb)

@@ -19,8 +19,24 @@ inline constexpr uint32_t expressionMatchProjection = UINT32_C(1) << 4;
 inline constexpr uint32_t expressionOneStep = UINT32_C(1) << 5;
 // A source-only operator with unsubstituted let formals.
 inline constexpr uint32_t expressionLetTemplate = UINT32_C(1) << 6;
+// IEEE 1800-2023 11.4.12.1. A bound zero replication retains its
+// operands and has an empty packed result, with no semantic type row.
+inline constexpr uint32_t expressionZeroReplication = UINT32_C(1) << 7;
 inline constexpr uint16_t vpiOneStepConstant = 9;
 inline constexpr uint16_t vpiIntegerConstant = 7;
+
+inline constexpr bool isVPIConcatenationDataOperand(uint32_t kind,
+                                                    uint32_t code,
+                                                    uint64_t ordinal) {
+  return kind == uint32_t(VPIObjectKind::Operation) &&
+         (code == 33 || (code == 34 && ordinal != 0));
+}
+
+inline constexpr bool isVPIZeroReplication(uint32_t kind, uint32_t code,
+                                            uint32_t flags) {
+  return kind == uint32_t(VPIObjectKind::Operation) && code == 34 &&
+         flags == expressionZeroReplication;
+}
 
 // IEEE 1800-2023 5.7.1. The compact constant code preserves the written
 // fill digit even when the numeric result has a different width or state

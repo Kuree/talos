@@ -60,7 +60,7 @@ inline std::optional<VPIConstantValue> evaluateVPIIntegralConstant(
     uint64_t repetitions = 1;
     if (repeated) {
       const auto &multiplier = values.front();
-      if (!multiplier.unknown.isZero() || multiplier.value.isZero() ||
+      if (!shapes.front().width || !multiplier.unknown.isZero() ||
           (shapes.front().isSigned && multiplier.value.isNegative()) ||
           multiplier.value.getActiveBits() > 32)
         return std::nullopt;
@@ -73,6 +73,8 @@ inline std::optional<VPIConstantValue> evaluateVPIIntegralConstant(
     unsigned offset = 0;
     for (uint64_t repetition = 0; repetition != repetitions; ++repetition)
       for (size_t index = values.size(); index-- != size_t(repeated);) {
+        if (!shapes[index].width)
+          continue;
         joined.value.insertBits(values[index].value, offset);
         joined.unknown.insertBits(values[index].unknown, offset);
         offset += shapes[index].width;

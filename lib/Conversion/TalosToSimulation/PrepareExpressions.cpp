@@ -1560,6 +1560,11 @@ VPIExpressionMaterializer::resolveImpl(
       children.append(operands);
       if (children.size() < 2)
         return unsupported();
+      if (auto type = source->getAttrOfType<TypeAttr>("semantic_type");
+          type && isa<semantic::VoidType>(type.getValue())) {
+        sourceOnly = true;
+        plan[index].sourceFlags = reflection::expressionZeroReplication;
+      }
     } else if (isa<semantic::SVElementSelectExpressionOp>(source)) {
       children = getChildren(source);
       if (children.size() != 2)
@@ -1760,6 +1765,9 @@ VPIExpressionMaterializer::resolveImpl(
     return unsupported();
   auto shape = [&](const Planned &node)
       -> std::optional<reflection::VPIIntegralExpressionShape> {
+    if (reflection::isVPIZeroReplication(node.kind, node.code,
+                                         node.sourceFlags))
+      return reflection::VPIIntegralExpressionShape{0, false, false, node.code};
     auto type = node.source->getAttrOfType<TypeAttr>("semantic_type");
     if (!type || !integral(type.getValue()))
       return std::nullopt;
@@ -1822,7 +1830,9 @@ VPIExpressionMaterializer::resolveImpl(
             sim::VPIConstantValue{value.getValue(), unknown.getValue()};
       continue;
     }
-    if (node.kind != uint32_t(Kind::Operation) || node.sourceOnly)
+    if (node.kind != uint32_t(Kind::Operation) ||
+        (node.sourceOnly && !reflection::isVPIZeroReplication(
+                                node.kind, node.code, node.sourceFlags)))
       continue;
     if (node.code == reflection::vpiMinTypMaxOperation) {
       unsigned selected =
@@ -1856,11 +1866,19 @@ VPIExpressionMaterializer::resolveImpl(
                                                 shapes[child]->isSigned)
                  : std::nullopt;
     };
+    bool zero = reflection::isVPIZeroReplication(node.kind, node.code,
+                                                 node.sourceFlags);
+    if (zero && (nodeIndex == rootIndex || knownBound(0) != 0 ||
+                 !llvm::any_of(ArrayRef(node.children).drop_front(),
+                               [&](unsigned child) {
+                                 return shapes[child] && shapes[child]->width;
+                               })))
+      return unsupported();
     if ((node.kind == uint32_t(Kind::PartSelect) &&
          (!knownBound(1) || !knownBound(2))) ||
         (node.kind == uint32_t(Kind::IndexedPartSelect) &&
          (!knownBound(2) || *knownBound(2) <= 0)) ||
-        (node.kind == uint32_t(Kind::Operation) && node.code == 34 &&
+        (node.kind == uint32_t(Kind::Operation) && node.code == 34 && !zero &&
          node.sourceFlags != reflection::expressionLetTemplate &&
          (!knownBound(0) || *knownBound(0) <= 0)))
       return unsupported();
@@ -1902,6 +1920,13 @@ VPIExpressionMaterializer::resolveImpl(
       auto slot = childSlot(node, index);
       if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind,
                  node.letTemplate))
+        return unsupported();
+      const auto &operand = plan[child];
+      if (reflection::isVPIZeroReplication(operand.kind, operand.code,
+                                           operand.sourceFlags) &&
+          ((!zero && node.sourceOnly) ||
+           !reflection::isVPIConcatenationDataOperand(node.kind, node.code,
+                                                      index)))
         return unsupported();
       // A computed real value is only retained in a typed numeric slot.
       // Source-only event and assertion syntax cannot use this value recipe.
