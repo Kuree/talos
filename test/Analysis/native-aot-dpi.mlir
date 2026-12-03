@@ -6,25 +6,22 @@
 // RUN:   2>&1 | FileCheck %s --check-prefix=CHECK --check-prefix=NATIVE
 // RUN: talos-opt %s --split-input-file -o /dev/null \
 // RUN:   --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph),test-talos-native-aot-analysis)' \
-// RUN:   2>&1 | FileCheck %s --check-prefix=CHECK --check-prefix=WRITABLE
+// RUN:   2>&1 | FileCheck %s --check-prefix=CHECK --check-prefix=NATIVE
 
 // IEEE 1800-2023 35.5.3: a context import may call any export of the design.
 // When no export reaches design state, suspends (35.5.1.5) or controls
 // processes, the import touches only its own arguments: the process calling
 // it stays native, and so does a task that calls it, which then never
-// suspends (13.3). VPI reads change nothing; a VPI write (even from a
-// noncontext import, whose VPI effects 35.5.3 calls unpredictable) must land
-// at a scheduler boundary.
+// suspends (13.3). A VPI write from the import (H.9.5: only a context import
+// may call VPI) does not reenter SystemVerilog either: the runtime publishes
+// it from inside the generated activation (38.34), so writable VPI keeps the
+// process native too.
 
 // NATIVE: native-aot eligible=true fully=true
 // NATIVE-NEXT: actor 0 @root
 // NATIVE-NEXT: actor 1 @host
 // NATIVE-NOT: bytecode
 // NATIVE-NOT: reason
-// WRITABLE: native-aot eligible=true fully=false
-// WRITABLE-NEXT: actor 0 @root
-// WRITABLE-NEXT: bytecode @host bb0
-// WRITABLE-NEXT: bytecode @poll_task bb0
 module {
   simulation.design @constant_export {
     simulation.scope.decl 0

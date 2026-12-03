@@ -3226,13 +3226,16 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context) {
       const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
       if (!plan || !plan->timeslot_coordinator || !plan->run)
         return TALOS_RT_INVALID_LIFECYCLE;
-      // A deposit from an executing runtime checkpoint has already published
-      // its ingress. The enclosing scheduler must settle it after the actor
-      // returns; recursively entering run_until here can replay that actor or
-      // spin on its still-active handoff. This also preserves statement order
-      // for multiple writes in one VPI callback.
+      // A deposit from an executing runtime checkpoint, or from foreign code
+      // that generated code calls (a DPI call at a kernel checkpoint, IEEE
+      // 1800-2023 35.5.3), has already published its ingress. The enclosing
+      // scheduler must settle it after that code returns; recursively
+      // entering run_until here can replay that actor or spin on its
+      // still-active handoff. This also preserves statement order for
+      // multiple writes in one VPI callback.
       if (context->nativeScheduleRunning || context->activeNativeProcess ||
-          context->vpiTimeCallbackActive)
+          context->vpiTimeCallbackActive ||
+          activeNativeAOTContext == context)
         return TALOS_RT_OK;
       // IEEE 1800-2023 38.36.3: a deposit in a callback before the first time
       // slot (cbEndOfCompile, cbStartOfSimulation) sets an initial value; the

@@ -8,7 +8,7 @@
 // RUN: talos -O3 --vpi=read %s %t.probe.so -o %t.read
 // RUN: %t.read | FileCheck %s
 // CHECK-NOT: FAIL:
-// ADMISSION: native eligibility: eligible=1 fully_eligible=0 cost_effective=1
+// ADMISSION: native eligibility: eligible=1 fully_eligible=1 cost_effective=1
 
 // COLLAPSE: simulation.net.decl [[BUS:[0-9]+]] {{.*}} hierarchy "collapsed_ports.bus"
 // COLLAPSE: simulation.net.decl [[RESULT:[0-9]+]] {{.*}} hierarchy "collapsed_ports.result"
@@ -39,8 +39,8 @@ module collapsed_ports;
   collapsed_sink left(right.pin), right(left.pin);
   bit writable;
   bit clock;
-  // 48 clocked lanes are enough native cost for the partial island to be
-  // admitted beside the runtime-owned VPI testbench (24 or 32 are not).
+  // The 48 clocked lanes give the native plan enough cost to be admitted;
+  // the testbench's VPI-writing imports stay in it (H.9.5, 38.34).
   int ticks[48];
   string message;
   always #1 clock = ~clock;

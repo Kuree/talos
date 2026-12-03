@@ -27,9 +27,10 @@ module system_timing_check_custom_edge_external;
   import "DPI-C" function void external_partial_force();
   import "DPI-C" function void external_partial_release();
 
-  // Foreign reentrancy stays runtime-owned. Automatic admission still requires
-  // whole-design closure, so these boundaries select the descriptor-driven
-  // path even though other actors are statically eligible.
+  // Each call's process waits on a variable the initial procedure drives, a
+  // control-loop group the runtime schedules. Automatic admission still
+  // requires whole-design closure, so these boundaries select the
+  // descriptor-driven path even though other actors are statically eligible.
   always @(posedge call_first) external_first_transitions();
   always @(posedge call_deposit) external_partial_deposit();
   always @(posedge call_force) external_partial_force();
@@ -74,7 +75,7 @@ endmodule
 // AOT-SAME: aot_node_executions=0
 // AOT-SAME: aot_fallbacks=0
 // ELIGIBILITY: talos native eligibility: eligible=1 fully_eligible=0 cost_effective=0
-// ELIGIBILITY: talos native boundary: DPI reentrancy is present
+// ELIGIBILITY: talos native boundary: control-loop group requires bytecode scheduling
 
 //--- plugin.c
 #include "vpi_user.h"

@@ -49,7 +49,18 @@ module generic_vpi_guard;
   assign continuous = source;
   logic [7:0] procedural = 8'h34;
   logic [3:0] choices [0:3] = '{4'h3, 4'hx, 4'h5, 4'ha};
+`ifdef PARTIAL
+  // A context import that may reach design state through an export reenters
+  // SystemVerilog (35.5.3), so the testbench stays runtime-owned beside the
+  // native island; a VPI write alone would keep it native (H.9.5, 38.34).
+  import "DPI-C" context function int disturb(input int action);
+  export "DPI-C" function peek;
+  function int peek();
+    return procedural;
+  endfunction
+`else
   import "DPI-C" function int disturb(input int action);
+`endif
   initial begin
     #1;
     $display("initial %h %h %h read=%0d", resolved, continuous,

@@ -631,14 +631,14 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   }
   DPIEffectAnalysis dpiEffects(design);
   // IEEE 1800-2023 35.5.3: a context import may write design state through
-  // an export or VPI. The effects of a noncontext import calling VPI are
-  // unpredictable, yet the runtime admits them. A VPI write must land at a
-  // scheduler boundary, so with writable VPI every DPI call stays
-  // runtime-owned; VPI reads leave state untouched.
-  bool vpiWritable =
-      design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Full;
+  // an export or VPI (H.9.5: only a context import may call VPI). A call that
+  // may reach a design-visible export reenters SystemVerilog and stays
+  // runtime-owned. A VPI write does not reenter: with VPI on, an eval
+  // activation stops at every DPI call as a kernel checkpoint, and the runtime
+  // publishes a write made inside a generated activation to its readers in
+  // the same time slot (38.34, 9.4.2).
   auto dpiCallMayReenter = [&](sim::SimDPICallOp call) {
-    return vpiWritable || dpiEffects.mayReachDesignThroughExports(call);
+    return dpiEffects.mayReachDesignThroughExports(call);
   };
   llvm::StringMap<sim::SimFuncOp> functionsByName;
   for (Operation &operation : design.getBody().front())

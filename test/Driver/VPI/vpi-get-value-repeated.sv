@@ -11,9 +11,10 @@
 // RUN: %t > %t.out
 // RUN: FileCheck %s --input-file=%t.out
 
-// The clocked lanes give the native island enough cost to be admitted beside
-// the runtime-owned testbench, so cnt is read from the plan's own planes.
-// ADMISSION: native eligibility: eligible=1 fully_eligible=0 cost_effective=1
+// The clocked lanes give the native plan enough cost to be admitted, and the
+// testbench's context import stays in it (35.5.3, 38.34), so cnt is read from
+// the plan's own planes.
+// ADMISSION: native eligibility: eligible=1 fully_eligible=1 cost_effective=1
 
 module top;
   import "DPI-C" context function void probe(int phase);
