@@ -917,6 +917,162 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     vpi_release_handle(check);
 }
 
+TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  bool writable = std::string_view(profile) == "full";
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  if (writable) {
+    auto invalidActor = encoded.designDatabase;
+    HeaderView header(invalidActor.data());
+    mlir::SmallVector<uint64_t, 2> mutableGates;
+    for (uint64_t index = 0; index != header.getObjectCount(); ++index) {
+      uint64_t offset = header.getObjectOffset() + index * ObjectLayout.size;
+      ObjectView object(invalidActor.data() + offset);
+      if (unpackRecordKindPayload(object.getKindAndVPIKind()) != vpiGate ||
+          !object.getStateOffset())
+        continue;
+      mutableGates.push_back(offset);
+      if (mutableGates.size() == 2)
+        break;
+    }
+    ASSERT_EQ(mutableGates.size(), 2u);
+    auto reject = [&] {
+      HeaderWriter(invalidActor.data())
+          .setChecksum(talos_stable_image_checksum(
+              invalidActor.data(), invalidActor.size(), field::HeaderChecksum));
+      auto invalid = execution;
+      invalid.design_database = invalidActor.data();
+      EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+    };
+    ObjectWriter(invalidActor.data() + mutableGates[0])
+        .setStateOffset(header.getObjectCount() + 1);
+    reject();
+    invalidActor = encoded.designDatabase;
+    uint8_t *first = invalidActor.data() + mutableGates[0];
+    uint8_t *second = invalidActor.data() + mutableGates[1];
+    uint64_t firstActor = ObjectView(first).getStateOffset();
+    ObjectWriter(first).setStateOffset(ObjectView(second).getStateOffset());
+    ObjectWriter(second).setStateOffset(firstActor);
+    reject();
+  }
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  auto lookup = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
+  };
+  auto check = [](vpiHandle handle, int count, bool mtm,
+                  mlir::ArrayRef<uint32_t> expected) {
+    s_vpi_time times[9]{};
+    s_vpi_delay query{};
+    query.da = times;
+    query.no_of_delays = count;
+    query.time_type = vpiSimTime;
+    query.mtm_flag = mtm;
+    vpi_get_delays(handle, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (auto [index, value] : llvm::enumerate(expected)) {
+      EXPECT_EQ(times[index].high, 0u);
+      EXPECT_EQ(times[index].low, value);
+    }
+  };
+  auto gate = lookup("top.g"), sibling = lookup("top.other"),
+       net = lookup("top.n");
+  auto composed = lookup("top.path_inst.g"), plain = lookup("top.plain");
+  auto mixed = lookup("top.mixed");
+  for (vpiHandle handle : {gate, sibling, net, composed, plain, mixed})
+    ASSERT_NE(handle, nullptr);
+  auto array = lookup("top.gates");
+  ASSERT_NE(array, nullptr);
+  auto firstGate = vpi_handle_by_index(array, 0);
+  auto otherGate = vpi_handle_by_index(array, 1);
+  ASSERT_NE(firstGate, nullptr);
+  ASSERT_NE(otherGate, nullptr);
+  vpi_release_handle(array);
+  auto top = lookup("top");
+  ASSERT_NE(top, nullptr);
+  auto primitives = vpi_iterate(vpiPrimitive, top);
+  ASSERT_NE(primitives, nullptr);
+  vpiHandle unnamed = nullptr;
+  while (vpiHandle item = vpi_scan(primitives)) {
+    if (vpi_get(vpiType, item) == vpiGate && !vpi_get_str(vpiName, item)) {
+      ASSERT_EQ(unnamed, nullptr);
+      unnamed = item;
+    } else {
+      vpi_release_handle(item);
+    }
+  }
+  vpi_release_handle(top);
+  ASSERT_NE(unnamed, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, gate), 2);
+  check(gate, 3, true, {1, 2, 3, 4, 5, 6, 7, 8, 9});
+  check(net, 3, false, {20, 30, 40});
+  check(composed, 3, false, {2, 3, 2});
+  check(plain, 3, true, {0, 0, 0, 0, 0, 0, 0, 0, 0});
+
+  s_vpi_time times[9]{};
+  for (unsigned index = 0; index != std::size(times); ++index)
+    times[index].low = 11 + index;
+  s_vpi_delay write{};
+  write.da = times;
+  write.no_of_delays = 3;
+  write.time_type = vpiSimTime;
+  write.mtm_flag = true;
+  vpi_put_delays(gate, &write);
+  if (writable) {
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    check(gate, 3, false, {13, 16, 19});
+    write.mtm_flag = false;
+    write.no_of_delays = 2;
+    times[0].low = 4;
+    times[1].low = 9;
+    vpi_put_delays(gate, &write);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    check(gate, 3, true, {11, 12, 4, 14, 15, 9, 17, 18, 4});
+    vpi_put_delays(composed, &write);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+    check(composed, 3, false, {2, 3, 2});
+    vpi_put_delays(mixed, &write);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
+    check(mixed, 3, false, {2, 3, 2});
+    vpi_put_delays(firstGate, &write);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    check(firstGate, 3, false, {4, 9, 4});
+    vpi_put_delays(unnamed, &write);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    check(unnamed, 3, false, {4, 9, 4});
+
+    write.no_of_delays = 3;
+    times[0].low = 31;
+    times[2].high = UINT32_MAX;
+    times[2].low = UINT32_MAX;
+    vpi_put_delays(gate, &write);
+    EXPECT_NE(vpi_chk_error(nullptr), 0);
+    check(gate, 3, false, {4, 9, 4});
+  } else {
+    EXPECT_NE(vpi_chk_error(nullptr), 0);
+    check(gate, 3, false, {3, 6, 9});
+  }
+  check(sibling, 3, false, {3, 6, 9});
+  check(net, 3, false, {20, 30, 40});
+  check(otherGate, 3, false, {1, 2, 1});
+  for (vpiHandle handle : {gate, sibling, net, composed, plain, mixed,
+                           firstGate, otherGate, unnamed})
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, ModulePathRelations) {
   using namespace talos;
   using namespace talos::reflection;

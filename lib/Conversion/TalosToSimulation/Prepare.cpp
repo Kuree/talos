@@ -27,6 +27,8 @@
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
 #include "talos/Runtime/TimingPathDelays.h"
@@ -5224,6 +5226,7 @@ void TalosSimPreparePass::runOnOperation() {
     bool procedural = false;
   };
   llvm::DenseMap<Operation *, SmallVector<Attribute>> frozenTimingRules;
+  llvm::DenseSet<Operation *> mergedPathDrivers;
   llvm::DenseMap<Operation *, llvm::StringMap<int32_t>> frozenTimingGroups;
   for (auto &entry : simpleTimingPaths) {
     StringRef output = entry.getKey();
@@ -5571,6 +5574,7 @@ void TalosSimPreparePass::runOnOperation() {
       }
       spans.front().unit->setAttr("delay_fs",
                                   builder.getDenseI64ArrayAttr(effective));
+      mergedPathDrivers.insert(spans.front().unit);
       continue;
     }
     if (hasExplicitDriverDelay) {
@@ -10871,6 +10875,119 @@ void TalosSimPreparePass::runOnOperation() {
   }
   if (invalid)
     return abort();
+
+  if (preserveVPIMethodBindings) {
+    SymbolTableCollection primitiveSymbols;
+    llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> primitiveCodeUnits;
+    if (enableVPITimingWrites)
+      for (auto unit : design.getOps<sim::SimCodeUnitDeclOp>())
+        primitiveCodeUnits[unit.getId()] = unit;
+    for (const PreparedUnit &unit : preparedUnits->units) {
+      auto source =
+          dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit.source);
+      auto delays = source ? source->getAttrOfType<DenseI64ArrayAttr>(
+                                 "vpi_primitive_delay_fs")
+                           : DenseI64ArrayAttr{};
+      if (!delays)
+        continue;
+      auto name = sim::get<sim::metadata::VpiAnchor>(source);
+      auto anchor =
+          name ? primitiveSymbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(
+                     design, name)
+               : sim::SimVPIObjectAnchorOp{};
+      if (!anchor ||
+          anchor.getVpiKind() != uint32_t(reflection::VPIObjectKind::Gate))
+        continue;
+      auto toTicks = [&](ArrayRef<int64_t> values,
+                         SmallVectorImpl<int64_t> &out) {
+        for (int64_t value : values) {
+          if (value < 0 || uint64_t(value) % designPrecisionFs)
+            return false;
+          out.push_back(uint64_t(value) / designPrecisionFs);
+        }
+        return true;
+      };
+      SmallVector<int64_t, 3> ticks;
+      if (delays.empty() || delays.size() > 3 ||
+          !toTicks(delays.asArrayRef(), ticks)) {
+        source.emitOpError("invalid effective primitive propagation delay");
+        return abort();
+      }
+      anchor->setAttr("vpi_primitive_delays",
+                      builder.getDenseI64ArrayAttr(ticks));
+      auto phase =
+          source->getAttrOfType<IntegerAttr>("vpi_primitive_delay_phase");
+      if (!phase || !phase.getType().isSignlessInteger(32) ||
+          phase.getUInt() >= 3)
+        continue;
+      auto banks = source->getAttrOfType<DenseI64ArrayAttr>(
+          "vpi_primitive_delay_banks_fs");
+      SmallVector<int64_t, 10> corners{phase.getInt()};
+      bool exactBanks =
+          banks && banks.size() == 1 + 3 * delays.size() &&
+          banks[0] == phase.getInt() &&
+          toTicks(banks.asArrayRef().drop_front(), corners) &&
+          ArrayRef(corners).slice(1 + phase.getUInt() * ticks.size(),
+                                  ticks.size()) == ArrayRef(ticks);
+      if (exactBanks)
+        anchor->setAttr("vpi_primitive_delay_corners",
+                        builder.getDenseI64ArrayAttr(corners));
+
+      auto subtype = source->getAttrOfType<StringAttr>("primitive_name");
+      const auto *gate = subtype ? reflection::findVPIBuiltinPrimitive(
+                                       std::string_view(subtype.getValue()))
+                                 : nullptr;
+      if (!enableVPITimingWrites || !gate || gate->value >= 25 ||
+          !source->hasAttr("vpi_primitive_enable_delay_writes") ||
+          mergedPathDrivers.contains(source) || frozenTimingRules.count(source))
+        continue;
+      auto actorDrivers = continuousDrivers.find(source);
+      if (actorDrivers == continuousDrivers.end())
+        continue;
+      llvm::DenseMap<Operation *, uint64_t> covered;
+      for (const DriverInfo &driver : actorDrivers->second)
+        if (!driver.strengthBank || *driver.strengthBank == 0)
+          covered[driver.primitiveTerminalSource] += driver.drivenWidth;
+      bool complete = true;
+      for (Operation *terminal : getChildren(source)) {
+        if (!isa<semantic::SVAssignmentExpressionOp>(terminal))
+          break;
+        auto operands = getChildren(terminal);
+        if (operands.empty()) {
+          complete = false;
+          break;
+        }
+        auto type = getNormalizedSemanticType(operands.front());
+        auto width =
+            succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
+        if (!width || covered.lookup(terminal) != *width) {
+          complete = false;
+          break;
+        }
+      }
+      if (!complete)
+        continue;
+      uint32_t policy = (phase.getUInt() + 1)
+                        << reflection::timingCheckWritePhaseShift;
+      if (exactBanks)
+        policy |= reflection::timingCheckWriteAllCorners;
+      anchor->setAttr("vpi_primitive_delay_write_policy",
+                      builder.getI32IntegerAttr(policy));
+      anchor->setAttr("vpi_primitive_delay_code_unit",
+                      builder.getI64IntegerAttr(unit.id));
+      auto actor = primitiveCodeUnits.lookup(unit.id);
+      if (!actor) {
+        source.emitOpError("primitive delay writer requires an exact actor");
+        return abort();
+      }
+      actor->setAttr("vpi_primitive_delay_source",
+                     FlatSymbolRefAttr::get(anchor));
+      // The same inertial site handles initial zero delays and any later
+      // change. No runtime override storage exists until a client writes.
+      if (!source.getDelayFs())
+        source->setAttr("delay_fs", builder.getDenseI64ArrayAttr({0}));
+    }
+  }
 
   FailureOr<PreparedCaptures> preparedCaptures = analyzeCodeUnitCaptures(
       *preparedUnits, descriptors, semanticSymbols, classSources);

@@ -5836,26 +5836,33 @@ SmallVector<uint8_t> serializeDesignDatabase(
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto anchor : anchors) {
-      auto limits =
-          anchor->getAttrOfType<DenseI64ArrayAttr>("vpi_timing_check_limits");
+      auto primitive =
+          anchor->getAttrOfType<DenseI64ArrayAttr>("vpi_primitive_delays");
+      auto limits = primitive ? primitive
+                              : anchor->getAttrOfType<DenseI64ArrayAttr>(
+                                    "vpi_timing_check_limits");
       if (!limits)
         continue;
       auto reference = anchorRefs.lookup(anchor);
       uint32_t packedSource = 0;
-      if (reference.table != TableKind::StaticObject ||
-          reference.vpiKind != uint32_t(VPIObjectKind::Tchk) ||
+      if (reference.table !=
+              (primitive ? TableKind::Object : TableKind::StaticObject) ||
+          reference.vpiKind !=
+              uint32_t(primitive ? VPIObjectKind::Gate : VPIObjectKind::Tchk) ||
           !tryPackTableIndex(reference.table, reference.index, packedSource)) {
-        anchor.emitOpError("VPI timing-check limits have no compact anchor");
+        anchor.emitOpError("VPI delays have no exact object record");
         return {};
       }
-      uint32_t flags = timingCheckLimitsKind;
+      uint32_t flags = primitive ? primitiveTimingKind : timingCheckLimitsKind;
       if (profile & kDatabaseProfileWrite)
         if (auto policy = anchor->getAttrOfType<IntegerAttr>(
-                "vpi_timing_check_write_policy"))
+                primitive ? "vpi_primitive_delay_write_policy"
+                          : "vpi_timing_check_write_policy"))
           flags |= policy.getUInt();
       auto ticks = limits.asArrayRef();
       if (auto retained = anchor->getAttrOfType<DenseI64ArrayAttr>(
-              "vpi_timing_check_limit_corners")) {
+              primitive ? "vpi_primitive_delay_corners"
+                        : "vpi_timing_check_limit_corners")) {
         auto banks = retained.asArrayRef().drop_front();
         if (banks.take_front(ticks.size()) == ticks &&
             banks.slice(ticks.size(), ticks.size()) == ticks &&
@@ -5867,7 +5874,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
           ticks = banks;
         }
       }
-      SmallVector<uint8_t, 48> payload;
+      SmallVector<uint8_t, 72> payload;
       for (int64_t tick : ticks)
         appendPlane(payload, APInt(64, uint64_t(tick)), 8);
       auto value = internFrozenBytes(anchor, flags, limits.size() * 64, payload,
@@ -7339,9 +7346,40 @@ SmallVector<uint8_t> serializeDesignDatabase(
         right = 0;
       }
     }
+    if ((profile & kDatabaseProfileWrite) &&
+        isa_and_nonnull<sim::SimCodeUnitDeclOp>(object.identity))
+      if (auto source = object.identity->getAttrOfType<FlatSymbolRefAttr>(
+              "vpi_primitive_delay_source")) {
+        auto gate = anchorsBySymbol.lookup(source.getValue());
+        auto reference = anchorRefs.lookup(gate);
+        if (!gate || reference.table != TableKind::Object ||
+            reference.vpiKind != uint32_t(VPIObjectKind::Gate)) {
+          object.identity->emitOpError(
+              "primitive delay actor lacks its exact gate");
+          return {};
+        }
+        // A code unit has no numeric range. Keep the reverse witness in
+        // its unused right field, independent of removable debug locations.
+        right = int64_t(reference.index) + 1;
+      }
     writer.setLeft(left);
     writer.setRight(right);
-    writer.setStateOffset(object.stateOffset);
+    uint64_t stateOffset = object.stateOffset;
+    if ((profile & kDatabaseProfileWrite) &&
+        object.vpiKind == uint32_t(VPIObjectKind::Gate))
+      if (auto unit = object.identity->getAttrOfType<IntegerAttr>(
+              "vpi_primitive_delay_code_unit")) {
+        auto mapped = codeUnitObjectIndices.find(unit.getUInt());
+        if (mapped == codeUnitObjectIndices.end()) {
+          object.identity->emitOpError(
+              "writable gate delay lacks its executable actor");
+          return {};
+        }
+        // Static gates have no state range. Reference the exact actor in
+        // that unused field; zero continues to denote no write target.
+        stateOffset = uint64_t(mapped->second) + 1;
+      }
+    writer.setStateOffset(stateOffset);
     writer.setSourceLineColumn(object.source.lineColumn);
   }
   for (auto [index, object] : llvm::enumerate(staticObjects)) {

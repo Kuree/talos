@@ -1101,6 +1101,51 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
        (*this)->hasAttr("vpi_timing_check_write_policy") ||
        (*this)->hasAttr("vpi_timing_check_arguments_unavailable")))
     return emitOpError("timing-check limits and flags require a timing check");
+  if ((*this)->hasAttr("vpi_primitive_delays") ||
+      (*this)->hasAttr("vpi_primitive_delay_corners") ||
+      (*this)->hasAttr("vpi_primitive_delay_code_unit") ||
+      (*this)->hasAttr("vpi_primitive_delay_write_policy")) {
+    using namespace talos::reflection;
+    auto delays =
+        (*this)->getAttrOfType<DenseI64ArrayAttr>("vpi_primitive_delays");
+    if (anchorKind != Kind::Gate || !delays || delays.empty() ||
+        delays.size() > 3 ||
+        llvm::any_of(delays.asArrayRef(),
+                     [](int64_t delay) { return delay < 0; }))
+      return emitOpError("primitive delays require nonnegative gate timing");
+    auto policy =
+        (*this)->getAttrOfType<IntegerAttr>("vpi_primitive_delay_write_policy");
+    auto unit =
+        (*this)->getAttrOfType<IntegerAttr>("vpi_primitive_delay_code_unit");
+    if ((*this)->hasAttr("vpi_primitive_delay_write_policy") != bool(policy) ||
+        (*this)->hasAttr("vpi_primitive_delay_code_unit") != bool(unit) ||
+        bool(policy) != bool(unit))
+      return emitOpError(
+          "primitive write policy requires an executable gate actor");
+    if (policy &&
+        (!policy.getType().isSignlessInteger(32) ||
+         !(policy.getUInt() & timingCheckWritePhaseMask) ||
+         (policy.getUInt() &
+          ~(timingCheckWritePhaseMask | timingCheckWriteAllCorners)) ||
+         !unit.getType().isSignlessInteger(64) || unit.getValue().isNegative()))
+      return emitOpError("invalid primitive delay write policy");
+    if (auto attribute = (*this)->getAttr("vpi_primitive_delay_corners")) {
+      auto banks = dyn_cast<DenseI64ArrayAttr>(attribute);
+      if (!banks || banks.size() != 1 + 3 * delays.size() || banks[0] < 0 ||
+          banks[0] > 2 ||
+          llvm::any_of(banks.asArrayRef().drop_front(),
+                       [](int64_t x) { return x < 0; }) ||
+          banks.asArrayRef().slice(1 + banks[0] * delays.size(),
+                                   delays.size()) != delays.asArrayRef() ||
+          (policy && ((policy.getUInt() & timingCheckWritePhaseMask) >>
+                      timingCheckWritePhaseShift) != uint64_t(banks[0] + 1)))
+        return emitOpError(
+            "primitive delay corners disagree with the active bank");
+    } else if (policy && (policy.getUInt() & timingCheckWriteAllCorners)) {
+      return emitOpError(
+          "alternate primitive delay writes require retained corners");
+    }
+  }
   const bool primitive = anchorKind == Kind::Gate ||
                          anchorKind == Kind::Switch || anchorKind == Kind::Udp;
   const bool sourceExpression =
@@ -7240,7 +7285,21 @@ LogicalResult SimDesignOp::verifyRegions() {
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> anchorOrdinals;
   llvm::DenseSet<std::pair<Attribute, Attribute>> clockingIONames;
   llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> backedAnchors;
+  DenseSet<uint64_t> writablePrimitiveActors;
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
+    if (auto id = anchor->getAttrOfType<IntegerAttr>(
+            "vpi_primitive_delay_code_unit")) {
+      auto unit = codeUnits.lookup(id.getUInt());
+      if (!unit || unit.getCodeUnitKind() != EntryKind::Continuous ||
+          unit.getScopeId() != anchor.getEnclosingScopeId() ||
+          !writablePrimitiveActors.insert(id.getUInt()).second)
+        return anchor.emitOpError(
+            "primitive delay requires one exact continuous actor");
+      if (unit->getAttrOfType<FlatSymbolRefAttr>(
+              "vpi_primitive_delay_source") != FlatSymbolRefAttr::get(anchor))
+        return anchor.emitOpError(
+            "primitive delay actor must refer back to its gate");
+    }
     if (!scopeIds.count(anchor.getEnclosingScopeId()))
       return anchor.emitOpError("references an unknown enclosing scope ID");
     if (anchor.getIsCompilationUnitAttr() &&
@@ -7378,6 +7437,10 @@ LogicalResult SimDesignOp::verifyRegions() {
     }
   }
   llvm::DenseMap<Operation *, uint64_t> terminalInputCounts;
+  for (auto [id, unit] : codeUnits)
+    if (unit->hasAttr("vpi_primitive_delay_source") &&
+        !writablePrimitiveActors.contains(id))
+      return unit.emitOpError("primitive delay source has no matching gate");
   for (auto terminal : vpiAnchors) {
     if (terminal.getVpiKind() !=
         static_cast<uint32_t>(reflection::VPIObjectKind::PrimTerm))

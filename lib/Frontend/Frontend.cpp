@@ -4316,20 +4316,23 @@ private:
 
   bool addStaticPropagationDelay(NamedAttrList &attrs,
                                  const slang::ast::TimingControl *control,
-                                 const slang::ast::Symbol &contextSymbol) {
-    if (!control)
+                                 const slang::ast::Symbol &contextSymbol,
+                                 bool reflectPrimitive = false) {
+    if (!control && !reflectPrimitive)
       return true;
     SmallVector<const slang::ast::Expression *, 3> expressions;
-    if (const auto *delay = control->as_if<slang::ast::DelayControl>()) {
+    if (const auto *delay =
+            control ? control->as_if<slang::ast::DelayControl>() : nullptr) {
       expressions.push_back(&delay->expr);
     } else if (const auto *delay =
-                   control->as_if<slang::ast::Delay3Control>()) {
+                   control ? control->as_if<slang::ast::Delay3Control>()
+                           : nullptr) {
       expressions.push_back(&delay->expr1);
       if (delay->expr2)
         expressions.push_back(delay->expr2);
       if (delay->expr3)
         expressions.push_back(delay->expr3);
-    } else {
+    } else if (control) {
       return false;
     }
 
@@ -4348,12 +4351,10 @@ private:
     // propagation-delay snapshot taken at elaboration.
     slang::ast::EvalContext evalContext(
         contextSymbol, slang::ast::EvalFlags::SpecparamsAllowed);
-    SmallVector<int64_t, 3> delays;
-    for (const slang::ast::Expression *expression : expressions) {
-      slang::ConstantValue value =
-          evalFrozenDelay(*expression, evalContext, contextSymbol);
+    auto freeze =
+        [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
       if (!value)
-        return false;
+        return std::nullopt;
       long double amount = 0;
       if (value.isInteger()) {
         const slang::SVInt &integer = value.integer();
@@ -4361,7 +4362,7 @@ private:
             !(integer.isSigned() && integer.isNegative())) {
           std::optional<uint64_t> converted = integer.as<uint64_t>();
           if (!converted)
-            return false;
+            return std::nullopt;
           amount = static_cast<long double>(*converted);
         }
       } else if (value.isReal()) {
@@ -4369,10 +4370,10 @@ private:
       } else if (value.isShortReal()) {
         amount = static_cast<long double>(value.shortReal());
       } else {
-        return false;
+        return std::nullopt;
       }
       if (!std::isfinite(amount))
-        return false;
+        return std::nullopt;
       if (amount < 0)
         amount = 0;
       long double steps =
@@ -4380,21 +4381,64 @@ private:
       long double femtoseconds = std::round(steps) * precisionFs;
       if (!std::isfinite(femtoseconds) || femtoseconds < 0 ||
           femtoseconds >= 0x1p63L)
-        return false;
-      delays.push_back(static_cast<int64_t>(femtoseconds));
-    }
+        return std::nullopt;
+      return static_cast<int64_t>(femtoseconds);
+    };
     // Annex E names the delay modes and leaves their meaning to the established
     // convention of its source tool: path mode ignores the distributed delays
     // on nets, gates and continuous assignments, zero mode every delay, and
     // unit mode makes a nonzero distributed delay one precision step.
     int32_t delayMode = delayModeOf(contextSymbol);
-    if (delayMode == 2 || delayMode == 5)
+    bool disabled = delayMode == 2 || delayMode == 5;
+    auto applyMode = [&](int64_t delay) {
+      if (disabled)
+        return int64_t{0};
+      return delayMode == 4 && delay ? static_cast<int64_t>(precisionFs)
+                                     : delay;
+    };
+    SmallVector<int64_t, 3> delays;
+    for (const auto *expression : expressions) {
+      auto delay =
+          freeze(evalFrozenDelay(*expression, evalContext, contextSymbol));
+      if (!delay)
+        return false;
+      delays.push_back(applyMode(*delay));
+    }
+    if (!disabled && control)
+      attrs.set("delay_fs", builder.getDenseI64ArrayAttr(delays));
+    if (!reflectPrimitive)
       return true;
-    if (delayMode == 4)
-      for (int64_t &delay : delays)
-        if (delay != 0)
-          delay = static_cast<int64_t>(precisionFs);
-    attrs.set("delay_fs", builder.getDenseI64ArrayAttr(delays));
+
+    // Preserve the primitive's own value before path preparation can
+    // compose it with a destination path delay.
+    if (delays.empty())
+      delays.push_back(0);
+    attrs.set("vpi_primitive_delay_fs", builder.getDenseI64ArrayAttr(delays));
+    unsigned active = minTypMaxPhase();
+    attrs.set("vpi_primitive_delay_phase", builder.getI32IntegerAttr(active));
+    if (!disabled && delayMode != 4)
+      attrs.set("vpi_primitive_enable_delay_writes", builder.getUnitAttr());
+    SmallVector<int64_t, 10> banks{static_cast<int64_t>(active)};
+    for (unsigned phase = 0; phase != 3; ++phase) {
+      if (phase == active || disabled || expressions.empty()) {
+        llvm::append_range(banks, delays);
+        continue;
+      }
+      for (const auto *expression : expressions) {
+        auto dependencies = collectLabelDependencies({expression}, phase);
+        LabeledSpecparams labels;
+        for (const auto &update : dependencies.updates)
+          applyOrderedLabel(update, dependencies, phase, labels);
+        auto delay =
+            freeze(evaluateOrderedTiming(*expression, contextSymbol, phase,
+                                         labels, /*selfDetermined=*/true));
+        if (!delay)
+          return true;
+        banks.push_back(applyMode(*delay));
+      }
+    }
+    attrs.set("vpi_primitive_delay_banks_fs",
+              builder.getDenseI64ArrayAttr(banks));
     return true;
   }
 
@@ -5573,8 +5617,15 @@ private:
         SET_OP_ATTR(DriveStrength1,
                     slangir::DriveStrengthAttr::get(builder.getContext(),
                                                     convertEnum(*strength1)));
-      if (const slang::ast::TimingControl *delay = node.getDelay();
-          delay && !addStaticPropagationDelay(attrs, delay, node)) {
+      const auto *primitive = reflection::findVPIBuiltinPrimitive(
+          std::string_view(node.primitiveType.name));
+      bool reflectDelay =
+          collectVPIReflection && primitive &&
+          primitive->objectKind == uint32_t(reflection::VPIObjectKind::Gate);
+      const slang::ast::TimingControl *delay = node.getDelay();
+      if ((delay || reflectDelay) &&
+          !addStaticPropagationDelay(attrs, delay, node, reflectDelay) &&
+          delay) {
         slang::SourceRange range = getSourceRange(*delay);
         if (range.start().valid() && range.end().valid() &&
             range.start().buffer() == range.end().buffer()) {

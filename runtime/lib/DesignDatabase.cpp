@@ -5537,6 +5537,7 @@ bool validateDatabaseImpl(const Database &database) {
       TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER |
       TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER |
       TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
+  std::unordered_set<uint64_t> unprovenPrimitiveWrites;
   auto validParameterSourceFlags = [](uint32_t kind, uint32_t caps) {
     using Kind = talos::reflection::VPIObjectKind;
     if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER) != 0 &&
@@ -5748,13 +5749,29 @@ bool validateDatabaseImpl(const Database &database) {
             intrinsicKind == static_cast<uint32_t>(VPIKind::Gate) ||
             intrinsicKind == static_cast<uint32_t>(VPIKind::Switch) ||
             intrinsicKind == static_cast<uint32_t>(VPIKind::Udp);
+        uint64_t actor = read64(record + 80);
+        if (actor) {
+          if (intrinsicKind != uint32_t(VPIKind::Gate) ||
+              !(database.profile & TALOS_RT_DESIGN_PROFILE_WRITE) ||
+              actor > database.objectCount)
+            return false;
+          const uint8_t *unit =
+              database.data + database.objects + (actor - 1) * kObjectSize;
+          if (recordKind(unit) != TALOS_RT_DESIGN_RECORD_PROCESS ||
+              !(read32(unit + 4) & TALOS_RT_DESIGN_CAP_INTERNAL) ||
+              read64(unit + 16) != read64(record + 16))
+            return false;
+          if (read64(unit + 72) !=
+              (offset - database.objects) / kObjectSize + 1)
+            return false;
+          unprovenPrimitiveWrites.insert(offset);
+        }
         if ((caps & ~(TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC |
                       TALOS_RT_DESIGN_CAP_SOURCE_CLASS_PROPERTY |
                       TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_ALIAS |
                       TALOS_RT_DESIGN_CAP_FRAME_LOCAL |
                       lexicalInheritanceFlags | parameterSourceFlags)) != 0 ||
             !validParameterSourceFlags(intrinsicKind, caps) ||
-            read64(record + 80) != 0 ||
             (typeOffset == 0
                  ? relationIndexed
                        ? intrinsicKind != static_cast<uint32_t>(
@@ -5782,8 +5799,20 @@ bool validateDatabaseImpl(const Database &database) {
                       TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR)) != 0 ||
             (internal && lexicalAnchor) || typeOffset != 0 ||
             read64(record + 56) != 0 || read64(record + 64) != 0 ||
-            read64(record + 72) != 0 || read64(record + 80) != 0)
+            read64(record + 80) != 0)
           return false;
+        if (uint64_t gate = read64(record + 72)) {
+          if (!internal || kind != TALOS_RT_DESIGN_RECORD_PROCESS ||
+              gate > database.objectCount)
+            return false;
+          const uint8_t *source =
+              database.data + database.objects + (gate - 1) * kObjectSize;
+          if (recordKind(source) != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+              recordVPIKind(source) != uint32_t(VPIKind::Gate) ||
+              read64(source + 80) !=
+                  (offset - database.objects) / kObjectSize + 1)
+            return false;
+        }
       } else if (internal || (caps & TALOS_RT_DESIGN_CAP_READ) == 0 ||
                  (caps &
                   ~(TALOS_RT_DESIGN_CAP_READ | TALOS_RT_DESIGN_CAP_WRITE |
@@ -8044,7 +8073,8 @@ bool validateDatabaseImpl(const Database &database) {
       if (reserved ||
           !validPathTimingPayload(payload, kindAndFlags, bitWidth, payloadSize))
         return false;
-    } else if (isVPITimingCheckLimits(kindAndFlags)) {
+    } else if (isVPITimingCheckLimits(kindAndFlags) ||
+               isVPIPrimitiveTiming(kindAndFlags)) {
       bool corners = kindAndFlags & timingCheckActiveMask;
       unsigned writePhase = (kindAndFlags & timingCheckWritePhaseMask) >>
                             timingCheckWritePhaseShift;
@@ -8054,13 +8084,17 @@ bool validateDatabaseImpl(const Database &database) {
                           (bank && writePhase != bank))) ||
           (!writePhase && (kindAndFlags & timingCheckWriteAllCorners)))
         return false;
-      if (reserved || (bitWidth != 64 && bitWidth != 128) ||
+      if (reserved ||
+          (bitWidth != 64 && bitWidth != 128 &&
+           !(isVPIPrimitiveTiming(kindAndFlags) && bitWidth == 192)) ||
           (corners && (kindAndFlags & timingCheckLimitsInvariant)) ||
           payloadSize != bitWidth / 8 * (corners ? 3 : 1))
         return false;
-      if (writePhase) {
-        bool allCorners = kindAndFlags & timingCheckWriteAllCorners;
-        if (allCorners && !bank && !(kindAndFlags & timingCheckLimitsInvariant))
+      if (writePhase || isVPIPrimitiveTiming(kindAndFlags)) {
+        bool allCorners = isVPIPrimitiveTiming(kindAndFlags) ||
+                          (kindAndFlags & timingCheckWriteAllCorners);
+        if ((kindAndFlags & timingCheckWriteAllCorners) && !bank &&
+            !(kindAndFlags & timingCheckLimitsInvariant))
           return false;
         uint64_t bytes = bitWidth / 8;
         const uint8_t *values =
@@ -8166,6 +8200,18 @@ bool validateDatabaseImpl(const Database &database) {
                timingCheckTypeMask) ||
            read64(database.data + objectOffset) > UINT32_MAX ||
            (read64(database.data + objectOffset) & 3)))
+        return false;
+      continue;
+    }
+    if (isVPIPrimitiveTiming(kindAndFlags)) {
+      bool writable = (kindAndFlags & timingCheckWritePhaseMask) != 0;
+      uint32_t semanticRoot = 0;
+      if (objectKind != VPIObjectKind::Gate ||
+          !isObjectOffset(database, objectOffset) ||
+          recordKind(database.data + objectOffset) !=
+              TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+          writable != (unprovenPrimitiveWrites.erase(objectOffset) != 0) ||
+          findSemanticRootBinding(database, packedSource, semanticRoot))
         return false;
       continue;
     }
@@ -9067,6 +9113,8 @@ bool validateDatabaseImpl(const Database &database) {
   std::sort(attributeTargets.begin(), attributeTargets.end());
   std::vector<std::pair<uint64_t, uint64_t>> matchOwners;
   std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
+  if (!unprovenPrimitiveWrites.empty())
+    return false;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
                            matchOwners, attributeTargets, specifyTermSignals))
     return false;
@@ -12706,7 +12754,8 @@ talos_rt_status designInfo(const Database &database,
     uint32_t packedSource = 0;
     VPIFrozenValue frozen{};
     if (packedObjectReferenceForCursor(database, cursor.offset, packedSource) &&
-        findFrozenValue(database, packedSource, frozen))
+        findFrozenValue(database, packedSource, frozen) &&
+        !talos::reflection::isVPIPrimitiveTiming(frozen.kindAndFlags))
       outInfo->bit_width = frozen.bitWidth;
     return TALOS_RT_OK;
   }
@@ -12723,7 +12772,8 @@ talos_rt_status designInfo(const Database &database,
     outInfo->type_offset = read64(record + 48);
     outInfo->bit_width = read64(record + 56);
     outInfo->range_left = readI64(record + 64);
-    outInfo->range_right = readI64(record + 72);
+    outInfo->range_right =
+        kind == TALOS_RT_DESIGN_RECORD_PROCESS ? 0 : readI64(record + 72);
   }
   if (kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT) {
     // Class-owned parameters use full records to retain their distinct
@@ -12732,7 +12782,8 @@ talos_rt_status designInfo(const Database &database,
     uint32_t packedSource = 0;
     VPIFrozenValue frozen{};
     if (packedObjectReferenceForCursor(database, cursor.offset, packedSource) &&
-        findFrozenValue(database, packedSource, frozen))
+        findFrozenValue(database, packedSource, frozen) &&
+        !talos::reflection::isVPIPrimitiveTiming(frozen.kindAndFlags))
       outInfo->bit_width = frozen.bitWidth;
   }
   return TALOS_RT_OK;
@@ -16151,6 +16202,22 @@ std::optional<uint16_t> talos_rt_cached_vpi_timing_check_flags(
           uint32_t(talos::reflection::VPIObjectKind::Tchk))
     return std::nullopt;
   return read16(database->data + check.offset + 30);
+}
+
+std::optional<uint64_t> talos_rt_cached_vpi_primitive_delay_actor(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 gate) noexcept {
+  const Database *database = cachedDatabase(context);
+  if (!database || !isObjectOffset(*database, gate.offset))
+    return std::nullopt;
+  const uint8_t *record = database->data + gate.offset;
+  if (recordKind(record) != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+      recordVPIKind(record) != uint32_t(talos::reflection::VPIObjectKind::Gate))
+    return std::nullopt;
+  uint64_t actor = read64(record + 80);
+  if (!actor || actor > database->objectCount)
+    return std::nullopt;
+  return read64(database->data + database->objects + (actor - 1) * kObjectSize +
+                8);
 }
 
 talos_rt_status

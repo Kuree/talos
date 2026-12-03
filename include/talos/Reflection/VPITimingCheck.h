@@ -77,10 +77,17 @@ constexpr bool vpiTimingCheckSupportsWrite(uint32_t type) {
   // Nochange and skew timers retain history/deadlines in their original window.
   return vpiTimingCheckLayout(type) && type != 7 && type != 9 && type != 12;
 }
+inline constexpr uint32_t primitiveTimingKind = 8;
+inline constexpr uint32_t delayBankFlags =
+    timingCheckActiveMask | timingCheckLimitsInvariant |
+    timingCheckWritePhaseMask | timingCheckWriteAllCorners;
+
+constexpr bool isVPIPrimitiveTiming(uint32_t flags) {
+  return (flags & ~delayBankFlags) == primitiveTimingKind;
+}
+
 constexpr bool isVPITimingCheckLimits(uint32_t flags) {
-  return (flags & ~(timingCheckActiveMask | timingCheckLimitsInvariant |
-                    timingCheckWritePhaseMask | timingCheckWriteAllCorners)) ==
-         timingCheckLimitsKind;
+  return (flags & ~delayBankFlags) == timingCheckLimitsKind;
 }
 
 } // namespace talos::reflection

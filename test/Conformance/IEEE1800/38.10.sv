@@ -1,6 +1,5 @@
 // CLAUSE: vpi_get_delays reads the delays of a primitive and a net, in the format time_type selects
-// XFAIL: *
-// vpi_get_delays reads only net and intermodule-path delays; on a primitive it leaves da untouched and reports "VPI delay metadata is unavailable".
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/38.10/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
