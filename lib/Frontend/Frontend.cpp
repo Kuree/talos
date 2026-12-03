@@ -9657,6 +9657,30 @@ private:
                 *node.defaultValueSyntax, node, binding, operand, false))
           std::visit([&](const auto *value) { value->visit(*this); }, operand);
       }
+    } else if constexpr (std::same_as<T, slang::ast::LetDeclSymbol>) {
+      if (!collectVPIReflection)
+        this->visitDefault(node);
+      else {
+        slang::ast::ASTContext lexical(node, slang::ast::LookupLocation::max);
+        slang::ast::AssertionInstanceDetails defaults;
+        defaults.symbol = &node;
+        defaults.prevContext = &lexical;
+        for (const auto *formal : node.ports)
+          defaults.argumentMap.emplace(formal,
+                                       std::make_tuple(nullptr, lexical));
+        const auto *previous = assertionDefaults;
+        assertionDefaults = &defaults;
+        this->visitDefault(node);
+        assertionDefaults = previous;
+        // With no formals, the bound body is the declaration's exact
+        // expression. Binding with defaults would instead expand an instance.
+        if (node.ports.empty()) {
+          const auto &body =
+              slang::ast::AssertionInstanceExpression::makeDefault(node);
+          if (!body.bad())
+            body.visit(*this);
+        }
+      }
     } else if constexpr (std::same_as<T, slang::ast::PropertySymbol> ||
                          std::same_as<T, slang::ast::SequenceSymbol>) {
       // Bind declaration defaults without choosing any actual for their

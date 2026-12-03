@@ -3149,6 +3149,143 @@ TEST(GeneratedDesignDatabase, JoinedCompilationUnit) {
   checkCompilationUnits(true, true);
 }
 
+static void checkCompilationUnitLets(bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+  auto lookup = [](const char *name, vpiHandle scope = nullptr) {
+    return vpi_handle_by_name(const_cast<char *>(name), scope);
+  };
+  auto readInt = [](vpiHandle object) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(object, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+
+  EXPECT_EQ(lookup("unit_sum"), nullptr);
+  EXPECT_EQ(lookup("$unit::unit_sum"), nullptr);
+  vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(instances, nullptr);
+  std::vector<vpiHandle> declarations;
+  std::vector<int> bases;
+  while (vpiHandle unit = vpi_scan(instances)) {
+    if (vpi_get(vpiType, unit) != vpiPackage || !vpi_get(vpiUnit, unit)) {
+      vpi_release_handle(unit);
+      continue;
+    }
+    auto base = talos::test::findVPINamedMember(unit, vpiParameter, "BASE");
+    ASSERT_NE(base, nullptr);
+    int baseValue = readInt(base);
+    bases.push_back(baseValue);
+    EXPECT_EQ(lookup("unit_sum", unit), nullptr);
+    auto closed =
+        talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_closed");
+    ASSERT_NE(closed, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiName, closed), "unit_closed");
+    EXPECT_EQ(vpi_iterate(vpiSeqFormalDecl, closed), nullptr);
+    vpiHandle body = vpi_handle(vpiExpr, closed);
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, body), vpiOperation);
+    EXPECT_EQ(vpi_get(vpiOpType, body), vpiAddOp);
+    vpiHandle operands = vpi_iterate(vpiOperand, body);
+    ASSERT_NE(operands, nullptr);
+    vpiHandle lhs = vpi_scan(operands);
+    ASSERT_NE(lhs, nullptr);
+    EXPECT_EQ(vpi_compare_objects(lhs, base), 1);
+    vpiHandle rhs = vpi_scan(operands);
+    ASSERT_NE(rhs, nullptr);
+    EXPECT_EQ(readInt(rhs), baseValue + 3);
+    EXPECT_EQ(vpi_scan(operands), nullptr);
+    auto direct =
+        talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_direct");
+    ASSERT_NE(direct, nullptr);
+    vpiHandle directBody = vpi_handle(vpiExpr, direct);
+    ASSERT_NE(directBody, nullptr);
+    EXPECT_EQ(vpi_compare_objects(directBody, base), 1);
+    auto sum = talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_sum");
+    ASSERT_NE(sum, nullptr);
+    EXPECT_STREQ(vpi_get_str(vpiName, sum), "unit_sum");
+    declarations.push_back(sum);
+    vpiHandle formals = vpi_iterate(vpiSeqFormalDecl, sum);
+    ASSERT_NE(formals, nullptr);
+    vpiHandle owner = vpi_handle(vpiScope, sum);
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, unit), 1);
+    const char *names[] = {"left", "right", "extra"};
+    for (auto [index, name] : llvm::enumerate(names)) {
+      vpiHandle formal = vpi_scan(formals);
+      ASSERT_NE(formal, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, formal), vpiSeqFormalDecl);
+      EXPECT_EQ(vpi_get(vpiDirection, formal), vpiNoDirection);
+      EXPECT_STREQ(vpi_get_str(vpiName, formal), name);
+      vpiHandle type = vpi_handle(vpiTypespec, formal);
+      if (index < 2) {
+        ASSERT_NE(type, nullptr);
+        EXPECT_EQ(vpi_get(vpiType, type), vpiIntTypespec);
+        vpi_release_handle(type);
+      } else {
+        EXPECT_EQ(type, nullptr);
+      }
+      vpiHandle defaultValue = vpi_handle(vpiExpr, formal);
+      if (index == 0) {
+        EXPECT_EQ(defaultValue, nullptr);
+      } else {
+        ASSERT_NE(defaultValue, nullptr);
+        EXPECT_EQ(readInt(defaultValue), baseValue);
+        if (index == 1)
+          EXPECT_EQ(vpi_compare_objects(defaultValue, base), 1);
+        vpi_release_handle(defaultValue);
+      }
+      vpi_release_handle(formal);
+    }
+    EXPECT_EQ(vpi_scan(formals), nullptr);
+    for (vpiHandle handle :
+         {base, closed, body, lhs, rhs, direct, directBody, owner, unit})
+      vpi_release_handle(handle);
+  }
+  llvm::sort(bases);
+  EXPECT_EQ(bases, (std::vector<int>{1, 2}));
+  ASSERT_EQ(declarations.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(declarations[0], declarations[1]), 0);
+  vpi_release_handle(declarations[0]);
+  vpi_release_handle(declarations[1]);
+
+  for (auto [scopeName, local, full] :
+       {std::tuple{"top", "module_let", "top.module_let"},
+        std::tuple{"let_pkg::", "from_package", "let_pkg::from_package"}}) {
+    vpiHandle scope = lookup(scopeName);
+    ASSERT_NE(scope, nullptr);
+    vpiHandle lexical =
+        talos::test::findVPINamedMember(scope, vpiLetDecl, local);
+    ASSERT_NE(lexical, nullptr);
+    vpiHandle named = lookup(full);
+    ASSERT_NE(named, nullptr);
+    EXPECT_EQ(vpi_compare_objects(lexical, named), 1);
+    EXPECT_STREQ(vpi_get_str(vpiName, named), local);
+    for (vpiHandle handle : {named, lexical, scope})
+      vpi_release_handle(handle);
+  }
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitLetsRead) {
+  checkCompilationUnitLets(false);
+}
+
+TEST(GeneratedDesignDatabase, CompilationUnitLetsWritable) {
+  checkCompilationUnitLets(true);
+}
+
 static void checkCompilationUnitImports(bool writable) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};

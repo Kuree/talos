@@ -599,8 +599,8 @@ bool isSupportedAssertionNode(Operation *op) {
   return isa<
       semantic::SVImmediateAssertionStatementOp,
       semantic::SVConcurrentAssertionStatementOp, semantic::SVPropertySymbolOp,
-      semantic::SVSequenceSymbolOp, semantic::SVAssertionPortSymbolOp,
-      semantic::SVLocalAssertionVarSymbolOp,
+      semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
+      semantic::SVAssertionPortSymbolOp, semantic::SVLocalAssertionVarSymbolOp,
       semantic::SVAssertionInstanceExpressionOp,
       semantic::SVInvalidAssertionExprOp, semantic::SVSimpleAssertionExprOp,
       semantic::SVSequenceConcatExprOp, semantic::SVSequenceWithMatchExprOp,

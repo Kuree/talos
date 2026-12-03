@@ -1353,6 +1353,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::PropFormalDecl:
   case Kind::SeqFormalDecl:
   case Kind::SequenceDecl:
+  case Kind::LetDecl:
   case Kind::ModuleArray:
   case Kind::InterfaceArray:
   case Kind::ProgramArray:
@@ -1795,7 +1796,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       legal = parentKind == Kind::PropertyDecl;
       break;
     case Kind::SeqFormalDecl:
-      legal = parentKind == Kind::SequenceDecl;
+      legal = parentKind == Kind::SequenceDecl || parentKind == Kind::LetDecl;
       break;
     case Kind::PropertySpec:
     case Kind::PropertyInst:
@@ -1813,6 +1814,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::PropertyDecl:
     case Kind::SequenceDecl:
+    case Kind::LetDecl:
       legal =
           isDeclarationScope(parentKind) || parentKind == Kind::ClockingBlock;
       break;

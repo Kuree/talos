@@ -1427,10 +1427,11 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
              semantic::SVSourceClassMethodSymbolOp,
              semantic::SVSourceClassConstraintSymbolOp,
              semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
-             semantic::SVSequenceSymbolOp, semantic::SVClockingBlockSymbolOp,
-             semantic::SVClockVarSymbolOp, semantic::SVModportSymbolOp,
-             semantic::SVVariableSymbolOp, semantic::SVParameterSymbolOp,
-             semantic::SVSpecparamSymbolOp, semantic::SVTypeParameterSymbolOp,
+             semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
+             semantic::SVClockingBlockSymbolOp, semantic::SVClockVarSymbolOp,
+             semantic::SVModportSymbolOp, semantic::SVVariableSymbolOp,
+             semantic::SVParameterSymbolOp, semantic::SVSpecparamSymbolOp,
+             semantic::SVTypeParameterSymbolOp,
              semantic::SVSourceTypeParameterSymbolOp,
              semantic::SVSourceValueParameterSymbolOp,
              semantic::SVInstanceArraySymbolOp,
@@ -1585,6 +1586,16 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       return VPIKind::PropertyDecl;
     if (isa<semantic::SVSequenceSymbolOp>(operation))
       return VPIKind::SequenceDecl;
+    if (isa<semantic::SVLetDeclSymbolOp>(operation)) {
+      if (!preserveVPIMethodBindings ||
+          !isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
+               semantic::SVInstanceBodySymbolOp,
+               semantic::SVGenerateBlockSymbolOp,
+               semantic::SVSubroutineSymbolOp,
+               semantic::SVClockingBlockSymbolOp>(operation->getParentOp()))
+        return std::nullopt;
+      return VPIKind::LetDecl;
+    }
     if (isa<semantic::SVClockingBlockSymbolOp>(operation))
       return VPIKind::ClockingBlock;
     if (isa<semantic::SVClockVarSymbolOp>(operation))
@@ -2414,6 +2425,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       assertions.propertyDeclarations.emplace_back(property, anchor);
     if (auto sequence = dyn_cast<semantic::SVSequenceSymbolOp>(source))
       assertions.sequenceDeclarations.emplace_back(sequence, anchor);
+    if (auto let = dyn_cast<semantic::SVLetDeclSymbolOp>(source))
+      assertions.letDeclarations.emplace_back(let, anchor);
     if (auto block = dyn_cast<semantic::SVClockingBlockSymbolOp>(source);
         preserveVPIMethodBindings && block) {
       if (block.getIsGlobal() &&
@@ -3227,6 +3240,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   for (const auto &declaration : assertions.propertyDeclarations)
     recordAssertionDeclarationTypes(declaration.first);
   for (const auto &declaration : assertions.sequenceDeclarations)
+    recordAssertionDeclarationTypes(declaration.first);
+  for (const auto &declaration : assertions.letDeclarations)
     recordAssertionDeclarationTypes(declaration.first);
 
   // Parameter payloads are prepared before typedef symbols are inventoried.

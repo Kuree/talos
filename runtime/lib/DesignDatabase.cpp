@@ -5033,6 +5033,7 @@ bool validateExpressions(
         !timingCheckDelay && !timingCheckEvent &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
+           ownerKind == uint32_t(Kind::LetDecl) ||
            ownerKind == uint32_t(Kind::ClockingIODecl)) &&
           selector == uint16_t(Rel::ExprRel)))
       return false;
@@ -10665,7 +10666,8 @@ bool validateDatabaseImpl(const Database &database) {
     bool ownsFormal = iterate && targetKind == selector &&
                       ((sourceKind == uint32_t(Kind::PropertyDecl) &&
                         selector == uint32_t(Kind::PropFormalDecl)) ||
-                       (sourceKind == uint32_t(Kind::SequenceDecl) &&
+                       ((sourceKind == uint32_t(Kind::SequenceDecl) ||
+                         sourceKind == uint32_t(Kind::LetDecl)) &&
                         selector == uint32_t(Kind::SeqFormalDecl)));
     bool targetAssertionLocal =
         targetTable == Table::StaticObject &&

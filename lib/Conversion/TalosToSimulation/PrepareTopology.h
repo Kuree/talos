@@ -134,6 +134,8 @@ struct PreparedConcurrentAssertions {
       propertyDeclarations;
   mlir::SmallVector<std::pair<ir::SVSequenceSymbolOp, sim::SimVPIObjectAnchorOp>>
       sequenceDeclarations;
+  mlir::SmallVector<std::pair<ir::SVLetDeclSymbolOp, sim::SimVPIObjectAnchorOp>>
+      letDeclarations;
   llvm::DenseMap<mlir::Operation *, sim::VPITypeSemanticsAttr>
       assertionDeclarationTypes;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<size_t, 1>> actionsByUnit;

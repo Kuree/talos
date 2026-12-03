@@ -2038,7 +2038,8 @@ static LogicalResult materializeAssertionExpressions(
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   if (assertions.entries.empty() && assertions.propertyDeclarations.empty() &&
-      assertions.sequenceDeclarations.empty())
+      assertions.sequenceDeclarations.empty() &&
+      assertions.letDeclarations.empty())
     return success();
 
   SymbolTableCollection symbols;
@@ -2183,6 +2184,42 @@ static LogicalResult materializeAssertionExpressions(
         sim::set<sim::metadata::VpiSourceTypeIdentity>(target, identity);
     }
   };
+  auto emitFormal = [&](semantic::SVAssertionPortSymbolOp formal,
+                        sim::SimVPIObjectAnchorOp anchor, Kind kind,
+                        uint64_t ordinal) -> LogicalResult {
+    auto port = create(formal, kind, anchor, ordinal, getDebugName(formal));
+    setDeclarationType(formal, port);
+    using Direction = semantic::SVArgumentDirection;
+    uint32_t directionValue = 5; // vpiNoDirection
+    if (formal.getIsLocalVariable()) {
+      switch (formal.getDirection().value_or(Direction::In)) {
+      case Direction::In:
+        directionValue = 1; // vpiInput
+        break;
+      case Direction::Out:
+        directionValue = 2; // vpiOutput
+        break;
+      case Direction::InOut:
+        directionValue = 3; // vpiInout
+        break;
+      case Direction::Ref:
+        return formal.emitError("unsupported ref assertion formal");
+      }
+    }
+    auto direction = sim::VPIPropertyAttr::get(
+        builder.getContext(), builder.getI32IntegerAttr(20),
+        builder.getI32IntegerAttr(directionValue));
+    port->setAttr("vpi_properties",
+                  sim::VPIPropertySetAttr::get(
+                      builder.getContext(), builder.getArrayAttr({direction})));
+    auto children = getChildren(formal);
+    if (formal.getHasDefaultValue() && children.size() == 1 &&
+        failed(emitExpression(port, uint32_t(Rel::ExprRel),
+                              simplePropertyOperand(children.front()),
+                              isSequenceFormal(formal))))
+      return failure();
+    return success();
+  };
   auto emitFormals = [&](auto source, sim::SimVPIObjectAnchorOp anchor,
                          Kind kind, uint64_t firstOrdinal) -> LogicalResult {
     auto module = source->template getParentOfType<ModuleOp>();
@@ -2198,37 +2235,7 @@ static LogicalResult materializeAssertionExpressions(
           !retainedFormals.insert(formal).second)
         return source.emitError(
             "assertion formal requires a unique exact declaration");
-      auto port = create(formal, kind, anchor, ordinal + firstOrdinal,
-                         getDebugName(formal));
-      setDeclarationType(formal, port);
-      using Direction = semantic::SVArgumentDirection;
-      uint32_t directionValue = 5; // vpiNoDirection
-      if (formal.getIsLocalVariable()) {
-        switch (formal.getDirection().value_or(Direction::In)) {
-        case Direction::In:
-          directionValue = 1; // vpiInput
-          break;
-        case Direction::Out:
-          directionValue = 2; // vpiOutput
-          break;
-        case Direction::InOut:
-          directionValue = 3; // vpiInout
-          break;
-        case Direction::Ref:
-          return formal.emitError("unsupported ref assertion formal");
-        }
-      }
-      auto direction = sim::VPIPropertyAttr::get(
-          builder.getContext(), builder.getI32IntegerAttr(20),
-          builder.getI32IntegerAttr(directionValue));
-      port->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
-                                          builder.getContext(),
-                                          builder.getArrayAttr({direction})));
-      auto children = getChildren(formal);
-      if (formal.getHasDefaultValue() && children.size() == 1 &&
-          failed(emitExpression(port, uint32_t(Rel::ExprRel),
-                                simplePropertyOperand(children.front()),
-                                isSequenceFormal(formal))))
+      if (failed(emitFormal(formal, anchor, kind, ordinal + firstOrdinal)))
         return failure();
     }
     return success();
@@ -2270,6 +2277,22 @@ static LogicalResult materializeAssertionExpressions(
     }
     return body;
   };
+  for (auto [source, anchor] : assertions.letDeclarations) {
+    uint64_t ordinal = 0;
+    Operation *body = nullptr;
+    for (Operation *child : getChildren(source)) {
+      if (auto formal = dyn_cast<semantic::SVAssertionPortSymbolOp>(child)) {
+        if (failed(emitFormal(formal, anchor, Kind::SeqFormalDecl, ordinal++)))
+          return failure();
+      } else if (child->hasTrait<OpTrait::SemanticExpressionNode>()) {
+        if (body)
+          return source.emitOpError("has more than one source expression");
+        body = child;
+      }
+    }
+    if (failed(emitExpression(anchor, uint32_t(Rel::ExprRel), body)))
+      return failure();
+  }
   for (auto [source, anchor] : assertions.sequenceDeclarations) {
     // IEEE 1800-2023 37.53 ties vpiExpr to the declaration. Only the
     // default instance of this exact zero-port sequence has no substitution.
@@ -2950,7 +2973,8 @@ LogicalResult materializeProceduralExpressionRelations(
     calls[call.getSymName()] = call;
   if (statements.empty() && calls.empty() && assertions.entries.empty() &&
       assertions.propertyDeclarations.empty() &&
-      assertions.sequenceDeclarations.empty())
+      assertions.sequenceDeclarations.empty() &&
+      assertions.letDeclarations.empty())
     return success();
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint64_t> caseItems;
   for (auto relation : design.getOps<sim::SimVPIStatementRelationDeclOp>())

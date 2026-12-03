@@ -1063,6 +1063,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         (reflection::isVPIAssertionFormal(owner->second.kind) ||
          owner->second.kind == uint32_t(Kind::SequenceDecl) ||
+         owner->second.kind == uint32_t(Kind::LetDecl) ||
          owner->second.kind == uint32_t(Kind::ClockingIODecl) ||
          owner->second.kind == uint32_t(Kind::PathTerm)) &&
         expression.getSelector() == uint32_t(Relation::ExprRel);

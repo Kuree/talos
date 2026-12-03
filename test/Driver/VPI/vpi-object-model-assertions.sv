@@ -9,13 +9,11 @@
 // it reaches, and prints per kind how many legal queries answered on at least
 // one object and how many (object, query) pairs answered. A legal query may
 // rightly be empty in this design (an unnamed block has no name), so the lines
-// below are an exact record of today's answers, including the known-wrong ones
-// listed under "Today". Any changed line needs an explanation: a fixed gap or a
-// regression. The executable's standard error lists every legal (kind, query)
-// with its answer count and first VPI error; diff it before and after a change
-// to see which query moved.
+// below record the current answers and reflect the limitations described below.
+// The executable's standard error lists each legal (kind, query) with its
+// answer count and first VPI error, which helps explain changes to these lines.
 
-// Today: let and clocking IO declarations remain pending. The five concurrent
+// Let declarations expose their formal ports. The five concurrent
 // directives still contribute five synthetic vpiAlways and five named-block
 // occurrences. Immediate labels and timing flags are carried by their assertion
 // statements. A bare assertion terminator has no pass action handle. All
@@ -86,7 +84,7 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=4 properties=11/11 relations=4/10 answers=60
-// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=17/52 answers=62
+// CHECK-NEXT: vpiModule objects=2 properties=21/27 relations=18/52 answers=63
 // CHECK-NEXT: vpiNamedBegin objects=6 properties=7/7 relations=2/21 answers=53
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=1 properties=5/6 relations=1/3 answers=6
@@ -109,11 +107,12 @@ endmodule
 // CHECK-NEXT: vpiSequenceDecl objects=1 properties=7/7 relations=3/5 answers=10
 // CHECK-NEXT: vpiSequenceInst objects=1 properties=3/11 relations=3/6 answers=6
 // CHECK-NEXT: vpiImmediateAssert objects=1 properties=12/12 relations=3/8 answers=15
-// CHECK-NEXT: vpiSeqFormalDecl objects=2 properties=7/7 relations=0/2 answers=14
+// CHECK-NEXT: vpiSeqFormalDecl objects=4 properties=7/7 relations=0/2 answers=28
 // CHECK-NEXT: vpiAssert objects=3 properties=12/12 relations=5/8 answers=49
 // CHECK-NEXT: vpiAssume objects=1 properties=12/12 relations=5/8 answers=17
 // CHECK-NEXT: vpiCover objects=1 properties=13/13 relations=5/7 answers=18
 // CHECK-NEXT: vpiImmediateAssume objects=1 properties=12/12 relations=3/8 answers=15
 // CHECK-NEXT: vpiImmediateCover objects=1 properties=12/12 relations=3/7 answers=15
 // CHECK-NEXT: vpiPropFormalDecl objects=2 properties=7/7 relations=0/2 answers=14
+// CHECK-NEXT: vpiLetDecl objects=1 properties=6/6 relations=2/3 answers=8
 // CHECK-NEXT: audit end
