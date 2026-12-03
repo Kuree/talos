@@ -827,6 +827,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool realArithmetic = false;
     bool letTemplate = false;
     DictionaryAttr lexicalBound{};
+    LocationAttr sourceLocation{};
     FlatSymbolRefAttr enumTypespec{};
   };
   SmallVector<Planned> plan;
@@ -898,6 +899,27 @@ VPIExpressionMaterializer::resolveImpl(
     return success(succeeded(appendChild(index, std::move(operand))));
   };
   bool missingLexicalBound = false;
+  auto retainBoundValue = [&](Planned &operand, DictionaryAttr value,
+                              Operation *source) -> LogicalResult {
+    auto sourceType = value.getAs<TypeAttr>("type");
+    auto spelling = value.getAs<StringAttr>("value");
+    if (!sourceType || !spelling || spelling.empty())
+      return source->emitError("invalid lexical bound value");
+    Type type = sourceType.getValue();
+    auto location = getSemanticLocation(source);
+    auto normalized = normalizeSemanticType(type, location, source);
+    auto semantics = makeVPITypeSemantics(type, location);
+    if (failed(normalized) || failed(semantics))
+      return failure();
+    auto frozen = freezeConstantSpelling(*normalized, type, spelling.getValue(),
+                                         location);
+    if (failed(frozen))
+      return failure();
+    operand.type = *normalized;
+    operand.semantic = *semantics;
+    operand.frozen = *frozen;
+    return success();
+  };
   auto appendBoundOperand = [&](size_t index, Operation *source,
                                 Attribute value) -> LogicalResult {
     if (auto reference = dyn_cast<SymbolRefAttr>(value)) {
@@ -953,10 +975,65 @@ VPIExpressionMaterializer::resolveImpl(
       return source->emitError("symbolic bound requires a lexical assertion");
     bool propertyRange = plan[index].code == 90 || plan[index].code == 91;
     SmallVector<Attribute, 2> values(bounds.begin(), bounds.end());
+    auto knownBound = [&](Attribute value) -> std::optional<int64_t> {
+      if (auto number = dyn_cast<IntegerAttr>(value))
+        return number.getInt();
+      auto call = dyn_cast<DictionaryAttr>(value);
+      auto result =
+          call ? call.getAs<DictionaryAttr>("result") : DictionaryAttr{};
+      if (!result)
+        return std::nullopt;
+      Planned operand{source, {}};
+      if (failed(retainBoundValue(operand, result, source)))
+        return std::nullopt;
+      auto width = sim::getPackedWidth(operand.type);
+      auto planes = dyn_cast<ArrayAttr>(operand.frozen.getValue());
+      if (!width || !planes || planes.size() != 2)
+        return std::nullopt;
+      return sim::knownVPIConstantInteger(
+          {cast<IntegerAttr>(planes[0]).getValue(),
+           cast<IntegerAttr>(planes[1]).getValue()},
+          operand.semantic.getIsSigned());
+    };
+    auto sameBound = [&](auto &self, Attribute lhs, Attribute rhs) -> bool {
+      if (lhs == rhs)
+        return true;
+      auto left = dyn_cast<DictionaryAttr>(lhs);
+      auto right = dyn_cast<DictionaryAttr>(rhs);
+      if (!left || !right)
+        return false;
+      ArrayAttr leftChildren, rightChildren;
+      if (auto function = left.getAs<SymbolRefAttr>("function")) {
+        if (function != right.get("function") ||
+            left.get("type") != right.get("type") ||
+            left.get("result") != right.get("result"))
+          return false;
+        leftChildren = left.getAs<ArrayAttr>("arguments");
+        rightChildren = right.getAs<ArrayAttr>("arguments");
+      } else {
+        auto op = left.get("operator");
+        if (!op || op != right.get("operator"))
+          return false;
+        leftChildren = left.getAs<ArrayAttr>("operands");
+        rightChildren = right.getAs<ArrayAttr>("operands");
+      }
+      return leftChildren && rightChildren &&
+             leftChildren.size() == rightChildren.size() &&
+             llvm::all_of(
+                 llvm::zip(leftChildren, rightChildren), [&](auto pair) {
+                   return self(self, std::get<0>(pair), std::get<1>(pair));
+                 });
+    };
+    if (plan[index].code == 89 && knownBound(values.front()) == 1)
+      return success();
     if (propertyRange && values.size() == 1)
       values.push_back(values.front());
-    else if (!propertyRange && values.size() == 2 && values[0] == values[1])
-      values.pop_back();
+    else if (!propertyRange && values.size() == 2) {
+      auto lower = knownBound(values[0]);
+      if (sameBound(sameBound, values[0], values[1]) ||
+          (lower && lower == knownBound(values[1])))
+        values.pop_back();
+    }
     for (Attribute value : values)
       if (failed(appendBoundOperand(index, source, value)))
         return failure();
@@ -1054,7 +1131,50 @@ VPIExpressionMaterializer::resolveImpl(
       continue;
     Operation *source = plan[index].source;
     if (auto tree = plan[index].lexicalBound) {
-      if (auto operands = tree.getAs<ArrayAttr>("operands")) {
+      if (auto reference = tree.getAs<SymbolRefAttr>("function")) {
+        auto target =
+            sourceSymbols.lookupSymbolIn<semantic::SVSubroutineSymbolOp>(
+                module, reference);
+        auto endpoint = declarations.resolveDeclaration(target);
+        if (!endpoint || endpoint->kind != uint32_t(Kind::Function))
+          return unsupported();
+        auto type = dyn_cast_if_present<semantic::SubroutineType>(
+            target.getSemanticType().value_or(Type{}));
+        auto signature =
+            type ? dyn_cast<FunctionType>(type.getSignature()) : FunctionType{};
+        auto arguments = tree.getAs<ArrayAttr>("arguments");
+        Type returnType = tree.getAs<TypeAttr>("type").getValue();
+        if (!signature || signature.getNumInputs() != arguments.size() ||
+            signature.getNumResults() != 1 ||
+            signature.getResult(0) != returnType)
+          return source->emitError("lexical function call disagrees with its "
+                                   "source signature"),
+                 failure();
+        plan[index].kind = uint32_t(Kind::FuncCall);
+        plan[index].sourceLocation = tree.getAs<LocationAttr>("location");
+        if (auto result = tree.getAs<DictionaryAttr>("result")) {
+          if (failed(retainBoundValue(plan[index], result, source)))
+            return failure();
+        } else {
+          Location location = getSemanticLocation(source);
+          auto normalized = normalizeSemanticType(returnType, location, source);
+          auto semantics = makeVPITypeSemantics(returnType, location);
+          if (failed(normalized) || failed(semantics))
+            return failure();
+          plan[index].type = *normalized;
+          plan[index].semantic = *semantics;
+        }
+        Planned callee{source, endpoint};
+        callee.kind = endpoint->kind;
+        callee.identifier = tree.getAs<StringAttr>("spelling");
+        if (failed(appendChild(index, std::move(callee))))
+          return failure();
+        for (Attribute argument : arguments)
+          if (failed(appendBoundOperand(index, source, argument)))
+            return failure();
+        if (missingLexicalBound)
+          return unsupported();
+      } else if (auto operands = tree.getAs<ArrayAttr>("operands")) {
         uint32_t code = tree.getAs<IntegerAttr>("operator").getUInt();
         if (!reflection::validVPILexicalBoundArity(code, operands.size()))
           return unsupported();
@@ -1068,21 +1188,9 @@ VPIExpressionMaterializer::resolveImpl(
         if (missingLexicalBound)
           return unsupported();
       } else {
-        auto type = tree.getAs<TypeAttr>("type").getValue();
-        auto location = getSemanticLocation(source);
-        auto normalized = normalizeSemanticType(type, location, source);
-        auto semantics = makeVPITypeSemantics(type, location);
-        if (failed(normalized) || failed(semantics))
-          return failure();
-        auto frozen = freezeConstantSpelling(
-            *normalized, type, tree.getAs<StringAttr>("value").getValue(),
-            location);
-        if (failed(frozen))
-          return failure();
         plan[index].kind = uint32_t(Kind::Constant);
-        plan[index].type = *normalized;
-        plan[index].semantic = *semantics;
-        plan[index].frozen = *frozen;
+        if (failed(retainBoundValue(plan[index], tree, source)))
+          return failure();
         plan[index].literalSpelling = tree.getAs<StringAttr>("unbased");
       }
       continue;
@@ -2160,14 +2268,17 @@ VPIExpressionMaterializer::resolveImpl(
     if (!node.type && !node.sourceOnly)
       continue;
     auto slot = incoming[index];
+    Location location = getSemanticLocation(node.source);
+    if (node.implicitSkew)
+      location = builder.getUnknownLoc();
+    else if (node.sourceLocation)
+      location = node.sourceLocation;
     auto occurrence = sim::SimVPIExpressionDeclOp::create(
-        builder,
-        node.implicitSkew ? Location(builder.getUnknownLoc())
-                          : getSemanticLocation(node.source),
-        node.endpoint->reference.getSymbol().getValue(), ids[index], node.kind,
-        builder.getI64IntegerAttr(scope), slot.owner, slot.selector, slot.mode,
-        slot.ordinal, node.type ? TypeAttr::get(node.type) : TypeAttr{},
-        node.semantic, node.frozen,
+        builder, location, node.endpoint->reference.getSymbol().getValue(),
+        ids[index], node.kind, builder.getI64IntegerAttr(scope), slot.owner,
+        slot.selector, slot.mode, slot.ordinal,
+        node.type ? TypeAttr::get(node.type) : TypeAttr{}, node.semantic,
+        node.frozen,
         node.matchedSubject == SIZE_MAX &&
                 (node.kind == uint32_t(Kind::Operation) ||
                  reflection::isVPIMatchAssignment(node.kind))

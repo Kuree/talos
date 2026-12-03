@@ -11,6 +11,7 @@
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
@@ -1443,6 +1444,79 @@ private:
   SmallVector<std::pair<const slang::ast::Symbol *, bool>, 4> invocations;
 };
 
+// IEEE 1800-2023 37.59 detail 2: vpiDecompile separates each operand and
+// operator by a single space. Print the preprocessed tokens of a written node
+// that way, keeping punctuation tight.
+static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
+  using namespace slang::syntax;
+  using Kind = slang::parsing::TokenKind;
+  auto tightBefore = [](Kind kind) {
+    switch (kind) {
+    case Kind::OpenParenthesis:
+    case Kind::OpenBracket:
+    case Kind::CloseParenthesis:
+    case Kind::CloseBracket:
+    case Kind::CloseBrace:
+    case Kind::Comma:
+    case Kind::Dot:
+    case Kind::DoubleColon:
+    case Kind::Apostrophe:
+    case Kind::ApostropheOpenBrace:
+      return true;
+    default:
+      return false;
+    }
+  };
+  auto tightAfter = [](Kind kind) {
+    return kind == Kind::OpenParenthesis || kind == Kind::OpenBracket ||
+           kind == Kind::OpenBrace || kind == Kind::ApostropheOpenBrace ||
+           kind == Kind::Dot || kind == Kind::DoubleColon;
+  };
+  std::string text;
+  Kind previous = Kind::Unknown;
+  bool escaped = false;
+  bool afterOperator = false;
+  SmallVector<std::pair<const SyntaxNode *, size_t>> pending{{&root, 0}};
+  while (!pending.empty()) {
+    auto &[node, index] = pending.back();
+    if (index == node->getChildCount()) {
+      pending.pop_back();
+      continue;
+    }
+    size_t child = index++;
+    if (auto *nested = node->childNode(child)) {
+      pending.emplace_back(nested, 0);
+      continue;
+    }
+    auto token = node->childToken(child);
+    if (!token || token.isMissing() || token.rawText().empty())
+      continue;
+    auto *binary = node->as_if<BinaryExpressionSyntax>();
+    auto *conditional = node->as_if<ConditionalExpressionSyntax>();
+    auto *minTypMax = node->as_if<MinTypMaxExpressionSyntax>();
+    bool infix = (binary && token == binary->operatorToken) ||
+                 (conditional && (token == conditional->question ||
+                                  token == conditional->colon)) ||
+                 (minTypMax &&
+                  (token == minTypMax->colon1 || token == minTypMax->colon2));
+    // Spacing tokens independently keeps adjacent operators distinct.
+    // Escaped identifiers also need a separator before punctuation.
+    if (!text.empty() &&
+        (escaped || infix || afterOperator ||
+         (previous == Kind::Comma && token.kind == Kind::Dot) ||
+         (!tightBefore(token.kind) && !tightAfter(previous))))
+      text += ' ';
+    auto raw = token.rawText();
+    text += raw;
+    escaped = token.kind == Kind::Identifier && raw.front() == '\\';
+    afterOperator = infix;
+    previous = token.kind;
+  }
+  if (escaped)
+    text += ' ';
+  return text;
+}
+
 /// Exhaustive concrete visitor for the selected semantic AST. The macro expands
 /// to 220 ordinary overload declarations; ASTVisitor has no generic handler to
 /// fall back to in this class.
@@ -1809,6 +1883,29 @@ public:
             << getSymbolPath(*symbol);
         sawInvalidNode = true;
       }
+    }
+
+    if (!deferredBoundFunctions.empty()) {
+      AttrTypeReplacer exactReferences;
+      exactReferences.addReplacement([&](SymbolRefAttr reference)
+                                         -> std::optional<Attribute> {
+        auto found = deferredBoundFunctions.find(reference);
+        if (found == deferredBoundFunctions.end())
+          return std::nullopt;
+        auto target = emittedSymbolPaths.find(found->second);
+        if (target == emittedSymbolPaths.end())
+          return std::nullopt; // The dependency import already diagnosed it.
+        ArrayRef<std::string> path = target->second;
+        SmallVector<FlatSymbolRefAttr> nested;
+        for (StringRef component : path.drop_front())
+          nested.push_back(
+              FlatSymbolRefAttr::get(builder.getContext(), component));
+        return SymbolRefAttr::get(builder.getContext(), path.front(), nested);
+      });
+      for (auto body : moduleBody.getOps<slangir::AssertionBodyOp>())
+        body->walk([&](Operation *operation) {
+          exactReferences.replaceElementsIn(operation);
+        });
     }
 
     for (const PendingReference &pending : pendingReferences) {
@@ -8434,7 +8531,8 @@ private:
 
   template <typename Syntax>
   void importLexicalAssertionBody(const Syntax &syntax,
-                                  const slang::ast::ASTContext &context) {
+                                  const slang::ast::ASTContext &context,
+                                  bool onlyWrittenBounds) {
     using namespace slang;
     using namespace slang::syntax;
     auto bareName = [](const ExpressionSyntax *expression) {
@@ -8499,6 +8597,46 @@ private:
       }
       return exactReference(formal);
     };
+    auto findFunction = [&](const InvocationExpressionSyntax &call)
+        -> const ast::SubroutineSymbol * {
+      auto *name = call.left->template as_if<NameSyntax>();
+      if (!name)
+        return nullptr;
+      ast::LookupResult lookup;
+      ast::Lookup::name(*name, context,
+                        ast::LookupFlags::AllowDeclaredAfter |
+                            ast::LookupFlags::AlwaysAllowUpward,
+                        lookup);
+      auto *function =
+          lookup.found ? lookup.found->as_if<ast::SubroutineSymbol>() : nullptr;
+      if (!function || !lookup.selectors.empty() ||
+          function->subroutineKind != ast::SubroutineKind::Function ||
+          !function->getReturnType().isSimpleBitVector() ||
+          function->getParentScope()->asSymbol().kind ==
+              ast::SymbolKind::ClassType)
+        return nullptr;
+      return function;
+    };
+    auto containsFunction = [&](const ExpressionSyntax *source) {
+      bool found = false;
+      AllSyntaxVisitor calls([&](const SyntaxNode &node) {
+        if (auto *call = node.template as_if<InvocationExpressionSyntax>())
+          found |= findFunction(*call) != nullptr;
+      });
+      if (source)
+        calls.visit(*source);
+      return found;
+    };
+    auto frozenInteger = [&](const ast::Type &type,
+                             const ConstantValue &value) -> DictionaryAttr {
+      if (!value.isInteger() || !type.isSimpleBitVector())
+        return {};
+      NamedAttrList attrs;
+      attrs.set("type", TypeAttr::get(typeConverter.convert(type)));
+      attrs.set("value",
+                builder.getStringAttr(formatDataConstant(value, twoState)));
+      return attrs.getDictionary(builder.getContext());
+    };
     // Preserve the written operators. Even an isolated literal-only subtree
     // can pick up width and signedness from an actual after substitution.
     auto captureSymbolic = [&](auto &self, const ExpressionSyntax &source,
@@ -8510,6 +8648,94 @@ private:
           sawFormal = true;
           return formalReference(*formal);
         }
+      if (auto *call = source.template as_if<InvocationExpressionSyntax>()) {
+        auto *function = findFunction(*call);
+        if (!function || !call->arguments)
+          return {};
+        auto formals = function->getArguments();
+        if (llvm::any_of(formals, [](auto *formal) {
+              return formal->direction != ast::ArgumentDirection::In;
+            }))
+          return {};
+        llvm::SmallVector<const PropertyExprSyntax *> actuals(formals.size(),
+                                                              nullptr);
+        llvm::SmallVector<bool> seen(formals.size(), false);
+        size_t nextPositional = 0;
+        for (auto *argument : call->arguments->parameters) {
+          size_t index;
+          const PropertyExprSyntax *actual = nullptr;
+          if (auto *named = argument->template as_if<NamedArgumentSyntax>()) {
+            auto found = llvm::find_if(formals, [&](auto *formal) {
+              return formal->name == named->name.valueText();
+            });
+            if (found == formals.end())
+              return {};
+            index = found - formals.begin();
+            actual = named->expr;
+          } else {
+            index = nextPositional++;
+            if (auto *ordered =
+                    argument->template as_if<OrderedArgumentSyntax>())
+              actual = ordered->expr;
+            else if (!argument->template as_if<EmptyArgumentSyntax>())
+              return {};
+          }
+          if (index >= formals.size() || seen[index])
+            return {};
+          actuals[index] = actual;
+          seen[index] = true;
+        }
+        llvm::SmallVector<Attribute> arguments;
+        bool dependent = false;
+        for (auto [formal, actual] : llvm::zip(formals, actuals)) {
+          Attribute value;
+          if (actual) {
+            auto *property = actual->template as_if<SimplePropertyExprSyntax>();
+            auto *sequence =
+                property
+                    ? property->expr->template as_if<SimpleSequenceExprSyntax>()
+                    : nullptr;
+            if (!sequence || sequence->repetition)
+              return {};
+            value = self(self, *sequence->expr, dependent);
+          } else if (auto *defaultValue = formal->getDefaultValue()) {
+            ast::ASTContext defaultContext(
+                *formal->getParentScope(),
+                ast::LookupLocation::before(*formal));
+            value = frozenInteger(*defaultValue->type,
+                                  defaultContext.tryEval(*defaultValue));
+          }
+          if (!value)
+            return {};
+          arguments.push_back(value);
+        }
+        sawFormal |= dependent;
+        auto reference = exactReference(*function);
+        if (!reference) {
+          reference = getSemanticSymbolReference(*function);
+          deferredBoundFunctions.try_emplace(reference, function);
+        }
+        NamedAttrList captured;
+        captured.set("function", reference);
+        const auto &returnType = function->getReturnType();
+        captured.set("type", TypeAttr::get(typeConverter.convert(returnType)));
+        captured.set("arguments", builder.getArrayAttr(arguments));
+        captured.set("location", sourceLocation(call->sourceRange().start()));
+        // Written named bindings and omissions keep their original meaning,
+        // even if a default refers to a name shadowed in the caller.
+        captured.set("spelling",
+                     builder.getStringAttr(spellWrittenSyntax(source)));
+        if (!dependent && !usesFormal(&source)) {
+          const auto &bound = ast::Expression::bind(source, context);
+          if (bound.bad())
+            return {};
+          auto result = frozenInteger(returnType, context.tryEval(bound));
+          if (!result)
+            return {};
+          captured.set("result", result);
+        }
+        return captured.getDictionary(builder.getContext());
+      }
       if (auto *name = source.template as_if<NameSyntax>()) {
         ast::LookupResult lookup;
         ast::Lookup::name(*name, context, ast::LookupFlags::None, lookup);
@@ -8610,14 +8836,20 @@ private:
                              const ExpressionSyntax *lower,
                              const ExpressionSyntax *upper) {
       bool lowerSymbolic = usesFormal(lower), upperSymbolic = usesFormal(upper);
-      if (unsupportedBound || (!lowerSymbolic && !upperSymbolic))
+      bool lowerCall = containsFunction(lower),
+           upperCall = containsFunction(upper);
+      if (unsupportedBound ||
+          (!lowerSymbolic && !upperSymbolic && !lowerCall && !upperCall))
         return;
       auto operand = [&](const ExpressionSyntax &source, bool symbolic,
-                         bool upper) -> Attribute {
-        if (symbolic) {
+                         bool retainCalls, bool upper) -> Attribute {
+        if (symbolic || retainCalls) {
           bool sawFormal = false;
           auto tree = captureSymbolic(captureSymbolic, source, sawFormal);
-          return sawFormal ? tree : Attribute{};
+          if (tree)
+            return tree;
+          if (symbolic)
+            return {};
         }
         bitmask<ast::ASTFlags> flags =
             ast::ASTFlags::AssertionDelayOrRepetition;
@@ -8631,12 +8863,14 @@ private:
                                       : Attribute{};
       };
       llvm::SmallVector<Attribute, 2> values{
-          operand(*lower, lowerSymbolic, false)};
+          operand(*lower, lowerSymbolic, lowerCall, false)};
       if (upper)
-        values.push_back(operand(*upper, upperSymbolic, true));
+        values.push_back(operand(*upper, upperSymbolic, upperCall, true));
       if (llvm::any_of(values, [](Attribute value) { return !value; }))
         unsupportedBound = true;
-      else
+      else if (llvm::any_of(values, [](Attribute value) {
+                 return isa<SymbolRefAttr, DictionaryAttr>(value);
+               }))
         writtenRanges.try_emplace(&owner, builder.getArrayAttr(values));
     };
     auto captureRange = [&](const SelectorSyntax *selector) {
@@ -8664,7 +8898,7 @@ private:
       }
     });
     checkTiming.visit(syntax);
-    if (unsupportedBound)
+    if (unsupportedBound || (onlyWrittenBounds && writtenRanges.empty()))
       return;
 
     auto authoredSyntax = [&](const SyntaxNode *node) -> const SyntaxNode * {
@@ -10557,11 +10791,13 @@ private:
             importNode<slangir::LocalAssertionVarSymbolOp>(*local, true);
           }
         }
-        if (retainBody) {
+        if (collectVPIReflection) {
           if constexpr (std::same_as<T, slang::ast::SequenceSymbol>)
-            importLexicalAssertionBody(*syntax->seqExpr, typeContext);
+            importLexicalAssertionBody(*syntax->seqExpr, typeContext,
+                                       node.ports.empty());
           else
-            importLexicalAssertionBody(*syntax->propertySpec, typeContext);
+            importLexicalAssertionBody(*syntax->propertySpec, typeContext,
+                                       node.ports.empty());
         }
       }
       if (canMakeDefaultAssertionInstance(node))
@@ -11240,6 +11476,8 @@ private:
       importScopesForVPI;
   llvm::SmallPtrSet<const slang::ast::Scope *, 8> queuedImportScopes;
   SmallVector<const slang::ast::Symbol *, 0> semanticDependencies;
+  llvm::DenseMap<SymbolRefAttr, const slang::ast::SubroutineSymbol *>
+      deferredBoundFunctions;
   SmallVector<PendingReferenceSeed, 2> currentPendingReferences;
   SmallVector<PendingReferenceArraySeed, 2> currentPendingReferenceArrays;
   llvm::DenseMap<const slang::ast::Type *, int64_t> matchingTypeIdentities;

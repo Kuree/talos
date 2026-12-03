@@ -736,6 +736,253 @@ TEST(GeneratedDesignDatabase, CompilationUnitEnumeratorBounds) {
     vpi_release_handle(handle);
 }
 
+TEST(GeneratedDesignDatabase, CompilationUnitConstantCallBounds) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, "read"));
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  std::vector<vpiHandle> retained;
+  auto keep = [&](vpiHandle item) {
+    if (item)
+      retained.push_back(item);
+    return item;
+  };
+  auto scan = [&](int selector, vpiHandle owner) {
+    std::vector<vpiHandle> result;
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto value = keep(vpi_scan(iterator)))
+        result.push_back(value);
+    return result;
+  };
+  auto member = [&](vpiHandle owner, int selector, std::string_view name) {
+    for (auto item : scan(selector, owner))
+      if (auto *local = vpi_get_str(vpiName, item); local && local == name)
+        return item;
+    ADD_FAILURE() << "missing member " << name;
+    return static_cast<vpiHandle>(nullptr);
+  };
+  auto integer = [](vpiHandle item) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(item, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+
+  vpiHandle unit = nullptr, otherUnit = nullptr, package = nullptr;
+  for (auto instance : scan(vpiInstance, nullptr)) {
+    if (vpi_get(vpiType, instance) != vpiPackage)
+      continue;
+    if (vpi_get(vpiUnit, instance)) {
+      for (auto declaration : scan(vpiSequenceDecl, instance)) {
+        auto *name = vpi_get_str(vpiName, declaration);
+        ASSERT_NE(name, nullptr);
+        if (std::string_view(name) == "named_call")
+          unit = instance;
+        if (std::string_view(name) == "sibling_call")
+          otherUnit = instance;
+      }
+    } else if (auto *name = vpi_get_str(vpiName, instance);
+               name && std::string_view(name) == "timing_functions") {
+      package = instance;
+    }
+  }
+  ASSERT_NE(unit, nullptr);
+  ASSERT_NE(otherUnit, nullptr);
+  ASSERT_NE(package, nullptr);
+  EXPECT_EQ(vpi_compare_objects(unit, otherUnit), 0);
+  auto count = member(unit, vpiInternalScope, "count");
+  auto add = member(package, vpiInternalScope, "add");
+  ASSERT_NE(count, nullptr);
+  ASSERT_NE(add, nullptr);
+
+  vpiHandle closed = nullptr, noFormals = nullptr;
+  for (auto [name, spelling, countOperands, expectedCallee, value] :
+       {std::tuple{"named_call", "timing_functions::add(.rhs(2), .lhs(n))", 3u,
+                   add, -1},
+        std::tuple{"defaulted_call", "timing_functions::add(n)", 3u, add, -1},
+        std::tuple{"closed_call", "count(1 + 1)", 3u, count, 3},
+        std::tuple{"no_formals", "count(2)", 3u, count, 3},
+        std::tuple{"ranged_call", "count(2)", 4u, count, 3},
+        std::tuple{"equal_calls", "count(n)", 3u, count, -1}}) {
+    SCOPED_TRACE(name);
+    auto declaration = member(unit, vpiSequenceDecl, name);
+    ASSERT_NE(declaration, nullptr);
+    auto body = keep(vpi_handle(vpiExpr, declaration));
+    ASSERT_NE(body, nullptr);
+    auto operands = scan(vpiOperand, body);
+    ASSERT_EQ(operands.size(), countOperands);
+    auto call = operands.back();
+    EXPECT_EQ(vpi_get(vpiType, call), vpiFuncCall);
+    EXPECT_EQ(vpi_get(vpiFuncType, call), vpiIntFunc);
+    EXPECT_EQ(vpi_get(vpiSigned, call), 1);
+    EXPECT_EQ(vpi_get(vpiSize, call), 32);
+    auto scope = keep(vpi_handle(vpiScope, call));
+    ASSERT_NE(scope, nullptr);
+    EXPECT_EQ(vpi_compare_objects(scope, unit), 1);
+    EXPECT_NE(vpi_get(vpiLineNo, call), vpiUndefined);
+    EXPECT_STREQ(vpi_get_str(vpiName, call),
+                 expectedCallee == add ? "add" : "count");
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, call), spelling);
+    auto callee = keep(vpi_handle(vpiFunction, call));
+    ASSERT_NE(callee, nullptr);
+    EXPECT_EQ(vpi_compare_objects(callee, expectedCallee), 1);
+    auto arguments = scan(vpiArgument, call);
+    ASSERT_EQ(arguments.size(), expectedCallee == add ? 2u : 1u);
+    if (value < 0) {
+      auto formal = member(declaration, vpiSeqFormalDecl, "n");
+      ASSERT_NE(formal, nullptr);
+      EXPECT_EQ(vpi_compare_objects(arguments.front(), formal), 1);
+      s_vpi_value unresolved{};
+      unresolved.format = vpiIntVal;
+      vpi_get_value(call, &unresolved);
+      EXPECT_GT(vpi_chk_error(nullptr), 0);
+    } else {
+      EXPECT_EQ(integer(call), value);
+      if (std::string_view(name) == "ranged_call") {
+        auto formal = member(declaration, vpiSeqFormalDecl, "n");
+        ASSERT_NE(formal, nullptr);
+        EXPECT_EQ(vpi_compare_objects(operands[2], formal), 1);
+      }
+    }
+    if (expectedCallee == add)
+      EXPECT_EQ(integer(arguments[1]), 2);
+    if (std::string_view(name) == "closed_call") {
+      EXPECT_EQ(vpi_get(vpiOpType, arguments.front()), vpiAddOp);
+      closed = call;
+    }
+    if (std::string_view(name) == "no_formals")
+      noFormals = call;
+  }
+  auto sequenceCall = [&](vpiHandle scope, std::string_view name) {
+    auto declaration = member(scope, vpiSequenceDecl, name);
+    if (!declaration)
+      return static_cast<vpiHandle>(nullptr);
+    auto body = keep(vpi_handle(vpiExpr, declaration));
+    auto operands = body ? scan(vpiOperand, body) : std::vector<vpiHandle>{};
+    EXPECT_EQ(operands.size(), 3u);
+    return operands.size() == 3 ? operands.back() : nullptr;
+  };
+  auto sibling = sequenceCall(otherUnit, "sibling_call");
+  ASSERT_NE(sibling, nullptr);
+  auto siblingScope = keep(vpi_handle(vpiScope, sibling));
+  auto siblingCallee = keep(vpi_handle(vpiFunction, sibling));
+  auto otherCount = member(otherUnit, vpiInternalScope, "count");
+  ASSERT_NE(siblingScope, nullptr);
+  ASSERT_NE(siblingCallee, nullptr);
+  ASSERT_NE(otherCount, nullptr);
+  EXPECT_EQ(vpi_compare_objects(siblingScope, otherUnit), 1);
+  EXPECT_EQ(vpi_compare_objects(siblingCallee, otherCount), 1);
+  EXPECT_EQ(vpi_compare_objects(siblingCallee, count), 0);
+  EXPECT_EQ(integer(sibling), 10);
+
+  auto forward = sequenceCall(unit, "forward_call");
+  ASSERT_NE(forward, nullptr);
+  auto forwardCallee = keep(vpi_handle(vpiFunction, forward));
+  auto later = member(unit, vpiInternalScope, "later");
+  ASSERT_NE(forwardCallee, nullptr);
+  ASSERT_NE(later, nullptr);
+  EXPECT_EQ(vpi_compare_objects(forwardCallee, later), 1);
+  EXPECT_EQ(integer(forward), 3);
+
+  auto wide = sequenceCall(unit, "wide_call");
+  ASSERT_NE(wide, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, wide), vpiFuncCall);
+  EXPECT_EQ(vpi_get(vpiFuncType, wide), vpiSizedFunc);
+  EXPECT_EQ(vpi_get(vpiSize, wide), 96);
+  EXPECT_TRUE(scan(vpiArgument, wide).empty());
+  EXPECT_EQ(integer(wide), 3);
+  auto enumCall = sequenceCall(unit, "enum_call");
+  ASSERT_NE(enumCall, nullptr);
+  auto enumArgs = scan(vpiArgument, enumCall);
+  ASSERT_EQ(enumArgs.size(), 1u);
+  EXPECT_EQ(vpi_get(vpiType, enumArgs.front()), vpiConstant);
+  auto enumType = keep(vpi_handle(vpiTypespec, enumArgs.front()));
+  auto cycleType = member(unit, vpiTypedef, "cycle_count");
+  ASSERT_NE(enumType, nullptr);
+  ASSERT_NE(cycleType, nullptr);
+  EXPECT_EQ(vpi_compare_objects(enumType, cycleType), 1);
+  EXPECT_EQ(integer(enumCall), 3);
+
+  auto property = member(unit, vpiPropertyDecl, "next_call");
+  ASSERT_NE(property, nullptr);
+  auto spec = keep(vpi_handle(vpiPropertySpec, property));
+  ASSERT_NE(spec, nullptr);
+  auto propertyBody = keep(vpi_handle(vpiPropertyExpr, spec));
+  ASSERT_NE(propertyBody, nullptr);
+  auto propertyOperands = scan(vpiOperand, propertyBody);
+  ASSERT_EQ(propertyOperands.size(), 2u);
+  auto propertyScope = keep(vpi_handle(vpiScope, propertyOperands.back()));
+  ASSERT_NE(propertyScope, nullptr);
+  EXPECT_EQ(vpi_compare_objects(propertyScope, unit), 1);
+
+  auto packageCall = sequenceCall(package, "package_call");
+  ASSERT_NE(packageCall, nullptr);
+  auto packageScope = keep(vpi_handle(vpiScope, packageCall));
+  ASSERT_NE(packageScope, nullptr);
+  EXPECT_EQ(vpi_compare_objects(packageScope, package), 1);
+  EXPECT_EQ(integer(packageCall), 3);
+
+  auto top = keep(vpi_handle_by_name(const_cast<char *>("top"), nullptr));
+  ASSERT_NE(top, nullptr);
+  auto moduleCall = sequenceCall(top, "module_call");
+  ASSERT_NE(moduleCall, nullptr);
+  auto moduleScope = keep(vpi_handle(vpiScope, moduleCall));
+  ASSERT_NE(moduleScope, nullptr);
+  EXPECT_EQ(vpi_compare_objects(moduleScope, top), 1);
+  EXPECT_EQ(integer(moduleCall), 3);
+
+  ASSERT_NE(closed, nullptr);
+  ASSERT_NE(noFormals, nullptr);
+  EXPECT_EQ(vpi_compare_objects(closed, noFormals), 0);
+  for (auto handle : retained)
+    vpi_release_handle(handle);
+
+  auto image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  std::optional<uint64_t> firstShape, otherShape;
+  for (uint64_t index = 0; index != directory.getExpressionLeafShapeCount();
+       ++index) {
+    uint64_t offset = directory.getExpressionLeafShapeOffset() +
+                      index * ExpressionLeafShapeLayout.size;
+    ExpressionLeafShapeView shape(image.data() + offset);
+    if (shape.getKind() != vpiFunction ||
+        unpackTableIndexKind(shape.getSemanticTypeIndex()) !=
+            TableKind::StaticObject)
+      continue;
+    if (!firstShape)
+      firstShape = offset;
+    else if (ExpressionLeafShapeView(image.data() + *firstShape)
+                 .getSemanticTypeIndex() != shape.getSemanticTypeIndex()) {
+      otherShape = offset;
+      break;
+    }
+  }
+  ASSERT_TRUE(firstShape);
+  ASSERT_TRUE(otherShape);
+  ExpressionLeafShapeWriter(image.data() + *firstShape)
+      .setSemanticTypeIndex(ExpressionLeafShapeView(image.data() + *otherShape)
+                                .getSemanticTypeIndex());
+  HeaderWriter(image.data())
+      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                               field::HeaderChecksum));
+  auto corrupt = execution;
+  corrupt.design_database = image.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

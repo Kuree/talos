@@ -109,8 +109,10 @@ inline constexpr bool isVPIAssertionFormalOperandSlot(uint32_t source,
   if (!isVPIAssertionFormal(target))
     return false;
   if (iterate)
-    return source == uint32_t(Kind::Operation) &&
-           selector == uint32_t(Rel::OperandRel);
+    return (source == uint32_t(Kind::Operation) &&
+            selector == uint32_t(Rel::OperandRel)) ||
+           (source == uint32_t(Kind::FuncCall) &&
+            selector == uint32_t(Rel::ArgumentRel));
   if (source == uint32_t(Kind::SequenceDecl))
     return target == uint32_t(Kind::SeqFormalDecl) &&
            selector == uint32_t(Rel::ExprRel);
@@ -261,7 +263,20 @@ inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::MulticlockSequenceExpr) ||
          kind == uint32_t(VPIObjectKind::EventControl) ||
          kind == uint32_t(VPIObjectKind::DelayControl) ||
-         kind == uint32_t(VPIObjectKind::SequenceInst);
+         kind == uint32_t(VPIObjectKind::SequenceInst) ||
+         kind == uint32_t(VPIObjectKind::FuncCall);
+}
+
+inline constexpr VPIObjectKind vpiInvocationDeclaration(uint32_t kind) {
+  using Kind = VPIObjectKind;
+  switch (static_cast<Kind>(kind)) {
+  case Kind::SequenceInst:
+    return Kind::SequenceDecl;
+  case Kind::FuncCall:
+    return Kind::Function;
+  default:
+    return static_cast<Kind>(0);
+  }
 }
 
 inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
@@ -272,6 +287,7 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
     return count >= 2;
   case VPIObjectKind::CasePropertyItem:
   case VPIObjectKind::SequenceInst:
+  case VPIObjectKind::FuncCall:
     return count >= 1;
   case VPIObjectKind::EventControl:
   case VPIObjectKind::DelayControl:
@@ -352,7 +368,8 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
     return {
         {{uint32_t(Kind::ClockedSeq), 0, count, true}, {0, count, 0, false}}};
   case Kind::SequenceInst:
-    return {{{uint32_t(Kind::SequenceDecl), 0, 1, false},
+  case Kind::FuncCall:
+    return {{{uint32_t(vpiInvocationDeclaration(kind)), 0, 1, false},
              {uint32_t(Rel::ArgumentRel), 1, count - 1, true}}};
   default:
     return {};
@@ -378,15 +395,12 @@ inline constexpr bool isVPIVariableOrNetDeclaration(uint32_t kind) {
 }
 
 // Declaration leaves preserve exact identity without synthesizing a value.
-inline constexpr bool isVPISequenceInstanceLeaf(uint32_t kind,
-                                                uint32_t selector,
-                                                uint32_t targetKind) {
-  using Kind = VPIObjectKind;
-  using Rel = VPIRelationKind;
-  return kind == uint32_t(Kind::SequenceInst) &&
-         ((selector == uint32_t(Kind::SequenceDecl) &&
-           targetKind == uint32_t(Kind::SequenceDecl)) ||
-          (selector == uint32_t(Rel::ArgumentRel) &&
+inline constexpr bool isVPIInvocationLeaf(uint32_t kind, uint32_t selector,
+                                          uint32_t targetKind) {
+  uint32_t declaration = uint32_t(vpiInvocationDeclaration(kind));
+  return declaration &&
+         ((selector == declaration && targetKind == declaration) ||
+          (selector == uint32_t(VPIRelationKind::ArgumentRel) &&
            isVPIVariableOrNetDeclaration(targetKind)));
 }
 

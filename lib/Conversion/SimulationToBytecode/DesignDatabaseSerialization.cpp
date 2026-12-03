@@ -6043,7 +6043,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
       bool matchCall =
           call && call.getIsMatchItem() && relation &&
           relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel);
-      if (!matchCall &&
+      bool calledFunction =
+          relation &&
+          relation.getSelector() == uint32_t(VPIObjectKind::Function) &&
+          object->vpiKind == uint32_t(VPIObjectKind::Function);
+      if (!matchCall && !calledFunction &&
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
@@ -6095,6 +6099,35 @@ SmallVector<uint8_t> serializeDesignDatabase(
             instance != expressionScopeBindings.end())
           definition = definitionBindings[instance->second].definition;
       }
+      std::optional<uint32_t> lexicalCallScope;
+      auto callScope = [&]() -> std::optional<uint32_t> {
+        if (lexicalCallScope)
+          return lexicalCallScope;
+        auto ownerName = relation.getSource().getSymbol();
+        auto assertion = ownerName
+                             ? anchorsBySymbol.lookup(ownerName.getValue())
+                             : sim::SimVPIObjectAnchorOp{};
+        if (assertion &&
+            assertion.getVpiKind() == uint32_t(VPIObjectKind::PropertySpec) &&
+            assertion.getParentAttr())
+          assertion =
+              anchorsBySymbol.lookup(assertion.getParentAttr().getValue());
+        if (!assertion || !assertion.getParentAttr())
+          return std::nullopt;
+        auto parent =
+            anchorsBySymbol.lookup(assertion.getParentAttr().getValue());
+        if (!parent)
+          return std::nullopt;
+        auto scope = anchorRefs.lookup(parent);
+        const auto *edge = findVPITraversal(uint32_t(VPIObjectKind::FuncCall),
+                                            uint32_t(VPIRelationKind::ScopeRel),
+                                            VPITraversalMode::Handle);
+        uint32_t packed = UINT32_MAX;
+        if (vpiObjectSetContains(edge->targets, scope.vpiKind) &&
+            tryPackTableIndex(scope.table, scope.index, packed))
+          lexicalCallScope = packed;
+        return lexicalCallScope;
+      };
       SmallVector<ExpressionNodeRecord> nodes;
       SmallVector<uint32_t> operands, leaves;
       SmallVector<ExpressionLeafShapeRecord> shapes;
@@ -6219,6 +6252,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
               return use->emitOpError(
                   "expression leaf has no exact compact declaration binding");
             shape.identifier = identifier;
+            if (node.getVpiKind() == uint32_t(VPIObjectKind::FuncCall) &&
+                shape.kind == uint32_t(VPIObjectKind::Function)) {
+              auto scope = callScope();
+              if (!scope)
+                return use->emitOpError(
+                    "lexical function call has no exact scope");
+              shape.semantic = *scope;
+            }
             operands.push_back((uint32_t{1} << 31) | uint32_t(leaves.size()));
             leaves.push_back(*target);
             shapes.push_back(shape);

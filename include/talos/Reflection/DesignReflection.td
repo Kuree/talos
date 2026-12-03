@@ -613,6 +613,8 @@ def ExpressionBoundMemberMemberIndex : ReflectionField<"MemberIndex", 4, U32LE>;
 def ExpressionBoundMember : ReflectionLayout<"ExpressionBoundMember", 8,
   [ExpressionBoundMemberDefinitionBindingIndex, ExpressionBoundMemberMemberIndex]>;
 
+// A lexical FuncCall's Function leaf has no value type. Its word stores the
+// packed scope of the call, proved against the enclosing assertion declaration.
 def ExpressionLeafShapeSemanticTypeIndex : ReflectionField<"SemanticTypeIndex", 0, U32LE>;
 def ExpressionLeafShapeKind : ReflectionField<"Kind", 4, U16LE>;
 def ExpressionLeafShapeReserved : ReflectionField<"Reserved", 6, U16LE>;

@@ -988,7 +988,24 @@ inline LogicalResult verifyLexicalAssertionBounds(Operation *op,
         auto node = dyn_cast<DictionaryAttr>(current);
         if (!node)
           return op->emitOpError("invalid compound lexical bound operand");
-        if (auto operands = node.getAs<ArrayAttr>("operands")) {
+        if (auto callee = node.getAs<SymbolRefAttr>("function")) {
+          auto args = node.getAs<ArrayAttr>("arguments");
+          auto spelling = node.getAs<StringAttr>("spelling");
+          auto result = node.getAs<DictionaryAttr>("result");
+          if (!args || !spelling || spelling.empty() ||
+              !node.getAs<LocationAttr>("location") ||
+              !node.getAs<TypeAttr>("type") ||
+              node.size() != (result ? 6u : 5u))
+            return op->emitOpError("invalid lexical function call");
+          if (result) {
+            auto type = result.getAs<TypeAttr>("type");
+            auto spelling = result.getAs<StringAttr>("value");
+            if (result.size() != 2 || !type || type != node.get("type") ||
+                !spelling || spelling.empty())
+              return op->emitOpError("invalid lexical function result");
+          }
+          llvm::append_range(pending, args);
+        } else if (auto operands = node.getAs<ArrayAttr>("operands")) {
           auto code = node.getAs<IntegerAttr>("operator");
           if (!code || !code.getType().isInteger(32) || operands.empty() ||
               node.size() != 2)

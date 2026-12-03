@@ -3453,6 +3453,8 @@ constexpr uint32_t kExpressionModuleRelation = UINT32_MAX - 2;
 constexpr uint32_t kExpressionUseOwnerRelation = UINT32_MAX - 3;
 constexpr uint32_t kDefaultInstanceRelation = UINT32_MAX - 4;
 constexpr uint32_t kDefaultModuleRelation = UINT32_MAX - 5;
+// The low two bits encode the scope table. The token context is its index.
+constexpr uint32_t kExpressionCallScopeRelation = UINT32_C(0xffffffe0);
 // A root group iterates root indices in the low payload bits. This domain is
 // disjoint from operand indices (<2^30) and the high reserved sentinels.
 constexpr uint32_t kExpressionRootGroupFlag = UINT32_C(1) << 31;
@@ -3692,6 +3694,29 @@ struct ExpressionLeafInfo {
   uint64_t cursor = 0;
   uint32_t kind = 0, semantic = 0;
 };
+// A function declaration leaf has no value type. Its shape carries the exact
+// scope of the written call in the otherwise unused semantic word.
+bool lexicalCallScope(const Database &database, uint32_t packed,
+                      uint64_t &scope, uint32_t &kind) {
+  using namespace talos::reflection;
+  auto table = unpackTableIndexKind(packed);
+  uint32_t index = unpackTableIndex(packed);
+  if (table == TableKind::Scope) {
+    if (index >= database.scopeCount)
+      return false;
+    scope = database.scopes + uint64_t{index} * kScopeSize;
+  } else if (!packedFrameLocalScopeOffset(database, packed, scope)) {
+    return false;
+  }
+  kind = table == TableKind::Statement
+             ? read16(database.data + scope + 36)
+             : objectReferenceVPIKind(database, scope);
+  const auto *edge = findVPITraversal(uint32_t(VPIObjectKind::FuncCall),
+                                      uint32_t(VPIRelationKind::ScopeRel),
+                                      VPITraversalMode::Handle);
+  return vpiObjectSetContains(edge->targets, kind);
+}
+
 // A nested interface/program is the immediate instance, while vpiModule
 // follows the enclosing scope chain to a module (37.10 details 2 and 3).
 bool enclosingInstance(const Database &database, uint32_t scope,
@@ -3868,6 +3893,7 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
       return false;
     out.kind = objectReferenceVPIKind(database, out.cursor);
     if (out.kind == uint32_t(talos::reflection::VPIObjectKind::SequenceDecl) ||
+        out.kind == uint32_t(talos::reflection::VPIObjectKind::Function) ||
         talos::reflection::isVPIMatchCall(out.kind)) {
       out.semantic = UINT32_MAX;
       return true;
@@ -4406,6 +4432,7 @@ bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
     std::vector<std::pair<uint64_t, uint64_t>> &assertionLexicalUses,
+    std::vector<std::pair<uint64_t, uint32_t>> &lexicalCallScopes,
     std::vector<std::pair<uint32_t, uint32_t>> &letFormalProofs,
     const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets,
     std::unordered_map<uint32_t, uint64_t> &specifyTermSignals,
@@ -4504,9 +4531,11 @@ bool validateExpressions(
            type == TALOS_RT_DESIGN_SEMANTIC_LONG_INT;
   };
   auto isLexicalBound = [](const uint8_t *node) {
-    return node && read16(node) == uint32_t(Kind::Operation) &&
-           read32(node + 4) == UINT32_MAX &&
-           read32(node + 28) == talos::reflection::expressionLexicalBound;
+    return node &&
+           (read16(node) == uint32_t(Kind::FuncCall) ||
+            (read16(node) == uint32_t(Kind::Operation) &&
+             read32(node + 4) == UINT32_MAX &&
+             read32(node + 28) == talos::reflection::expressionLexicalBound));
   };
   for (uint32_t index = 0; index != database.expressionTemplateCount; ++index) {
     const uint8_t *recipe = database.data + database.expressionTemplates +
@@ -4537,6 +4566,7 @@ bool validateExpressions(
       bool sourceOnly = read32(node + 4) == UINT32_MAX;
       bool floatingLiteral = isFloatingLiteralNode(node);
       Kind kind = static_cast<Kind>(read16(node));
+      bool lexicalCall = kind == Kind::FuncCall;
       uint16_t code = read16(node + 2);
       bool minTypMax = kind == Kind::Operation &&
                        code == talos::reflection::vpiMinTypMaxOperation;
@@ -4622,7 +4652,9 @@ bool validateExpressions(
            !talos::reflection::vpiMatchAssignmentArity(code) ||
            size != talos::reflection::vpiMatchAssignmentArity(code)))
         return false;
-      if (!matchProjection && assertionStructure &&
+      if (lexicalCall && (code || !assertionSlots[0].count || sourceOnly))
+        return false;
+      if (!lexicalCall && !matchProjection && assertionStructure &&
           (!sourceOnly || definitionDefault || code ||
            !assertionSlots[0].count ||
            (!clockingReference && read32(node + 28) != UINT32_MAX &&
@@ -4677,7 +4709,9 @@ bool validateExpressions(
                               : !validVPISourceOnlyArity(code, size))) {
           return false;
         }
-      } else if (kind == Kind::Constant) {
+      } else if (lexicalCall && read32(node + 28) == UINT32_MAX) {
+        // The return type is fixed even when formals prevent evaluation.
+      } else if (kind == Kind::Constant || lexicalCall) {
         VPIFrozenValue frozen{};
         uint32_t value = read32(node + 28);
         using talos::reflection::FrozenValueKind;
@@ -4687,9 +4721,9 @@ bool validateExpressions(
                 ? FrozenValueKind::TimeLiteral
                 : FrozenValueKind::RealLiteral;
         bool unbased = talos::reflection::isVPIUnbasedLiteralCode(code);
-        if (size ||
-            (!floatingLiteral && !unbased &&
-             code != talos::reflection::vpiIntegerConstant) ||
+        if ((!lexicalCall &&
+             (size || (!floatingLiteral && !unbased &&
+                       code != talos::reflection::vpiIntegerConstant))) ||
             !expressionFrozen(database, value, frozen) ||
             (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                 uint32_t(expectedKind) ||
@@ -4783,15 +4817,22 @@ bool validateExpressions(
                      : Bound{};
         }
         const uint8_t *bound = expressionNode(database, recipe, operand);
-        if (isLexicalBound(bound))
-          return symbolic(operand);
-        if (!bound || read16(bound) != uint16_t(Kind::Constant))
+        if (!bound)
+          return {};
+        bool knownCall = read16(bound) == uint16_t(Kind::FuncCall) &&
+                         read32(bound + 28) != UINT32_MAX;
+        if (isLexicalBound(bound)) {
+          auto marked = symbolic(operand);
+          if (!knownCall)
+            return marked;
+        }
+        if (read16(bound) != uint16_t(Kind::Constant) && !knownCall)
           return {};
         if (read32(bound + 4) == UINT32_MAX)
           return {Bound::Unbounded};
         VPIFrozenValue value{};
         if (!expressionFrozen(database, read32(bound + 28), value) ||
-            !value.bitWidth || value.bitWidth > 64)
+            !value.bitWidth || (!knownCall && value.bitWidth > 64))
           return {};
         uint64_t result = 0;
         uint64_t bytes = (value.bitWidth + 7) / 8;
@@ -4800,11 +4841,14 @@ bool validateExpressions(
         for (uint64_t byte = 0; byte != bytes; ++byte) {
           if (value.payload[bytes + byte])
             return {};
-          result |= uint64_t{value.payload[byte]} << (8 * byte);
+          if (byte < sizeof(result))
+            result |= uint64_t{value.payload[byte]} << (8 * byte);
+          else if (value.payload[byte])
+            return {};
         }
         if (result > INT64_MAX ||
             ((value.kindAndFlags & talos::reflection::frozenValueSigned) &&
-             (result >> (value.bitWidth - 1))))
+             value.bitWidth <= 64 && (result >> (value.bitWidth - 1))))
           return {};
         return {Bound::Finite, result};
       };
@@ -4846,8 +4890,10 @@ bool validateExpressions(
                      code, child)))
               return false;
           }
-          bool sequenceDecl = kind == Kind::SequenceInst && child == 0 &&
-                              childKind == uint32_t(Kind::SequenceDecl);
+          uint32_t declaration = uint32_t(
+              talos::reflection::vpiInvocationDeclaration(uint32_t(kind)));
+          bool invocationDecl =
+              declaration && child == 0 && childKind == declaration;
           bool matchCall = matchProjection && child != 0 &&
                            talos::reflection::isVPIMatchCall(childKind);
           bool sequenceArgument =
@@ -4866,14 +4912,19 @@ bool validateExpressions(
               (plainOperator &&
                talos::reflection::vpiClockOperandPermitsEvent(code, child));
           bool valid = false;
-          if (clockingReference) {
+          if (lexicalCall && child == 0) {
+            uint64_t callScope = 0;
+            uint32_t scopeKind = 0;
+            valid = invocationDecl &&
+                    lexicalCallScope(database, semantic, callScope, scopeKind);
+          } else if (clockingReference) {
             valid = kind == Kind::ClockingBlock &&
                     childKind == uint32_t(Kind::VirtualInterfaceVar) &&
                     semantic < database.semanticTypeCount &&
                     (read32(database.data + database.semanticTypes +
                             uint64_t{semantic} * kSemanticTypeSize) &
                      0xff) == TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE;
-          } else if (sequenceDecl || matchCall)
+          } else if (invocationDecl || matchCall)
             valid = semantic == UINT32_MAX;
           else if (lexicalBound)
             valid =
@@ -4910,19 +4961,25 @@ bool validateExpressions(
           if (read16(shape + 6) || !valid)
             return false;
           uint32_t name = read32(shape + 8);
+          bool callee = lexicalCall && child == 0;
+          if (callee && (!invocationDecl || name == UINT32_MAX))
+            return false;
           if (name != UINT32_MAX) {
             std::string_view identifier;
-            if (matchCall ||
-                !getString(database, database.strings + name, identifier) ||
+            uint64_t offset = database.strings + name;
+            if (matchCall || !getString(database, offset, identifier) ||
                 identifier.empty() ||
+                (callee && (!name || database.data[offset - 1] != 0)) ||
                 std::any_of(identifier.begin(), identifier.end(),
-                            [](unsigned char byte) {
-                              return byte <= 32 || byte == 127;
+                            [callee](unsigned char byte) {
+                              return byte < 32 || (!callee && byte == ' ') ||
+                                     byte == 127;
                             }))
               return false;
           }
         } else {
-          if (operand <= ordinal || operand >= count || owned[operand]++)
+          if ((lexicalCall && child == 0) || operand <= ordinal ||
+              operand >= count || owned[operand]++)
             return false;
           childNode = expressionNode(database, recipe, operand);
           zeroChild = isZeroReplicationNode(childNode);
@@ -4942,9 +4999,10 @@ bool validateExpressions(
                !(matchProjection && child == 0)))
             return false;
           if (!zeroChild && read32(childNode + 4) == UINT32_MAX &&
-              (!sourceOnly || (read16(childNode) == uint16_t(Kind::Constant) &&
-                               child < firstBound && !oneStep &&
-                               !(kind == Kind::SequenceInst && child != 0))))
+              ((!sourceOnly && !lexicalCall) ||
+               (read16(childNode) == uint16_t(Kind::Constant) &&
+                child < firstBound && !oneStep &&
+                !(kind == Kind::SequenceInst && child != 0))))
             return false;
           childKind = read16(childNode);
           if (!lexicalBound && childKind == uint32_t(Kind::Constant) &&
@@ -5097,7 +5155,7 @@ bool validateExpressions(
     return false;
   std::tuple<uint32_t, uint16_t, uint16_t, uint32_t> previous{};
   uint64_t expectedPropertyArguments = 0;
-  std::unordered_map<uint32_t, uint64_t> sequenceFormalCounts;
+  std::unordered_map<uint32_t, uint64_t> invocationFormalCounts;
   for (uint32_t index = 0; index != database.expressionRootBindingCount;
        ++index) {
     const uint8_t *root = expressionRoot(database, index),
@@ -5332,6 +5390,7 @@ bool validateExpressions(
       return false;
     if (letTemplateRoot && ownerKind == uint32_t(Kind::SeqFormalDecl))
       letFormalProofs.emplace_back(read32(root), UINT32_MAX);
+    std::optional<uint32_t> callScope;
     for (uint32_t leafIndex = 0; leafIndex != count; ++leafIndex) {
       ExpressionLeafInfo leaf;
       if (leavesUsed[first + leafIndex]++)
@@ -5412,8 +5471,16 @@ bool validateExpressions(
         const uint8_t *shape = database.data + database.expressionLeafShapes +
                                (uint64_t{read32(recipe + 24)} + leafIndex) *
                                    kExpressionLeafShapeSize;
-        if (leaf.semantic != read32(shape) || leaf.kind != read16(shape + 4))
+        if (leaf.kind != read16(shape + 4))
           return false;
+        if (leaf.kind == uint32_t(Kind::Function)) {
+          uint32_t packedScope = read32(shape);
+          if (!assertionBody || (callScope && *callScope != packedScope))
+            return false;
+          callScope = packedScope;
+        } else if (leaf.semantic != read32(shape)) {
+          return false;
+        }
       } else if (!talos::reflection::vpiObjectSetContains(edge->targets,
                                                           leaf.kind) &&
                  !(assertionScope &&
@@ -5445,6 +5512,8 @@ bool validateExpressions(
           return false;
       }
     }
+    if (callScope)
+      lexicalCallScopes.emplace_back(owner, *callScope);
     if (ownerKind == uint32_t(Kind::PathTerm) ||
         (ownerKind == uint32_t(Kind::TchkTerm) &&
          selector == uint16_t(Rel::ExprRel))) {
@@ -5648,7 +5717,7 @@ bool validateExpressions(
               return false;
           } else if (isLexicalBound(
                          expressionNode(database, recipe, operand))) {
-            bool hasFormal = false;
+            bool hasLexicalUse = false;
             std::vector<uint32_t> pending{operand};
             while (!pending.empty()) {
               uint32_t current = pending.back();
@@ -5662,7 +5731,7 @@ bool validateExpressions(
                 if (talos::reflection::isVPIAssertionFormal(leaf.kind)) {
                   if (!isBoundFormal(leaf))
                     return false;
-                  hasFormal = true;
+                  hasLexicalUse = true;
                 } else {
                   VPIFrozenValue constant{};
                   if (!frozenExpressionLeaf(database, leaf.cursor, constant))
@@ -5673,10 +5742,13 @@ bool validateExpressions(
               const uint8_t *entry = expressionNode(database, recipe, current);
               if (!isLexicalBound(entry))
                 continue; // A typed literal, checked by recipe validation.
-              for (uint32_t i = 0; i != read32(entry + 12); ++i)
+              bool call = read16(entry) == uint16_t(Kind::FuncCall);
+              hasLexicalUse |= call;
+              // The first call operand is the function declaration.
+              for (uint32_t i = call; i != read32(entry + 12); ++i)
                 pending.push_back(operandAt(entry, i));
             }
-            if (!hasFormal)
+            if (!hasLexicalUse)
               return false;
           } else {
             continue; // A fixed or unbounded operand was checked with its
@@ -5724,7 +5796,8 @@ bool validateExpressions(
         assertionLexicalUses.emplace_back(owner, value.cursor);
         continue;
       }
-      if (kind == Kind::SequenceInst) {
+      if (uint32_t invocationDecl = uint32_t(
+              talos::reflection::vpiInvocationDeclaration(uint32_t(kind)))) {
         const uint8_t *slot =
             database.data + database.expressionOperands +
             (uint64_t{read32(recipe + 12)} + read32(node + 8)) *
@@ -5735,16 +5808,19 @@ bool validateExpressions(
             !expressionLeaf(database, root,
                             operand & ~kExpressionOperandLeafFlag,
                             declaration) ||
-            declaration.kind != uint32_t(Kind::SequenceDecl) ||
+            declaration.kind != invocationDecl ||
             !packedObjectReferenceForCursor(database, declaration.cursor,
                                             packedDecl))
           return false;
         auto [count, inserted] =
-            sequenceFormalCounts.try_emplace(packedDecl, 0);
+            invocationFormalCounts.try_emplace(packedDecl, 0);
         if (inserted)
-          count->second = declarationFormalCount(database, packedDecl,
-                                                 uint16_t(Kind::SeqFormalDecl));
-        if (read32(node + 12) - 1 != count->second)
+          count->second = declarationFormalCount(
+              database, packedDecl,
+              uint16_t(kind == Kind::FuncCall ? Kind::IODecl
+                                              : Kind::SeqFormalDecl));
+        if ((kind != Kind::FuncCall || count->second) &&
+            read32(node + 12) - 1 != count->second)
           return false;
       }
       if (isZeroReplicationNode(node)) {
@@ -5757,7 +5833,8 @@ bool validateExpressions(
             multiplier != 0)
           return false;
       }
-      if (kind == Kind::Constant || read32(node + 4) == UINT32_MAX)
+      if (kind == Kind::Constant || kind == Kind::FuncCall ||
+          read32(node + 4) == UINT32_MAX)
         continue;
       uint64_t width = 0;
       uint32_t flags = 0;
@@ -9611,15 +9688,16 @@ bool validateDatabaseImpl(const Database &database) {
   }
   std::sort(attributeTargets.begin(), attributeTargets.end());
   std::vector<std::pair<uint64_t, uint64_t>> assertionLexicalUses;
+  std::vector<std::pair<uint64_t, uint32_t>> lexicalCallScopes;
   std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
   if (!unprovenPrimitiveWrites.empty())
     return false;
   std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
   std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           assertionLexicalUses, letFormalProofs,
-                           attributeTargets, specifyTermSignals,
-                           primitiveDelayArities))
+                           assertionLexicalUses, lexicalCallScopes,
+                           letFormalProofs, attributeTargets,
+                           specifyTermSignals, primitiveDelayArities))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -10109,6 +10187,7 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> letFormalOwners;
   uint64_t ownedAssertionOccurrences = 0, propertyDeclarationLinks = 0;
   std::unordered_map<uint64_t, uint64_t> assertionLexicalParents;
+  std::unordered_map<uint64_t, uint32_t> assertionDeclarationScopes;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   uint32_t previousStatementScopeChild = UINT32_MAX;
@@ -10717,6 +10796,17 @@ bool validateDatabaseImpl(const Database &database) {
     }
 
     uint32_t sourceEndpoint = relationEndpoint(sourceTable, sourceIndex);
+    if (!lexicalCallScopes.empty() && iterate && !rootSource &&
+        selector == targetKind &&
+        (targetKind ==
+             uint32_t(talos::reflection::VPIObjectKind::SequenceDecl) ||
+         targetKind ==
+             uint32_t(talos::reflection::VPIObjectKind::PropertyDecl))) {
+      auto [entry, inserted] = assertionDeclarationScopes.try_emplace(
+          target - database.data, sourceEndpoint);
+      if (!inserted && entry->second != sourceEndpoint)
+        return false;
+    }
     if (!iterate &&
         selector == uint32_t(talos::reflection::VPIRelationKind::ReturnRel)) {
       if (sourceTable != talos::reflection::TableKind::Object ||
@@ -11235,7 +11325,7 @@ bool validateDatabaseImpl(const Database &database) {
           sourceKind == uint32_t(Kind::LetDecl))
         letFormalOwners.try_emplace(packedTarget,
                                     std::pair{sourceReference, ordinal});
-      if (!assertionLexicalUses.empty() &&
+      if ((!assertionLexicalUses.empty() || !lexicalCallScopes.empty()) &&
           (ownsSpec || ownsInstance || ownsAssertionLocal || ownsFormal))
         assertionLexicalParents.emplace(targetOffset, sourceOffset);
     }
@@ -11814,6 +11904,18 @@ bool validateDatabaseImpl(const Database &database) {
                target->second.second >= defaulted->second.second) {
       return false;
     }
+  }
+  for (auto [owner, scope] : lexicalCallScopes) {
+    if (objectReferenceVPIKind(database, owner) ==
+        uint32_t(talos::reflection::VPIObjectKind::PropertySpec)) {
+      auto parent = assertionLexicalParents.find(owner);
+      if (parent == assertionLexicalParents.end())
+        return false;
+      owner = parent->second;
+    }
+    auto lexical = assertionDeclarationScopes.find(owner);
+    if (lexical == assertionDeclarationScopes.end() || lexical->second != scope)
+      return false;
   }
   for (auto [owner, declarationObject] : assertionLexicalUses) {
     using Kind = talos::reflection::VPIObjectKind;
@@ -14485,6 +14587,22 @@ talos_rt_status designVPIRelationRange(const Database &database,
     using Kind = talos::reflection::VPIObjectKind;
     using Rel = talos::reflection::VPIRelationKind;
     Kind kind = static_cast<Kind>(read16(node));
+    if (kind == Kind::FuncCall && !iterate &&
+        selector == uint32_t(Rel::ScopeRel)) {
+      uint64_t first = uint64_t{read32(recipe + 12)} + read32(node + 8);
+      uint32_t callee = read32(database.data + database.expressionOperands +
+                               first * kExpressionOperandSize);
+      uint64_t leaf = uint64_t{read32(recipe + 24)} +
+                      (callee & ~kExpressionOperandLeafFlag);
+      uint32_t packed = read32(database.data + database.expressionLeafShapes +
+                               leaf * kExpressionLeafShapeSize);
+      outRange->first = virtualToken(
+          kVirtualMemberTag, talos::reflection::unpackTableIndex(packed),
+          kExpressionCallScopeRelation |
+              uint32_t(talos::reflection::unpackTableIndexKind(packed)));
+      outRange->count = 1;
+      return TALOS_RT_OK;
+    }
     if (iterate && selector == uint32_t(Kind::Attribute)) {
       if (kind != Kind::Operation || defaultBinding != UINT32_MAX ||
           database.expressionAttributeCount == 0)
@@ -14988,6 +15106,17 @@ talos_rt_status designVPIRelationTarget(const Database &database,
         return TALOS_RT_INVALID_HANDLE;
       *outStatement = false;
       return TALOS_RT_OK;
+    }
+    if ((payload & ~uint32_t{3}) == kExpressionCallScopeRelation) {
+      uint32_t packed = UINT32_MAX;
+      auto table = static_cast<talos::reflection::TableKind>(payload & 3);
+      *outStatement = table == talos::reflection::TableKind::Statement;
+      return talos::reflection::tryPackTableIndex(table, bindingIndex,
+                                                  packed) &&
+                     lexicalCallScope(database, packed, outCursor->offset,
+                                      *outType)
+                 ? TALOS_RT_OK
+                 : TALOS_RT_INVALID_HANDLE;
     }
     if ((payload & kExpressionPayloadDomainMask) == kExpressionCursorFlag) {
       defaultBinding = bindingIndex;
@@ -16753,12 +16882,13 @@ talos_rt_status talos_rt_cached_design_source(const talos_rt_context *context,
     uint32_t rootIndex = 0, ordinal = 0;
     const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
     if (!expressionForCursor(*database, cursor.offset, rootIndex, ordinal, root,
-                             recipe, node) ||
-        (read16(node) !=
-             uint16_t(talos::reflection::VPIObjectKind::EventControl) &&
-         read16(node) !=
-             uint16_t(talos::reflection::VPIObjectKind::DelayControl) &&
-         !isClockingReferenceNode(node)))
+                             recipe, node))
+      return TALOS_RT_INVALID_HANDLE;
+    using Kind = talos::reflection::VPIObjectKind;
+    auto expressionKind = static_cast<Kind>(read16(node));
+    if (expressionKind != Kind::EventControl &&
+        expressionKind != Kind::DelayControl &&
+        expressionKind != Kind::FuncCall && !isClockingReferenceNode(node))
       return TALOS_RT_INVALID_HANDLE;
     uint32_t relative = read32(node + 16);
     fileOffset = relative == UINT32_MAX ? 0 : database->strings + relative;
@@ -16880,13 +17010,15 @@ talos_rt_cached_vpi_frozen_value(const talos_rt_context *context,
   uint32_t rootIndex = 0, ordinal = 0;
   const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
   if (database && expressionForCursor(*database, cursor.offset, rootIndex,
-                                      ordinal, root, recipe, node))
-    return read16(node) ==
-                       uint16_t(talos::reflection::VPIObjectKind::Constant) &&
+                                      ordinal, root, recipe, node)) {
+    using Kind = talos::reflection::VPIObjectKind;
+    auto kind = static_cast<Kind>(read16(node));
+    return (kind == Kind::Constant || kind == Kind::FuncCall) &&
                    read32(node + 4) != UINT32_MAX &&
                    expressionFrozen(*database, read32(node + 28), *outValue)
                ? TALOS_RT_OK
                : TALOS_RT_EOF;
+  }
   uint32_t scope = 0, memberIndex = 0, specialization = 0;
   const uint8_t *member = nullptr;
   if (database &&

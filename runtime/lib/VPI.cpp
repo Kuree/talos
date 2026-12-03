@@ -6988,13 +6988,16 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     };
     while (!pending.empty()) {
       Pending &current = pending.back();
+      bool frozenCall = current.info.kind == vpiFuncCall;
       bool minTypMax = current.info.kind == vpiOperation &&
                        current.info.code == vpiMinTypMaxOp;
       uint32_t activeOperand =
           minTypMax
               ? talos::reflection::vpiMinTypMaxOperand(current.info.sourceFlags)
               : 0;
-      if (current.next != (minTypMax ? 1 : current.info.operandCount)) {
+      uint32_t operandCount =
+          frozenCall ? 0 : (minTypMax ? 1 : current.info.operandCount);
+      if (current.next != operandCount) {
         talos_rt_design_cursor_v1 child{};
         uint32_t kind = 0;
         uint32_t operand = current.next;
@@ -7079,7 +7082,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
         if ((source.unknown[from / 64] >> (from % 64)) & 1)
           result.unknown[to / 64] |= UINT64_C(1) << (to % 64);
       };
-      if (current.info.kind == vpiConstant) {
+      if (current.info.kind == vpiConstant || frozenCall) {
         VPIFrozenValue frozen{};
         if (talos_rt_cached_vpi_frozen_value(
                 handle->owner->context, current.cursor, &frozen) != TALOS_RT_OK)
@@ -7299,7 +7302,8 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
     }
   }
   VPIExpressionInfo expression{};
-  if (source.form == VPIObjectForm::Design &&
+  // Constant calls read their frozen result through the packed value path.
+  if (source.form == VPIObjectForm::Design && source.exactType != vpiFuncCall &&
       talos_rt_cached_vpi_expression(handle->owner->context, source.cursor,
                                      &expression) == TALOS_RT_OK)
     return readExpressionValue(handle, expression, value, unknown);
@@ -14396,6 +14400,28 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       return vpiUndefined;
     }
   }
+  if (property == vpiFuncType && handle->form == VPIObjectForm::Design &&
+      !handle->statement && vpiTypeForHandle(handle) == vpiFuncCall) {
+    VPIExpressionInfo expression{};
+    talos_rt_design_semantic_type_info_v1 semantic{};
+    if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                       &expression) == TALOS_RT_OK &&
+        talos_rt_cached_design_semantic_type_info(handle->owner->context,
+                                                  expression.semantic,
+                                                  &semantic) == TALOS_RT_OK) {
+      switch (semantic.kind) {
+      case TALOS_RT_DESIGN_SEMANTIC_INT:
+      case TALOS_RT_DESIGN_SEMANTIC_INTEGER:
+        return vpiIntFunc;
+      case TALOS_RT_DESIGN_SEMANTIC_TIME:
+        return vpiTimeFunc;
+      default:
+        return (semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED)
+                   ? vpiSizedSignedFunc
+                   : vpiSizedFunc;
+      }
+    }
+  }
   // Synthetic constants own their representation independently of immutable
   // declaration records. Exact-kind image properties apply only to Design
   // occurrences; range/index constants and copied messages remain synthetic.
@@ -15733,6 +15759,16 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         append(spelling);
         continue;
       }
+      if (item.kind == vpiFuncCall) {
+        const uint8_t *spelling = nullptr;
+        uint64_t size = 0;
+        if (talos_rt_cached_vpi_expression_operand_identifier(
+                context, item.cursor, 0, &spelling, &size) != TALOS_RT_OK)
+          return false;
+        append(
+            std::string_view(reinterpret_cast<const char *>(spelling), size));
+        continue;
+      }
       std::vector<Pending> children;
       for (uint32_t index = 0; index != expression.operandCount; ++index) {
         Pending child;
@@ -16629,7 +16665,18 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
           (info.capabilities & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) == 0)
         return nullptr;
     }
-    if (!nameFor(handle, scratch))
+    __vpiHandle callee;
+    __vpiHandle *nameSource = handle;
+    if (property == vpiName && objectType == vpiFuncCall &&
+        handle->form == VPIObjectForm::Design &&
+        talos_rt_cached_vpi_expression_operand(
+            handle->owner->context, handle->cursor, 0, &callee.cursor,
+            &callee.exactVpiType) == TALOS_RT_OK &&
+        callee.exactVpiType == vpiFunction) {
+      callee.owner = handle->owner;
+      nameSource = &callee;
+    }
+    if (!nameFor(nameSource, scratch))
       return nullptr;
     if (scratch.empty())
       return nullptr;
@@ -16776,10 +16823,14 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
       return;
     if (handle->form == VPIObjectForm::Design &&
         vpiTypeForHandle(handle) == vpiFuncCall) {
-      setError(handle->owner,
-               "source function call has no retained invocation result",
-               vpiNotice);
-      return;
+      VPIFrozenValue frozen{};
+      if (talos_rt_cached_vpi_frozen_value(
+              handle->owner->context, handle->cursor, &frozen) != TALOS_RT_OK) {
+        setError(handle->owner,
+                 "source function call has no retained invocation result",
+                 vpiNotice);
+        return;
+      }
     }
     if (handle->form == VPIObjectForm::SnapshotValue &&
         (!handle->snapshot->readable ||
