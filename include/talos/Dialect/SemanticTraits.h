@@ -979,6 +979,34 @@ inline LogicalResult verifyLexicalAssertionBounds(Operation *op,
       symbolic = true;
       continue;
     }
+    if (isa<DictionaryAttr>(value)) {
+      SmallVector<Attribute> pending{value};
+      while (!pending.empty()) {
+        Attribute current = pending.pop_back_val();
+        if (isa<SymbolRefAttr>(current))
+          continue;
+        auto node = dyn_cast<DictionaryAttr>(current);
+        if (!node)
+          return op->emitOpError("invalid compound lexical bound operand");
+        if (auto operands = node.getAs<ArrayAttr>("operands")) {
+          auto code = node.getAs<IntegerAttr>("operator");
+          if (!code || !code.getType().isInteger(32) || operands.empty() ||
+              node.size() != 2)
+            return op->emitOpError("invalid lexical bound operator");
+          llvm::append_range(pending, operands);
+        } else {
+          auto spelling = node.getAs<StringAttr>("value");
+          auto type = node.getAs<TypeAttr>("type");
+          auto unbased = node.get("unbased");
+          if (!spelling || spelling.empty() || !type ||
+              (unbased && !isa<StringAttr>(unbased)) ||
+              node.size() != (unbased ? 3u : 2u))
+            return op->emitOpError("invalid lexical bound literal");
+        }
+      }
+      symbolic = true;
+      continue;
+    }
     if (auto number = dyn_cast<IntegerAttr>(value);
         number && number.getType().isInteger(64) &&
         !number.getValue().isNegative())

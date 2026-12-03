@@ -79,8 +79,68 @@ sequence plus_repeat(bit a);
   a[+];
 endsequence
 
-sequence computed_bound(int n, bit a, bit b);
+sequence computed_bound(int n, int a, bit b);
   a ##(n + 1) b;
+endsequence
+
+sequence equal_expression(int n, bit a, bit b);
+  a ##[(n + 1):(n + (1))] b;
+endsequence
+
+sequence expression_range(int n, int m, bit a, bit b);
+  a ##[n + 1:m + 1] b;
+endsequence
+
+sequence expression_open(int n, bit a, bit b);
+  a ##[n + 1:$] b;
+endsequence
+
+sequence computed_untyped(n, bit a, bit b);
+  a ##(n + 1) b;
+endsequence
+
+sequence selected_member(untyped n, bit a, bit b);
+  a ##[0:n.cycles] b;
+endsequence
+
+property computed_always(int n, bit a);
+  always[n + 1:n + 1] a;
+endproperty
+
+localparam int EXTRA_DELAY = 3;
+sequence computed_parameter(int n, bit a, bit b);
+  a ##(n + EXTRA_DELAY) b;
+endsequence
+
+package bound_pkg;
+  localparam int n = 20;
+endpackage
+sequence qualified_limit(int n, bit a, bit b);
+  a ##[n + 1:bound_pkg::n] b;
+endsequence
+
+typedef enum int { DELAY_ENUM_VALUE = 2 } delay_enum;
+localparam delay_enum ENUM_DELAY = DELAY_ENUM_VALUE;
+sequence enum_parameter(int n, bit a, bit b);
+  a ##(n + ENUM_DELAY) b;
+endsequence
+
+typedef struct packed { logic [3:0] cycles; } delay_struct;
+localparam delay_struct PACKED_DELAY = '{4'd3};
+sequence packed_parameter(int n, bit a, bit b);
+  a ##(n + PACKED_DELAY) b;
+endsequence
+
+sequence repeat_literal(int n, bit a, bit b);
+  a ##({2{n}}) b;
+endsequence
+
+sequence repeat_formal(int n, bit a, bit b);
+  a ##({n{1'b0}}) b;
+endsequence
+
+sequence source_width(longint n, bit a, bit b);
+  a ##(n + (32'hffff_ffff + 1)) b;
 endsequence
 
 bit clk_a, clk_b;
@@ -92,7 +152,10 @@ sequence symbolic_handoff(int n, bit a, bit b);
   @(posedge clk_a) a ##n @(posedge clk_b) b;
 endsequence
 
-module top;
+module delay_bound_leaf #(parameter int K = 1);
+endmodule
+
+module top #(parameter delay_enum MODULE_ENUM = DELAY_ENUM_VALUE);
   sequence module_delay(int n, bit a, bit b);
     a ##n b;
   endsequence
@@ -101,18 +164,29 @@ module top;
     nexttime[n] a;
   endproperty
 
+  sequence module_enum(int n, bit a, bit b);
+    a ##(n + MODULE_ENUM) b;
+  endsequence
+
+  delay_bound_leaf #(.K(2)) left_i();
+  delay_bound_leaf #(.K(3)) right_i();
+  sequence instance_bounds(int n, bit a, bit b);
+    a ##[n + left_i.K:n + right_i.K] b;
+  endsequence
+
 `ifdef EXECUTE
   bit clk, a = 1, b;
-  int hits, early_hits;
+  int hits, early_hits, computed_hits;
   always #1 clk = !clk;
   cover sequence (@(posedge clk) lag(2, a, b)) hits++;
   cover sequence (@(posedge clk) lag(.a(a), .b(b))) early_hits++;
+  cover sequence (@(posedge clk) computed_bound(1, a, b)) computed_hits++;
   initial begin
     #2 a = 0;
     #2 b = 1;
     #2 b = 0;
     #4;
-    if (hits != 1 || early_hits != 0)
+    if (hits != 1 || early_hits != 0 || computed_hits != 1)
       $fatal(1, "incorrect bound after elaboration");
     $finish;
   end

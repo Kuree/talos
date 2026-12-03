@@ -569,7 +569,8 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   if (flags && !oneStep && !minTypMax &&
       (!sourceOnly || getDefinitionAttr() ||
        !(kind == Kind::Operation
-             ? (flags == reflection::expressionLetTemplate || zero ||
+             ? (flags == reflection::expressionLetTemplate ||
+                flags == reflection::expressionLexicalBound || zero ||
                 reflection::validExpressionSourceFlags(flags))
              : reflection::validVPIAssertionStructureFlags(getVpiKind(),
                                                            flags))))
@@ -1191,6 +1192,27 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     }
     return {};
   };
+  auto isBoundFormal = [](const Endpoint &endpoint) {
+    if (!reflection::isVPIAssertionFormal(endpoint.kind))
+      return false;
+    auto formal = dyn_cast_if_present<SimVPIObjectAnchorOp>(endpoint.operation);
+    if (!formal)
+      return false;
+    auto type = endpoint.semantic;
+    if (type && type.getKind() != VPITypeKind::ShortInt &&
+        type.getKind() != VPITypeKind::Int &&
+        type.getKind() != VPITypeKind::LongInt)
+      return false;
+    auto properties =
+        formal->getAttrOfType<VPIPropertySetAttr>("vpi_properties");
+    return properties &&
+           llvm::any_of(properties.getProperties(), [](Attribute attribute) {
+             auto property = cast<VPIPropertyAttr>(attribute);
+             auto value = dyn_cast<IntegerAttr>(property.getValue());
+             return property.getSelector().getInt() == 20 && value &&
+                    value.getInt() == 5; // vpiNoDirection
+           });
+  };
   // Memoize the declaration/default at the root of each unbound let
   // expression. Operand leaves are checked against its exact formal scope.
   DenseMap<Operation *, SimVPIObjectAnchorOp> letTemplateOwners;
@@ -1437,6 +1459,21 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
 
     bool letTemplate =
         expression.getSourceFlags() == reflection::expressionLetTemplate;
+    bool lexicalBound =
+        expression.getSourceFlags() == reflection::expressionLexicalBound;
+    if (lexicalBound) {
+      auto parent =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
+      auto flags = parent ? parent.getSourceFlags().value_or(0) : 0;
+      if (!parent ||
+          expression.getSelector() != uint32_t(Relation::OperandRel) ||
+          !(flags == reflection::expressionLexicalBound ||
+            ((flags & reflection::expressionTemporal) &&
+             expression.getOrdinal() >= reflection::firstVPITemporalBound(
+                                            parent.getOpType().value_or(0)))))
+        return expression.emitOpError(
+            "compound bound must occupy a temporal bound slot");
+    }
     SimVPIObjectAnchorOp templateRoot, letDeclaration;
     if (letTemplate) {
       templateRoot = letTemplateOwner(expression);
@@ -1546,6 +1583,33 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       }
       auto target = endpoints.find(relation.getTarget());
+      bool lexicalConstant = false;
+      if (lexicalBound) {
+        if (target == endpoints.end())
+          return relation.emitOpError(
+              "lexical bound requires an exact operand");
+        auto boundChild = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+            target->second.operation);
+        bool boundOperator =
+            boundChild &&
+            boundChild.getSourceFlags() == reflection::expressionLexicalBound;
+        auto type = target->second.semantic;
+        while (type && type.getKind() == VPITypeKind::PackedArray &&
+               type.getChildren().size() == 1)
+          type = cast<VPITypeSemanticsAttr>(type.getChildren()[0]);
+        lexicalConstant =
+            reflection::isVPIConstantDeclaration(target->second.kind) &&
+            target->second.frozen &&
+            getPackedWidth(target->second.frozen.getType()).value_or(0) &&
+            type &&
+            (isIntegral(type) || type.getKind() == VPITypeKind::Enum ||
+             type.getKind() == VPITypeKind::PackedStruct ||
+             type.getKind() == VPITypeKind::PackedUnion);
+        if (!isBoundFormal(target->second) && !boundOperator &&
+            !lexicalConstant)
+          return relation.emitOpError(
+              "lexical bound requires integral constants or exact formals");
+      }
       bool formalOperand =
           target != endpoints.end() &&
           reflection::isVPIAssertionFormal(target->second.kind);
@@ -1663,7 +1727,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return expression.emitOpError(
             "named event requires an event operand slot");
       bool borrowed = sequenceLeaf || clockDeclaration || namedEvent ||
-                      formalOperand ||
+                      formalOperand || lexicalConstant ||
                       (letTemplate && target != endpoints.end() &&
                        borrowedLeafType(target->second));
       bool virtualClockPrefix =
@@ -1852,9 +1916,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       uint32_t code = *expression.getOpType();
       uint32_t count = operands->second.size();
       bool delayList = code == reflection::vpiPathDelayListOperation;
-      if (temporal    ? !reflection::validVPITemporalArity(code, count)
-          : delayList ? !reflection::validVPIPathDelayListArity(count)
-                      : !reflection::validVPISourceOnlyArity(code, count))
+      if (temporal       ? !reflection::validVPITemporalArity(code, count)
+          : delayList    ? !reflection::validVPIPathDelayListArity(count)
+          : lexicalBound ? !reflection::validVPILexicalBoundArity(code, count)
+                         : !reflection::validVPISourceOnlyArity(code, count))
         return expression.emitOpError(
             "source-only operator requires its exact ordered operands");
       if (zero && (knownInteger(operands->second.front()) != 0 ||
@@ -1867,32 +1932,43 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       using Bound = reflection::VPITemporalBound;
       auto bound = [&](uint32_t index) -> Bound {
         const auto &endpoint = operands->second[index];
-        if (reflection::isVPIAssertionFormal(endpoint.kind)) {
-          auto formal =
-              dyn_cast_if_present<SimVPIObjectAnchorOp>(endpoint.operation);
-          if (!formal || !lexicalAssertion(expression, /*bodyOnly=*/true))
+        if (isBoundFormal(endpoint)) {
+          if (!lexicalAssertion(expression, /*bodyOnly=*/true))
             return {};
-          auto type = endpoint.semantic;
-          if (type && type.getKind() != VPITypeKind::ShortInt &&
-              type.getKind() != VPITypeKind::Int &&
-              type.getKind() != VPITypeKind::LongInt)
-            return {};
-          auto properties =
-              formal->getAttrOfType<VPIPropertySetAttr>("vpi_properties");
-          if (!properties ||
-              !llvm::any_of(
-                  properties.getProperties(), [](Attribute attribute) {
-                    auto property = cast<VPIPropertyAttr>(attribute);
-                    auto value = dyn_cast<IntegerAttr>(property.getValue());
-                    return property.getSelector().getInt() == 20 && value &&
-                           value.getInt() == 5; // vpiNoDirection
-                  }))
-            return {};
-          return {Bound::Symbolic,
-                  reinterpret_cast<uintptr_t>(endpoint.operation)};
+          return {Bound::Symbolic, index};
         }
         auto literal =
             dyn_cast_if_present<SimVPIExpressionDeclOp>(endpoint.operation);
+        if (literal &&
+            literal.getSourceFlags() == reflection::expressionLexicalBound) {
+          if (!lexicalAssertion(expression, /*bodyOnly=*/true))
+            return {};
+          SmallVector<SimVPIExpressionDeclOp> pending{literal};
+          DenseSet<Operation *> visited;
+          while (!pending.empty()) {
+            auto current = pending.pop_back_val();
+            if (!visited.insert(current).second)
+              return {};
+            auto children = outgoing.find(symbolic(current.getSymNameAttr()));
+            if (children == outgoing.end())
+              return {};
+            for (auto relation : children->second) {
+              if (relation.getSelector() != uint32_t(Relation::OperandRel))
+                continue;
+              auto child = endpoints.find(relation.getTarget());
+              if (child == endpoints.end())
+                return {};
+              if (isBoundFormal(child->second))
+                return {Bound::Symbolic, index};
+              if (auto op = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+                      child->second.operation);
+                  op &&
+                  op.getSourceFlags() == reflection::expressionLexicalBound)
+                pending.push_back(op);
+            }
+          }
+          return {};
+        }
         if (literal && literal.getVpiKind() == uint32_t(Kind::Constant) &&
             literal.getSourceOnly())
           return {Bound::Unbounded};
@@ -1904,11 +1980,75 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return known && *known >= 0 ? Bound{Bound::Finite, uint64_t(*known)}
                                     : Bound{};
       };
+      auto equalBounds = [&](uint64_t left, uint64_t right) {
+        const auto &leftRoot = operands->second[left];
+        const auto &rightRoot = operands->second[right];
+        if (leftRoot.operation == rightRoot.operation &&
+            leftRoot.scope == rightRoot.scope)
+          return true;
+        if (leftRoot.kind != uint32_t(Kind::Operation) ||
+            rightRoot.kind != uint32_t(Kind::Operation))
+          return false;
+        auto getOperands = [&](SimVPIExpressionDeclOp op) {
+          SmallVector<const Endpoint *> result;
+          auto children = outgoing.find(symbolic(op.getSymNameAttr()));
+          if (children == outgoing.end())
+            return result;
+          auto isOperand = [](SimVPIRelationDeclOp relation) {
+            return relation.getSelector() == uint32_t(Relation::OperandRel);
+          };
+          result.resize(llvm::count_if(children->second, isOperand), nullptr);
+          for (auto relation : children->second) {
+            if (!isOperand(relation))
+              continue;
+            auto endpoint = endpoints.find(relation.getTarget());
+            if (relation.getOrdinal() >= result.size() ||
+                endpoint == endpoints.end())
+              return SmallVector<const Endpoint *>{};
+            result[relation.getOrdinal()] = &endpoint->second;
+          }
+          return result;
+        };
+        SmallVector<std::pair<const Endpoint *, const Endpoint *>> pending{
+            {&leftRoot, &rightRoot}};
+        DenseSet<std::pair<Operation *, Operation *>> visited;
+        while (!pending.empty()) {
+          auto [lhs, rhs] = pending.pop_back_val();
+          if (!lhs || !rhs)
+            return false;
+          if (lhs->operation == rhs->operation && lhs->scope == rhs->scope)
+            continue;
+          auto leftOp =
+              dyn_cast_if_present<SimVPIExpressionDeclOp>(lhs->operation);
+          auto rightOp =
+              dyn_cast_if_present<SimVPIExpressionDeclOp>(rhs->operation);
+          if (!leftOp || !rightOp || lhs->kind != rhs->kind ||
+              !visited.insert({lhs->operation, rhs->operation}).second)
+            return false;
+          if (lhs->kind == uint32_t(Kind::Constant)) {
+            if (lhs->semantic != rhs->semantic || lhs->frozen != rhs->frozen ||
+                leftOp->getAttr("unbased_literal_spelling") !=
+                    rightOp->getAttr("unbased_literal_spelling"))
+              return false;
+            continue;
+          }
+          if (leftOp.getOpType() != rightOp.getOpType())
+            return false;
+          auto leftOperands = getOperands(leftOp);
+          auto rightOperands = getOperands(rightOp);
+          if (leftOperands.empty() ||
+              leftOperands.size() != rightOperands.size())
+            return false;
+          for (auto [lchild, rchild] : llvm::zip(leftOperands, rightOperands))
+            pending.emplace_back(lchild, rchild);
+        }
+        return true;
+      };
       if (temporal && !reflection::validVPITemporalBounds(
                           code, count,
                           expression.getSourceFlags().value_or(0) &
                               reflection::expressionStrong,
-                          bound))
+                          bound, equalBounds))
         return expression.emitOpError("invalid temporal bound operands");
       uint32_t first =
           temporal ? reflection::firstVPITemporalBound(code) : UINT32_MAX;

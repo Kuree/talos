@@ -23,6 +23,17 @@ inline constexpr uint32_t expressionLetTemplate = UINT32_C(1) << 6;
 // IEEE 1800-2023 11.4.12.1. A bound zero replication retains its
 // operands and has an empty packed result, with no semantic type row.
 inline constexpr uint32_t expressionZeroReplication = UINT32_C(1) << 7;
+// Operators in a written temporal bound have no elaborated result type.
+inline constexpr uint32_t expressionLexicalBound = UINT32_C(1) << 8;
+
+inline constexpr bool validVPILexicalBoundArity(uint32_t code, uint32_t count) {
+  if (code == 33 || code == 34) // Concatenation and replication.
+    return count >= (code == 33 ? 1u : 2u);
+  auto *operation = findVPISourceOperator(code);
+  return operation && operation->arity == count &&
+         integralOperatorRule(code) != VPIIntegralOperatorRule::Unsupported &&
+         code != 67; // Cast requires a Typespec operand.
+}
 inline constexpr uint16_t vpiOneStepConstant = 9;
 inline constexpr uint16_t vpiIntegerConstant = 7;
 

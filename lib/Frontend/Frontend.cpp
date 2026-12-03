@@ -8,7 +8,7 @@
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Slang/SlangOps.h"
-#include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/IR/Builders.h"
@@ -8454,6 +8454,15 @@ private:
     auto usesFormal = [&](const ExpressionSyntax *expression) {
       bool found = false;
       AllSyntaxVisitor checkNames([&](const SyntaxNode &node) {
+        if (auto *qualified =
+                node.parent ? node.parent->template as_if<ScopedNameSyntax>()
+                            : nullptr) {
+          // A dot receiver can be an untyped formal. A member name or
+          // a component qualified with '::' is a different declaration.
+          if (qualified->separator.kind != slang::parsing::TokenKind::Dot ||
+              &*qualified->right == &node)
+            return;
+        }
         if (const auto *name = node.template as_if<IdentifierNameSyntax>())
           found |= findFormal(name->identifier.valueText()) != nullptr;
         else if (const auto *name =
@@ -8463,6 +8472,135 @@ private:
       if (expression)
         checkNames.visit(*expression);
       return found;
+    };
+    auto exactReference = [&](const ast::Symbol &symbol) -> SymbolRefAttr {
+      auto emitted = emittedSymbolPaths.find(&symbol);
+      if (emitted == emittedSymbolPaths.end())
+        return {};
+      ArrayRef<std::string> path = emitted->second;
+      llvm::SmallVector<FlatSymbolRefAttr> nested;
+      for (StringRef component : path.drop_front())
+        nested.push_back(
+            FlatSymbolRefAttr::get(builder.getContext(), component));
+      return SymbolRefAttr::get(builder.getContext(), path.front(), nested);
+    };
+    auto formalReference =
+        [&](const ast::AssertionPortSymbol &formal) -> SymbolRefAttr {
+      if (formal.isLocalVar())
+        return {};
+      const auto &type = formal.declaredType.getType().getCanonicalType();
+      if (!type.isUntypedType()) {
+        auto *integer = type.template as_if<ast::PredefinedIntegerType>();
+        if (!integer ||
+            (integer->integerKind != ast::PredefinedIntegerType::ShortInt &&
+             integer->integerKind != ast::PredefinedIntegerType::Int &&
+             integer->integerKind != ast::PredefinedIntegerType::LongInt))
+          return {};
+      }
+      return exactReference(formal);
+    };
+    // Preserve the written operators. Even an isolated literal-only subtree
+    // can pick up width and signedness from an actual after substitution.
+    auto captureSymbolic = [&](auto &self, const ExpressionSyntax &source,
+                               bool &sawFormal) -> Attribute {
+      if (auto *paren = source.template as_if<ParenthesizedExpressionSyntax>())
+        return self(self, *paren->expression, sawFormal);
+      if (auto *name = bareName(&source))
+        if (auto *formal = findFormal(name->identifier.valueText())) {
+          sawFormal = true;
+          return formalReference(*formal);
+        }
+      if (auto *name = source.template as_if<NameSyntax>()) {
+        ast::LookupResult lookup;
+        ast::Lookup::name(*name, context, ast::LookupFlags::None, lookup);
+        if (!lookup.found || !lookup.selectors.empty() ||
+            (lookup.found->kind != ast::SymbolKind::Parameter &&
+             lookup.found->kind != ast::SymbolKind::Specparam &&
+             lookup.found->kind != ast::SymbolKind::EnumValue) ||
+            !lookup.found->as<ast::ValueSymbol>().getType().isIntegral())
+          return {};
+        // Parameters referenced before their import are resolved by the
+        // established dependency import, with the original scope identity.
+        if (auto reference = exactReference(*lookup.found))
+          return reference;
+        return getSemanticSymbolReference(*lookup.found);
+      }
+      if (source.kind == SyntaxKind::IntegerLiteralExpression ||
+          source.kind == SyntaxKind::IntegerVectorExpression ||
+          source.kind == SyntaxKind::UnbasedUnsizedLiteralExpression) {
+        const auto &value = ast::Expression::bind(source, context);
+        if (value.bad())
+          return {};
+        NamedAttrList literal;
+        literal.set("type", TypeAttr::get(typeConverter.convert(*value.type)));
+        if (auto *integer = value.template as_if<ast::IntegerLiteral>()) {
+          literal.set("value", builder.getStringAttr(formatDataConstant(
+                                   integer->getValue(), twoState)));
+        } else if (auto *unbased = value.template as_if<
+                                   ast::UnbasedUnsizedIntegerLiteral>()) {
+          char spelling[] = {'\'', unbased->getLiteralValue().toChar()};
+          literal.set("unbased", builder.getStringAttr(
+                                     StringRef(spelling, sizeof(spelling))));
+          literal.set("value", builder.getStringAttr(formatDataConstant(
+                                   unbased->getValue(), twoState)));
+        } else {
+          return {};
+        }
+        return literal.getDictionary(builder.getContext());
+      }
+      uint32_t code = 0;
+      llvm::SmallVector<const ExpressionSyntax *, 3> operands;
+      auto opcode = [](StringRef name, unsigned arity) -> uint32_t {
+        auto *descriptor = talos::reflection::findVPISourceOperator(
+            std::string_view(name.data(), name.size()), arity);
+        return descriptor ? descriptor->value : 0;
+      };
+      if (auto *unary = source.template as_if<PrefixUnaryExpressionSyntax>()) {
+        code = opcode(slangir::stringifyUnaryOperator(
+                          convertEnum(ast::OpInfo::getUnary(source.kind))),
+                      1);
+        operands.push_back(unary->operand);
+      } else if (auto *binary =
+                     source.template as_if<BinaryExpressionSyntax>()) {
+        if (SyntaxFacts::isAssignmentOperator(source.kind) ||
+            source.kind == SyntaxKind::LogicalEquivalenceExpression)
+          return {};
+        code = opcode(slangir::stringifyBinaryOperator(
+                          convertEnum(ast::OpInfo::getBinary(source.kind))),
+                      2);
+        operands = {binary->left, binary->right};
+      } else if (auto *conditional =
+                     source.template as_if<ConditionalExpressionSyntax>()) {
+        const auto &conditions = conditional->predicate->conditions;
+        if (conditions.size() != 1 || conditions[0]->matchesClause)
+          return {};
+        code = opcode("conditional", 3);
+        operands = {conditions[0]->expr, conditional->left, conditional->right};
+      } else if (auto *concat =
+                     source.template as_if<ConcatenationExpressionSyntax>()) {
+        code = 33;
+        for (auto *element : concat->expressions)
+          operands.push_back(element);
+      } else if (auto *repeat = source.template as_if<
+                                MultipleConcatenationExpressionSyntax>()) {
+        code = 34;
+        operands.push_back(repeat->expression);
+        for (auto *element : repeat->concatenation->expressions)
+          operands.push_back(element);
+      }
+      if (!talos::reflection::validVPILexicalBoundArity(code, operands.size()))
+        return {};
+      llvm::SmallVector<Attribute, 3> children;
+      for (const auto *operand : operands) {
+        auto child = self(self, *operand, sawFormal);
+        if (!child)
+          return {};
+        children.push_back(child);
+      }
+      NamedAttrList operation;
+      operation.set("operator", builder.getI32IntegerAttr(code));
+      operation.set("operands", builder.getArrayAttr(children));
+      return operation.getDictionary(builder.getContext());
     };
     // The written symbolic range is independent of the provisional numeric
     // Slang range. A failed bind does not represent 0 or an unbounded maximum.
@@ -8477,29 +8615,9 @@ private:
       auto operand = [&](const ExpressionSyntax &source, bool symbolic,
                          bool upper) -> Attribute {
         if (symbolic) {
-          auto *name = bareName(&source);
-          auto *formal =
-              name ? findFormal(name->identifier.valueText()) : nullptr;
-          if (!formal || formal->isLocalVar())
-            return {};
-          const auto &type = formal->declaredType.getType().getCanonicalType();
-          if (!type.isUntypedType()) {
-            auto *integer = type.template as_if<ast::PredefinedIntegerType>();
-            if (!integer ||
-                (integer->integerKind != ast::PredefinedIntegerType::ShortInt &&
-                 integer->integerKind != ast::PredefinedIntegerType::Int &&
-                 integer->integerKind != ast::PredefinedIntegerType::LongInt))
-              return {};
-          }
-          auto emitted = emittedSymbolPaths.find(formal);
-          if (emitted == emittedSymbolPaths.end())
-            return {};
-          ArrayRef<std::string> path = emitted->second;
-          llvm::SmallVector<FlatSymbolRefAttr> nested;
-          for (StringRef component : path.drop_front())
-            nested.push_back(
-                FlatSymbolRefAttr::get(builder.getContext(), component));
-          return SymbolRefAttr::get(builder.getContext(), path.front(), nested);
+          bool sawFormal = false;
+          auto tree = captureSymbolic(captureSymbolic, source, sawFormal);
+          return sawFormal ? tree : Attribute{};
         }
         bitmask<ast::ASTFlags> flags =
             ast::ASTFlags::AssertionDelayOrRepetition;

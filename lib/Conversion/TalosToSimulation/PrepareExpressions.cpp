@@ -776,6 +776,7 @@ VPIExpressionMaterializer::resolveImpl(
     Operation *lexicalOwner) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
+  auto module = design->getParentOfType<ModuleOp>();
   bool lexicalAssertion =
       (ownerKind == uint32_t(Kind::SequenceDecl) ||
        ownerKind == uint32_t(Kind::PropertySpec)) &&
@@ -810,6 +811,7 @@ VPIExpressionMaterializer::resolveImpl(
     sim::VPITypeSemanticsAttr semantic{};
     sim::FrozenConstantAttr frozen{};
     StringAttr identifier{};
+    StringAttr literalSpelling{};
     SmallVector<unsigned> children{};
     bool sourceOnly = false;
     bool unqualifiedEvent = false;
@@ -823,6 +825,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool implicitSkew = false;
     bool realArithmetic = false;
     bool letTemplate = false;
+    DictionaryAttr lexicalBound{};
   };
   SmallVector<Planned> plan;
   DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
@@ -893,6 +896,32 @@ VPIExpressionMaterializer::resolveImpl(
     return success(succeeded(appendChild(index, std::move(operand))));
   };
   bool missingLexicalBound = false;
+  auto appendBoundOperand = [&](size_t index, Operation *source,
+                                Attribute value) -> LogicalResult {
+    if (auto reference = dyn_cast<SymbolRefAttr>(value)) {
+      auto *declaration = sourceSymbols.lookupSymbolIn(module, reference);
+      auto endpoint = declarations.resolveDeclaration(declaration);
+      if (!endpoint ||
+          !(reflection::isVPIAssertionFormal(endpoint->kind) ||
+            reflection::isVPIConstantDeclaration(endpoint->kind))) {
+        missingLexicalBound = true;
+        return success();
+      }
+      Planned operand{source, endpoint};
+      operand.kind = endpoint->kind;
+      if (reflection::isVPIAssertionFormal(endpoint->kind))
+        operand.identifier = builder.getStringAttr(getDebugName(declaration));
+      return success(succeeded(appendChild(index, std::move(operand))));
+    }
+    if (auto tree = dyn_cast<DictionaryAttr>(value)) {
+      Planned operand{source, {}};
+      operand.lexicalBound = tree;
+      return success(succeeded(appendChild(index, std::move(operand))));
+    }
+    auto number = dyn_cast<IntegerAttr>(value);
+    return appendTemporalBound(
+        index, source, number ? std::optional(number.getInt()) : std::nullopt);
+  };
   auto appendLexicalBounds = [&](size_t index, Operation *source,
                                  ArrayAttr bounds) -> LogicalResult {
     if (!lexicalAssertion)
@@ -903,26 +932,9 @@ VPIExpressionMaterializer::resolveImpl(
       values.push_back(values.front());
     else if (!propertyRange && values.size() == 2 && values[0] == values[1])
       values.pop_back();
-    for (Attribute value : values) {
-      if (auto formal = dyn_cast<SymbolRefAttr>(value)) {
-        auto *declaration = sourceSymbols.lookupSymbolIn(module, formal);
-        auto endpoint = declarations.resolveDeclaration(declaration);
-        if (!endpoint || !reflection::isVPIAssertionFormal(endpoint->kind)) {
-          missingLexicalBound = true;
-          return success();
-        }
-        Planned operand{source, endpoint};
-        operand.kind = endpoint->kind;
-        if (failed(appendChild(index, std::move(operand))))
-          return failure();
-      } else {
-        auto number = dyn_cast<IntegerAttr>(value);
-        if (failed(appendTemporalBound(index, source,
-                                       number ? std::optional(number.getInt())
-                                              : std::nullopt)))
-          return failure();
-      }
-    }
+    for (Attribute value : values)
+      if (failed(appendBoundOperand(index, source, value)))
+        return failure();
     return success();
   };
   if (clockingSkew) {
@@ -1016,6 +1028,40 @@ VPIExpressionMaterializer::resolveImpl(
     if (plan[index].kind) // A retained bound already has its exact payload.
       continue;
     Operation *source = plan[index].source;
+    if (auto tree = plan[index].lexicalBound) {
+      if (auto operands = tree.getAs<ArrayAttr>("operands")) {
+        uint32_t code = tree.getAs<IntegerAttr>("operator").getUInt();
+        if (!reflection::validVPILexicalBoundArity(code, operands.size()))
+          return unsupported();
+        plan[index].kind = uint32_t(Kind::Operation);
+        plan[index].code = code;
+        plan[index].sourceOnly = true;
+        plan[index].sourceFlags = reflection::expressionLexicalBound;
+        for (Attribute operand : operands)
+          if (failed(appendBoundOperand(index, source, operand)))
+            return failure();
+        if (missingLexicalBound)
+          return unsupported();
+      } else {
+        auto type = tree.getAs<TypeAttr>("type").getValue();
+        auto location = getSemanticLocation(source);
+        auto normalized = normalizeSemanticType(type, location, source);
+        auto semantics = makeVPITypeSemantics(type, location);
+        if (failed(normalized) || failed(semantics))
+          return failure();
+        auto frozen = freezeConstantSpelling(
+            *normalized, type, tree.getAs<StringAttr>("value").getValue(),
+            location);
+        if (failed(frozen))
+          return failure();
+        plan[index].kind = uint32_t(Kind::Constant);
+        plan[index].type = *normalized;
+        plan[index].semantic = *semantics;
+        plan[index].frozen = *frozen;
+        plan[index].literalSpelling = tree.getAs<StringAttr>("unbased");
+      }
+      continue;
+    }
     // Bound implicit integral conversions apply the surrounding context; they
     // are not explicit source cast occurrences. Exact child operations already
     // carry Slang's propagated type, while declaration leaves retain their
@@ -1274,8 +1320,6 @@ VPIExpressionMaterializer::resolveImpl(
       if (isa<semantic::SVNamedValueExpressionOp>(source)) {
         auto reference =
             source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        // A detached primitive delay has no parent module of its own.
-        auto module = design->getParentOfType<ModuleOp>();
         auto *declaration =
             reference && module
                 ? sourceSymbols.lookupSymbolIn(module, reference)
@@ -1976,6 +2020,7 @@ VPIExpressionMaterializer::resolveImpl(
          (!knownBound(2) || *knownBound(2) <= 0)) ||
         (node.kind == uint32_t(Kind::Operation) && node.code == 34 && !zero &&
          node.sourceFlags != reflection::expressionLetTemplate &&
+         node.sourceFlags != reflection::expressionLexicalBound &&
          (!knownBound(0) || *knownBound(0) <= 0)))
       return unsupported();
     if (!node.sourceOnly && node.kind == uint32_t(Kind::Operation) &&
@@ -2127,9 +2172,13 @@ VPIExpressionMaterializer::resolveImpl(
                           : "real_literal_spelling";
       occurrence->setAttr(key, node.source->getAttr(key));
     }
-    if (node.kind == uint32_t(Kind::Constant))
-      if (auto spelling = node.source->getAttr("unbased_literal_spelling"))
+    if (node.kind == uint32_t(Kind::Constant)) {
+      Attribute spelling =
+          node.lexicalBound ? Attribute(node.literalSpelling)
+                            : node.source->getAttr("unbased_literal_spelling");
+      if (spelling)
         occurrence->setAttr("unbased_literal_spelling", spelling);
+    }
     if (reflection::isVPIClockingReference(node.kind))
       occurrence->setAttr("clocking_reference_name",
                           node.source->getAttr("member_name"));

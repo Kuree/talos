@@ -609,7 +609,9 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
   auto image = encoded.designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
-  std::optional<uint64_t> lagBound, leadingBound;
+  std::optional<uint64_t> lagBound, leadingBound, compoundFormal;
+  std::optional<uint64_t> compoundOperand, compoundCondition;
+  std::optional<uint64_t> lowerFormal, upperFormal;
   for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
     ExpressionRootBindingView root(image.data() +
                                    directory.getExpressionRootBindingOffset() +
@@ -625,7 +627,8 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
       continue;
     std::string_view name(reinterpret_cast<const char *>(
         image.data() + header.getStringOffset() + owner.getName()));
-    if (name != "$unit::lag" && name != "$unit::leading")
+    if (name != "$unit::lag" && name != "$unit::leading" &&
+        name != "$unit::computed_bound" && name != "$unit::expression_range")
       continue;
     ExpressionTemplateView recipe(
         image.data() + directory.getExpressionTemplateOffset() +
@@ -635,28 +638,98 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
     EXPECT_GT(node.getLine(), 0u);
     uint32_t first = recipe.getFirstOperand() + node.getFirstOperand();
     ASSERT_GT(node.getOperandCount(), 0u);
-    ExpressionOperandView bound(
-        image.data() + directory.getExpressionOperandOffset() +
-        (first + node.getOperandCount() - 1) * ExpressionOperandLayout.size);
+    auto operandOffset = [&](uint32_t slot) {
+      return directory.getExpressionOperandOffset() +
+             uint64_t{slot} * ExpressionOperandLayout.size;
+    };
+    uint64_t boundOffset = operandOffset(first + node.getOperandCount() - 1);
+    uint32_t target =
+        ExpressionOperandView(image.data() + boundOffset).getTarget();
     constexpr uint32_t leaf = uint32_t{1} << 31;
-    ASSERT_NE(bound.getTarget() & leaf, 0u);
-    uint64_t offset = directory.getExpressionLeafOffset() +
-                      (root.getFirstLeaf() + (bound.getTarget() & ~leaf)) *
-                          ExpressionLeafLayout.size;
-    (name == "$unit::lag" ? lagBound : leadingBound) = offset;
+    auto leafOffset = [&](uint32_t value) -> std::optional<uint64_t> {
+      if (!(value & leaf)) {
+        ExpressionNodeView operation(
+            image.data() + directory.getExpressionNodeOffset() +
+            (recipe.getFirstNode() + value) * ExpressionNodeLayout.size);
+        if (operation.getCode() != vpiAddOp)
+          return std::nullopt;
+        value = ExpressionOperandView(
+                    image.data() + operandOffset(recipe.getFirstOperand() +
+                                                 operation.getFirstOperand()))
+                    .getTarget();
+      }
+      if (!(value & leaf))
+        return std::nullopt;
+      return directory.getExpressionLeafOffset() +
+             (root.getFirstLeaf() + (value & ~leaf)) *
+                 ExpressionLeafLayout.size;
+    };
+    if (name == "$unit::computed_bound") {
+      ASSERT_EQ(target & leaf, 0u);
+      compoundOperand = boundOffset;
+      compoundCondition = operandOffset(first);
+    }
+    auto offset = leafOffset(target);
+    ASSERT_TRUE(offset);
+    if (name == "$unit::expression_range") {
+      ASSERT_EQ(node.getOperandCount(), 4u);
+      uint32_t lower =
+          ExpressionOperandView(image.data() + operandOffset(first + 2))
+              .getTarget();
+      lowerFormal = leafOffset(lower);
+      upperFormal = offset;
+      continue;
+    }
+    if (name == "$unit::lag")
+      lagBound = offset;
+    else if (name == "$unit::leading")
+      leadingBound = offset;
+    else
+      compoundFormal = offset;
   }
   ASSERT_TRUE(lagBound);
   ASSERT_TRUE(leadingBound);
+  ASSERT_TRUE(compoundFormal);
+  ASSERT_TRUE(compoundOperand);
+  ASSERT_TRUE(compoundCondition);
+  ASSERT_TRUE(lowerFormal);
+  ASSERT_TRUE(upperFormal);
   auto foreign = ExpressionLeafView(image.data() + *leadingBound).getTarget();
-  ASSERT_NE(foreign, ExpressionLeafView(image.data() + *lagBound).getTarget());
-  // Both formals have the same declared type and name. Their owners differ.
-  ExpressionLeafWriter(image.data() + *lagBound).setTarget(foreign);
-  HeaderWriter(image.data())
-      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
-                                               field::HeaderChecksum));
-  auto corrupt = execution;
-  corrupt.design_database = image.data();
-  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  auto rejectsImage = [&] {
+    HeaderWriter(image.data())
+        .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                                 field::HeaderChecksum));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  };
+  for (uint64_t offset : {*lagBound, *compoundFormal}) {
+    auto *record = image.data() + offset;
+    auto original = ExpressionLeafView(record).getTarget();
+    ASSERT_NE(foreign, original);
+    // Both formals have the same declared type and name. Their owners differ.
+    ExpressionLeafWriter(record).setTarget(foreign);
+    rejectsImage();
+    ExpressionLeafWriter(record).setTarget(original);
+  }
+  // Changing m to n makes the two compound endpoints identical.
+  auto *upperRecord = image.data() + *upperFormal;
+  uint32_t originalUpper = ExpressionLeafView(upperRecord).getTarget();
+  uint32_t duplicate =
+      ExpressionLeafView(image.data() + *lowerFormal).getTarget();
+  ASSERT_NE(originalUpper, duplicate);
+  ExpressionLeafWriter(upperRecord).setTarget(duplicate);
+  rejectsImage();
+  ExpressionLeafWriter(upperRecord).setTarget(originalUpper);
+
+  // An ordinary condition can be a formal, but cannot be a bound recipe.
+  auto *boundRecord = image.data() + *compoundOperand;
+  auto *conditionRecord = image.data() + *compoundCondition;
+  auto bound = ExpressionOperandView(boundRecord).getTarget();
+  auto condition = ExpressionOperandView(conditionRecord).getTarget();
+  ExpressionOperandWriter(boundRecord).setTarget(condition);
+  ExpressionOperandWriter(conditionRecord).setTarget(bound);
+  rejectsImage();
 
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
@@ -693,6 +766,7 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
   struct Bound {
     const char *formal = nullptr;
     std::optional<int> number = std::nullopt;
+    bool plusOne = false;
   };
   auto check = [&](const char *name, int operation, unsigned boundOffset,
                    std::initializer_list<Bound> bounds, bool property = false,
@@ -712,9 +786,28 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
     ASSERT_NE(iterator, nullptr);
     for (unsigned i = 0; i != boundOffset; ++i)
       ASSERT_NE(keep(vpi_scan(iterator)), nullptr);
+    auto expectInteger = [](vpiHandle operand, int expected) {
+      s_vpi_value value{};
+      value.format = vpiIntVal;
+      vpi_get_value(operand, &value);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(value.value.integer, expected);
+    };
     for (const auto &expected : bounds) {
       auto operand = keep(vpi_scan(iterator));
       ASSERT_NE(operand, nullptr);
+      if (expected.plusOne) {
+        EXPECT_EQ(vpi_get(vpiOpType, operand), vpiAddOp);
+        EXPECT_EQ(vpi_handle(vpiTypespec, operand), nullptr);
+        auto terms = vpi_iterate(vpiOperand, operand);
+        ASSERT_NE(terms, nullptr);
+        operand = keep(vpi_scan(terms));
+        auto one = keep(vpi_scan(terms));
+        ASSERT_NE(operand, nullptr);
+        ASSERT_NE(one, nullptr);
+        expectInteger(one, 1);
+        EXPECT_EQ(vpi_scan(terms), nullptr);
+      }
       if (expected.formal) {
         auto formal =
             member(declaration, property ? vpiPropFormalDecl : vpiSeqFormalDecl,
@@ -722,11 +815,7 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
         ASSERT_NE(formal, nullptr);
         EXPECT_EQ(vpi_compare_objects(operand, formal), 1);
       } else if (expected.number) {
-        s_vpi_value value{};
-        value.format = vpiIntVal;
-        vpi_get_value(operand, &value);
-        EXPECT_EQ(vpi_chk_error(nullptr), 0);
-        EXPECT_EQ(value.value.integer, *expected.number);
+        expectInteger(operand, *expected.number);
       } else {
         EXPECT_EQ(vpi_get(vpiConstType, operand), vpiUnboundedConst);
       }
@@ -757,7 +846,125 @@ TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
   ASSERT_NE(top, nullptr);
   check("module_delay", vpiCycleDelayOp, 2, {{"n"}}, false, top);
   check("module_next", vpiNexttimeOp, 1, {{"n"}}, true, top);
-  for (const char *name : {"computed_bound", "symbolic_handoff"}) {
+  const Bound nPlusOne{"n", std::nullopt, true};
+  const Bound mPlusOne{"m", std::nullopt, true};
+  check("computed_bound", vpiCycleDelayOp, 2, {nPlusOne});
+  check("equal_expression", vpiCycleDelayOp, 2, {nPlusOne});
+  check("expression_range", vpiCycleDelayOp, 2, {nPlusOne, mPlusOne});
+  check("expression_open", vpiCycleDelayOp, 2, {nPlusOne, {}});
+  check("qualified_limit", vpiCycleDelayOp, 2, {nPlusOne, {nullptr, 20}});
+  check("computed_untyped", vpiCycleDelayOp, 2, {nPlusOne});
+  check("computed_always", vpiAlwaysOp, 1, {nPlusOne, nPlusOne}, true);
+
+  auto compound = [&](const char *name) {
+    auto declaration = member(unit, vpiSequenceDecl, name);
+    EXPECT_NE(declaration, nullptr);
+    return declaration ? keep(vpi_handle(vpiExpr, declaration)) : nullptr;
+  };
+  auto lastOperand = [&](vpiHandle owner) {
+    vpiHandle result = nullptr;
+    if (auto iterator = vpi_iterate(vpiOperand, owner))
+      while (auto operand = vpi_scan(iterator))
+        result = keep(operand);
+    return result;
+  };
+  for (auto [sequence, name] :
+       {std::pair{"computed_parameter", "EXTRA_DELAY"},
+        std::pair{"enum_parameter", "ENUM_DELAY"},
+        std::pair{"packed_parameter", "PACKED_DELAY"}}) {
+    SCOPED_TRACE(sequence);
+    auto parameterBody = compound(sequence);
+    ASSERT_NE(parameterBody, nullptr);
+    auto parameterAddition = lastOperand(parameterBody);
+    ASSERT_NE(parameterAddition, nullptr);
+    auto parameter = member(unit, vpiParameter, name);
+    auto parameterUse = lastOperand(parameterAddition);
+    ASSERT_NE(parameter, nullptr);
+    ASSERT_NE(parameterUse, nullptr);
+    EXPECT_EQ(vpi_compare_objects(parameterUse, parameter), 1);
+  }
+
+  for (std::string_view name : {"repeat_literal", "repeat_formal"}) {
+    SCOPED_TRACE(name);
+    auto declaration = member(unit, vpiSequenceDecl, name);
+    ASSERT_NE(declaration, nullptr);
+    auto formal = member(declaration, vpiSeqFormalDecl, "n");
+    ASSERT_NE(formal, nullptr);
+    auto delay = keep(vpi_handle(vpiExpr, declaration));
+    ASSERT_NE(delay, nullptr);
+    auto replication = lastOperand(delay);
+    ASSERT_NE(replication, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, replication), vpiMultiConcatOp);
+    auto operands = vpi_iterate(vpiOperand, replication);
+    ASSERT_NE(operands, nullptr);
+    auto count = keep(vpi_scan(operands));
+    auto value = keep(vpi_scan(operands));
+    ASSERT_NE(count, nullptr);
+    ASSERT_NE(value, nullptr);
+    EXPECT_EQ(vpi_scan(operands), nullptr);
+    if (name == "repeat_literal") {
+      s_vpi_value number{};
+      number.format = vpiIntVal;
+      vpi_get_value(count, &number);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      EXPECT_EQ(number.value.integer, 2);
+      EXPECT_EQ(vpi_compare_objects(value, formal), 1);
+    } else {
+      EXPECT_EQ(vpi_compare_objects(count, formal), 1);
+    }
+  }
+
+  auto moduleEnum = member(top, vpiSequenceDecl, "module_enum");
+  ASSERT_NE(moduleEnum, nullptr);
+  auto moduleParameter = member(top, vpiParameter, "MODULE_ENUM");
+  ASSERT_NE(moduleParameter, nullptr);
+  auto moduleBody = keep(vpi_handle(vpiExpr, moduleEnum));
+  ASSERT_NE(moduleBody, nullptr);
+  auto moduleAddition = lastOperand(moduleBody);
+  ASSERT_NE(moduleAddition, nullptr);
+  auto moduleParameterUse = lastOperand(moduleAddition);
+  ASSERT_NE(moduleParameterUse, nullptr);
+  EXPECT_EQ(vpi_compare_objects(moduleParameterUse, moduleParameter), 1);
+
+  auto contextualSequence = member(top, vpiSequenceDecl, "instance_bounds");
+  ASSERT_NE(contextualSequence, nullptr);
+  auto contextualBody = keep(vpi_handle(vpiExpr, contextualSequence));
+  ASSERT_NE(contextualBody, nullptr);
+  auto contextualOperands = vpi_iterate(vpiOperand, contextualBody);
+  ASSERT_NE(contextualOperands, nullptr);
+  ASSERT_NE(keep(vpi_scan(contextualOperands)), nullptr);
+  ASSERT_NE(keep(vpi_scan(contextualOperands)), nullptr);
+  for (char *path :
+       {const_cast<char *>("top.left_i"), const_cast<char *>("top.right_i")}) {
+    auto instance = keep(vpi_handle_by_name(path, nullptr));
+    ASSERT_NE(instance, nullptr);
+    auto effective = member(instance, vpiParameter, "K");
+    ASSERT_NE(effective, nullptr);
+    auto addition = keep(vpi_scan(contextualOperands));
+    ASSERT_NE(addition, nullptr);
+    auto occurrence = lastOperand(addition);
+    ASSERT_NE(occurrence, nullptr);
+    EXPECT_EQ(vpi_compare_objects(occurrence, effective), 1);
+  }
+  EXPECT_EQ(vpi_scan(contextualOperands), nullptr);
+
+  auto widthBody = compound("source_width");
+  ASSERT_NE(widthBody, nullptr);
+  auto outerAddition = lastOperand(widthBody);
+  ASSERT_NE(outerAddition, nullptr);
+  auto innerAddition = lastOperand(outerAddition);
+  ASSERT_NE(innerAddition, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, innerAddition), vpiAddOp);
+  auto literals = vpi_iterate(vpiOperand, innerAddition);
+  ASSERT_NE(literals, nullptr);
+  auto fixedWidth = keep(vpi_scan(literals));
+  ASSERT_NE(fixedWidth, nullptr);
+  EXPECT_EQ(vpi_get(vpiSize, fixedWidth), 32);
+  EXPECT_EQ(vpi_get(vpiSigned, fixedWidth), 0);
+  ASSERT_NE(keep(vpi_scan(literals)), nullptr);
+  EXPECT_EQ(vpi_scan(literals), nullptr);
+
+  for (const char *name : {"selected_member", "symbolic_handoff"}) {
     SCOPED_TRACE(name);
     auto declaration = member(unit, vpiSequenceDecl, name);
     ASSERT_NE(declaration, nullptr);

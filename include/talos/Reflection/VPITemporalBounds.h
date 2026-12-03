@@ -4,6 +4,7 @@
 #define TALOS_REFLECTION_VPITEMPORALBOUNDS_H
 
 #include <cstdint>
+#include <functional>
 
 namespace talos::reflection {
 
@@ -31,9 +32,9 @@ inline constexpr uint32_t firstVPITemporalBound(uint32_t code) {
 
 // The caller has already verified operator arity. IEEE 1800-2023 37.52
 // and 37.54 give these bounds exact slots and distinct omission rules.
-template <typename ReadBound>
+template <typename ReadBound, typename EqualSymbolic = std::equal_to<uint64_t>>
 bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
-                            ReadBound readBound) {
+                            ReadBound readBound, EqualSymbolic equalSymbolic = {}) {
   uint32_t first = firstVPITemporalBound(code);
   if (first >= count)
     return true;
@@ -54,8 +55,8 @@ bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
   // order are checked at binding. The symbolic value identifies the formal.
   if (lower.kind == VPITemporalBound::Symbolic ||
       upper.kind == VPITemporalBound::Symbolic)
-    return lower.kind != upper.kind || lower.value != upper.value ||
-           code == 90 || code == 91;
+    return lower.kind != upper.kind || code == 90 || code == 91 ||
+           !equalSymbolic(lower.value, upper.value);
   if (upper.kind != VPITemporalBound::Finite)
     return false;
   return upper.value > lower.value ||
