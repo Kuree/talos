@@ -874,6 +874,64 @@ TEST(GeneratedDesignDatabase, CompilationUnitConstantCallBounds) {
     EXPECT_EQ(operands.size(), 3u);
     return operands.size() == 3 ? operands.back() : nullptr;
   };
+  for (auto [sequence, system, spelling, result] :
+       {std::tuple{"builtin_closed", "$clog2", "$clog2(9)", 4},
+        std::tuple{"builtin_dependent", "$clog2", "$clog2(n)", -1},
+        std::tuple{"builtin_same", "$clog2", "$clog2(n)", -1},
+        std::tuple{"builtin_bits_formal", "$bits", "$bits(n)", 16},
+        std::tuple{"builtin_bits_variable", "$bits", "$bits(query_value)",
+                   4}}) {
+    SCOPED_TRACE(sequence);
+    auto call = sequenceCall(unit, sequence);
+    ASSERT_NE(call, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, call), vpiSysFuncCall);
+    EXPECT_EQ(vpi_get(vpiUserDefn, call), 0);
+    EXPECT_EQ(vpi_get(vpiFuncType, call), vpiIntFunc);
+    EXPECT_EQ(vpi_get(vpiSize, call), 32);
+    EXPECT_STREQ(vpi_get_str(vpiName, call), system);
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, call), spelling);
+    EXPECT_EQ(vpi_handle(vpiFunction, call), nullptr);
+    EXPECT_EQ(vpi_handle(vpiUserSystf, call), nullptr);
+    auto scope = keep(vpi_handle(vpiScope, call));
+    ASSERT_NE(scope, nullptr);
+    EXPECT_EQ(vpi_compare_objects(scope, unit), 1);
+    auto arguments = scan(vpiArgument, call);
+    ASSERT_EQ(arguments.size(), 1u);
+    if (std::string_view(sequence) == "builtin_closed") {
+      EXPECT_EQ(integer(arguments.front()), 9);
+    } else if (std::string_view(sequence) == "builtin_bits_variable") {
+      auto variable = member(unit, vpiVariables, "query_value");
+      ASSERT_NE(variable, nullptr);
+      EXPECT_EQ(vpi_compare_objects(arguments.front(), variable), 1);
+    } else {
+      auto declaration = member(unit, vpiSequenceDecl, sequence);
+      ASSERT_NE(declaration, nullptr);
+      auto formal = member(declaration, vpiSeqFormalDecl, "n");
+      ASSERT_NE(formal, nullptr);
+      EXPECT_EQ(vpi_compare_objects(arguments.front(), formal), 1);
+    }
+    if (result >= 0) {
+      EXPECT_EQ(integer(call), result);
+    } else {
+      s_vpi_value unresolved{};
+      unresolved.format = vpiIntVal;
+      vpi_get_value(call, &unresolved);
+      EXPECT_GT(vpi_chk_error(nullptr), 0);
+    }
+  }
+
+  auto selectedQuery = sequenceCall(unit, "builtin_bits_select");
+  ASSERT_NE(selectedQuery, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, selectedQuery), vpiConstant);
+  EXPECT_EQ(integer(selectedQuery), 2);
+
+  auto queryVariable = member(unit, vpiVariables, "query_value");
+  ASSERT_NE(queryVariable, nullptr);
+  auto uses = scan(vpiUse, queryVariable);
+  EXPECT_TRUE(llvm::any_of(uses, [](vpiHandle use) {
+    return vpi_get(vpiType, use) == vpiContAssign;
+  }));
+
   auto sibling = sequenceCall(otherUnit, "sibling_call");
   ASSERT_NE(sibling, nullptr);
   auto siblingScope = keep(vpi_handle(vpiScope, sibling));

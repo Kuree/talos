@@ -827,6 +827,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool realArithmetic = false;
     bool letTemplate = false;
     DictionaryAttr lexicalBound{};
+    StringAttr systemCallSpelling{};
     LocationAttr sourceLocation{};
     FlatSymbolRefAttr enumTypespec{};
   };
@@ -921,7 +922,8 @@ VPIExpressionMaterializer::resolveImpl(
     return success();
   };
   auto appendBoundOperand = [&](size_t index, Operation *source,
-                                Attribute value) -> LogicalResult {
+                                Attribute value,
+                                bool typeQuery = false) -> LogicalResult {
     if (auto reference = dyn_cast<SymbolRefAttr>(value)) {
       auto *declaration = sourceSymbols.lookupSymbolIn(module, reference);
       if (isa_and_nonnull<semantic::SVEnumValueSymbolOp>(declaration)) {
@@ -950,7 +952,9 @@ VPIExpressionMaterializer::resolveImpl(
       auto endpoint = declarations.resolveDeclaration(declaration);
       if (!endpoint ||
           !(reflection::isVPIAssertionFormal(endpoint->kind) ||
-            reflection::isVPIConstantDeclaration(endpoint->kind))) {
+            reflection::isVPIConstantDeclaration(endpoint->kind) ||
+            (typeQuery &&
+             reflection::isVPIVariableOrNetDeclaration(endpoint->kind)))) {
         missingLexicalBound = true;
         return success();
       }
@@ -1003,8 +1007,9 @@ VPIExpressionMaterializer::resolveImpl(
       if (!left || !right)
         return false;
       ArrayAttr leftChildren, rightChildren;
-      if (auto function = left.getAs<SymbolRefAttr>("function")) {
-        if (function != right.get("function") ||
+      if (left.get("function") || left.get("system_function")) {
+        if (left.get("function") != right.get("function") ||
+            left.get("system_function") != right.get("system_function") ||
             left.get("type") != right.get("type") ||
             left.get("result") != right.get("result"))
           return false;
@@ -1131,26 +1136,32 @@ VPIExpressionMaterializer::resolveImpl(
       continue;
     Operation *source = plan[index].source;
     if (auto tree = plan[index].lexicalBound) {
-      if (auto reference = tree.getAs<SymbolRefAttr>("function")) {
-        auto target =
-            sourceSymbols.lookupSymbolIn<semantic::SVSubroutineSymbolOp>(
-                module, reference);
-        auto endpoint = declarations.resolveDeclaration(target);
-        if (!endpoint || endpoint->kind != uint32_t(Kind::Function))
-          return unsupported();
-        auto type = dyn_cast_if_present<semantic::SubroutineType>(
-            target.getSemanticType().value_or(Type{}));
-        auto signature =
-            type ? dyn_cast<FunctionType>(type.getSignature()) : FunctionType{};
+      auto reference = tree.getAs<SymbolRefAttr>("function");
+      auto system = tree.getAs<StringAttr>("system_function");
+      if (reference || system) {
+        std::optional<VPIExpressionEndpoint> endpoint;
         auto arguments = tree.getAs<ArrayAttr>("arguments");
         Type returnType = tree.getAs<TypeAttr>("type").getValue();
-        if (!signature || signature.getNumInputs() != arguments.size() ||
-            signature.getNumResults() != 1 ||
-            signature.getResult(0) != returnType)
-          return source->emitError("lexical function call disagrees with its "
-                                   "source signature"),
-                 failure();
-        plan[index].kind = uint32_t(Kind::FuncCall);
+        if (reference) {
+          auto target =
+              sourceSymbols.lookupSymbolIn<semantic::SVSubroutineSymbolOp>(
+                  module, reference);
+          endpoint = declarations.resolveDeclaration(target);
+          if (!endpoint || endpoint->kind != uint32_t(Kind::Function))
+            return unsupported();
+          auto type = dyn_cast_if_present<semantic::SubroutineType>(
+              target.getSemanticType().value_or(Type{}));
+          auto signature = type ? dyn_cast<FunctionType>(type.getSignature())
+                                : FunctionType{};
+          if (!signature || signature.getNumInputs() != arguments.size() ||
+              signature.getNumResults() != 1 ||
+              signature.getResult(0) != returnType)
+            return source->emitError("lexical function call disagrees with its "
+                                     "source signature"),
+                   failure();
+        }
+        plan[index].kind =
+            uint32_t(system ? Kind::SysFuncCall : Kind::FuncCall);
         plan[index].sourceLocation = tree.getAs<LocationAttr>("location");
         if (auto result = tree.getAs<DictionaryAttr>("result")) {
           if (failed(retainBoundValue(plan[index], result, source)))
@@ -1164,13 +1175,20 @@ VPIExpressionMaterializer::resolveImpl(
           plan[index].type = *normalized;
           plan[index].semantic = *semantics;
         }
-        Planned callee{source, endpoint};
-        callee.kind = endpoint->kind;
-        callee.identifier = tree.getAs<StringAttr>("spelling");
-        if (failed(appendChild(index, std::move(callee))))
-          return failure();
+        auto spelling = tree.getAs<StringAttr>("spelling");
+        if (system) {
+          plan[index].systemCallSpelling = spelling;
+        } else {
+          Planned callee{source, endpoint};
+          callee.kind = endpoint->kind;
+          callee.identifier = spelling;
+          if (failed(appendChild(index, std::move(callee))))
+            return failure();
+        }
         for (Attribute argument : arguments)
-          if (failed(appendBoundOperand(index, source, argument)))
+          if (failed(
+                  appendBoundOperand(index, source, argument,
+                                     system && system.getValue() == "$bits")))
             return failure();
         if (missingLexicalBound)
           return unsupported();
@@ -2315,6 +2333,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (spelling)
         occurrence->setAttr("unbased_literal_spelling", spelling);
     }
+    if (node.systemCallSpelling)
+      occurrence->setAttr("lexical_system_call", node.systemCallSpelling);
     if (node.enumTypespec)
       sim::set<sim::metadata::VpiEnumTypespec>(occurrence, node.enumTypespec);
     if (reflection::isVPIClockingReference(node.kind))

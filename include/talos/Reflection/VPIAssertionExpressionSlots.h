@@ -98,6 +98,19 @@ inline constexpr bool isVPILetFormalSlot(uint32_t source, uint32_t selector,
            selector == uint32_t(Rel::ExprRel)));
 }
 
+inline constexpr bool isVPILexicalFunctionCall(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::FuncCall) ||
+         kind == uint32_t(VPIObjectKind::SysFuncCall);
+}
+
+inline constexpr std::string_view lexicalSystemFunction(std::string_view text) {
+  size_t end = text.find('(');
+  if (end == std::string_view::npos || text.back() != ')')
+    return {};
+  auto name = text.substr(0, end);
+  return name == "$clog2" || name == "$bits" ? name : std::string_view{};
+}
+
 // A written assertion formal has no storage in the lexical declaration.
 // A contextual expression may refer to its declaration instead.
 inline constexpr bool isVPIAssertionFormalOperandSlot(uint32_t source,
@@ -111,7 +124,7 @@ inline constexpr bool isVPIAssertionFormalOperandSlot(uint32_t source,
   if (iterate)
     return (source == uint32_t(Kind::Operation) &&
             selector == uint32_t(Rel::OperandRel)) ||
-           (source == uint32_t(Kind::FuncCall) &&
+           (isVPILexicalFunctionCall(source) &&
             selector == uint32_t(Rel::ArgumentRel));
   if (source == uint32_t(Kind::SequenceDecl))
     return target == uint32_t(Kind::SeqFormalDecl) &&
@@ -264,7 +277,7 @@ inline constexpr bool isVPIStructuredAssertionExpression(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::EventControl) ||
          kind == uint32_t(VPIObjectKind::DelayControl) ||
          kind == uint32_t(VPIObjectKind::SequenceInst) ||
-         kind == uint32_t(VPIObjectKind::FuncCall);
+         isVPILexicalFunctionCall(kind);
 }
 
 inline constexpr VPIObjectKind vpiInvocationDeclaration(uint32_t kind) {
@@ -289,6 +302,8 @@ inline constexpr bool validVPIAssertionExpressionArity(uint32_t kind,
   case VPIObjectKind::SequenceInst:
   case VPIObjectKind::FuncCall:
     return count >= 1;
+  case VPIObjectKind::SysFuncCall:
+    return count == 1;
   case VPIObjectKind::EventControl:
   case VPIObjectKind::DelayControl:
   case VPIObjectKind::ClockingBlock:
@@ -367,6 +382,8 @@ vpiAssertionOperandRanges(uint32_t kind, uint32_t count) {
   case Kind::MulticlockSequenceExpr:
     return {
         {{uint32_t(Kind::ClockedSeq), 0, count, true}, {0, count, 0, false}}};
+  case Kind::SysFuncCall:
+    return {{{uint32_t(Rel::ArgumentRel), 0, 1, true}, {0, count, 0, false}}};
   case Kind::SequenceInst:
   case Kind::FuncCall:
     return {{{uint32_t(vpiInvocationDeclaration(kind)), 0, 1, false},
@@ -447,6 +464,8 @@ inline constexpr bool isVPIComputedChildRelation(uint32_t kind,
     return selector == uint32_t(VPIRelationKind::DelayRel);
   if (isVPIClockingReference(kind))
     return selector == uint32_t(VPIRelationKind::PrefixRel);
+  if (kind == uint32_t(VPIObjectKind::SysFuncCall))
+    return selector == uint32_t(VPIRelationKind::ArgumentRel);
   if (!isVPIStructuredAssertionExpression(kind))
     return isVPIExpressionChildRelation(selector);
   for (auto range : vpiAssertionOperandRanges(kind, 2))

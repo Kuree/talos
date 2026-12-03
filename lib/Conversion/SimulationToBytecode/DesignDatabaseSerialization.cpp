@@ -6231,14 +6231,29 @@ SmallVector<uint8_t> serializeDesignDatabase(
             code = 0;
             frozen = expressionMatchProjection;
           }
+          auto systemCall =
+              node->getAttrOfType<StringAttr>("lexical_system_call");
           if (operands.size() >= expressionCursorLimit ||
-              expressionChildren[node].size() + bool(subject) >=
+              expressionChildren[node].size() + bool(subject) +
+                      bool(systemCall) >=
                   expressionCursorLimit - operands.size()) {
             node.emitOpError(
                 "expression operands exceed the compact cursor limit");
             return {};
           }
           uint32_t first = static_cast<uint32_t>(operands.size());
+          if (systemCall) {
+            auto scope = callScope();
+            if (!scope || leaves.size() >= (uint32_t{1} << 31)) {
+              node.emitOpError("lexical system call has no exact scope");
+              return {};
+            }
+            // No function declaration exists for a built-in. Reserve one
+            // private leaf slot for its spelling and exact lexical scope.
+            operands.push_back((uint32_t{1} << 31) | uint32_t(leaves.size()));
+            leaves.push_back(UINT32_MAX);
+            shapes.push_back({*scope, 0, systemCall});
+          }
           auto appendOperand = [&](Operation *use,
                                    sim::VPIObjectRefAttr reference,
                                    StringAttr identifier) -> LogicalResult {

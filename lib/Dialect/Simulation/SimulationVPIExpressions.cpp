@@ -184,11 +184,12 @@ struct Endpoint {
                    : integralWidth(semantic).value_or(0)) {}
 };
 std::optional<VPIConstantValue> constantLeaf(const Endpoint &endpoint) {
-  if (!endpoint.frozen || (endpoint.kind != uint32_t(Kind::Constant) &&
-                           endpoint.kind != uint32_t(Kind::Parameter) &&
-                           endpoint.kind != uint32_t(Kind::SpecParam) &&
-                           endpoint.kind != uint32_t(Kind::EnumConst) &&
-                           endpoint.kind != uint32_t(Kind::FuncCall)))
+  if (!endpoint.frozen ||
+      (endpoint.kind != uint32_t(Kind::Constant) &&
+       endpoint.kind != uint32_t(Kind::Parameter) &&
+       endpoint.kind != uint32_t(Kind::SpecParam) &&
+       endpoint.kind != uint32_t(Kind::EnumConst) &&
+       !reflection::isVPILexicalFunctionCall(endpoint.kind)))
     return std::nullopt;
   auto planes = dyn_cast<ArrayAttr>(endpoint.frozen.getValue());
   if (!planes || planes.size() != 2)
@@ -400,7 +401,18 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     return emitOpError(
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
-  bool lexicalCall = getVpiKind() == uint32_t(Kind::FuncCall);
+  bool lexicalCall = reflection::isVPILexicalFunctionCall(getVpiKind());
+  auto spelling = (*this)->getAttrOfType<StringAttr>("lexical_system_call");
+  if (getVpiKind() == uint32_t(Kind::SysFuncCall)) {
+    if (!spelling ||
+        reflection::lexicalSystemFunction(spelling.getValue()).empty() ||
+        llvm::any_of(spelling.getValue(), [](unsigned char byte) {
+          return byte < 32 || byte == 127;
+        }))
+      return emitOpError("requires a valid lexical system call spelling");
+  } else if ((*this)->hasAttr("lexical_system_call")) {
+    return emitOpError("system call spelling belongs to a lexical SysFuncCall");
+  }
   if (lexicalCall && (getDefinitionAttr() || getMatchedSubjectAttr() ||
                       sourceOnly || getSourceFlagsAttr()))
     return emitOpError("requires exact lexical function call metadata");
@@ -536,6 +548,11 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     auto semantics = getVpiTypeAttr();
     bool floating =
         (minTypMax && isFloating(semantics)) || isRealArithmetic(*this);
+    if (spelling && (!semantics || !semantics.getIsSigned() ||
+                     (semantics.getKind() != VPITypeKind::Integer &&
+                      semantics.getKind() != VPITypeKind::Int) ||
+                     integralWidth(semantics) != 32))
+      return emitOpError("lexical system call requires a signed 32-bit result");
     if (!type || (floating ? (!type.getValue().isF64() || getDefinitionAttr())
                            : ((!isIntegral(semantics) && !enumTypespec) ||
                               !getPackedScalarType(type.getValue()) ||
@@ -1286,7 +1303,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
       if (!parent ||
           (parent.getSourceFlags() != reflection::expressionLexicalBound &&
-           !(parent.getVpiKind() == uint32_t(Kind::FuncCall) &&
+           !(reflection::isVPILexicalFunctionCall(parent.getVpiKind()) &&
              expression.getSelector() == uint32_t(Relation::ArgumentRel))))
         return expression.emitOpError(
             "enum constant requires a lexical bound operand");
@@ -1499,7 +1516,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
 
     bool letTemplate =
         expression.getSourceFlags() == reflection::expressionLetTemplate;
-    bool lexicalCall = expression.getVpiKind() == uint32_t(Kind::FuncCall);
+    bool lexicalCall =
+        reflection::isVPILexicalFunctionCall(expression.getVpiKind());
+    auto systemCall =
+        expression->getAttrOfType<StringAttr>("lexical_system_call");
+    bool typeQuery = systemCall && reflection::lexicalSystemFunction(
+                                       systemCall.getValue()) == "$bits";
     bool lexicalBound = lexicalCall || expression.getSourceFlags() ==
                                            reflection::expressionLexicalBound;
     if (lexicalBound) {
@@ -1507,7 +1529,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
       auto flags = parent ? parent.getSourceFlags().value_or(0) : 0;
       bool callArgument =
-          parent && parent.getVpiKind() == uint32_t(Kind::FuncCall) &&
+          parent && reflection::isVPILexicalFunctionCall(parent.getVpiKind()) &&
           expression.getSelector() == uint32_t(Relation::ArgumentRel);
       bool boundOperand =
           parent &&
@@ -1637,9 +1659,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         auto boundChild = dyn_cast_if_present<SimVPIExpressionDeclOp>(
             target->second.operation);
         bool boundOperator =
-            boundChild && (boundChild.getSourceFlags() ==
-                               reflection::expressionLexicalBound ||
-                           boundChild.getVpiKind() == uint32_t(Kind::FuncCall));
+            boundChild &&
+            (boundChild.getSourceFlags() ==
+                 reflection::expressionLexicalBound ||
+             reflection::isVPILexicalFunctionCall(boundChild.getVpiKind()));
         auto type = target->second.semantic;
         while (type && type.getKind() == VPITypeKind::PackedArray &&
                type.getChildren().size() == 1)
@@ -1656,8 +1679,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             lexicalCall && relation.getSelector() == uint32_t(Kind::Function) &&
             target->second.kind == uint32_t(Kind::Function) &&
             bool(get<metadata::VpiExpressionIdentifier>(relation));
+        bool queriedDeclaration =
+            typeQuery &&
+            relation.getSelector() == uint32_t(Relation::ArgumentRel) &&
+            target->second.semantic &&
+            reflection::isVPIVariableOrNetDeclaration(target->second.kind);
         lexicalOperand = isBoundFormal(target->second) || boundOperator ||
-                         lexicalConstant || declaration;
+                         lexicalConstant || declaration || queriedDeclaration;
         if (!lexicalOperand)
           return relation.emitOpError(
               "lexical bound requires integral constants or exact formals");
@@ -1822,8 +1850,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       }
       bool operand = selector == uint32_t(Relation::OperandRel);
       if (assertionStructure)
-        for (auto slot :
-             reflection::vpiAssertionOperandRanges(expression.getVpiKind(), 2))
+        for (auto slot : reflection::vpiAssertionOperandRanges(
+                 expression.getVpiKind(), systemCall ? 1 : 2))
           if (slot.count && slot.selector == selector)
             operand = slot.iterate;
       if (relation.getMode() !=
@@ -1842,6 +1870,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  ? &found->second.front()
                  : nullptr;
     };
+    if (systemCall) {
+      if (children.size() != 1 || !one(Relation::ArgumentRel))
+        return expression.emitOpError(
+            "lexical system call requires one argument");
+      continue;
+    }
     if (lexicalCall) {
       auto callee = one(static_cast<Relation>(Kind::Function));
       auto arguments = children.find(uint32_t(Relation::ArgumentRel));
@@ -2015,10 +2049,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             dyn_cast_if_present<SimVPIExpressionDeclOp>(endpoint.operation);
         if (literal &&
             (literal.getSourceFlags() == reflection::expressionLexicalBound ||
-             literal.getVpiKind() == uint32_t(Kind::FuncCall))) {
+             reflection::isVPILexicalFunctionCall(literal.getVpiKind()))) {
           if (!lexicalAssertion(expression, /*bodyOnly=*/true))
             return {};
-          if (literal.getVpiKind() == uint32_t(Kind::FuncCall)) {
+          if (reflection::isVPILexicalFunctionCall(literal.getVpiKind())) {
             if (auto value = constantLeaf(endpoint)) {
               auto known = knownVPIConstantInteger(
                   *value, endpoint.semantic.getIsSigned());
@@ -2048,7 +2082,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
               if (auto op = dyn_cast_if_present<SimVPIExpressionDeclOp>(
                       child->second.operation);
                   op) {
-                if (op.getVpiKind() == uint32_t(Kind::FuncCall))
+                if (reflection::isVPILexicalFunctionCall(op.getVpiKind()))
                   return {Bound::Symbolic, index};
                 if (op.getSourceFlags() == reflection::expressionLexicalBound)
                   pending.push_back(op);
@@ -2076,7 +2110,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           return true;
         if (leftRoot.kind != rightRoot.kind ||
             (leftRoot.kind != uint32_t(Kind::Operation) &&
-             leftRoot.kind != uint32_t(Kind::FuncCall)))
+             !reflection::isVPILexicalFunctionCall(leftRoot.kind)))
           return false;
         auto getOperands = [&](SimVPIExpressionDeclOp op) {
           SmallVector<const Endpoint *> result;
@@ -2134,6 +2168,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
               return {};
             };
             if (function(leftOp) != function(rightOp))
+              return false;
+          } else if (lhs->kind == uint32_t(Kind::SysFuncCall)) {
+            if (reflection::lexicalSystemFunction(
+                    leftOp->getAttrOfType<StringAttr>("lexical_system_call")
+                        .getValue()) !=
+                reflection::lexicalSystemFunction(
+                    rightOp->getAttrOfType<StringAttr>("lexical_system_call")
+                        .getValue()))
               return false;
           } else if (leftOp.getOpType() != rightOp.getOpType()) {
             return false;

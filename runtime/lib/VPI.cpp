@@ -6988,7 +6988,8 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     };
     while (!pending.empty()) {
       Pending &current = pending.back();
-      bool frozenCall = current.info.kind == vpiFuncCall;
+      bool frozenCall =
+          talos::reflection::isVPILexicalFunctionCall(current.info.kind);
       bool minTypMax = current.info.kind == vpiOperation &&
                        current.info.code == vpiMinTypMaxOp;
       uint32_t activeOperand =
@@ -7303,7 +7304,8 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
   }
   VPIExpressionInfo expression{};
   // Constant calls read their frozen result through the packed value path.
-  if (source.form == VPIObjectForm::Design && source.exactType != vpiFuncCall &&
+  if (source.form == VPIObjectForm::Design &&
+      !talos::reflection::isVPILexicalFunctionCall(source.exactType) &&
       talos_rt_cached_vpi_expression(handle->owner->context, source.cursor,
                                      &expression) == TALOS_RT_OK)
     return readExpressionValue(handle, expression, value, unknown);
@@ -14400,8 +14402,16 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       return vpiUndefined;
     }
   }
+  if (property == vpiUserDefn && handle->form == VPIObjectForm::Design &&
+      !handle->statement && vpiTypeForHandle(handle) == vpiSysFuncCall) {
+    VPIExpressionInfo expression{};
+    if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                       &expression) == TALOS_RT_OK)
+      return 0;
+  }
   if (property == vpiFuncType && handle->form == VPIObjectForm::Design &&
-      !handle->statement && vpiTypeForHandle(handle) == vpiFuncCall) {
+      !handle->statement &&
+      talos::reflection::isVPILexicalFunctionCall(vpiTypeForHandle(handle))) {
     VPIExpressionInfo expression{};
     talos_rt_design_semantic_type_info_v1 semantic{};
     if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
@@ -15759,7 +15769,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         append(spelling);
         continue;
       }
-      if (item.kind == vpiFuncCall) {
+      if (talos::reflection::isVPILexicalFunctionCall(item.kind)) {
         const uint8_t *spelling = nullptr;
         uint64_t size = 0;
         if (talos_rt_cached_vpi_expression_operand_identifier(
@@ -16665,6 +16675,26 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
           (info.capabilities & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) == 0)
         return nullptr;
     }
+    if (property == vpiName && objectType == vpiSysFuncCall &&
+        handle->form == VPIObjectForm::Design && !handle->statement) {
+      const uint8_t *spelling = nullptr;
+      uint64_t size = 0;
+      if (talos_rt_cached_vpi_expression_operand_identifier(
+              handle->owner->context, handle->cursor, 0, &spelling, &size) ==
+          TALOS_RT_OK) {
+        auto name = talos::reflection::lexicalSystemFunction(
+            std::string_view(reinterpret_cast<const char *>(spelling), size));
+        TALOS_RT_TRY {
+          scratch = name;
+          return scratch.data();
+        }
+        TALOS_RT_CATCH_ALL {
+          setError(handle->owner, "VPI name buffer is out of memory",
+                   vpiSystem);
+          return nullptr;
+        }
+      }
+    }
     __vpiHandle callee;
     __vpiHandle *nameSource = handle;
     if (property == vpiName && objectType == vpiFuncCall &&
@@ -16821,8 +16851,13 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
   } else {
     if (!allowProtectedSource(handle, "vpi_get_value"))
       return;
+    VPIExpressionInfo call{};
+    const auto type = vpiTypeForHandle(handle);
     if (handle->form == VPIObjectForm::Design &&
-        vpiTypeForHandle(handle) == vpiFuncCall) {
+        (type == vpiFuncCall ||
+         (type == vpiSysFuncCall &&
+          talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                         &call) == TALOS_RT_OK))) {
       VPIFrozenValue frozen{};
       if (talos_rt_cached_vpi_frozen_value(
               handle->owner->context, handle->cursor, &frozen) != TALOS_RT_OK) {

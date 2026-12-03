@@ -64,29 +64,57 @@ sequence enum_call;
   1 ##(count(TWO)) 1;
 endsequence
 
+logic [3:0] query_value;
+sequence builtin_closed;
+  1 ##($clog2(9)) 1;
+endsequence
+
+sequence builtin_dependent(int n, bit a, bit b);
+  a ##($clog2(n)) b;
+endsequence
+
+sequence builtin_same(int n, bit a, bit b);
+  a ##[$clog2(n):$clog2((n))] b;
+endsequence
+
+sequence builtin_bits_formal(shortint n);
+  1 ##($bits(n)) 1;
+endsequence
+
+sequence builtin_bits_variable;
+  1 ##($bits(query_value)) 1;
+endsequence
+
+sequence builtin_bits_select;
+  1 ##($bits(query_value[1:0])) 1;
+endsequence
+
 property next_call(int n, bit condition);
   nexttime[count(n)] condition;
 endproperty
 
 module top;
+  logic [3:0] query_copy;
+  assign query_copy = query_value;
   sequence module_call;
     1 ##(timing_functions::add(1)) 1;
   endsequence
 `ifdef EXECUTE
   bit clk, a = 1, b;
-  int named_hits, default_hits, closed_hits, equal_hits;
+  int named_hits, default_hits, closed_hits, equal_hits, builtin_hits;
   always #1 clk = !clk;
   cover sequence (@(posedge clk) named_call(1, a, b)) named_hits++;
   cover sequence (@(posedge clk) defaulted_call(1, a, b)) default_hits++;
   cover sequence (@(posedge clk) closed_call(a, b)) closed_hits++;
   cover sequence (@(posedge clk) equal_calls(2, a, b)) equal_hits++;
+  cover sequence (@(posedge clk) builtin_dependent(5, a, b)) builtin_hits++;
   initial begin
     #2 a = 0;
     #4 b = 1;
     #2 b = 0;
     #4;
     if (named_hits != 1 || default_hits != 1 || closed_hits != 1 ||
-        equal_hits != 1)
+        equal_hits != 1 || builtin_hits != 1)
       $fatal(1, "incorrect constant call after elaboration");
     $finish;
   end

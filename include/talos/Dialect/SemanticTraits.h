@@ -988,7 +988,9 @@ inline LogicalResult verifyLexicalAssertionBounds(Operation *op,
         auto node = dyn_cast<DictionaryAttr>(current);
         if (!node)
           return op->emitOpError("invalid compound lexical bound operand");
-        if (auto callee = node.getAs<SymbolRefAttr>("function")) {
+        auto function = node.getAs<SymbolRefAttr>("function");
+        auto system = node.getAs<StringAttr>("system_function");
+        if (function || system) {
           auto args = node.getAs<ArrayAttr>("arguments");
           auto spelling = node.getAs<StringAttr>("spelling");
           auto result = node.getAs<DictionaryAttr>("result");
@@ -997,6 +999,15 @@ inline LogicalResult verifyLexicalAssertionBounds(Operation *op,
               !node.getAs<TypeAttr>("type") ||
               node.size() != (result ? 6u : 5u))
             return op->emitOpError("invalid lexical function call");
+          if (system) {
+            StringRef name = system.getValue();
+            StringRef source = spelling.getValue();
+            if (function || args.size() != 1 ||
+                (name != "$clog2" && name != "$bits") ||
+                !source.consume_front(name) || !source.starts_with('(') ||
+                !source.ends_with(')'))
+              return op->emitOpError("invalid lexical system function call");
+          }
           if (result) {
             auto type = result.getAs<TypeAttr>("type");
             auto spelling = result.getAs<StringAttr>("value");

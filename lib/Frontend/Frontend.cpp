@@ -8617,11 +8617,28 @@ private:
         return nullptr;
       return function;
     };
+    auto systemFunction =
+        [](const InvocationExpressionSyntax &call) -> std::string_view {
+      auto *name = call.left->template as_if<SystemNameSyntax>();
+      if (!name)
+        return {};
+      auto text = name->systemIdentifier.valueText();
+      return text == "$clog2" || text == "$bits" ? text : std::string_view{};
+    };
+    auto writtenArgument =
+        [](const PropertyExprSyntax *argument) -> const ExpressionSyntax * {
+      auto *property =
+          argument ? argument->as_if<SimplePropertyExprSyntax>() : nullptr;
+      auto *sequence = property
+                           ? property->expr->as_if<SimpleSequenceExprSyntax>()
+                           : nullptr;
+      return sequence && !sequence->repetition ? &*sequence->expr : nullptr;
+    };
     auto containsFunction = [&](const ExpressionSyntax *source) {
       bool found = false;
       AllSyntaxVisitor calls([&](const SyntaxNode &node) {
         if (auto *call = node.template as_if<InvocationExpressionSyntax>())
-          found |= findFunction(*call) != nullptr;
+          found |= !systemFunction(*call).empty() || findFunction(*call);
       });
       if (source)
         calls.visit(*source);
@@ -8649,6 +8666,55 @@ private:
           return formalReference(*formal);
         }
       if (auto *call = source.template as_if<InvocationExpressionSyntax>()) {
+        if (auto system = systemFunction(*call); !system.empty()) {
+          if (!call->arguments || call->arguments->parameters.size() != 1)
+            return {};
+          auto *argument = (*call->arguments->parameters.begin())
+                               ->template as_if<OrderedArgumentSyntax>();
+          auto *syntax = writtenArgument(argument ? &*argument->expr : nullptr);
+          if (!syntax)
+            return {};
+          auto *bound = ast::Expression::bind(source, context)
+                            .template as_if<ast::CallExpression>();
+          if (!bound || !bound->isSystemCall() ||
+              bound->arguments().size() != 1)
+            return {};
+          bool dependent = false;
+          Attribute actual = self(self, *syntax, dependent);
+          if (!actual && system == "$bits") {
+            const auto &operand = *bound->arguments().front();
+            auto *symbol = operand.kind == ast::ExpressionKind::NamedValue
+                               ? operand.getSymbolReference()
+                               : nullptr;
+            if (symbol && (symbol->kind == ast::SymbolKind::Variable ||
+                           symbol->kind == ast::SymbolKind::Net)) {
+              actual = exactReference(*symbol);
+              if (!actual)
+                actual = getSemanticSymbolReference(*symbol);
+            }
+          }
+          if (!actual)
+            return {};
+          sawFormal |= dependent;
+          const auto &returnType = *bound->type;
+          NamedAttrList captured;
+          captured.set("system_function", builder.getStringAttr(system));
+          captured.set("type",
+                       TypeAttr::get(typeConverter.convert(returnType)));
+          captured.set("arguments", builder.getArrayAttr({actual}));
+          captured.set("location",
+                       sourceLocation(source.sourceRange().start()));
+          captured.set("spelling",
+                       builder.getStringAttr(spellWrittenSyntax(source)));
+          if (!dependent || system == "$bits") {
+            auto result = frozenInteger(returnType, context.tryEval(*bound));
+            if (!result && !dependent)
+              return {};
+            if (result)
+              captured.set("result", result);
+          }
+          return captured.getDictionary(builder.getContext());
+        }
         auto *function = findFunction(*call);
         if (!function || !call->arguments)
           return {};
@@ -8690,14 +8756,10 @@ private:
         for (auto [formal, actual] : llvm::zip(formals, actuals)) {
           Attribute value;
           if (actual) {
-            auto *property = actual->template as_if<SimplePropertyExprSyntax>();
-            auto *sequence =
-                property
-                    ? property->expr->template as_if<SimpleSequenceExprSyntax>()
-                    : nullptr;
-            if (!sequence || sequence->repetition)
+            auto *syntax = writtenArgument(actual);
+            if (!syntax)
               return {};
-            value = self(self, *sequence->expr, dependent);
+            value = self(self, *syntax, dependent);
           } else if (auto *defaultValue = formal->getDefaultValue()) {
             ast::ASTContext defaultContext(
                 *formal->getParentScope(),
