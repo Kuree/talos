@@ -740,15 +740,16 @@ FailureOr<std::optional<VPIExpressionEndpoint>>
 VPIExpressionMaterializer::resolveDelayList(Operation *source,
                                             ArrayRef<Operation *> delays,
                                             sim::VPIObjectRefAttr owner,
-                                            uint32_t ownerKind,
-                                            uint64_t scope) {
+                                            uint32_t ownerKind, uint64_t scope,
+                                            Operation *lexicalOwner) {
   if (delays.empty())
     return std::optional<VPIExpressionEndpoint>{};
   using Rel = reflection::VPIRelationKind;
   return resolveImpl(delays.size() == 1 ? delays.front() : source, owner,
                      ownerKind, scope, uint32_t(Rel::DelayRel),
                      sim::VPIRelationMode::Handle, 0, true, false, nullptr,
-                     delays.size() == 1 ? ArrayRef<Operation *>{} : delays);
+                     delays.size() == 1 ? ArrayRef<Operation *>{} : delays,
+                     lexicalOwner);
 }
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -756,7 +757,8 @@ VPIExpressionMaterializer::resolveImpl(
     Operation *expression, sim::VPIObjectRefAttr owner, uint32_t ownerKind,
     uint64_t scope, uint32_t selector, sim::VPIRelationMode mode,
     uint64_t ordinal, bool materialize, bool sequenceOnly,
-    Operation *sequenceClock, ArrayRef<Operation *> pathDelayList) {
+    Operation *sequenceClock, ArrayRef<Operation *> pathDelayList,
+    Operation *lexicalOwner) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
@@ -1200,7 +1202,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (isa<semantic::SVNamedValueExpressionOp>(source)) {
         auto reference =
             source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        auto module = source->getParentOfType<ModuleOp>();
+        // A detached primitive delay has no parent module of its own.
+        auto module = design->getParentOfType<ModuleOp>();
         auto *declaration =
             reference && module
                 ? sourceSymbols.lookupSymbolIn(module, reference)
@@ -1210,12 +1213,17 @@ VPIExpressionMaterializer::resolveImpl(
         // Only an exact unqualified reference to a lexical ancestor's direct
         // declaration supplies a raw identifier. Imported/hierarchical names
         // need their complete source reference syntax in a later extension.
-        bool lexical = false;
-        for (auto *parent = source->getParentOp(); parent;
-             parent = parent->getParentOp())
-          lexical |= declaration && declaration->getParentOp() == parent;
-        if (lexical && name && !name.empty())
-          plan[index].identifier = name;
+        if (name && !name.empty()) {
+          auto hasLexicalParent = [&](Operation *parent) {
+            for (; parent; parent = parent->getParentOp())
+              if (declaration->getParentOp() == parent)
+                return true;
+            return false;
+          };
+          if (hasLexicalParent(source->getParentOp()) ||
+              hasLexicalParent(lexicalOwner))
+            plan[index].identifier = name;
+        }
       }
       continue;
     }
@@ -2458,6 +2466,7 @@ static LogicalResult materializeAssertionExpressions(
 LogicalResult materializeVPISpecify(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
     const llvm::StringMap<DescriptorInfo> &descriptors, OpBuilder &builder,
+    ArrayRef<std::pair<Operation *, Operation *>> primitiveDelays,
     uint64_t designPrecisionFs, bool negativeChecksEnabled,
     bool enableVPITimingWrites,
     const llvm::DenseSet<Operation *> &solvedNegativeCorners) {
@@ -2475,7 +2484,7 @@ LogicalResult materializeVPISpecify(
     if (check->hasAttr("vpi_timing_check_conditions"))
       checks.push_back(check);
   });
-  if (paths.empty() && checks.empty())
+  if (paths.empty() && checks.empty() && primitiveDelays.empty())
     return success();
 
   VPIExpressionMaterializer expressions(design, descriptors, builder);
@@ -2494,6 +2503,33 @@ LogicalResult materializeVPISpecify(
   auto reference = [&](FlatSymbolRefAttr symbol) {
     return sim::VPIObjectRefAttr::get(builder.getContext(), symbol);
   };
+  // IEEE 1800-2023 37.11 and 37.35 expose the authored delay on primitive
+  // objects and arrays, independently of the effective numeric delay bank.
+  for (auto [source, delay] : primitiveDelays) {
+    auto name = sim::get<sim::metadata::VpiAnchor>(source);
+    if (!name)
+      continue;
+    auto anchor =
+        symbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(design, name);
+    if (!anchor)
+      return source->emitOpError("primitive delay has no VPI owner");
+    auto operands = getChildren(delay);
+    if (operands.empty() ||
+        operands.size() >
+            reflection::vpiPrimitiveDelayMaxArity(anchor.getVpiKind()) ||
+        (isa<ir::SVDelayControlOp>(delay) && operands.size() != 1))
+      return delay->emitOpError("invalid primitive delay arity");
+    auto owner = reference(name);
+    auto result = expressions.resolveDelayList(
+        delay, operands, owner, anchor.getVpiKind(),
+        anchor.getEnclosingScopeId(), source);
+    if (failed(result))
+      return failure();
+    if (*result)
+      sim::SimVPIRelationDeclOp::create(builder, getSemanticLocation(delay),
+                                        owner, uint32_t(Relation::DelayRel),
+                                        Mode::Handle, 0, (**result).reference);
+  }
   auto integerProperty = [&](uint32_t selector, uint32_t value) {
     return sim::VPIPropertyAttr::get(builder.getContext(),
                                      builder.getI32IntegerAttr(selector),

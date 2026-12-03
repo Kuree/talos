@@ -87,7 +87,8 @@ public:
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
   resolveDelayList(mlir::Operation *source,
                    mlir::ArrayRef<mlir::Operation *> delays,
-                   sim::VPIObjectRefAttr owner, uint32_t ownerKind, uint64_t scope);
+                   sim::VPIObjectRefAttr owner, uint32_t ownerKind,
+                   uint64_t scope, mlir::Operation *lexicalOwner = nullptr);
 
 private:
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -96,7 +97,8 @@ private:
               sim::VPIRelationMode mode, uint64_t ordinal, bool materialize,
               bool sequenceOnly = false,
               mlir::Operation *sequenceClock = nullptr,
-              mlir::ArrayRef<mlir::Operation *> pathDelayList = {});
+              mlir::ArrayRef<mlir::Operation *> pathDelayList = {},
+              mlir::Operation *lexicalOwner = nullptr);
   sim::SimDesignOp design;
   VPIExpressionResolver declarations;
   mlir::OpBuilder &builder;
@@ -122,8 +124,12 @@ mlir::LogicalResult materializeVPIAttributes(
     const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder);
 mlir::LogicalResult materializeVPISpecify(
     sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
-    const llvm::StringMap<DescriptorInfo> &descriptors, mlir::OpBuilder &builder,
-    uint64_t designPrecisionFs, bool negativeChecksEnabled, bool enableVPITimingWrites,
+    const llvm::StringMap<DescriptorInfo> &descriptors,
+    mlir::OpBuilder &builder,
+    llvm::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>>
+        primitiveDelays,
+    uint64_t designPrecisionFs, bool negativeChecksEnabled,
+    bool enableVPITimingWrites,
     const llvm::DenseSet<mlir::Operation *> &solvedNegativeCorners);
 /// The descriptor path that names the delayed copy of the timing-check signal at
 /// `sourcePath`.

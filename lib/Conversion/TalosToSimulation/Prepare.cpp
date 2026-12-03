@@ -1136,7 +1136,10 @@ void TalosSimPreparePass::runOnOperation() {
     bool getpattern = false;
     bool stacktrace = false;
   } rareFeatures;
+  SmallVector<std::pair<Operation *, Operation *>> primitiveAuthoredDelays;
   semanticRoot->walk([&](Operation *op) {
+    if (op->hasAttr("vpi_primitive_authored_delay"))
+      primitiveAuthoredDelays.emplace_back(op->getParentOp(), op);
     if (isa<semantic::SVCheckerInstanceBodySymbolOp>(op)) {
       rareFeatures.checkers = true;
     } else if (isa<semantic::SVProceduralCheckerStatementOp>(op)) {
@@ -1153,6 +1156,26 @@ void TalosSimPreparePass::runOnOperation() {
       rareFeatures.stacktrace |= name == "$stacktrace";
     }
   });
+  // This inventory is source-only. Keep it out of primitive terminal
+  // discovery, capture analysis and actor bodies.
+  std::unique_ptr<Block> delayExpressions;
+  if (!primitiveAuthoredDelays.empty()) {
+    delayExpressions = std::make_unique<Block>();
+    llvm::SmallPtrSet<Operation *, 8> owners;
+    for (auto [owner, delay] : primitiveAuthoredDelays) {
+      if (!isa_and_nonnull<semantic::SVPrimitiveInstanceSymbolOp,
+                           semantic::SVInstanceArraySymbolOp>(owner) ||
+          !isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
+              delay) ||
+          !owners.insert(owner).second) {
+        delay->emitOpError("requires one exact primitive delay owner");
+        signalPassFailure();
+        return;
+      }
+      delay->remove();
+      delayExpressions->push_back(delay);
+    }
+  }
   if (rareFeatures.proceduralCheckers)
     bindProceduralCheckerClocks(semanticRoot, coveragePlanBuilder);
   if (rareFeatures.triggered)
@@ -11001,10 +11024,10 @@ void TalosSimPreparePass::runOnOperation() {
           design, *preparedUnits, descriptors, assertions, builder)))
     return abort();
   if (preserveVPIMethodBindings &&
-      (failed(materializeVPISpecify(design, semanticRoot, descriptors, builder,
-                                    designPrecisionFs, negativeChecksEnabled,
-                                    enableVPITimingWrites,
-                                    solvedNegativeCorners)) ||
+      (failed(materializeVPISpecify(
+           design, semanticRoot, descriptors, builder, primitiveAuthoredDelays,
+           designPrecisionFs, negativeChecksEnabled, enableVPITimingWrites,
+           solvedNegativeCorners)) ||
        failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
                                        descriptors, builder))))
     return abort();

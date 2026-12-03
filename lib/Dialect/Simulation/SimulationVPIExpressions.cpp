@@ -610,11 +610,20 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     return failure();
   SymbolTableCollection referenceSymbols;
   std::optional<DenseSet<Attribute>> caseItems;
+  SmallVector<std::pair<SimVPIRelationDeclOp, SimVPIObjectAnchorOp>>
+      primitiveDelays;
   bool hasClockingSkew = false;
   for (auto relation : design.getOps<SimVPIRelationDeclOp>()) {
     hasClockingSkew |=
         relation.getSelector() == uint32_t(Relation::InputSkewRel) ||
         relation.getSelector() == uint32_t(Relation::OutputSkewRel);
+    if (relation.getSelector() == uint32_t(Relation::DelayRel) &&
+        relation.getSource().getKind() == VPIObjectRefKind::Symbol)
+      if (auto anchor =
+              referenceSymbols.lookupNearestSymbolFrom<SimVPIObjectAnchorOp>(
+                  relation, relation.getSource().getSymbol());
+          anchor && reflection::isVPIPrimitiveDelayOwner(anchor.getVpiKind()))
+        primitiveDelays.emplace_back(relation, anchor);
     if (relation.getSelector() == uint32_t(Relation::MatchItemRel)) {
       auto source = relation.getSource();
       auto projection =
@@ -676,7 +685,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (!expression.getDefinitionAttr())
       expressions.push_back(expression);
   }
-  if (expressions.empty() && !hasClockingSkew) {
+  if (expressions.empty() && !hasClockingSkew && primitiveDelays.empty()) {
     for (auto relation : design.getOps<SimVPIRelationDeclOp>())
       if (get<metadata::VpiExpressionIdentifier>(relation)) {
         auto reference = relation.getSource();
@@ -863,6 +872,92 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         .push_back(relation);
     outgoing[relation.getSource()].push_back(relation);
     incoming[relation.getTarget()].push_back(relation);
+  }
+  if (!primitiveDelays.empty()) {
+    struct ArityProof {
+      uint64_t members = 0;
+      uint64_t typedMembers = 0;
+      unsigned limit = 3;
+    };
+    DenseMap<FlatSymbolRefAttr, ArityProof> proofs;
+    for (auto [relation, anchor] : primitiveDelays)
+      proofs.try_emplace(FlatSymbolRefAttr::get(anchor.getSymNameAttr()));
+    auto updateProofs = [&](SimVPIObjectAnchorOp anchor, auto update) {
+      auto updateOwner = [&](FlatSymbolRefAttr owner) {
+        auto entry = proofs.find(owner);
+        if (entry != proofs.end())
+          update(entry->second);
+      };
+      updateOwner(FlatSymbolRefAttr::get(anchor.getSymNameAttr()));
+      if (anchor.getParentAttr() && anchor.getMemberIndices())
+        updateOwner(anchor.getParentAttr());
+    };
+    auto inlineSubtype =
+        [](SimVPIObjectAnchorOp anchor) -> std::optional<uint32_t> {
+      if (auto properties =
+              anchor->getAttrOfType<VPIPropertySetAttr>("vpi_properties"))
+        for (auto property :
+             properties.getProperties().getAsRange<VPIPropertyAttr>())
+          if (property.getSelector().getInt() == 33)
+            if (auto value = dyn_cast<IntegerAttr>(property.getValue()))
+              return value.getUInt();
+      return {};
+    };
+    auto retainSubtype = [](ArityProof &proof, uint32_t kind,
+                            uint32_t subtype) {
+      const auto *primitive = reflection::findVPIBuiltinPrimitive(subtype);
+      if (kind != uint32_t(Kind::Udp) &&
+          (!primitive || primitive->objectKind != kind))
+        return;
+      ++proof.typedMembers;
+      proof.limit = std::min(
+          proof.limit, reflection::vpiPrimitiveDelayMaxArity(kind, subtype));
+    };
+    for (auto anchor : design.getOps<SimVPIObjectAnchorOp>()) {
+      uint32_t kind = anchor.getVpiKind();
+      if (!reflection::vpiObjectSetContains(
+              reflection::VPIObjectSetID::PrimitiveConcreteObjects, kind))
+        continue;
+      updateProofs(anchor, [&](ArityProof &proof) {
+        ++proof.members;
+        if (kind == uint32_t(Kind::Udp))
+          retainSubtype(proof, kind, 0);
+        else if (auto subtype = inlineSubtype(anchor))
+          retainSubtype(proof, kind, *subtype);
+      });
+    }
+    for (auto binding : design.getOps<SimVPIDefinitionBindingOp>()) {
+      auto anchor = symbols.lookupSymbolIn<SimVPIObjectAnchorOp>(
+          design, binding.getSourceAttr());
+      if (!anchor)
+        continue;
+      updateProofs(anchor, [&](ArityProof &proof) {
+        if (inlineSubtype(anchor))
+          return;
+        auto definition = symbols.lookupSymbolIn<SimVPIDefinitionDeclOp>(
+            design, binding.getDefinitionAttr());
+        if (definition && definition.getPrimitiveType())
+          retainSubtype(proof, anchor.getVpiKind(),
+                        *definition.getPrimitiveType());
+      });
+    }
+    for (auto [relation, anchor] : primitiveDelays) {
+      unsigned arity = 1;
+      if (auto target = endpoints.find(relation.getTarget());
+          target != endpoints.end())
+        if (auto expression =
+                dyn_cast<SimVPIExpressionDeclOp>(target->second.operation);
+            expression &&
+            expression.getOpType() == reflection::vpiPathDelayListOperation)
+          arity = llvm::count_if(outgoing[relation.getTarget()], [](auto edge) {
+            return edge.getSelector() == uint32_t(Relation::OperandRel);
+          });
+      const auto &proof =
+          proofs.find(FlatSymbolRefAttr::get(anchor.getSymNameAttr()))->second;
+      if (!proof.members || proof.typedMembers != proof.members ||
+          arity > proof.limit)
+        return relation.emitOpError("invalid primitive subtype delay arity");
+    }
   }
   // Resolve only immutable arithmetic. This walk precedes the complete
   // ownership proof, so it checks cycles, exact operand ordering, arity and
@@ -1176,6 +1271,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool pathDelay = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
                      owner->second.kind == uint32_t(Kind::ModPath) &&
                      expression.getSelector() == uint32_t(Relation::DelayRel);
+    bool primitiveDelay =
+        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+        expression.getSelector() == uint32_t(Relation::DelayRel) &&
+        reflection::isVPIPrimitiveDelayOwner(owner->second.kind);
     bool timingCheckDelay =
         owner->second.kind == uint32_t(Kind::Tchk) &&
         expression.getSelector() == uint32_t(Relation::DelayRel);
@@ -1187,9 +1286,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         (expression.getSelector() == uint32_t(Relation::ExprRel) ||
          expression.getSelector() == uint32_t(Relation::ConditionRel));
     if (expression.getOpType() == reflection::vpiPathDelayListOperation &&
-        !pathDelay && !timingCheckDelay)
-      return expression.emitOpError(
-          "delay list must be owned by its module path or timing check");
+        !pathDelay && !timingCheckDelay && !primitiveDelay)
+      return expression.emitOpError("delay list must be owned by its module "
+                                    "path, timing check, or primitive");
     bool caseLabel = owner->second.kind == uint32_t(Kind::CaseItem) &&
                      expression.getSelector() == uint32_t(Relation::ExprRel);
     if (!ownerExpression && expression.getMode() != VPIRelationMode::Handle &&
@@ -1240,7 +1339,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (!ownerExpression && !ownerStatement && !ownerPort && !ownerTerminal &&
         !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !propertyArgument && !declarationExpression &&
-        !pathCondition && !pathDelay && !timingCheckDelay &&
+        !pathCondition && !pathDelay && !timingCheckDelay && !primitiveDelay &&
         !timingCheckArgument && !timingCheckEvent)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
@@ -1685,10 +1784,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                       reflection::expressionTemporal;
       uint32_t code = *expression.getOpType();
       uint32_t count = operands->second.size();
-      if (temporal ? !reflection::validVPITemporalArity(code, count)
-          : code == reflection::vpiPathDelayListOperation
-              ? !reflection::validVPIPathDelayListArity(count)
-              : !reflection::validVPISourceOnlyArity(code, count))
+      bool delayList = code == reflection::vpiPathDelayListOperation;
+      if (temporal    ? !reflection::validVPITemporalArity(code, count)
+          : delayList ? !reflection::validVPIPathDelayListArity(count)
+                      : !reflection::validVPISourceOnlyArity(code, count))
         return expression.emitOpError(
             "source-only operator requires its exact ordered operands");
       if (zero && (knownInteger(operands->second.front()) != 0 ||

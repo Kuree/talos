@@ -3988,7 +3988,7 @@ bool isZeroReplicationNode(const uint8_t *node) {
 
 bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
                                  const uint8_t *recipe, uint32_t operand,
-                                 bool authoredPathDelay = false) {
+                                 bool authoredDelay = false) {
   TALOS_RT_TRY {
     std::vector<uint32_t> pending{operand};
     while (!pending.empty()) {
@@ -4008,11 +4008,21 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
       auto kind =
           static_cast<talos::reflection::VPIObjectKind>(read16(expression));
       if (kind == talos::reflection::VPIObjectKind::Constant) {
-        if (authoredPathDelay && read32(expression + 4) == UINT32_MAX)
+        if (authoredDelay && read32(expression + 4) == UINT32_MAX)
           return false;
         continue;
       }
-      bool delayList = authoredPathDelay && current == 0 &&
+      if (kind == talos::reflection::VPIObjectKind::LetExpr) {
+        if (read32(expression + 4) == UINT32_MAX || read32(expression + 12) < 2)
+          return false;
+        // IEEE 1800-2023 11.12. Constancy depends on the substituted body.
+        uint64_t expansion =
+            uint64_t{read32(recipe + 12)} + read32(expression + 8);
+        pending.push_back(read32(database.data + database.expressionOperands +
+                                 expansion * kExpressionOperandSize));
+        continue;
+      }
+      bool delayList = authoredDelay && current == 0 &&
                        kind == talos::reflection::VPIObjectKind::Operation &&
                        read16(expression + 2) ==
                            talos::reflection::vpiPathDelayListOperation;
@@ -4025,7 +4035,7 @@ bool expressionOperandIsConstant(const Database &database, const uint8_t *root,
         return false;
       uint64_t first = uint64_t{read32(recipe + 12)} + read32(expression + 8);
       uint32_t start = 0, end = read32(expression + 12);
-      if (!authoredPathDelay &&
+      if (!authoredDelay &&
           kind == talos::reflection::VPIObjectKind::Operation &&
           read16(expression + 2) == talos::reflection::vpiMinTypMaxOperation) {
         start = talos::reflection::vpiMinTypMaxOperand(read32(expression + 28));
@@ -4353,7 +4363,8 @@ bool validateExpressions(
     std::vector<std::pair<uint64_t, uint64_t>> &matchOwners,
     std::vector<std::pair<uint32_t, uint32_t>> &letFormalProofs,
     const std::vector<std::pair<uint32_t, uint32_t>> &attributeTargets,
-    std::unordered_map<uint32_t, uint64_t> &specifyTermSignals) {
+    std::unordered_map<uint32_t, uint64_t> &specifyTermSignals,
+    std::unordered_map<uint32_t, unsigned> &primitiveDelayArities) {
   using Kind = talos::reflection::VPIObjectKind;
   using Rel = talos::reflection::VPIRelationKind;
   using Mode = talos::reflection::VPITraversalMode;
@@ -5065,6 +5076,11 @@ bool validateExpressions(
     bool pathDelay = table == talos::reflection::TableKind::StaticObject &&
                      ownerKind == uint32_t(Kind::ModPath) &&
                      selector == uint16_t(Rel::DelayRel);
+    bool primitiveDelay =
+        (table == talos::reflection::TableKind::Object ||
+         table == talos::reflection::TableKind::StaticObject) &&
+        selector == uint16_t(Rel::DelayRel) &&
+        talos::reflection::isVPIPrimitiveDelayOwner(ownerKind);
     bool timingCheckDelay =
         table == talos::reflection::TableKind::StaticObject &&
         ownerKind == uint32_t(Kind::Tchk) &&
@@ -5103,7 +5119,7 @@ bool validateExpressions(
         ownerKind != uint32_t(Kind::PrimTerm) && !orderedArgument &&
         !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !pathExpression && !pathDelay &&
-        !timingCheckDelay && !timingCheckEvent &&
+        !timingCheckDelay && !primitiveDelay && !timingCheckEvent &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::LetDecl) ||
@@ -5219,7 +5235,7 @@ bool validateExpressions(
                  !(letScope && talos::reflection::isVPILetFormalSlot(
                                    ownerKind, selector, iterate, leaf.kind)))
         return false;
-      if (!recipe && (pathDelay || timingCheckDelay) &&
+      if (!recipe && (pathDelay || timingCheckDelay || primitiveDelay) &&
           (!talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
            (timingCheckDelay && talos::reflection::vpiTimingCheckLimitCount(
                                     read16(database.data + owner + 30)) != 1)))
@@ -5280,16 +5296,25 @@ bool validateExpressions(
                                          leaf.cursor);
       }
     }
-    if (!recipe)
+    if (!recipe) {
+      if (primitiveDelay)
+        primitiveDelayArities.try_emplace(read32(root), 1);
       continue;
+    }
     const uint8_t *rootNode = expressionNode(database, recipe, 0);
     Kind rootKind = static_cast<Kind>(read16(rootNode));
     bool delayList =
         rootKind == Kind::Operation &&
         read16(rootNode + 2) == talos::reflection::vpiPathDelayListOperation;
-    if (delayList && !pathDelay && !timingCheckDelay)
+    if (delayList && !pathDelay && !timingCheckDelay && !primitiveDelay)
       return false;
-    if ((pathDelay || timingCheckDelay) &&
+    if (primitiveDelay) {
+      unsigned arity = delayList ? read32(rootNode + 12) : 1;
+      if (arity > talos::reflection::vpiPrimitiveDelayMaxArity(ownerKind))
+        return false;
+      primitiveDelayArities.try_emplace(read32(root), arity);
+    }
+    if ((pathDelay || timingCheckDelay || primitiveDelay) &&
         !expressionOperandIsConstant(database, root, recipe, 0, true))
       return false;
     if (timingCheckDelay && talos::reflection::vpiTimingCheckLimitCount(
@@ -9231,9 +9256,10 @@ bool validateDatabaseImpl(const Database &database) {
   if (!unprovenPrimitiveWrites.empty())
     return false;
   std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
+  std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
                            matchOwners, letFormalProofs, attributeTargets,
-                           specifyTermSignals))
+                           specifyTermSignals, primitiveDelayArities))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
@@ -10006,6 +10032,13 @@ bool validateDatabaseImpl(const Database &database) {
             found == specparams.end() || (found->second & 2))
           return false;
         found->second |= 2;
+      }
+      if (selector == uint32_t(Rel::DelayRel) &&
+          isVPIPrimitiveDelayOwner(sourceKind)) {
+        if (!isVPIConstantDeclaration(targetKind))
+          return false;
+        primitiveDelayArities.try_emplace(
+            relationEndpoint(sourceTable, sourceIndex), 1);
       }
       if (targetKind == uint32_t(Kind::Tchk) &&
           selector == uint32_t(Kind::Tchk)) {
@@ -11731,6 +11764,33 @@ bool validateDatabaseImpl(const Database &database) {
                   }))
     return false;
 
+  auto validPrimitiveDelayArity = [&](uint32_t owner, uint32_t kind,
+                                      unsigned arity) {
+    using namespace talos::reflection;
+    if (kind == uint32_t(VPIObjectKind::Udp))
+      return arity <= vpiPrimitiveDelayMaxArity(kind);
+    auto subtype = primitiveTypes.find(owner);
+    const auto *primitive = subtype == primitiveTypes.end()
+                                ? nullptr
+                                : findVPIBuiltinPrimitive(subtype->second);
+    return primitive && primitive->objectKind == kind &&
+           arity <= vpiPrimitiveDelayMaxArity(kind, subtype->second);
+  };
+  for (auto [owner, arity] : primitiveDelayArities) {
+    using namespace talos::reflection;
+    uint64_t offset = 0;
+    if (!packedObjectReferenceOffset(database, owner, offset))
+      return false;
+    uint32_t kind = objectReferenceVPIKind(database, offset);
+    if (vpiObjectSetContains(VPIObjectSetID::PrimitiveConcreteObjects, kind)) {
+      if (!validPrimitiveDelayArity(owner, kind, arity))
+        return false;
+    } else if (unpackTableIndexKind(owner) != TableKind::Object) {
+      // Arrays must have an indexed member table for the subtype proof below.
+      return false;
+    }
+  }
+
   std::unordered_set<uint32_t> checkedEventArrays;
   std::vector<bool> relationIndexedObjects(database.objectCount, false);
   std::vector<bool> usedDimensions(database.relationIndexDimensionCount, false);
@@ -12018,6 +12078,13 @@ bool validateDatabaseImpl(const Database &database) {
     if (!talos::reflection::tryPackTableIndex(
             talos::reflection::TableKind::Object, sourceIndex, packedArray))
       return false;
+    if (!primitiveDelayArities.empty() &&
+        talos::reflection::isVPIPrimitiveDelayOwner(sourceKind)) {
+      auto arity = primitiveDelayArities.find(packedArray);
+      if (arity != primitiveDelayArities.end() &&
+          !validPrimitiveDelayArity(packedTarget, targetKind, arity->second))
+        return false;
+    }
     if (eventArrayStorage.count(packedArray) != 0 &&
         boundEvents.count(packedTarget) != 0)
       return false;
@@ -14416,11 +14483,25 @@ physicalRelations: {
 }
   uint64_t first = lowerBoundRelation(database, table, sourceIndex,
                                       compactSelector, iterate);
-  if (first == database.relationCount)
+  if (first == database.relationCount ||
+      !relationMatches(relationAt(database, first), table, sourceIndex,
+                       compactSelector, iterate)) {
+    using namespace talos::reflection;
+    if (!iterate && selector == uint32_t(VPIRelationKind::DelayRel) &&
+        table == TableKind::Object &&
+        vpiObjectSetContains(VPIObjectSetID::PrimitiveConcreteObjects,
+                             objectReferenceVPIKind(database, source.offset))) {
+      VPIArrayMemberInfo member{};
+      if (designVPIArrayMember(database, source, &member) == TALOS_RT_OK &&
+          vpiObjectSetContains(VPIObjectSetID::PrimitiveArrayObjects,
+                               member.arrayType))
+        // Primitive array members share the declaration's one delay occurrence.
+        return designVPIRelationRange(database, member.array, selector, false,
+                                      outRange);
+    }
     return TALOS_RT_EOF;
+  }
   auto relation = relationAt(database, first);
-  if (!relationMatches(relation, table, sourceIndex, compactSelector, iterate))
-    return TALOS_RT_EOF;
   uint16_t sourceType = talos::reflection::unpackRelationSourceKind(
       relation.getSourceKindAndTable());
   const auto *edge =

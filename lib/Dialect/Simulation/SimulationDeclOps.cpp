@@ -6740,6 +6740,13 @@ LogicalResult SimDesignOp::verifyRegions() {
             symbolDeclaration(relation.getTarget())))
       return relation.emitOpError(
           "clocking block requires a declarative event control");
+    if (relation.getSelector() == uint32_t(Rel::DelayRel) &&
+        reflection::isVPIPrimitiveDelayOwner(*sourceKind) &&
+        !reflection::isVPIConstantDeclaration(*targetKind) &&
+        !isa_and_nonnull<SimVPIExpressionDeclOp>(
+            symbolDeclaration(relation.getTarget())))
+      return relation.emitOpError(
+          "primitive delay must denote a constant expression");
     if (reflection::isVPIClockingSkewSlot(*sourceKind,
                                           relation.getSelector())) {
       auto target = dyn_cast_if_present<SimVPIExpressionDeclOp>(

@@ -6,6 +6,30 @@
 #include "talos/Reflection/VPIObjectModel.h.inc"
 
 namespace talos::reflection {
+inline constexpr bool isVPIPrimitiveDelayOwner(uint32_t kind) {
+  return vpiObjectSetContains(VPIObjectSetID::PrimitiveConcreteObjects, kind) ||
+         vpiObjectSetContains(VPIObjectSetID::PrimitiveArrayObjects, kind);
+}
+
+// IEEE 1800-2023 28.3 and 29.8. With no subtype, use the object kind's
+// structural bound until the built-in definition or array member is resolved.
+inline constexpr unsigned vpiPrimitiveDelayMaxArity(uint32_t kind,
+                                                    uint32_t subtype = 0) {
+  if (kind == uint32_t(VPIObjectKind::Udp) ||
+      kind == uint32_t(VPIObjectKind::UdpArray))
+    return 2;
+  switch (subtype) {
+  case 19: // rtran
+  case 22: // tran
+  case 25: // pullup
+  case 26: // pulldown
+    return 0;
+  default:
+    // Enable gates and MOS/CMOS switches admit delay3.
+    return !subtype || (subtype >= 9 && subtype <= 18) ? 3 : 2;
+  }
+}
+
 inline constexpr bool isVPIAssertionFormal(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::PropFormalDecl) ||
          kind == uint32_t(VPIObjectKind::SeqFormalDecl);

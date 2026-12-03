@@ -1073,6 +1073,250 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     vpi_release_handle(handle);
 }
 
+TEST(GeneratedDesignDatabase, PrimitiveAuthoredDelays) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  bool writable = std::string_view(profile) == "full";
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  auto objectIdentity = [&](std::string_view name) {
+    talos_rt_design_cursor_v1 cursor{};
+    auto status = talos_rt_cached_design_lookup(
+        raw, reinterpret_cast<const uint8_t *>(name.data()), name.size(),
+        &cursor);
+    EXPECT_EQ(status, TALOS_RT_OK);
+    uint32_t packed = UINT32_MAX;
+    if (status == TALOS_RT_OK) {
+      EXPECT_GE(cursor.offset, header.getObjectOffset());
+      uint64_t index =
+          (cursor.offset - header.getObjectOffset()) / ObjectLayout.size;
+      EXPECT_LT(index, header.getObjectCount());
+      EXPECT_TRUE(tryPackTableIndex(TableKind::Object, index, packed));
+    }
+    return packed;
+  };
+  uint32_t gatesOwner = objectIdentity("top.gates");
+  uint32_t spareOwner = objectIdentity("top.gates_spare");
+  ASSERT_NE(gatesOwner, UINT32_MAX);
+  ASSERT_NE(spareOwner, UINT32_MAX);
+  unsigned listBindings = 0;
+  uint64_t gatesBinding = 0;
+  for (uint64_t index = 0; index != directory.getExpressionRootBindingCount();
+       ++index) {
+    uint64_t offset = directory.getExpressionRootBindingOffset() +
+                      index * ExpressionRootBindingLayout.size;
+    ExpressionRootBindingView root(image.data() + offset);
+    if (root.getSelector() != vpiDelay || root.getTemplateIndex() == UINT32_MAX)
+      continue;
+    ExpressionTemplateView recipe(
+        image.data() + directory.getExpressionTemplateOffset() +
+        root.getTemplateIndex() * ExpressionTemplateLayout.size);
+    ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset() +
+                            recipe.getFirstNode() * ExpressionNodeLayout.size);
+    if (node.getKind() != vpiOperation || node.getCode() != vpiListOp)
+      continue;
+    ++listBindings;
+    if (root.getOwnerIndexAndTable() == gatesOwner) {
+      EXPECT_EQ(node.getOperandCount(), 3u);
+      gatesBinding = offset;
+    }
+  }
+  // One list per array and one for the gate under delay_mode_zero.
+  EXPECT_EQ(listBindings, 4u);
+  ASSERT_NE(gatesBinding, 0u);
+  auto key = [](ExpressionRootBindingView root) {
+    return std::tuple(root.getOwnerIndexAndTable(), root.getSelector(),
+                      root.getMode(), root.getOrdinal());
+  };
+  auto spareKey = std::tuple(spareOwner, uint16_t(vpiDelay), uint16_t(0), 0u);
+  uint64_t firstRoot = directory.getExpressionRootBindingOffset();
+  uint64_t afterRoot = gatesBinding + ExpressionRootBindingLayout.size;
+  if (gatesBinding != firstRoot)
+    ASSERT_LT(key(ExpressionRootBindingView(image.data() + gatesBinding -
+                                            ExpressionRootBindingLayout.size)),
+              spareKey);
+  if (afterRoot != firstRoot + directory.getExpressionRootBindingCount() *
+                                   ExpressionRootBindingLayout.size)
+    ASSERT_LT(spareKey,
+              key(ExpressionRootBindingView(image.data() + afterRoot)));
+  auto malformed = image;
+  // An ordinary buf does not admit a third authored delay operand.
+  ExpressionRootBindingWriter(malformed.data() + gatesBinding)
+      .setOwnerIndexAndTable(spareOwner);
+  HeaderWriter(malformed.data())
+      .setChecksum(talos_stable_image_checksum(
+          malformed.data(), malformed.size(), field::HeaderChecksum));
+  auto invalid = execution;
+  invalid.design_database = malformed.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+
+  auto lookup = [](const char *name) {
+    return vpi_handle_by_name(const_cast<char *>(name), nullptr);
+  };
+  auto operands = [](vpiHandle expression) {
+    llvm::SmallVector<vpiHandle, 3> results;
+    if (vpiHandle iterator = vpi_iterate(vpiOperand, expression))
+      while (vpiHandle operand = vpi_scan(iterator))
+        results.push_back(operand);
+    return results;
+  };
+  auto integerValue = [](vpiHandle expression) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(expression, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+  auto checkList = [&](vpiHandle delay, llvm::ArrayRef<int> values) {
+    ASSERT_NE(delay, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, delay), vpiOperation);
+    EXPECT_EQ(vpi_get(vpiOpType, delay), vpiListOp);
+    auto items = operands(delay);
+    ASSERT_EQ(items.size(), values.size());
+    for (auto [item, value] : llvm::zip_equal(items, values)) {
+      EXPECT_EQ(integerValue(item), value);
+      vpi_release_handle(item);
+    }
+  };
+  auto compare = [](vpiHandle actual, vpiHandle expected) {
+    ASSERT_NE(actual, nullptr);
+    EXPECT_EQ(vpi_compare_objects(actual, expected), 1);
+    vpi_release_handle(actual);
+  };
+
+  auto specparam = lookup("top.D");
+  auto single = lookup("top.single");
+  auto zero = lookup("top.zero");
+  auto absent = lookup("top.absent");
+  auto suppressed = lookup("top.suppressed.g");
+  auto letGate = lookup("top.let_gate");
+  for (vpiHandle handle :
+       {specparam, single, zero, absent, suppressed, letGate})
+    ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, specparam), vpiSpecParam);
+  compare(vpi_handle(vpiDelay, single), specparam);
+  auto explicitZero = vpi_handle(vpiDelay, zero);
+  ASSERT_NE(explicitZero, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, explicitZero), vpiConstant);
+  EXPECT_EQ(integerValue(explicitZero), 0);
+  EXPECT_EQ(vpi_handle(vpiDelay, absent), nullptr);
+  auto suppressedDelay = vpi_handle(vpiDelay, suppressed);
+  checkList(suppressedDelay, {2, 3});
+  auto letDelay = vpi_handle(vpiDelay, letGate);
+  ASSERT_NE(letDelay, nullptr);
+  // IEEE 1800-2023 37.57 makes the call a let expr. Slang expands it in place
+  // and keeps no call (Import/let-invocation-arguments-slang-xfail.sv), so the
+  // delay is the expanded constant.
+  EXPECT_EQ(vpi_get(vpiType, letDelay), vpiConstant);
+  EXPECT_EQ(integerValue(letDelay), 10);
+
+  auto gates = lookup("top.gates");
+  auto switches = lookup("top.switches");
+  auto udps = lookup("top.udps");
+  for (vpiHandle array : {gates, switches, udps}) {
+    ASSERT_NE(array, nullptr);
+    auto delay = vpi_handle(vpiDelay, array);
+    ASSERT_NE(delay, nullptr);
+    for (int index : {0, 1}) {
+      auto member = vpi_handle_by_index(array, index);
+      ASSERT_NE(member, nullptr);
+      compare(vpi_handle(vpiDelay, member), delay);
+      vpi_release_handle(member);
+    }
+    vpi_release_handle(delay);
+  }
+  auto switchDelay = vpi_handle(vpiDelay, switches);
+  auto udpDelay = vpi_handle(vpiDelay, udps);
+  checkList(switchDelay, {2, 3});
+  checkList(udpDelay, {8, 9});
+
+  auto gateDelay = vpi_handle(vpiDelay, gates);
+  EXPECT_EQ(vpi_get(vpiOpType, gateDelay), vpiListOp);
+  auto gateItems = operands(gateDelay);
+  ASSERT_EQ(gateItems.size(), 3u);
+  EXPECT_EQ(vpi_get(vpiOpType, gateItems[0]), vpiAddOp);
+  const char *additionSpelling = vpi_get_str(vpiDecompile, gateItems[0]);
+  ASSERT_NE(additionSpelling, nullptr);
+  EXPECT_TRUE(llvm::StringRef(additionSpelling).starts_with("\\D + "));
+  auto addition = operands(gateItems[0]);
+  ASSERT_EQ(addition.size(), 2u);
+  compare(addition[0], specparam);
+  EXPECT_EQ(integerValue(addition[1]), 1);
+  vpi_release_handle(addition[1]);
+  EXPECT_EQ(integerValue(gateItems[0]), 3);
+  EXPECT_EQ(vpi_get(vpiOpType, gateItems[1]), vpiMinTypMaxOp);
+  auto corners = operands(gateItems[1]);
+  ASSERT_EQ(corners.size(), 3u);
+  for (auto [index, corner] : llvm::enumerate(corners)) {
+    EXPECT_EQ(integerValue(corner), 4 + int(index));
+    vpi_release_handle(corner);
+  }
+  EXPECT_EQ(integerValue(gateItems[1]), writable ? 6 : 5);
+  EXPECT_EQ(vpi_get(vpiConstType, gateItems[2]), vpiTimeConst);
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, gateItems[2]), "7ns");
+
+  auto checkTicks = [](vpiHandle primitive, llvm::ArrayRef<uint32_t> ticks) {
+    s_vpi_time times[3]{};
+    s_vpi_delay query{};
+    query.da = times;
+    query.no_of_delays = ticks.size();
+    query.time_type = vpiSimTime;
+    vpi_get_delays(primitive, &query);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    for (auto [index, value] : llvm::enumerate(ticks)) {
+      EXPECT_EQ(times[index].high, 0u);
+      EXPECT_EQ(times[index].low, value);
+    }
+  };
+  checkTicks(suppressed, {0, 0});
+  auto first = vpi_handle_by_index(gates, 0);
+  auto other = vpi_handle_by_index(gates, 1);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(other, nullptr);
+  uint32_t fall = writable ? 6000 : 5000;
+  checkTicks(first, {3000, fall, 7000});
+  if (writable) {
+    s_vpi_time times[2]{};
+    times[0].low = 11;
+    times[1].low = 19;
+    s_vpi_delay write{};
+    write.da = times;
+    write.no_of_delays = 2;
+    write.time_type = vpiSimTime;
+    vpi_put_delays(first, &write);
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    checkTicks(first, {11, 19, 11});
+    checkTicks(other, {3000, fall, 7000});
+    compare(vpi_handle(vpiDelay, first), gateDelay);
+    EXPECT_EQ(integerValue(gateItems[0]), 3);
+    EXPECT_EQ(integerValue(gateItems[1]), 6);
+  }
+
+  for (auto item : gateItems)
+    vpi_release_handle(item);
+  for (vpiHandle handle :
+       {specparam, single, zero, absent, explicitZero, suppressed,
+        suppressedDelay, gates, gateDelay, switches, switchDelay, udps,
+        udpDelay, first, other, letGate, letDelay})
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, ModulePathRelations) {
   using namespace talos;
   using namespace talos::reflection;
