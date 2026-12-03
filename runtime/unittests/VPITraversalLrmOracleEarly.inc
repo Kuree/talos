@@ -72,6 +72,8 @@ add("37.12; 37.20; 37.85",
     vpiMemory, Mode::Iterate, S({vpiRegArray}), Order::None);
 add("37.20", S({vpiModule}), vpiMemory, Mode::Iterate, S({vpiRegArray}),
     Order::None);
+add("37.10; 37.20", S({vpiPackage, vpiInterface, vpiProgram}), vpiMemory,
+    Mode::Iterate, S({vpiRegArray}), Order::None);
 // 36.12.1 Table 36-10 details 2 and 6: an iterator alias of vpiReg.
 add("37.20; 36.12.1", S({vpiRegArray}), vpiMemoryWord, Mode::Iterate,
     S({vpiIntegerVar, vpiRealVar, vpiReg, vpiRegBit, vpiTimeVar,

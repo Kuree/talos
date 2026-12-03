@@ -2689,6 +2689,13 @@ static void checkCompilationUnits(bool joined, bool writable) {
     }
   }
   ASSERT_EQ(compactUnits.size(), joined ? 1u : 2u);
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    RelationView row(encoded.designDatabase.data() +
+                     header.getRelationOffset() + i * RelationLayout.size);
+    uint32_t kind = unpackRelationSourceKind(row.getSourceKindAndTable());
+    if (kind == vpiPackage || kind == vpiInterface || kind == vpiProgram)
+      EXPECT_NE(row.getSelector(), vpiMemory);
+  }
   for (uint64_t i = 0; i != header.getIndexCount(); ++i) {
     IndexView entry(encoded.designDatabase.data() + header.getIndexOffset() +
                     i * IndexLayout.size);
@@ -2800,6 +2807,49 @@ static void checkCompilationUnits(bool joined, bool writable) {
                            "$unit::unit_interconnect[1]"})
     EXPECT_EQ(lookup(name), nullptr) << name;
 
+  auto checkMemory = [&](vpiHandle scope, const char *name,
+                         const char *fullName, int firstIndex, int size) {
+    SCOPED_TRACE(fullName);
+    vpiHandle memories = vpi_iterate(vpiMemory, scope);
+    ASSERT_NE(memories, nullptr);
+    vpiHandle use = vpi_handle(vpiUse, memories);
+    ASSERT_NE(use, nullptr);
+    EXPECT_EQ(vpi_compare_objects(use, scope), 1);
+    vpi_release_handle(use);
+    vpiHandle memory = vpi_scan(memories);
+    ASSERT_NE(memory, nullptr);
+    EXPECT_EQ(vpi_scan(memories), nullptr);
+    EXPECT_EQ(vpi_get(vpiType, memory), vpiRegArray);
+    EXPECT_EQ(vpi_get(vpiSize, memory), size);
+    EXPECT_STREQ(vpi_get_str(vpiFullName, memory), fullName);
+    vpiHandle declared =
+        talos::test::findVPINamedMember(scope, vpiRegArray, name);
+    ASSERT_NE(declared, nullptr);
+    EXPECT_EQ(vpi_compare_objects(memory, declared), 1);
+    vpiHandle owner = vpi_handle(vpiInstance, memory);
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, scope), 1);
+    vpiHandle item = vpi_handle_by_index(memory, firstIndex);
+    ASSERT_NE(item, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, item), vpiIntVar);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(item, &value);
+    EXPECT_EQ(value.value.integer, 0);
+    if (writable) {
+      value.value.integer = 41 + firstIndex;
+      vpi_put_value(item, &value, nullptr, vpiNoDelay);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      vpiHandle sameItem = vpi_handle_by_index(declared, firstIndex);
+      ASSERT_NE(sameItem, nullptr);
+      vpi_get_value(sameItem, &value);
+      EXPECT_EQ(value.value.integer, 41 + firstIndex);
+      vpi_release_handle(sameItem);
+    }
+    for (vpiHandle handle : {item, owner, declared, memory})
+      vpi_release_handle(handle);
+  };
+
   vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
   ASSERT_NE(instances, nullptr);
   std::vector<vpiHandle> units, variables, typespecs, functions, counters,
@@ -2853,6 +2903,8 @@ static void checkCompilationUnits(bool joined, bool writable) {
     classes.push_back(klass);
 
     const bool hasArrays = localClassName == "LocalClass";
+    ASSERT_NO_FATAL_FAILURE(checkMemory(instance, "items", "$unit::items",
+                                        hasArrays ? 0 : 4, hasArrays ? 2 : 3));
     vpiHandle nets = vpi_iterate(vpiNet, instance);
     ASSERT_NE(nets, nullptr);
     std::vector<std::string> netNames;
@@ -3021,6 +3073,22 @@ static void checkCompilationUnits(bool joined, bool writable) {
   }
   vpiHandle package = lookup("p::");
   ASSERT_NE(package, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      checkMemory(package, "package_items", "p::package_items", 0, 2));
+  vpiHandle emptyMemory = lookup("empty_memory::");
+  ASSERT_NE(emptyMemory, nullptr);
+  EXPECT_EQ(vpi_iterate(vpiMemory, emptyMemory), nullptr);
+  vpi_release_handle(emptyMemory);
+  vpiHandle memoryInterface = lookup("top.memory_interface");
+  ASSERT_NE(memoryInterface, nullptr);
+  ASSERT_NO_FATAL_FAILURE(checkMemory(memoryInterface, "items",
+                                      "top.memory_interface.items", 0, 2));
+  vpi_release_handle(memoryInterface);
+  vpiHandle memoryProgram = lookup("top.memory_program");
+  ASSERT_NE(memoryProgram, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      checkMemory(memoryProgram, "items", "top.memory_program.items", 0, 2));
+  vpi_release_handle(memoryProgram);
   auto inferred =
       talos::test::findVPINamedMember(package, vpiNet, "package_inferred");
   ASSERT_NE(inferred, nullptr);

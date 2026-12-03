@@ -266,6 +266,10 @@ def VPIEarlyInstancePrograms : VPITraversalEdge<InstanceObjects, Program,
   IterateMode, ProgramObjects, NoOrder, "37.10", 0, AutomaticDirectChild>;
 def VPIEarlyInstanceProgramArrays : VPITraversalEdge<InstanceObjects,
   ProgramArray, IterateMode, ProgramArrayObjects, NoOrder, "37.10">;
+// These instance kinds project their existing vpiRegArray inventory.
+def VPIEarlyNonModuleInstanceMemories : VPITraversalEdge<
+  VPIObjectSet<"EarlyNonModuleMemoryInstances", [Package, Interface, Program]>,
+  Memory, IterateMode, RegArrayObjects, NoOrder, "37.10; 37.20">;
 def VPIEarlyInstanceNettypeDecls : VPITraversalEdge<InstanceObjects,
   NetTypedefRel, IterateMode, VPIEarlyNettypeDecls, NoOrder, "37.10">;
 def VPIEarlyNettypeInstance : VPITraversalEdge<VPIEarlyNettypeDecls,

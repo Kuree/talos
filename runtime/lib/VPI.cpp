@@ -13349,6 +13349,14 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
   }
   VPIRelationRange range{};
   talos_rt_status relationStatus = TALOS_RT_EOF;
+  // IEEE 1800-2023 37.10 and 37.20: vpiMemory returns array variables.
+  // Reuse the existing inventory for packages (including $unit), interfaces,
+  // and programs that have no explicit vpiMemory group.
+  const bool projectMemoryInventory =
+      type == vpiMemory &&
+      talos::reflection::vpiObjectSetContains(
+          talos::reflection::VPIObjectSetID::EarlyNonModuleMemoryInstances,
+          sourceType);
   uint32_t storageSelector = static_cast<uint32_t>(type);
   bool relationElementSelector =
       reference &&
@@ -13377,6 +13385,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
         state->context, parent,
         relationElementSelector ? storageSelector : static_cast<uint32_t>(type),
         true, &range);
+    if (projectMemoryInventory && relationStatus == TALOS_RT_EOF)
+      relationStatus = talos_rt_cached_vpi_relation_range(
+          state->context, parent, vpiRegArray, true, &range);
     if (projectedAttributes && relationStatus == TALOS_RT_EOF) {
       parent = referenceHandle->cursor;
       relationStatus = talos_rt_cached_vpi_relation_range(
@@ -13438,7 +13449,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
   if (reference && sourceType == 0)
     return nullptr;
   const auto *edge = talos::reflection::findVPITraversal(
-      sourceType, static_cast<uint32_t>(type),
+      sourceType, projectMemoryInventory ? vpiRegArray : type,
       talos::reflection::VPITraversalMode::Iterate);
   // Physical children implement only generated direct-child relations.
   // Cross-references (for example imports) require explicit targets even if

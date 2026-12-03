@@ -77,7 +77,7 @@ endmodule
 // CHECK-NEXT: vpiTchk objects=4 properties=6/6 relations=6/7 answers=43
 // CHECK-NEXT: vpiTchkTerm objects=6 properties=6/6 relations=3/3 answers=49
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
-// CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
+// CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/28 answers=18
 // CHECK-NEXT: vpiIntTypespec objects=9 properties=3/6 relations=1/2 answers=36
 // CHECK-NEXT: vpiLogicTypespec objects=35 properties=6/7 relations=1/6 answers=243
 // CHECK-NEXT: audit end

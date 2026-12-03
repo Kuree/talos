@@ -1,11 +1,16 @@
 package p;
   int same;
   int imported;
+  int package_items[2];
   wire package_net;
   interconnect package_inferred;
   typedef logic [1:0] net_payload[2:1];
   class LocalClass;
   endclass
+endpackage
+
+package empty_memory;
+  int scalar;
 endpackage
 
 `ifdef JOIN_UNITS
@@ -18,6 +23,7 @@ endpackage
   endfunction
 `else
   int same;
+  int items[4:2];
   wire [1:0] unit_net;
   parameter int WHICH = 22;
   typedef enum int {THERE = 2} Word;

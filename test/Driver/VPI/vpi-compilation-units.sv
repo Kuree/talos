@@ -40,6 +40,14 @@ module net_driver(output wire logic pin);
   assign pin = 1'b1;
 endmodule
 
+interface memory_if;
+  int items[2];
+endinterface
+
+program memory_prog;
+  int items[2];
+endprogram
+
 module top;
   wire [1:0] readback;
   assign unit_net = 2'b01;
@@ -49,6 +57,8 @@ module top;
   net_driver upper(unit_interconnect[1]);
   net_driver lower(unit_interconnect[0]);
   net_driver package_driver(p::package_inferred);
+  memory_if memory_interface();
+  memory_prog memory_program();
   initial begin
     int observed;
     if ($unit::local_fn(10, observed) != 11 || observed != 1) $fatal;

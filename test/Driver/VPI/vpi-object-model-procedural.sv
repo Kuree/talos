@@ -135,7 +135,7 @@ endmodule
 // CHECK-NEXT: vpiWhile objects=1 properties=5/6 relations=3/5 answers=8
 // CHECK-NEXT: vpiRange objects=5 properties=6/6 relations=2/2 answers=38
 // CHECK-NEXT: vpiNamedEventArray objects=1 properties=10/10 relations=5/8 answers=15
-// CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/27 answers=18
+// CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/28 answers=18
 // CHECK-NEXT: vpiIntVar objects=10 properties=21/24 relations=5/19 answers=240
 // CHECK-NEXT: vpiBitVar objects=1 properties=21/24 relations=7/23 answers=28
 // CHECK-NEXT: vpiIntTypespec objects=36 properties=5/6 relations=1/2 answers=164
