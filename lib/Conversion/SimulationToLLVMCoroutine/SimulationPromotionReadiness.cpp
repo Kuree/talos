@@ -26,214 +26,6 @@ namespace talos {
 
 namespace talos::detail {
 
-LogicalResult materializeNativeRoutePromotionScan(
-    ModuleOp module, LLVM::LLVMFuncOp scanner, uint64_t stateBits,
-    ArrayRef<NativeRoutePromotion> routes, StringRef dirtyName) {
-  OpBuilder builder(module.getContext());
-  Location loc = scanner.getLoc();
-  Type i1 = builder.getI1Type(), i8 = builder.getI8Type(),
-       i64 = builder.getI64Type();
-  Type ptr = LLVM::LLVMPointerType::get(module.getContext());
-  SmallVector<uint64_t> scans, starts, ends;
-  for (const auto &route : routes) {
-    SmallVector<std::pair<uint64_t, uint64_t>> intervals;
-    for (auto range : route.ranges) {
-      if (!range.bitWidth || range.bitOffset > stateBits ||
-          range.bitWidth > stateBits - range.bitOffset)
-        return module.emitError("route promotion range exceeds native state");
-      intervals.emplace_back(range.bitOffset, range.bitOffset + range.bitWidth);
-    }
-    llvm::sort(intervals);
-    SmallVector<std::pair<uint64_t, uint64_t>> merged;
-    for (auto [begin, end] : intervals) {
-      if (!merged.empty() && begin <= merged.back().second)
-        merged.back().second = std::max(merged.back().second, end);
-      else
-        merged.emplace_back(begin, end);
-    }
-    starts.push_back(scans.size() / 4);
-    for (auto [begin, end] : merged)
-      llvm::append_range(
-          scans,
-          ArrayRef<uint64_t>{begin / 8, end / 8 + (end % 8 != 0),
-                             (UINT64_C(255) << (begin % 8)) & 255,
-                             end % 8 ? (uint64_t{1} << (end % 8)) - 1 : 255});
-    ends.push_back(scans.size() / 4);
-  }
-  auto constant = [&](uint64_t n) {
-    return llvmConstant(builder, loc, i64, n);
-  };
-  auto address = [&](StringRef name) -> Value {
-    return LLVM::AddressOfOp::create(builder, loc, ptr, name);
-  };
-  auto gep = [&](Value base, Type type, Value index) -> Value {
-    return LLVM::GEPOp::create(builder, loc, ptr, type, base,
-                               ArrayRef<LLVM::GEPArg>{index});
-  };
-  constexpr StringLiteral ownerName = "__talos_eval_route_promotion_owners_v1";
-  constexpr StringLiteral rangeName = "__talos_eval_route_promotion_ranges_v1";
-  auto ownerType =
-      LLVM::LLVMStructType::getLiteral(module.getContext(), {i64, i64, ptr});
-  auto ownerArray = LLVM::LLVMArrayType::get(ownerType, routes.size());
-  builder.setInsertionPointToStart(module.getBody());
-  auto ownerTable = LLVM::GlobalOp::create(builder, loc, ownerArray, true,
-                                           LLVM::Linkage::Internal, ownerName,
-                                           Attribute{}, 8);
-  ownerTable.getInitializerRegion().push_back(new Block);
-  builder.setInsertionPointToStart(&ownerTable.getInitializerRegion().front());
-  Value owners = LLVM::ZeroOp::create(builder, loc, ownerArray);
-  for (auto [index, route] : llvm::enumerate(routes)) {
-    Value row = LLVM::ZeroOp::create(builder, loc, ownerType);
-    row = LLVM::InsertValueOp::create(
-        builder, loc, row, constant(starts[index]), ArrayRef<int64_t>{0});
-    row = LLVM::InsertValueOp::create(builder, loc, row, constant(ends[index]),
-                                      ArrayRef<int64_t>{1});
-    if (!route.selector.empty())
-      row = LLVM::InsertValueOp::create(
-          builder, loc, row, address(route.selector), ArrayRef<int64_t>{2});
-    owners = LLVM::InsertValueOp::create(builder, loc, owners, row,
-                                         ArrayRef<int64_t>{int64_t(index)});
-  }
-  LLVM::ReturnOp::create(builder, loc, owners);
-  builder.setInsertionPointToStart(module.getBody());
-  auto tensor = RankedTensorType::get({int64_t(scans.size())}, i64);
-  LLVM::GlobalOp::create(builder, loc,
-                         LLVM::LLVMArrayType::get(i64, scans.size()), true,
-                         LLVM::Linkage::Internal, rangeName,
-                         DenseIntElementsAttr::get(tensor, scans), 8);
-
-  Block *entry = scanner.addEntryBlock(builder);
-  auto block = [&](ArrayRef<Type> arguments = {}) {
-    auto *result = new Block;
-    for (Type type : arguments)
-      result->addArgument(type, loc);
-    scanner.getBody().push_back(result);
-    return result;
-  };
-  Block *nextWord = block({i64}), *readWord = block();
-  Block *nextBit = block({i64}), *inspect = block(), *owner = block();
-  Block *nextRange = block({i64}), *readRange = block();
-  Block *nextByte = block({i64}), *advanceByte = block();
-  Block *advanceRange = block(), *known = block(), *unknown = block();
-  Block *publish = block({i1}), *advanceWord = block(), *done = block();
-  auto branch = [&](Block *dest, ValueRange values) {
-    return LLVM::BrOp::create(builder, loc, values, dest);
-  };
-  auto condBranch = [&](Value condition, Block *yes, ValueRange yesValues,
-                        Block *no, ValueRange noValues) {
-    return LLVM::CondBrOp::create(builder, loc, condition, yes, yesValues, no,
-                                  noValues);
-  };
-  builder.setInsertionPointToStart(entry);
-  Value ownerBase = address(ownerName), rangeBase = address(rangeName);
-  if (!dirtyName.empty()) {
-    Value clean = llvmConstant(builder, loc, i8, 0);
-    LLVM::StoreOp::create(builder, loc, clean, address(dirtyName), 1);
-  }
-  branch(nextWord, ValueRange{constant(0)});
-  builder.setInsertionPointToStart(nextWord);
-  Value word = nextWord->getArgument(0);
-  Value finished =
-      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, word,
-                           constant((routes.size() + 63) / 64));
-  condBranch(finished, done, ValueRange{}, readWord, ValueRange{});
-  builder.setInsertionPointToStart(readWord);
-  Value pending = loadMaskWordAt(
-      builder, loc, schedule::EvalMask::RoutePromotionPending, word);
-  // This scan executes no callbacks or actors. Snapshot and consume each word
-  // once; subsequent mutations enqueue their own exact proof dependencies.
-  storeMaskWordAt(builder, loc, constant(0),
-                  schedule::EvalMask::RoutePromotionPending, word);
-  branch(nextBit, ValueRange{pending});
-  builder.setInsertionPointToStart(nextBit);
-  Value remaining = nextBit->getArgument(0);
-  Value empty = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq,
-                                     remaining, constant(0));
-  condBranch(empty, advanceWord, ValueRange{}, inspect, ValueRange{});
-  builder.setInsertionPointToStart(inspect);
-  Value tail = LLVM::AndOp::create(
-      builder, loc, remaining,
-      LLVM::SubOp::create(builder, loc, remaining, constant(1)));
-  Value bit =
-      LLVM::CountTrailingZerosOp::create(builder, loc, i64, remaining, true);
-  Value id = LLVM::AddOp::create(
-      builder, loc, LLVM::MulOp::create(builder, loc, word, constant(64)), bit);
-  Value valid = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::ult, id,
-                                     constant(routes.size()));
-  condBranch(valid, owner, ValueRange{}, nextBit, ValueRange{tail});
-  builder.setInsertionPointToStart(owner);
-  Value row = LLVM::LoadOp::create(builder, loc, ownerType,
-                                   gep(ownerBase, ownerType, id), 8);
-  Value first =
-      LLVM::ExtractValueOp::create(builder, loc, row, ArrayRef<int64_t>{0});
-  Value end =
-      LLVM::ExtractValueOp::create(builder, loc, row, ArrayRef<int64_t>{1});
-  Value selector =
-      LLVM::ExtractValueOp::create(builder, loc, row, ArrayRef<int64_t>{2});
-  Value present =
-      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::ne, selector,
-                           LLVM::ZeroOp::create(builder, loc, ptr));
-  condBranch(present, nextRange, ValueRange{first}, nextBit, ValueRange{tail});
-  builder.setInsertionPointToStart(nextRange);
-  Value range = nextRange->getArgument(0);
-  Value allKnown =
-      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, range, end);
-  condBranch(allKnown, known, ValueRange{}, readRange, ValueRange{});
-  builder.setInsertionPointToStart(readRange);
-  auto field = [&](uint64_t n) -> Value {
-    Value scaled = LLVM::MulOp::create(builder, loc, range, constant(4));
-    Value index = LLVM::AddOp::create(builder, loc, scaled, constant(n));
-    return LLVM::LoadOp::create(builder, loc, i64, gep(rangeBase, i64, index),
-                                8);
-  };
-  Value beginByte = field(0), endByte = field(1);
-  Value firstMask = LLVM::TruncOp::create(builder, loc, i8, field(2));
-  Value lastMask = LLVM::TruncOp::create(builder, loc, i8, field(3));
-  branch(nextByte, ValueRange{beginByte});
-  builder.setInsertionPointToStart(nextByte);
-  Value byte = nextByte->getArgument(0);
-  Value following = LLVM::AddOp::create(builder, loc, byte, constant(1));
-  Value isFirst = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq,
-                                       byte, beginByte);
-  Value isLast = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq,
-                                      following, endByte);
-  Value full = llvmConstant(builder, loc, i8, 255);
-  Value lowMask =
-      LLVM::SelectOp::create(builder, loc, isFirst, firstMask, full);
-  Value mask = LLVM::AndOp::create(
-      builder, loc, lowMask,
-      LLVM::SelectOp::create(builder, loc, isLast, lastMask, full));
-  Value bits = schedule::NativeStateLoadOp::create(
-      builder, loc, i8, schedule::StatePlane::Unknown, byte, 0, 1);
-  Value masked = LLVM::AndOp::create(builder, loc, bits, mask);
-  Value hasUnknown =
-      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::ne, masked,
-                           llvmConstant(builder, loc, i8, 0));
-  condBranch(hasUnknown, unknown, ValueRange{}, advanceByte, ValueRange{});
-  builder.setInsertionPointToStart(advanceByte);
-  condBranch(isLast, advanceRange, ValueRange{}, nextByte,
-             ValueRange{following});
-  builder.setInsertionPointToStart(advanceRange);
-  branch(nextRange,
-         ValueRange{LLVM::AddOp::create(builder, loc, range, constant(1))});
-  builder.setInsertionPointToStart(known);
-  branch(publish, ValueRange{llvmConstant(builder, loc, i1, 1)});
-  builder.setInsertionPointToStart(unknown);
-  branch(publish, ValueRange{llvmConstant(builder, loc, i1, 0)});
-  builder.setInsertionPointToStart(publish);
-  LLVM::StoreOp::create(
-      builder, loc,
-      LLVM::ZExtOp::create(builder, loc, i8, publish->getArgument(0)), selector,
-      1);
-  branch(nextBit, ValueRange{tail});
-  builder.setInsertionPointToStart(advanceWord);
-  branch(nextWord,
-         ValueRange{LLVM::AddOp::create(builder, loc, word, constant(1))});
-  builder.setInsertionPointToStart(done);
-  LLVM::ReturnOp::create(builder, loc, ValueRange{});
-  return success();
-}
-
 /// Each private scan record has two i64 fields: (word | tag, mask) for one
 /// masked word, or (begin, end) for a full-word run. A physical word index is
 /// at most UINT64_MAX / 64, so its high bit is available as a tag.
@@ -305,12 +97,25 @@ static constexpr uint64_t kPromotionLatchKnown = TALOS_RT_PROMOTION_LATCH_KNOWN;
 static constexpr uint64_t kPromotionLatchFailed =
     TALOS_RT_PROMOTION_LATCH_FAILED;
 
-// Kernel and group domains share the same exact masked-word scanner and
-// negative hint protocol. Only kernels own scheduler promotion-pending bits.
+/// A route's exact knownness check: (route) -> i1, with no cached result.
+static constexpr StringLiteral routePromotionCheckName =
+    "__talos_eval_route_promotion_check_v1";
+
+/// The proof domains that share one exact masked-word scanner.
+enum class PromotionDomain { Kernel, Group, Route };
+
+// Kernel, group and route domains share the same exact masked-word scanner and
+// negative hint protocol. Kernels and groups cache the result in a latch and
+// get a ready query; only kernels own scheduler promotion-pending bits. The
+// route scan stores each result in the route's own selector, so a route's
+// check only answers.
 static LogicalResult
 materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
                               ArrayRef<uint64_t> scans, uint64_t domainCount,
-                              bool group, uint64_t stateBits) {
+                              PromotionDomain domain, uint64_t stateBits) {
+  const bool group = domain == PromotionDomain::Group;
+  const bool route = domain == PromotionDomain::Route;
+  const bool kernel = domain == PromotionDomain::Kernel;
   MLIRContext *context = module.getContext();
   OpBuilder builder(context);
   Location loc = module.getLoc();
@@ -327,12 +132,15 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
                                   isConstant, LLVM::Linkage::Internal, name,
                                   DenseIntElementsAttr::get(tensor, words), 8);
   };
-  StringRef ownerName = group ? "__talos_eval_group_promotion_domains_v1"
-                              : "__talos_eval_kernel_promotion_owners_v1";
-  StringRef rangeName = group ? "__talos_eval_group_promotion_ranges_v1"
-                              : "__talos_eval_kernel_promotion_ranges_v1";
-  StringRef hintName = group ? "__talos_eval_group_promotion_hints_v1"
-                             : "__talos_eval_kernel_promotion_hints_v1";
+  StringRef ownerName = route   ? "__talos_eval_route_promotion_owners_v1"
+                        : group ? "__talos_eval_group_promotion_domains_v1"
+                                : "__talos_eval_kernel_promotion_owners_v1";
+  StringRef rangeName = route   ? "__talos_eval_route_promotion_ranges_v1"
+                        : group ? "__talos_eval_group_promotion_ranges_v1"
+                                : "__talos_eval_kernel_promotion_ranges_v1";
+  StringRef hintName = route   ? "__talos_eval_route_promotion_hints_v1"
+                       : group ? "__talos_eval_group_promotion_hints_v1"
+                               : "__talos_eval_kernel_promotion_hints_v1";
   auto ownerTable = table(ownerName, owners);
   auto rangeTable = table(rangeName, scans);
   // A negative hint is not a cached result: every invocation rereads this
@@ -362,8 +170,9 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
   };
   StringRef latchName = group ? groupPromotionLatchName
                               : "__talos_eval_kernel_promotion_latched_v1";
-  StringRef scanName = group ? "__talos_eval_group_promotion_scan_v1"
-                             : "__talos_eval_kernel_promotion_scan_v1";
+  StringRef scanName = route   ? StringRef(routePromotionCheckName)
+                       : group ? "__talos_eval_group_promotion_scan_v1"
+                               : "__talos_eval_kernel_promotion_scan_v1";
   builder.setInsertionPointToEnd(module.getBody());
   auto scan = LLVM::LLVMFuncOp::create(
       builder, loc, scanName, LLVM::LLVMFunctionType::get(i1, {i64}, false));
@@ -418,8 +227,8 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
   cf::CondBranchOp::create(builder, loc, stillUnknown, unknown, ValueRange{},
                            fullScan, ValueRange{});
   builder.setInsertionPointToStart(fullScan);
-  Value first = field(ownerBase, owner, 0, group ? 2 : 4),
-        end = field(ownerBase, owner, 1, group ? 2 : 4);
+  Value first = field(ownerBase, owner, 0, kernel ? 4 : 2),
+        end = field(ownerBase, owner, 1, kernel ? 4 : 2);
   cf::BranchOp::create(builder, loc, nextRange, ValueRange{first});
 
   builder.setInsertionPointToStart(nextRange);
@@ -478,10 +287,12 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
   cf::BranchOp::create(builder, loc, unknown);
 
   builder.setInsertionPointToStart(known);
-  Value latchKnown = llvmConstant(builder, loc, i8, kPromotionLatchKnown);
-  LLVM::StoreOp::create(builder, loc, latchKnown,
-                        gep(address(latchName), i8, owner), 1);
-  if (!group) {
+  if (!route) {
+    Value latchKnown = llvmConstant(builder, loc, i8, kPromotionLatchKnown);
+    LLVM::StoreOp::create(builder, loc, latchKnown,
+                          gep(address(latchName), i8, owner), 1);
+  }
+  if (kernel) {
     Value pendingWord = field(ownerBase, owner, 2);
     Value pending = loadMaskWordAt(
         builder, loc, schedule::EvalMask::PromotionPending, pendingWord);
@@ -498,10 +309,14 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
   // resets it to UNKNOWN. A missed publication can only keep the four-state
   // body, which is correct on any state (IEEE 1800-2023 6.3.1).
   builder.setInsertionPointToStart(unknown);
-  Value latchFailed = llvmConstant(builder, loc, i8, kPromotionLatchFailed);
-  LLVM::StoreOp::create(builder, loc, latchFailed,
-                        gep(address(latchName), i8, owner), 1);
+  if (!route) {
+    Value latchFailed = llvmConstant(builder, loc, i8, kPromotionLatchFailed);
+    LLVM::StoreOp::create(builder, loc, latchFailed,
+                          gep(address(latchName), i8, owner), 1);
+  }
   LLVM::ReturnOp::create(builder, loc, llvmConstant(builder, loc, i1, 0));
+  if (route)
+    return success();
 
   // IEEE 1800-2023 4.5/4.6: keep each existing readiness boundary and its
   // invalidation ordering. A valid latch needs no scan or additional call.
@@ -537,6 +352,140 @@ materializePromotionReadiness(ModuleOp module, ArrayRef<uint64_t> owners,
                                       ValueRange{readyEntry->getArgument(0)})
                      .getResult();
   LLVM::ReturnOp::create(builder, loc, result);
+  return success();
+}
+
+LogicalResult materializeNativeRoutePromotionScan(
+    ModuleOp module, LLVM::LLVMFuncOp scanner, uint64_t stateBits,
+    ArrayRef<NativeRoutePromotion> routes, StringRef dirtyName) {
+  // IEEE 1800-2023 6.3.1: a selector is set only when every certified bit is
+  // known. Encode each route's exact union of ranges as masked words, so that
+  // neither a partial boundary word nor a gap contributes unrelated X/Z bits.
+  SmallVector<uint64_t> records, scans;
+  for (const NativeRoutePromotion &route : routes) {
+    SmallVector<std::pair<uint64_t, uint64_t>> intervals;
+    for (const NativePromotionRange &range : route.ranges) {
+      if (!range.bitWidth || range.bitOffset > stateBits ||
+          range.bitWidth > stateBits - range.bitOffset)
+        return module.emitError("route promotion range exceeds native state");
+      intervals.emplace_back(range.bitOffset, range.bitOffset + range.bitWidth);
+    }
+    uint64_t first = scans.size() / 2;
+    appendMaskedWordScans(std::move(intervals), scans);
+    llvm::append_range(records, ArrayRef<uint64_t>{first, scans.size() / 2});
+  }
+  // A route that keeps an X/Z is rechecked at its negative hint, one masked
+  // word, instead of rescanning its ranges from the start at every
+  // invalidation.
+  if (failed(materializePromotionReadiness(module, records, scans,
+                                           routes.size(),
+                                           PromotionDomain::Route, stateBits)))
+    return failure();
+
+  OpBuilder builder(module.getContext());
+  Location loc = scanner.getLoc();
+  Type i8 = builder.getI8Type(), i64 = builder.getI64Type();
+  Type ptr = LLVM::LLVMPointerType::get(module.getContext());
+  auto constant = [&](uint64_t n) {
+    return llvmConstant(builder, loc, i64, n);
+  };
+  auto address = [&](StringRef name) -> Value {
+    return LLVM::AddressOfOp::create(builder, loc, ptr, name);
+  };
+  // A route without ranges or an independent entry has no selector to set.
+  constexpr StringLiteral selectorName =
+      "__talos_eval_route_promotion_selectors_v1";
+  auto selectorArray = LLVM::LLVMArrayType::get(ptr, routes.size());
+  builder.setInsertionPointToStart(module.getBody());
+  auto selectorTable = LLVM::GlobalOp::create(
+      builder, loc, selectorArray, true, LLVM::Linkage::Internal, selectorName,
+      Attribute{}, 8);
+  selectorTable.getInitializerRegion().push_back(new Block);
+  builder.setInsertionPointToStart(
+      &selectorTable.getInitializerRegion().front());
+  Value selectors = LLVM::ZeroOp::create(builder, loc, selectorArray);
+  for (auto [index, route] : llvm::enumerate(routes))
+    if (!route.selector.empty())
+      selectors = LLVM::InsertValueOp::create(
+          builder, loc, selectors, address(route.selector),
+          ArrayRef<int64_t>{int64_t(index)});
+  LLVM::ReturnOp::create(builder, loc, selectors);
+
+  Block *entry = scanner.addEntryBlock(builder);
+  auto block = [&](bool argument = false) {
+    auto *result = new Block;
+    if (argument)
+      result->addArgument(i64, loc);
+    scanner.getBody().push_back(result);
+    return result;
+  };
+  Block *nextWord = block(true), *readWord = block();
+  Block *nextBit = block(true), *inspect = block(), *owner = block();
+  Block *check = block(), *advanceWord = block(), *done = block();
+  builder.setInsertionPointToStart(entry);
+  if (!dirtyName.empty())
+    LLVM::StoreOp::create(builder, loc, llvmConstant(builder, loc, i8, 0),
+                          address(dirtyName), 1);
+  LLVM::BrOp::create(builder, loc, ValueRange{constant(0)}, nextWord);
+  builder.setInsertionPointToStart(nextWord);
+  Value word = nextWord->getArgument(0);
+  Value finished =
+      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, word,
+                           constant((routes.size() + 63) / 64));
+  LLVM::CondBrOp::create(builder, loc, finished, done, ValueRange{}, readWord,
+                         ValueRange{});
+  builder.setInsertionPointToStart(readWord);
+  Value pending = loadMaskWordAt(
+      builder, loc, schedule::EvalMask::RoutePromotionPending, word);
+  // This scan executes no callbacks or actors. Snapshot and consume each word
+  // once; subsequent mutations enqueue their own exact proof dependencies.
+  storeMaskWordAt(builder, loc, constant(0),
+                  schedule::EvalMask::RoutePromotionPending, word);
+  LLVM::BrOp::create(builder, loc, ValueRange{pending}, nextBit);
+  builder.setInsertionPointToStart(nextBit);
+  Value remaining = nextBit->getArgument(0);
+  Value empty = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq,
+                                     remaining, constant(0));
+  LLVM::CondBrOp::create(builder, loc, empty, advanceWord, ValueRange{},
+                         inspect, ValueRange{});
+  builder.setInsertionPointToStart(inspect);
+  Value tail = LLVM::AndOp::create(
+      builder, loc, remaining,
+      LLVM::SubOp::create(builder, loc, remaining, constant(1)));
+  Value bit =
+      LLVM::CountTrailingZerosOp::create(builder, loc, i64, remaining, true);
+  Value id = LLVM::AddOp::create(
+      builder, loc, LLVM::MulOp::create(builder, loc, word, constant(64)), bit);
+  Value valid = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::ult, id,
+                                     constant(routes.size()));
+  LLVM::CondBrOp::create(builder, loc, valid, owner, ValueRange{}, nextBit,
+                         ValueRange{tail});
+  builder.setInsertionPointToStart(owner);
+  Value selector = LLVM::LoadOp::create(
+      builder, loc, ptr,
+      LLVM::GEPOp::create(builder, loc, ptr, ptr, address(selectorName),
+                          ArrayRef<LLVM::GEPArg>{id}),
+      8);
+  Value present =
+      LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::ne, selector,
+                           LLVM::ZeroOp::create(builder, loc, ptr));
+  LLVM::CondBrOp::create(builder, loc, present, check, ValueRange{}, nextBit,
+                         ValueRange{tail});
+  builder.setInsertionPointToStart(check);
+  Value known = LLVM::CallOp::create(builder, loc, TypeRange{builder.getI1Type()},
+                                     routePromotionCheckName, ValueRange{id})
+                    .getResult();
+  LLVM::StoreOp::create(builder, loc,
+                        LLVM::ZExtOp::create(builder, loc, i8, known), selector,
+                        1);
+  LLVM::BrOp::create(builder, loc, ValueRange{tail}, nextBit);
+  builder.setInsertionPointToStart(advanceWord);
+  LLVM::BrOp::create(
+      builder, loc,
+      ValueRange{LLVM::AddOp::create(builder, loc, word, constant(1))},
+      nextWord);
+  builder.setInsertionPointToStart(done);
+  LLVM::ReturnOp::create(builder, loc, ValueRange{});
   return success();
 }
 
@@ -677,8 +626,9 @@ LogicalResult materializeNativeKernelPromotionReadiness(
                                           uint64_t{1} << (bit % 64)});
   }
 
-  if (failed(materializePromotionReadiness(
-          module, owners, scans, twoStateExecutors.size(), false, stateBits)))
+  if (failed(materializePromotionReadiness(module, owners, scans,
+                                           twoStateExecutors.size(),
+                                           PromotionDomain::Kernel, stateBits)))
     return failure();
 
   // Supplemental results are activation-local. Keep the original range
@@ -992,7 +942,7 @@ LogicalResult materializeNativeGroupPromotionReadiness(ModuleOp module) {
   // a failed result is cached until a publication touches the domain, and its
   // rescan starts at the negative hint's immutable exact mask.
   return materializePromotionReadiness(
-      module, records, scans, domains.size(), true,
+      module, records, scans, domains.size(), PromotionDomain::Group,
       runtime::get<runtime::StateBits>(module).getUInt());
 }
 

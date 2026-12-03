@@ -70,6 +70,8 @@ struct NativeRoutePromotion {
 };
 /// Compact equivalent of the route proof scanner. Pending bits are consumed
 /// once per word; only exact masked unknown-plane ranges certify a selector.
+/// Each pending route is checked by the masked-word scanner the kernel and
+/// group proofs use, starting at the route's negative hint.
 mlir::LogicalResult materializeNativeRoutePromotionScan(
     mlir::ModuleOp module, mlir::LLVM::LLVMFuncOp scanner, uint64_t stateBits,
     mlir::ArrayRef<NativeRoutePromotion> routes, llvm::StringRef dirtyName);
