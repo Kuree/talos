@@ -1992,6 +1992,67 @@ std::vector<uint8_t> makeStaticSiteNBABytecode(uint32_t width) {
   return bytes;
 }
 
+// ARGUMENT_REF_LOAD or ARGUMENT_REF_STORE through the reference at process
+// frame offset 0, of a four-state 65-bit value at frame offset 32 (value
+// plane, then unknown plane). Register 8 holds the reference, registers 0-2
+// the plane size, bit width and flags, and register 6 the value.
+std::vector<uint8_t> makeArgumentRefBytecode(bool store) {
+  constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
+  constexpr size_t layoutOffset = functionOffset + 96;
+  constexpr size_t codeOffset = layoutOffset + layoutTableSize(10);
+  constexpr size_t operandOffset = codeOffset + 11 * 32;
+  constexpr size_t constantOffset = operandOffset + 13 * 8;
+  constexpr size_t intrinsicOffset = constantOffset + 32 + 24;
+  constexpr size_t siteOffset = intrinsicOffset + 5 * 16;
+  std::vector<uint8_t> bytes = makeVPIBytecode();
+  put64(bytes, functionOffset + 24, 7);
+  putLayout(bytes, layoutOffset, 10, 1, TALOS_RT_DBREG_BITS, 64, 8, 8);
+  putLayout(bytes, layoutOffset, 10, 8, TALOS_RT_DBREG_ARGUMENT_REF, 192, 112,
+            24);
+  // Plane size, bit width, flags (four-state bits).
+  put64(bytes, constantOffset, 16);
+  put64(bytes, constantOffset + 8, 65);
+  put64(bytes, constantOffset + 16, 1);
+  put64(bytes, constantOffset + 24, 0);
+  size_t pc = 0;
+  instruction(bytes, codeOffset, pc++, TALOS_RT_DB_LOAD_FRAME, 0, 8, 0, 0, 0,
+              24, 0);
+  if (store)
+    instruction(bytes, codeOffset, pc++, TALOS_RT_DB_LOAD_FRAME, 0, 6, 0, 0, 0,
+                32, 32);
+  for (uint32_t reg = 0; reg != 3; ++reg)
+    instruction(bytes, codeOffset, pc++, TALOS_RT_DB_CONSTANT, 0, reg, 0, 0, 0,
+                0, reg * 8);
+  instruction(bytes, codeOffset, pc++, TALOS_RT_DB_INTRINSIC, 0, 0, 0, 0, 0, 0,
+              3);
+  if (!store)
+    instruction(bytes, codeOffset, pc++, TALOS_RT_DB_STORE_FRAME, 0, 0, 6, 0, 0,
+                32, 32);
+  instruction(bytes, codeOffset, pc, TALOS_RT_DB_TERMINATE);
+  size_t intrinsic = intrinsicOffset + 3 * 16;
+  put32(bytes, intrinsic,
+        store ? TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_STORE
+              : TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_LOAD);
+  put32(bytes, intrinsic + 4, store ? 5 : 4);
+  put32(bytes, intrinsic + 8, store ? 0 : 1);
+  size_t site = siteOffset + 3 * 16;
+  put32(bytes, site + 4, 8);
+  put32(bytes, site + 8, store ? 5 : 4);
+  put32(bytes, site + 12, store ? 0 : 1);
+  std::array<uint32_t, 5> registers =
+      store ? std::array<uint32_t, 5>{8, 6, 0, 1, 2}
+            : std::array<uint32_t, 5>{8, 0, 1, 2, 6};
+  for (size_t index = 0; index != registers.size(); ++index) {
+    bool output = !store && index == 4;
+    put32(bytes, operandOffset + (8 + index) * 8,
+          output ? registers[index] : 0);
+    put32(bytes, operandOffset + (8 + index) * 8 + 4,
+          output ? 0 : registers[index]);
+  }
+  put64(bytes, 32, imageChecksum(bytes));
+  return bytes;
+}
+
 std::vector<uint8_t> makeAutomaticSpawnBytecode(uint32_t childRank = 0) {
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 2 * 96;
@@ -16378,6 +16439,159 @@ TEST(DesignBytecode, SplitPlaneStaticNBACommitsAfterRejoin) {
     EXPECT_EQ(unknown[1], 0u);
     EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
     EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(DesignBytecode, SplitDesignWriteStartsFromGeneratedPlanes) {
+  // IEEE 1800-2023 38.34, 9.4.2: while a VPI observer keeps the runtime's own
+  // copy of the state apart, the bound generated planes hold a clean root's
+  // current value. A design write compares top.value (bits 0-64 of a 128-bit
+  // root) with that value, and a deposit then hands the whole root back to
+  // the generated planes. Here the generated planes hold 7 in top.value and
+  // 0xabc above it, from stores the copy (all 0) has not seen. Writing 0 is a
+  // change; writing 5 must keep the bits above top.value.
+  struct Case {
+    uint64_t put, expected;
+  };
+  for (Case testCase : {Case{0, 0}, Case{5, 5}}) {
+    SCOPED_TRACE(testCase.put);
+    Fixture fixture;
+    fixture.execution.state_bit_count = 128;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    std::array<uint64_t, 2> value{}, unknown{};
+    auto *v = reinterpret_cast<uint8_t *>(value.data());
+    auto *u = reinterpret_cast<uint8_t *>(unknown.data());
+    ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 128),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 128),
+              TALOS_RT_OK);
+    uint32_t fast = 0;
+    talos_rt_native_schedule_plan plan{};
+    plan.state_value = v;
+    plan.state_unknown = u;
+    plan.state_bit_count = 128;
+    plan.specialization_fast = &fast;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                 TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT;
+    context->nativeSchedulePlan = &plan;
+    context->nativeScheduleRunning = true;
+    talos_rt_aot_observation_demand_changed_unlocked(context, true);
+    ASSERT_FALSE(context->stateValue.shared());
+    value = {7, 0xabc};
+
+    static constexpr std::string_view name = "top.value";
+    talos_rt_design_cursor_v1 cursor{};
+    ASSERT_EQ(talos_rt_v1_design_lookup(
+                  &fixture.execution,
+                  reinterpret_cast<const uint8_t *>(name.data()), name.size(),
+                  &cursor),
+              TALOS_RT_OK);
+    std::array<uint64_t, 2> put{testCase.put, 0}, putUnknown{};
+    ASSERT_EQ(talos_rt_v1_design_write(context, cursor, put.data(),
+                                       putUnknown.data(), 65),
+              TALOS_RT_OK);
+    EXPECT_EQ(value[0], testCase.expected);
+    EXPECT_EQ(value[1], 0xabcu);
+    EXPECT_EQ(context->stateValue[0], testCase.expected);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    context->nativeScheduleRunning = false;
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(DesignBytecode, SplitArgumentRefUsesGeneratedPlanes) {
+  // IEEE 1800-2023 13.5.2, 9.4.2: a ref argument designates the variable
+  // itself. While a VPI observer keeps the runtime's own copy of the state
+  // apart, the bound generated planes hold a clean root's current value: here
+  // 0x5a, from a store the copy (still 0) has not seen. A load through the
+  // reference reads 0x5a. A store of 0x5a changes nothing and wakes no
+  // @(top.value); a store of 0 is a change and wakes it.
+  struct Case {
+    bool store;
+    uint64_t put;
+    bool wakes;
+  };
+  for (Case testCase :
+       {Case{false, 0, false}, Case{true, 0x5a, false}, Case{true, 0, true}}) {
+    SCOPED_TRACE(testCase.store ? testCase.put : UINT64_MAX);
+    Fixture fixture;
+    fixture.bytecode = makeArgumentRefBytecode(testCase.store);
+    fixture.execution.bytecode = fixture.bytecode.data();
+    fixture.execution.bytecode_size = fixture.bytecode.size();
+    fixture.execution.checksum = imageChecksum(fixture.bytecode);
+    fixture.layout.frame_size = 64;
+    fixture.layout.checksum = frameChecksum(fixture.layout);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    std::array<uint64_t, 2> value{}, unknown{};
+    auto *v = reinterpret_cast<uint8_t *>(value.data());
+    auto *u = reinterpret_cast<uint8_t *>(unknown.data());
+    ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 65),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 65),
+              TALOS_RT_OK);
+    uint32_t fast = 0;
+    talos_rt_native_schedule_plan plan{};
+    plan.state_value = v;
+    plan.state_unknown = u;
+    plan.state_bit_count = 65;
+    plan.specialization_fast = &fast;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT;
+    context->nativeSchedulePlan = &plan;
+    context->nativeScheduleRunning = true;
+    talos_rt_aot_observation_demand_changed_unlocked(context, true);
+    ASSERT_FALSE(context->stateValue.shared());
+    value[0] = 0x5a;
+
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+        TALOS_RT_OK);
+    void *frame = nullptr;
+    uint64_t frameSize = 0;
+    ASSERT_EQ(talos_rt_v1_process_instance_frame(instance, &frame, &frameSize),
+              TALOS_RT_OK);
+    ASSERT_EQ(frameSize, 64u);
+    std::array<uint64_t, 3> reference{
+        0, talos_rt_v1_native_state_static_handle(1), 0};
+    std::memcpy(frame, reference.data(), sizeof(reference));
+    std::array<uint64_t, 4> planes{testCase.put, 0, 0, 0};
+    std::memcpy(static_cast<uint8_t *>(frame) + 32, planes.data(),
+                sizeof(planes));
+    struct {
+      talos_rt_wait_record_v1 wait;
+      talos_rt_wait_entry_v1 entry;
+    } waitRecord{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+                 {reference[1], TALOS_RT_WAIT_EDGE_CHANGE, 65}};
+    std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+    std::unique_ptr<SignalWaitLatch> latch;
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &waitRecord.wait, subscriptions, latch));
+    ASSERT_TRUE(latch);
+    talos_rt_fragment_action_v1 action{};
+    ASSERT_EQ(talos_rt_v1_process_instance_execute(
+                  instance, context, TALOS_RT_TIER_BYTECODE, &action),
+              TALOS_RT_OK);
+    if (testCase.store) {
+      EXPECT_EQ(value[0], testCase.put);
+      EXPECT_EQ(latch->triggered, testCase.wakes);
+    } else {
+      std::memcpy(planes.data(), static_cast<uint8_t *>(frame) + 32,
+                  sizeof(planes));
+      EXPECT_EQ(planes[0], 0x5au);
+      EXPECT_EQ(planes[2], 0u);
+    }
+    talos_rt_unregister_signal_wait_unlocked(context, subscriptions);
+    EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+    context->nativeScheduleRunning = false;
     context->nativeSchedulePlan = nullptr;
     talos_rt_v1_context_destroy(context);
   }

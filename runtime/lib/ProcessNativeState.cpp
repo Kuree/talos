@@ -800,6 +800,66 @@ bool importGeneratedPlanesUnlocked(talos_rt_context *context) {
                                          plan->state_bit_count);
 }
 
+// IEEE 1800-2023 38.34, 9.4.2: a VPI put compares with the object's current
+// value, and a deposit then hands its whole root back to the generated planes
+// (talos_rt_aot_external_deposit_unlocked). Bound generated planes hold the
+// current value of every clean root. While the runtime keeps a copy of its
+// own (a VPI observer, SAIF or coverage), that copy can be older than a
+// generated store, so the write first takes its clean roots from the
+// generated planes. A dirty root's current value is the copy's.
+void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
+                                                  uint64_t bitOffset,
+                                                  uint64_t bitWidth) {
+  if (!context || !context->execution || context->stateValue.shared() ||
+      !hasBoundNativeStatePlanes(context, context->execution->state_bit_count))
+    return;
+  uint64_t stateBitCount = context->execution->state_bit_count;
+  __int128 end = static_cast<__int128>(bitOffset) + bitWidth;
+  auto refresh = [&](uint32_t id, const NativeStaticState &state) {
+    if (state.bitOffset > stateBitCount ||
+        state.bitWidth > stateBitCount - state.bitOffset ||
+        static_cast<__int128>(state.bitOffset) >= end ||
+        static_cast<__int128>(bitOffset) >=
+            static_cast<__int128>(state.bitOffset) + state.bitWidth ||
+        nativeStaticRootDirty(context, id))
+      return;
+    for (uint64_t local = 0; local < state.bitWidth; local += 64) {
+      uint64_t absolute = state.bitOffset + local;
+      uint64_t width = std::min<uint64_t>(64, state.bitWidth - local);
+      storePackedBits(
+          context->stateValue, absolute, width,
+          loadPackedBytes(context->nativeStateValue, absolute, width));
+      storePackedBits(
+          context->stateUnknown, absolute, width,
+          context->nativeStateUnknown
+              ? loadPackedBytes(context->nativeStateUnknown, absolute, width)
+              : 0);
+    }
+  };
+  if (!context->nativeStaticStateRangesValid) {
+    for (const auto &[id, state] : context->nativeStaticStates)
+      refresh(id, state);
+    return;
+  }
+  // The roots that start before the range's end, walked back while one may
+  // still reach into it.
+  const auto &ranges = context->nativeStaticStateRanges;
+  auto upper = std::lower_bound(
+      ranges.begin(), ranges.end(), end,
+      [](const NativeStaticStateRange &range, __int128 rangeEnd) {
+        return static_cast<__int128>(range.bitOffset) < rangeEnd;
+      });
+  for (size_t index = static_cast<size_t>(upper - ranges.begin());
+       index != 0;) {
+    const NativeStaticStateRange &range = ranges[--index];
+    if (auto found = context->nativeStaticStates.find(range.id);
+        found != context->nativeStaticStates.end())
+      refresh(range.id, found->second);
+    if (index != 0 && ranges[index - 1].prefixEnd <= bitOffset)
+      break;
+  }
+}
+
 bool reconcileNativeDirtyRootsToPlanesUnlocked(
     const talos_rt_context *context,
     const talos_rt_native_schedule_plan *plan) {

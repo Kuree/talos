@@ -2678,15 +2678,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
             (output.kind == TALOS_RT_DBREG_STRING) ||
         valueKind > TALOS_RT_ARGUMENT_VALUE_STRING)
       return TALOS_RT_INVALID_BYTECODE;
+    // The current value of the variable the reference designates (13.5.2).
     uint8_t dummy = 0;
-    const uint8_t *stateValue =
-        context->stateValue.empty()
-            ? &dummy
-            : reinterpret_cast<const uint8_t *>(context->stateValue.data());
-    const uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? &dummy
-            : reinterpret_cast<const uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
+    if (!stateValue)
+      stateValue = &dummy;
+    if (!stateUnknown)
+      stateUnknown = &dummy;
     uint64_t word = UINT64_MAX;
     talos_rt_status status = talos_rt_v1_argument_ref_load(
         context, stateValue, stateUnknown, image.stateBitCount, owner, payload,
@@ -2734,15 +2733,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         (read32(frame.data + input.offset) != TALOS_RT_DESCRIPTOR_EVENT ||
          !encodeCanonicalHandle(frame.data + input.offset, word)))
       return TALOS_RT_INVALID_HANDLE;
+    // The store changes the variable from its current value, which its
+    // transition reports (9.4.2, 13.5.2).
     uint8_t dummy = 0;
-    uint8_t *stateValue =
-        context->stateValue.empty()
-            ? &dummy
-            : reinterpret_cast<uint8_t *>(context->stateValue.data());
-    uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? &dummy
-            : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
+    if (!stateValue)
+      stateValue = &dummy;
+    if (!stateUnknown)
+      stateUnknown = &dummy;
     return talos_rt_v1_argument_ref_store(
         context, stateValue, stateUnknown, image.stateBitCount, owner, payload,
         managed, *bitWidth, *planeSize, fourState, valueKind,

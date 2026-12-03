@@ -13975,6 +13975,9 @@ static talos_rt_status accessState(talos_rt_context *context,
           talos_rt_canonical_state_handle_unlocked(context, stateOffset, width);
       if (signalBase == UINT64_MAX)
         return TALOS_RT_INVALID_HANDLE;
+      // The change test below and the deposit's whole-root hand-back read
+      // the runtime's planes: take the current clean roots first.
+      refreshCleanRootsFromGeneratedPlanesUnlocked(context, stateOffset, width);
     }
     const uint8_t *canonicalValuePlane = nullptr;
     const uint8_t *canonicalUnknownPlane = nullptr;

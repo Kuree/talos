@@ -184,6 +184,12 @@ bool reconcileNativeDirtyRootsToPlanesUnlocked(
 // planes, bring the runtime's own planes current when they are not shared
 // with it, as the native-plan loop does at each step.
 bool importGeneratedPlanesUnlocked(talos_rt_context *context);
+// Bring the runtime's own copy of every clean static root that
+// [bitOffset, bitOffset + bitWidth) overlaps current from the bound generated
+// planes, before a write compares with and merges into it.
+void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
+                                                  uint64_t bitOffset,
+                                                  uint64_t bitWidth);
 bool nativeStaticRootDirty(const talos_rt_context *context,
                            uint32_t staticState);
 bool nativeStaticSpecializationEnvironmentClean(
