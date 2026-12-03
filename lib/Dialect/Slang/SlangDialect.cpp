@@ -2,6 +2,7 @@
 
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/ImplicitLoopScope.h"
+#include "talos/Dialect/LetTemplateVerification.h"
 #include "talos/Dialect/Slang/SlangOps.h"
 #include "talos/Dialect/SourceClassMetadata.h"
 #include "talos/Dialect/SourceParameterMetadata.h"
@@ -729,6 +730,26 @@ SourceParameterReferenceOp::verifySymbolUses(SymbolTableCollection &symbols) {
       *this, symbols);
 }
 
+LogicalResult LetTemplateOp::verify() {
+  return letsource::verifyTemplate<
+      LetDeclSymbolOp, AssertionPortSymbolOp, LetFormalReferenceOp,
+      SourceUnaryExpressionOp, SourceBinaryExpressionOp,
+      SourceConditionalExpressionOp>(*this);
+}
+
+LogicalResult LetFormalReferenceOp::verify() {
+  return letsource::verifyExpression<
+      LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
+      SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 0);
+}
+
+LogicalResult
+LetFormalReferenceOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return letsource::verifyFormalReference<LetTemplateOp, LetDeclSymbolOp,
+                                          AssertionPortSymbolOp>(*this,
+                                                                 symbols);
+}
+
 LogicalResult SourceUnaryExpressionOp::verify() {
   switch (getOperatorKind()) {
   case UnaryOperator::Preincrement:
@@ -739,6 +760,10 @@ LogicalResult SourceUnaryExpressionOp::verify() {
   default:
     break;
   }
+  if ((*this)->getParentOfType<LetTemplateOp>())
+    return letsource::verifyExpression<
+        LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 1);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
@@ -750,6 +775,10 @@ LogicalResult SourceBinaryExpressionOp::verify() {
   if (getOperatorKind() == BinaryOperator::LogicalEquivalence)
     return emitOpError(
         "original default operator has no VPI expression encoding");
+  if ((*this)->getParentOfType<LetTemplateOp>())
+    return letsource::verifyExpression<
+        LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 2);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
@@ -758,6 +787,10 @@ LogicalResult SourceBinaryExpressionOp::verify() {
 }
 
 LogicalResult SourceConditionalExpressionOp::verify() {
+  if ((*this)->getParentOfType<LetTemplateOp>())
+    return letsource::verifyExpression<
+        LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 3);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,

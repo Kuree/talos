@@ -16,7 +16,24 @@ namespace talos::reflection {
 inline constexpr uint32_t expressionMatchProjection = UINT32_C(1) << 4;
 // An untyped source constant whose spelling is #1step (Annex M).
 inline constexpr uint32_t expressionOneStep = UINT32_C(1) << 5;
+// A source-only operator with unsubstituted let formals.
+inline constexpr uint32_t expressionLetTemplate = UINT32_C(1) << 6;
 inline constexpr uint16_t vpiOneStepConstant = 9;
+
+// A let template has no instantiated variable for a written formal
+// reference. Its contextual operand is the declaration handle itself.
+inline constexpr bool isVPILetFormalSlot(uint32_t source, uint32_t selector,
+                                          bool iterate, uint32_t target) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  return target == uint32_t(Kind::SeqFormalDecl) &&
+         ((iterate && source == uint32_t(Kind::Operation) &&
+           selector == uint32_t(Rel::OperandRel)) ||
+          (!iterate &&
+           (source == uint32_t(Kind::LetDecl) ||
+            source == uint32_t(Kind::SeqFormalDecl)) &&
+           selector == uint32_t(Rel::ExprRel)));
+}
 
 inline constexpr bool isVPIClockingSkewSlot(uint32_t kind, uint32_t selector) {
   return isVPIClockingObject(kind) &&

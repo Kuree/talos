@@ -534,9 +534,11 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     return emitOpError("unsupported exact expression operator");
   if (flags && !oneStep && !minTypMax &&
       (!sourceOnly || getDefinitionAttr() ||
-       !(kind == Kind::Operation ? reflection::validExpressionSourceFlags(flags)
-                                 : reflection::validVPIAssertionStructureFlags(
-                                       getVpiKind(), flags))))
+       !(kind == Kind::Operation
+             ? (flags == reflection::expressionLetTemplate ||
+                reflection::validExpressionSourceFlags(flags))
+             : reflection::validVPIAssertionStructureFlags(getVpiKind(),
+                                                           flags))))
     return emitOpError("invalid source flags on assertion expression");
   if (!minTypMax && (flags & reflection::expressionTemporal)) {
     uint32_t code = *getOpType();
@@ -1034,6 +1036,36 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     }
     return {};
   };
+  // Memoize the declaration/default at the root of each unbound let
+  // expression. Operand leaves are checked against its exact formal scope.
+  DenseMap<Operation *, SimVPIObjectAnchorOp> letTemplateOwners;
+  auto letTemplateOwner = [&](SimVPIExpressionDeclOp expression) {
+    SmallVector<Operation *> path;
+    auto current = expression;
+    SimVPIObjectAnchorOp owner;
+    while (current && path.size() < expressions.size()) {
+      auto known = letTemplateOwners.find(current);
+      if (known != letTemplateOwners.end()) {
+        owner = known->second;
+        break;
+      }
+      if (current.getSourceFlags() != reflection::expressionLetTemplate)
+        break;
+      path.push_back(current);
+      auto parent = endpoints.find(current.getOwner());
+      if (parent == endpoints.end())
+        break;
+      owner =
+          dyn_cast_if_present<SimVPIObjectAnchorOp>(parent->second.operation);
+      if (owner)
+        break;
+      current =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(parent->second.operation);
+    }
+    for (Operation *member : path)
+      letTemplateOwners.try_emplace(member, owner);
+    return owner;
+  };
   DenseMap<Attribute, Attribute> parents;
   DenseSet<Operation *> usedMatchCalls;
   for (auto expression : expressions) {
@@ -1204,6 +1236,28 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     parents[self] =
         ownerExpression ? Attribute(expression.getOwner()) : Attribute{};
 
+    bool letTemplate =
+        expression.getSourceFlags() == reflection::expressionLetTemplate;
+    SimVPIObjectAnchorOp templateRoot, letDeclaration;
+    if (letTemplate) {
+      templateRoot = letTemplateOwner(expression);
+      letDeclaration = templateRoot;
+      if (templateRoot &&
+          templateRoot.getVpiKind() == uint32_t(Kind::SeqFormalDecl)) {
+        auto parent =
+            templateRoot.getParentAttr()
+                ? endpoints.find(VPIObjectRefAttr::get(
+                      design.getContext(), templateRoot.getParentAttr()))
+                : endpoints.end();
+        letDeclaration = parent == endpoints.end()
+                             ? SimVPIObjectAnchorOp{}
+                             : dyn_cast_if_present<SimVPIObjectAnchorOp>(
+                                   parent->second.operation);
+      }
+      if (!letDeclaration ||
+          letDeclaration.getVpiKind() != uint32_t(Kind::LetDecl))
+        return expression.emitOpError("requires an exact let template owner");
+    }
     if (auto subject = expression.getMatchedSubjectAttr()) {
       auto target = endpoints.find(subject);
       if (target == endpoints.end() ||
@@ -1283,6 +1337,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       }
       auto target = endpoints.find(relation.getTarget());
+      bool letFormal = target != endpoints.end() &&
+                       target->second.kind == uint32_t(Kind::SeqFormalDecl);
+      if (letFormal) {
+        auto formal =
+            dyn_cast_if_present<SimVPIObjectAnchorOp>(target->second.operation);
+        if (!letTemplate || !formal ||
+            formal.getParentAttr() != FlatSymbolRefAttr::get(letDeclaration) ||
+            (templateRoot != letDeclaration &&
+             formal.getOwnerOrdinal() >= templateRoot.getOwnerOrdinal()))
+          return relation.emitOpError("requires a visible formal of this let");
+      }
       bool sourceOnlyChild =
           target != endpoints.end() &&
           isa_and_nonnull<SimVPIExpressionDeclOp>(target->second.operation) &&
@@ -1344,10 +1409,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           reflection::vpiClockOperandPermitsEvent(code, relation.getOrdinal());
       bool namedEvent = target != endpoints.end() &&
                         target->second.kind == uint32_t(Kind::NamedEvent);
-      if (namedEvent && !sequenceLeaf && !eventOperand && !clockExpression)
+      if (namedEvent && !letTemplate && !sequenceLeaf && !eventOperand &&
+          !clockExpression)
         return expression.emitOpError(
             "named event requires an event operand slot");
-      bool borrowed = sequenceLeaf || clockDeclaration || namedEvent;
+      bool borrowed = sequenceLeaf || clockDeclaration || namedEvent ||
+                      letFormal ||
+                      (letTemplate && target != endpoints.end() &&
+                       borrowedLeafType(target->second));
       bool virtualClockPrefix =
           target != endpoints.end() &&
           expression.getVpiKind() == uint32_t(Kind::ClockingBlock) &&
@@ -1360,7 +1429,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           isFloating(target->second.semantic);
       bool floatingOperand =
           target != endpoints.end() &&
-          (expression.getOpType() == reflection::vpiMinTypMaxOperation ||
+          (letTemplate ||
+           expression.getOpType() == reflection::vpiMinTypMaxOperation ||
            expression.getOpType() == reflection::vpiPathDelayListOperation ||
            isRealArithmetic(expression)) &&
           isFloating(target->second.semantic);

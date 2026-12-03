@@ -12,6 +12,11 @@ let unit_closed() = BASE + 4;
 let unit_direct() = BASE;
 let unit_sum(int left, int right = BASE, untyped extra = 1) =
   left + right + extra;
+let unit_echo(untyped x) = x;
+let unit_template(untyped first, untyped second = first,
+                  int mix = second + BASE) = first ? first + mix : -second;
+event unit_event;
+let unit_is_same(untyped candidate) = candidate == unit_event;
 
 package let_pkg;
   let from_package() = 17;
@@ -23,7 +28,9 @@ module top;
   initial begin
     if (unit_closed() != 5 || unit_direct() != 1 || unit_sum(2) != 4 ||
         module_let() != 6 || let_pkg::from_package() != 17 ||
-        other.check_values() != 12)
+        other.check_values() != 12 || unit_echo(4) != 4 ||
+        unit_template(2) != 5 || other.check_template() != 6 ||
+        !unit_is_same(unit_event))
       $fatal;
     $finish;
   end

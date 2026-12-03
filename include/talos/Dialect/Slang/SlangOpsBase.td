@@ -1325,4 +1325,17 @@ def SourceUnsupportedDefaultOp
   let hasVerifier = 1;
 }
 
+def LetTemplateOp : SlangASTNodeOp<"sv.source.let_template"> {
+  let summary = "lexical let body or dependent formal default";
+  let hasVerifier = 1;
+}
+
+def LetFormalReferenceOp
+    : SlangASTNodeOp<"sv.source.let_formal_ref",
+        [DeclareOpInterfaceMethods<SymbolUserOpInterface>],
+        (ins FlatSymbolRefAttr:$formal)> {
+  let summary = "unsubstituted reference to an exact let formal";
+  let hasVerifier = 1;
+}
+
 #endif // TALOS_DIALECT_SLANG_SLANGOPSBASE_TD

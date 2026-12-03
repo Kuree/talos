@@ -3154,6 +3154,103 @@ static void checkCompilationUnitLets(bool writable) {
   talos_rt_execution_descriptor_v1 execution{};
   ASSERT_NO_FATAL_FAILURE(
       encodeCompilationUnitFixture(writable, encoded, execution));
+  if (!writable) {
+    std::vector<uint8_t> image(encoded.designDatabase.begin(),
+                               encoded.designDatabase.end());
+    HeaderView header(image.data());
+    SemanticDirectoryView directory(image.data() + header.getReserved());
+    std::vector<std::pair<uint32_t, uint32_t>> units;
+    llvm::DenseMap<uint32_t, uint32_t> secondFormals;
+    for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+      RelationView entry(image.data() + header.getRelationOffset() +
+                         i * RelationLayout.size);
+      auto source = entry.getSourceKindAndTable();
+      if (unpackRelationSourceKind(source) != vpiLetDecl ||
+          unpackRelationSourceTable(source) != TableKind::StaticObject ||
+          entry.getSelector() != vpiSeqFormalDecl || entry.getOrdinal() > 1)
+        continue;
+      StaticObjectView declaration(
+          image.data() + directory.getStaticObjectOffset() +
+          entry.getSourceIndex() * StaticObjectLayout.size);
+      std::string name;
+      ASSERT_TRUE(stringAt(
+          image.data(), header.getStringOffset(), header.getStringSize(),
+          header.getStringOffset() + declaration.getName(), name));
+      if (name != "$unit::unit_template")
+        continue;
+      uint32_t owner = 0;
+      ASSERT_TRUE(tryPackTableIndex(TableKind::StaticObject,
+                                    entry.getSourceIndex(), owner));
+      if (entry.getOrdinal() == 0)
+        units.emplace_back(owner, entry.getTargetIndexAndTable());
+      else
+        secondFormals.try_emplace(owner, entry.getTargetIndexAndTable());
+    }
+    ASSERT_EQ(units.size(), 2u);
+    auto leafTarget = [](uint32_t packed) {
+      return (uint32_t{3} << 30) | unpackTableIndex(packed);
+    };
+    ASSERT_EQ(unpackTableIndexKind(units[0].second), TableKind::StaticObject);
+    ASSERT_EQ(unpackTableIndexKind(units[1].second), TableKind::StaticObject);
+    bool retargeted = false;
+    for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
+      ExpressionRootBindingView root(
+          image.data() + directory.getExpressionRootBindingOffset() +
+          i * ExpressionRootBindingLayout.size);
+      if (root.getOwnerIndexAndTable() != units[0].first ||
+          root.getSelector() != vpiExpr ||
+          root.getTemplateIndex() == UINT32_MAX)
+        continue;
+      ExpressionTemplateView recipe(
+          image.data() + directory.getExpressionTemplateOffset() +
+          root.getTemplateIndex() * ExpressionTemplateLayout.size);
+      for (uint64_t leaf = root.getFirstLeaf(),
+                    end = leaf + recipe.getLeafCount();
+           leaf != end; ++leaf) {
+        auto *record = image.data() + directory.getExpressionLeafOffset() +
+                       leaf * ExpressionLeafLayout.size;
+        if (ExpressionLeafView(record).getTarget() !=
+            leafTarget(units[0].second))
+          continue;
+        // The replacement has the same name and untyped shape, but belongs
+        // to the other compilation unit.
+        ExpressionLeafWriter(record).setTarget(leafTarget(units[1].second));
+        retargeted = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(retargeted);
+    HeaderWriter(image.data()).setChecksum(imageChecksum(image));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+    std::copy(encoded.designDatabase.begin(), encoded.designDatabase.end(),
+              image.begin());
+    uint32_t second = secondFormals.lookup(units[0].first);
+    ASSERT_NE(second, 0u);
+    ASSERT_EQ(unpackTableIndexKind(second), TableKind::StaticObject);
+    retargeted = false;
+    for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
+      ExpressionRootBindingView root(
+          image.data() + directory.getExpressionRootBindingOffset() +
+          i * ExpressionRootBindingLayout.size);
+      if (root.getOwnerIndexAndTable() != second ||
+          root.getSelector() != vpiExpr ||
+          root.getTemplateIndex() != UINT32_MAX)
+        continue;
+      auto *record = image.data() + directory.getExpressionLeafOffset() +
+                     uint64_t{root.getFirstLeaf()} * ExpressionLeafLayout.size;
+      EXPECT_EQ(ExpressionLeafView(record).getTarget(),
+                leafTarget(units[0].second));
+      ExpressionLeafWriter(record).setTarget(leafTarget(second));
+      retargeted = true;
+      break;
+    }
+    ASSERT_TRUE(retargeted);
+    HeaderWriter(image.data()).setChecksum(imageChecksum(image));
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  }
   talos_rt_context *runtime = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
             TALOS_RT_OK);
@@ -3172,6 +3269,92 @@ static void checkCompilationUnitLets(bool writable) {
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
     return value.value.integer;
   };
+  auto operands = [](vpiHandle object) {
+    std::vector<vpiHandle> result;
+    if (vpiHandle iterator = vpi_iterate(vpiOperand, object))
+      while (vpiHandle operand = vpi_scan(iterator))
+        result.push_back(operand);
+    return result;
+  };
+  auto checkTemplate = [&](vpiHandle unit, vpiHandle base) {
+    vpiHandle echo =
+        talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_echo");
+    ASSERT_NE(echo, nullptr);
+    vpiHandle x = talos::test::findVPINamedMember(echo, vpiSeqFormalDecl, "x");
+    ASSERT_NE(x, nullptr);
+    vpiHandle echoBody = vpi_handle(vpiExpr, echo);
+    ASSERT_NE(echoBody, nullptr);
+    EXPECT_EQ(vpi_compare_objects(echoBody, x), 1);
+
+    vpiHandle let =
+        talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_template");
+    ASSERT_NE(let, nullptr);
+    vpiHandle first =
+        talos::test::findVPINamedMember(let, vpiSeqFormalDecl, "first");
+    vpiHandle second =
+        talos::test::findVPINamedMember(let, vpiSeqFormalDecl, "second");
+    vpiHandle mix =
+        talos::test::findVPINamedMember(let, vpiSeqFormalDecl, "mix");
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_NE(mix, nullptr);
+    vpiHandle defaulted = vpi_handle(vpiExpr, second);
+    ASSERT_NE(defaulted, nullptr);
+    EXPECT_EQ(vpi_compare_objects(defaulted, first), 1);
+    vpiHandle dependent = vpi_handle(vpiExpr, mix);
+    ASSERT_NE(dependent, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, dependent), vpiAddOp);
+    auto defaultOperands = operands(dependent);
+    ASSERT_EQ(defaultOperands.size(), 2u);
+    EXPECT_EQ(vpi_compare_objects(defaultOperands[0], second), 1);
+    EXPECT_EQ(vpi_compare_objects(defaultOperands[1], base), 1);
+
+    vpiHandle body = vpi_handle(vpiExpr, let);
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, body), vpiConditionOp);
+    auto branches = operands(body);
+    ASSERT_EQ(branches.size(), 3u);
+    EXPECT_EQ(vpi_compare_objects(branches[0], first), 1);
+    EXPECT_EQ(vpi_get(vpiOpType, branches[1]), vpiAddOp);
+    auto addition = operands(branches[1]);
+    ASSERT_EQ(addition.size(), 2u);
+    EXPECT_EQ(vpi_compare_objects(addition[0], first), 1);
+    EXPECT_EQ(vpi_compare_objects(addition[1], mix), 1);
+    EXPECT_EQ(vpi_get(vpiOpType, branches[2]), vpiMinusOp);
+    auto negative = operands(branches[2]);
+    ASSERT_EQ(negative.size(), 1u);
+    EXPECT_EQ(vpi_compare_objects(negative[0], second), 1);
+    EXPECT_NE(vpi_get_str(vpiDecompile, body), nullptr);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(body, &value);
+    EXPECT_NE(vpi_chk_error(nullptr), 0);
+    for (const auto *group :
+         {&defaultOperands, &branches, &addition, &negative})
+      for (auto handle : *group)
+        vpi_release_handle(handle);
+    for (auto handle : {echo, x, echoBody, let, first, second, mix, defaulted,
+                        dependent, body})
+      vpi_release_handle(handle);
+
+    if (readInt(base) == 1) {
+      auto eventLet =
+          talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_is_same");
+      ASSERT_NE(eventLet, nullptr);
+      auto event =
+          talos::test::findVPINamedMember(unit, vpiNamedEvent, "unit_event");
+      ASSERT_NE(event, nullptr);
+      auto comparison = vpi_handle(vpiExpr, eventLet);
+      ASSERT_NE(comparison, nullptr);
+      EXPECT_EQ(vpi_get(vpiOpType, comparison), vpiEqOp);
+      auto arguments = operands(comparison);
+      ASSERT_EQ(arguments.size(), 2u);
+      EXPECT_EQ(vpi_compare_objects(event, arguments[1]), 1);
+      for (auto handle :
+           {event, eventLet, comparison, arguments[0], arguments[1]})
+        vpi_release_handle(handle);
+    }
+  };
 
   EXPECT_EQ(lookup("unit_sum"), nullptr);
   EXPECT_EQ(lookup("$unit::unit_sum"), nullptr);
@@ -3188,6 +3371,7 @@ static void checkCompilationUnitLets(bool writable) {
     ASSERT_NE(base, nullptr);
     int baseValue = readInt(base);
     bases.push_back(baseValue);
+    ASSERT_NO_FATAL_FAILURE(checkTemplate(unit, base));
     EXPECT_EQ(lookup("unit_sum", unit), nullptr);
     auto closed =
         talos::test::findVPINamedMember(unit, vpiLetDecl, "unit_closed");

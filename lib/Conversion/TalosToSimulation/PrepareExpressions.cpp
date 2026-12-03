@@ -179,13 +179,18 @@ std::optional<VPIExpressionEndpoint>
 VPIExpressionResolver::resolveDeclaration(Operation *source) {
   if (!source)
     return std::nullopt;
+  if (isa<semantic::SVAssertionPortSymbolOp>(source)) {
+    auto formal = lexicalDeclarations.find(source);
+    return formal == lexicalDeclarations.end() ? std::nullopt
+                                               : std::optional(formal->second);
+  }
   if (isa<semantic::SVLocalAssertionVarSymbolOp>(source)) {
     auto lexical =
         source->getAttrOfType<SymbolRefAttr>("assertion_local_source");
     Operation *declaration =
         lexical && module ? symbols.lookupSymbolIn(module, lexical) : source;
-    auto found = assertionLocals.find(declaration);
-    if (found != assertionLocals.end() &&
+    auto found = lexicalDeclarations.find(declaration);
+    if (found != lexicalDeclarations.end() &&
         declaration->getAttr("semantic_type") ==
             source->getAttr("semantic_type"))
       return found->second;
@@ -280,18 +285,18 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
   return std::nullopt;
 }
 
-void VPIExpressionResolver::registerAssertionLocal(
+void VPIExpressionResolver::registerLexicalDeclaration(
     Operation *source, sim::SimVPIObjectAnchorOp anchor) {
-  assertionLocals.try_emplace(
+  lexicalDeclarations.try_emplace(
       source, VPIExpressionEndpoint{
                   sim::VPIObjectRefAttr::get(source->getContext(),
                                              FlatSymbolRefAttr::get(anchor)),
                   anchor.getVpiKind()});
 }
 
-void VPIExpressionMaterializer::registerAssertionLocal(
+void VPIExpressionMaterializer::registerLexicalDeclaration(
     Operation *source, sim::SimVPIObjectAnchorOp anchor) {
-  declarations.registerAssertionLocal(source, anchor);
+  declarations.registerLexicalDeclaration(source, anchor);
 }
 
 VPIExpressionMaterializer::VPIExpressionMaterializer(
@@ -796,6 +801,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool matchItem = false;
     bool implicitSkew = false;
     bool realArithmetic = false;
+    bool letTemplate = false;
   };
   SmallVector<Planned> plan;
   DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
@@ -820,6 +826,7 @@ VPIExpressionMaterializer::resolveImpl(
              failure();
     unsigned index = static_cast<unsigned>(plan.size());
     child.parent = parent;
+    child.letTemplate |= plan[parent].letTemplate;
     child.clockEvent |= plan[parent].clockEvent;
     child.sequenceOnly |=
         plan[parent].sequenceOnly || plan[parent].sequenceStrength.has_value();
@@ -961,6 +968,14 @@ VPIExpressionMaterializer::resolveImpl(
     llvm::SmallPtrSet<Operation *, 4> clockingEvents;
     bool partitioned = false;
     for (;;) {
+      if (auto expression = dyn_cast<semantic::SVLetTemplateOp>(source)) {
+        auto children = getChildren(expression);
+        if (children.size() != 1)
+          return unsupported();
+        plan[index].letTemplate = true;
+        source = children.front();
+        continue;
+      }
       if ((isa<semantic::SVSequenceConcatExprOp>(source) &&
            !plan[index].sequenceCount) ||
           (isa<semantic::SVClockingAssertionExprOp>(source) &&
@@ -1137,6 +1152,22 @@ VPIExpressionMaterializer::resolveImpl(
         return failure();
       continue;
     }
+    if (auto formal = dyn_cast<semantic::SVLetFormalReferenceOp>(source)) {
+      auto target =
+          sourceSymbols
+              .lookupNearestSymbolFrom<semantic::SVAssertionPortSymbolOp>(
+                  formal, formal.getFormalAttr());
+      auto endpoint =
+          target ? declarations.resolveDeclaration(target) : std::nullopt;
+      if (!plan[index].letTemplate || !endpoint ||
+          endpoint->kind != uint32_t(Kind::SeqFormalDecl))
+        return formal.emitOpError("requires its exact lexical VPI formal"),
+               failure();
+      plan[index].endpoint = *endpoint;
+      plan[index].kind = endpoint->kind;
+      plan[index].identifier = builder.getStringAttr(getDebugName(target));
+      continue;
+    }
     if (auto endpoint = declarations.resolve(source)) {
       if (plan[index].sequenceStrength)
         return unsupported(); // A shared declaration has no sequence strength.
@@ -1160,7 +1191,8 @@ VPIExpressionMaterializer::resolveImpl(
              parent.code == reflection::vpiPathDelayListOperation ||
              parent.code == reflection::vpiMinTypMaxOperation) &&
             type && binary64(type.getValue());
-        if (!typedDeclaration && !event && !floatingOperand)
+        if (!typedDeclaration && !event && !floatingOperand &&
+            !plan[index].letTemplate)
           return unsupported();
       }
       plan[index].endpoint = endpoint;
@@ -1190,6 +1222,32 @@ VPIExpressionMaterializer::resolveImpl(
     SmallVector<Operation *> children;
     uint32_t kind = 0, code = 0;
     bool sourceOnly = false;
+    if (isa<semantic::SVSourceUnaryExpressionOp,
+            semantic::SVSourceBinaryExpressionOp,
+            semantic::SVSourceConditionalExpressionOp>(source)) {
+      if (!plan[index].letTemplate)
+        return unsupported();
+      const reflection::VPISourceOperatorDescriptor *operation = nullptr;
+      if (auto unary = dyn_cast<semantic::SVSourceUnaryExpressionOp>(source))
+        operation = reflection::findVPISourceOperator(
+            semantic::stringifySVUnaryOperator(unary.getOperatorKind()), 1);
+      else if (auto binary =
+                   dyn_cast<semantic::SVSourceBinaryExpressionOp>(source))
+        operation = reflection::findVPISourceOperator(
+            semantic::stringifySVBinaryOperator(binary.getOperatorKind()), 2);
+      else
+        operation = reflection::findVPISourceOperator("conditional", 3);
+      if (!operation)
+        return unsupported();
+      plan[index].kind = uint32_t(Kind::Operation);
+      plan[index].code = operation->value;
+      plan[index].sourceOnly = true;
+      plan[index].sourceFlags = reflection::expressionLetTemplate;
+      for (Operation *child : getChildren(source))
+        if (failed(appendChild(index, {child, {}})))
+          return failure();
+      continue;
+    }
     if (auto call =
             dyn_cast<semantic::SVAssertionInstanceExpressionOp>(source)) {
       auto module = call->getParentOfType<ModuleOp>();
@@ -1638,7 +1696,8 @@ VPIExpressionMaterializer::resolveImpl(
       child = projected(child);
   size_t rootIndex = projected(0);
   auto legal = [](uint32_t sourceKind, uint32_t selector,
-                  sim::VPIRelationMode mode, uint32_t targetKind) {
+                  sim::VPIRelationMode mode, uint32_t targetKind,
+                  bool lexical) {
     const auto *edge = reflection::findVPITraversal(
         sourceKind, selector,
         mode == sim::VPIRelationMode::Handle
@@ -1646,7 +1705,11 @@ VPIExpressionMaterializer::resolveImpl(
             : reflection::VPITraversalMode::Iterate);
     return edge && !edge->statementContainment &&
            edge->automaticRelation == reflection::VPIAutomaticRelation::None &&
-           reflection::vpiObjectSetContains(edge->targets, targetKind);
+           (reflection::vpiObjectSetContains(edge->targets, targetKind) ||
+            (lexical &&
+             reflection::isVPILetFormalSlot(
+                 sourceKind, selector, mode == sim::VPIRelationMode::Iterate,
+                 targetKind)));
   };
   auto childSelector = [](const Planned &node, unsigned child) {
     if (node.kind == uint32_t(Kind::Operation))
@@ -1688,7 +1751,8 @@ VPIExpressionMaterializer::resolveImpl(
                       : sim::VPIRelationMode::Handle,
             operation ? child : 0};
   };
-  if (!legal(ownerKind, selector, mode, plan[rootIndex].kind))
+  if (!legal(ownerKind, selector, mode, plan[rootIndex].kind,
+             plan[rootIndex].letTemplate))
     return unsupported();
   auto shape = [&](const Planned &node)
       -> std::optional<reflection::VPIIntegralExpressionShape> {
@@ -1831,7 +1895,8 @@ VPIExpressionMaterializer::resolveImpl(
     }
     for (auto [index, child] : llvm::enumerate(node.children)) {
       auto slot = childSlot(node, index);
-      if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind))
+      if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind,
+                 node.letTemplate))
         return unsupported();
       // A computed real value is only retained in a typed numeric slot.
       // Source-only event and assertion syntax cannot use this value recipe.
@@ -1839,7 +1904,7 @@ VPIExpressionMaterializer::resolveImpl(
           node.kind != uint32_t(Kind::DelayControl) &&
           node.code != reflection::vpiPathDelayListOperation &&
           node.code != reflection::vpiMinTypMaxOperation &&
-          !node.realArithmetic)
+          !node.realArithmetic && !node.letTemplate)
         return unsupported();
     }
   }
@@ -2189,6 +2254,8 @@ static LogicalResult materializeAssertionExpressions(
                         uint64_t ordinal) -> LogicalResult {
     auto port = create(formal, kind, anchor, ordinal, getDebugName(formal));
     setDeclarationType(formal, port);
+    if (anchor.getVpiKind() == uint32_t(Kind::LetDecl))
+      materializer.registerLexicalDeclaration(formal, port);
     using Direction = semantic::SVArgumentDirection;
     uint32_t directionValue = 5; // vpiNoDirection
     if (formal.getIsLocalVariable()) {
@@ -2254,7 +2321,7 @@ static LogicalResult materializeAssertionExpressions(
       auto declaration = create(child, static_cast<Kind>(kind), anchor,
                                 ordinal++, getDebugName(child));
       setDeclarationType(child, declaration);
-      materializer.registerAssertionLocal(child, declaration);
+      materializer.registerLexicalDeclaration(child, declaration);
     }
   };
   auto noFormalBody = [&](auto source) -> Operation * {
@@ -2284,7 +2351,8 @@ static LogicalResult materializeAssertionExpressions(
       if (auto formal = dyn_cast<semantic::SVAssertionPortSymbolOp>(child)) {
         if (failed(emitFormal(formal, anchor, Kind::SeqFormalDecl, ordinal++)))
           return failure();
-      } else if (child->hasTrait<OpTrait::SemanticExpressionNode>()) {
+      } else if (isa<semantic::SVLetTemplateOp>(child) ||
+                 child->hasTrait<OpTrait::SemanticExpressionNode>()) {
         if (body)
           return source.emitOpError("has more than one source expression");
         body = child;

@@ -42,7 +42,7 @@ public:
   resolveDeclaration(mlir::Operation *source);
   std::optional<VPIExpressionEndpoint>
   resolveNamedEventElement(mlir::Operation *expression);
-  void registerAssertionLocal(mlir::Operation *source,
+  void registerLexicalDeclaration(mlir::Operation *source,
                               sim::SimVPIObjectAnchorOp anchor);
 
 private:
@@ -53,7 +53,7 @@ private:
   llvm::StringMap<sim::SimVPINetIdentityDeclOp> netIdentities;
   llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
   llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
-  llvm::DenseMap<mlir::Operation *, VPIExpressionEndpoint> assertionLocals;
+  llvm::DenseMap<mlir::Operation *, VPIExpressionEndpoint> lexicalDeclarations;
   std::optional<llvm::DenseMap<std::pair<mlir::FlatSymbolRefAttr, uint64_t>,
                                sim::SimVPIObjectAnchorOp>>
       namedEventElements;
@@ -67,7 +67,7 @@ public:
   VPIExpressionMaterializer(sim::SimDesignOp design,
                             const llvm::StringMap<DescriptorInfo> &descriptors,
                             mlir::OpBuilder &builder);
-  void registerAssertionLocal(mlir::Operation *source,
+  void registerLexicalDeclaration(mlir::Operation *source,
                               sim::SimVPIObjectAnchorOp anchor);
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
   resolve(mlir::Operation *expression, sim::VPIObjectRefAttr owner,

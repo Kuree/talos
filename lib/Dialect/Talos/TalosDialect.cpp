@@ -2,6 +2,7 @@
 
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/ImplicitLoopScope.h"
+#include "talos/Dialect/LetTemplateVerification.h"
 #include "talos/Dialect/SourceClassMetadata.h"
 #include "talos/Dialect/SourceParameterMetadata.h"
 #include "talos/Dialect/Talos/TalosOps.h"
@@ -862,6 +863,26 @@ SVSourceParameterReferenceOp::verifySymbolUses(SymbolTableCollection &symbols) {
       *this, symbols);
 }
 
+LogicalResult SVLetTemplateOp::verify() {
+  return letsource::verifyTemplate<
+      SVLetDeclSymbolOp, SVAssertionPortSymbolOp, SVLetFormalReferenceOp,
+      SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
+      SVSourceConditionalExpressionOp>(*this);
+}
+
+LogicalResult SVLetFormalReferenceOp::verify() {
+  return letsource::verifyExpression<
+      SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
+      SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 0);
+}
+
+LogicalResult
+SVLetFormalReferenceOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return letsource::verifyFormalReference<SVLetTemplateOp, SVLetDeclSymbolOp,
+                                          SVAssertionPortSymbolOp>(*this,
+                                                                   symbols);
+}
+
 LogicalResult SVSourceUnaryExpressionOp::verify() {
   switch (getOperatorKind()) {
   case SVUnaryOperator::Preincrement:
@@ -872,6 +893,10 @@ LogicalResult SVSourceUnaryExpressionOp::verify() {
   default:
     break;
   }
+  if ((*this)->getParentOfType<SVLetTemplateOp>())
+    return letsource::verifyExpression<
+        SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 1);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
@@ -883,6 +908,10 @@ LogicalResult SVSourceBinaryExpressionOp::verify() {
   if (getOperatorKind() == SVBinaryOperator::LogicalEquivalence)
     return emitOpError(
         "original default operator has no VPI expression encoding");
+  if ((*this)->getParentOfType<SVLetTemplateOp>())
+    return letsource::verifyExpression<
+        SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 2);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
@@ -891,6 +920,10 @@ LogicalResult SVSourceBinaryExpressionOp::verify() {
 }
 
 LogicalResult SVSourceConditionalExpressionOp::verify() {
+  if ((*this)->getParentOfType<SVLetTemplateOp>())
+    return letsource::verifyExpression<
+        SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 3);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,

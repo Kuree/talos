@@ -600,6 +600,7 @@ bool isSupportedAssertionNode(Operation *op) {
       semantic::SVImmediateAssertionStatementOp,
       semantic::SVConcurrentAssertionStatementOp, semantic::SVPropertySymbolOp,
       semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
+      semantic::SVLetTemplateOp, semantic::SVLetFormalReferenceOp,
       semantic::SVAssertionPortSymbolOp, semantic::SVLocalAssertionVarSymbolOp,
       semantic::SVAssertionInstanceExpressionOp,
       semantic::SVInvalidAssertionExprOp, semantic::SVSimpleAssertionExprOp,

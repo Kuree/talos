@@ -6622,6 +6622,34 @@ LogicalResult SimDesignOp::verifyRegions() {
          relation.getSelector() ==
              uint32_t(reflection::VPIObjectKind::NetArray)) &&
         mode == reflection::VPITraversalMode::Iterate;
+    bool letFormalSlot = reflection::isVPILetFormalSlot(
+        *sourceKind, relation.getSelector(),
+        mode == reflection::VPITraversalMode::Iterate, *targetKind);
+    if (letFormalSlot) {
+      using Kind = reflection::VPIObjectKind;
+      auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+          symbolDeclaration(relation.getTarget()));
+      if (auto source = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+              symbolDeclaration(relation.getSource()))) {
+        auto declaration = source;
+        bool defaulted = source.getVpiKind() == uint32_t(Kind::SeqFormalDecl);
+        if (defaulted && source.getParentAttr())
+          declaration =
+              dyn_cast_if_present<SimVPIObjectAnchorOp>(symbolDeclaration(
+                  VPIObjectRefAttr::get(getContext(), source.getParentAttr())));
+        letFormalSlot =
+            declaration && target &&
+            declaration.getVpiKind() == uint32_t(Kind::LetDecl) &&
+            target.getParentAttr() == FlatSymbolRefAttr::get(declaration) &&
+            (!defaulted || target.getOwnerOrdinal() < source.getOwnerOrdinal());
+      } else {
+        auto expression = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+            symbolDeclaration(relation.getSource()));
+        letFormalSlot =
+            target && expression && expression.getSourceOnly() &&
+            expression.getSourceFlags() == reflection::expressionLetTemplate;
+      }
+    }
     if (!edge || edge->statementContainment ||
         (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
          !(declaredNetConnection &&
@@ -6630,7 +6658,8 @@ LogicalResult SimDesignOp::verifyRegions() {
          !(packageNetInventory &&
            edge->automaticRelation ==
                reflection::VPIAutomaticRelation::DirectChild)) ||
-        !reflection::vpiObjectSetContains(edge->targets, *targetKind))
+        !(reflection::vpiObjectSetContains(edge->targets, *targetKind) ||
+          letFormalSlot))
       return relation.emitOpError(
           "is not a legal non-containment traversal in the generated VPI "
           "model");

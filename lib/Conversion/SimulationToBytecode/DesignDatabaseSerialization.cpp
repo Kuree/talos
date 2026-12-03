@@ -4629,7 +4629,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (source && source.getVpiKind() == uint32_t(VPIObjectKind::Attribute))
         continue; // The expression attribute table supplies the inverse.
     }
-    if (((isCaseLabel(relation) || isOrderedArgument(relation)) &&
+    auto formal =
+        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol
+            ? anchorsBySymbol.lookup(
+                  relation.getTarget().getSymbol().getValue())
+            : sim::SimVPIObjectAnchorOp{};
+    bool bareFormal =
+        formal &&
+        formal.getVpiKind() == uint32_t(VPIObjectKind::SeqFormalDecl) &&
+        relation.getSelector() == uint32_t(VPIRelationKind::ExprRel);
+    if (bareFormal ||
+        ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
          compactExpressionGroups.contains(relation.getSource())) ||
         expressionFor(relation.getTarget()) ||
         relation.getTarget().getKind() ==
@@ -6007,9 +6017,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
-        if (!index)
+        if (!index && (semantic || object->vpiKind !=
+                                       uint32_t(VPIObjectKind::SeqFormalDecl)))
           return std::nullopt;
-        type = *index;
+        type = index.value_or(UINT32_MAX);
       }
       shape = {type, uint16_t(object->vpiKind)};
       return ((object->table == TableKind::Object ? uint32_t{1} : uint32_t{3})

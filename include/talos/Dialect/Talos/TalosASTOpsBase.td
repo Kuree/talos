@@ -1357,4 +1357,17 @@ def SVSourceUnsupportedDefaultOp
   let hasVerifier = 1;
 }
 
+def SVLetTemplateOp : TalosASTNodeOp<"sv.source.let_template"> {
+  let summary = "lexical let body or dependent formal default";
+  let hasVerifier = 1;
+}
+
+def SVLetFormalReferenceOp
+    : TalosASTNodeOp<"sv.source.let_formal_ref",
+        [DeclareOpInterfaceMethods<SymbolUserOpInterface>],
+        (ins FlatSymbolRefAttr:$formal)> {
+  let summary = "unsubstituted reference to an exact let formal";
+  let hasVerifier = 1;
+}
+
 #endif // TALOS_DIALECT_TALOS_TALOSASTOPSBASE_TD

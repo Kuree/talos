@@ -7988,11 +7988,22 @@ private:
     return attrs;
   }
 
+  struct OriginalValueName {
+    enum Kind { Unavailable, Parameter, Formal, Bound };
+    Kind kind;
+    FlatSymbolRefAttr symbol;
+    OriginalValueName(FlatSymbolRefAttr parameter)
+        : kind(parameter ? Parameter : Unavailable), symbol(parameter) {}
+    OriginalValueName(Kind kind, FlatSymbolRefAttr symbol = {})
+        : kind(kind), symbol(symbol) {}
+    explicit operator bool() const { return kind != Unavailable; }
+  };
   using OriginalValueReference =
-      llvm::function_ref<FlatSymbolRefAttr(const slang::syntax::NameSyntax &)>;
+      llvm::function_ref<OriginalValueName(const slang::syntax::NameSyntax &)>;
 
   bool canImportOriginalValueExpression(const slang::syntax::SyntaxNode &syntax,
-                                        OriginalValueReference valueReference) {
+                                        OriginalValueReference valueReference,
+                                        bool let = false) {
     using SyntaxKind = slang::syntax::SyntaxKind;
     auto supported = [&](auto &&self,
                          const slang::syntax::SyntaxNode &node) -> bool {
@@ -8016,17 +8027,21 @@ private:
                self(self, *conditional->left) &&
                self(self, *conditional->right);
       }
-      if (node.kind == SyntaxKind::IdentifierName)
+      if (node.kind == SyntaxKind::IdentifierName ||
+          (let && slang::syntax::NameSyntax::isKind(node.kind)))
         return bool(valueReference(node.as<slang::syntax::NameSyntax>()));
       return node.kind == SyntaxKind::IntegerLiteralExpression ||
-             node.kind == SyntaxKind::IntegerVectorExpression;
+             node.kind == SyntaxKind::IntegerVectorExpression ||
+             (let && (node.kind == SyntaxKind::RealLiteralExpression ||
+                      node.kind == SyntaxKind::TimeLiteralExpression));
     };
     return supported(supported, syntax);
   }
 
   void importOriginalValueExpression(const slang::syntax::SyntaxNode &syntax,
                                      const slang::ast::ASTContext &context,
-                                     OriginalValueReference valueReference) {
+                                     OriginalValueReference valueReference,
+                                     bool let = false) {
     using SyntaxKind = slang::syntax::SyntaxKind;
     auto emit = [&](auto &&self,
                     const slang::syntax::SyntaxNode &node) -> void {
@@ -8074,12 +8089,27 @@ private:
         self(self, *conditional->predicate->conditions[0]->expr);
         self(self, *conditional->left);
         self(self, *conditional->right);
-      } else if (node.kind == SyntaxKind::IdentifierName) {
-        exprAttrs.set("parameter",
-                      valueReference(node.as<slang::syntax::NameSyntax>()));
-        auto operation = slangir::SourceParameterReferenceOp::create(
-            builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
-        operation.getBody().emplaceBlock();
+      } else if (node.kind == SyntaxKind::IdentifierName ||
+                 (let && slang::syntax::NameSyntax::isKind(node.kind))) {
+        auto reference = valueReference(node.as<slang::syntax::NameSyntax>());
+        if (reference.kind == OriginalValueName::Formal) {
+          exprAttrs.set("formal", reference.symbol);
+          auto operation = slangir::LetFormalReferenceOp::create(
+              builder, location, TypeRange{}, ValueRange{},
+              exprAttrs.getAttrs());
+          operation.getBody().emplaceBlock();
+        } else if (reference.kind == OriginalValueName::Parameter) {
+          exprAttrs.set("parameter", reference.symbol);
+          auto operation = slangir::SourceParameterReferenceOp::create(
+              builder, location, TypeRange{}, ValueRange{},
+              exprAttrs.getAttrs());
+          operation.getBody().emplaceBlock();
+        } else {
+          assert(reference.kind == OriginalValueName::Bound);
+          slang::ast::Expression::bind(
+              node.as<slang::syntax::ExpressionSyntax>(), context)
+              .visit(*this);
+        }
       } else {
         const auto &literal = slang::ast::Expression::bind(
             node.as<slang::syntax::ExpressionSyntax>(), context);
@@ -8087,6 +8117,47 @@ private:
       }
     };
     emit(emit, syntax);
+  }
+
+  bool importLetSource(const slang::syntax::ExpressionSyntax &syntax,
+                       const slang::ast::ASTContext &context,
+                       bool defaultExpr) {
+    using namespace slang::ast;
+    bool dependsOnFormal = false;
+    auto valueReference = [&](const slang::syntax::NameSyntax &name) {
+      LookupResult lookup;
+      Lookup::name(name, context, LookupFlags::None, lookup);
+      if (!lookup.found || !lookup.selectors.empty())
+        return OriginalValueName(OriginalValueName::Unavailable);
+      if (lookup.found->kind == SymbolKind::AssertionPort &&
+          lookup.found->getParentScope() == context.scope) {
+        dependsOnFormal = true;
+        return OriginalValueName(
+            OriginalValueName::Formal,
+            FlatSymbolRefAttr::get(getInternalSymbolName(*lookup.found)));
+      }
+      return OriginalValueName(lookup.found->as_if<ValueSymbol>()
+                                   ? OriginalValueName::Bound
+                                   : OriginalValueName::Unavailable);
+    };
+    if (!canImportOriginalValueExpression(syntax, valueReference, true))
+      return false;
+    if (!dependsOnFormal) {
+      if (defaultExpr)
+        return false; // Keep independent defaults on the typed path.
+      const auto &bound = Expression::bind(syntax, context);
+      if (!bound.bad())
+        bound.visit(*this);
+      return !bound.bad();
+    }
+    auto node = slangir::LetTemplateOp::create(
+        builder, sourceLocation(syntax.sourceRange().start()), TypeRange{},
+        ValueRange{},
+        originalSourceAttributes(syntax.sourceRange()).getAttrs());
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(&node.getBody().emplaceBlock());
+    importOriginalValueExpression(syntax, context, valueReference, true);
+    return true;
   }
 
   // Bind literal syntax only. References preserve their exact declaration;
@@ -9651,11 +9722,23 @@ private:
         slang::ast::ASTContext binding(
             *node.getParentScope(), slang::ast::LookupLocation::after(node),
             slang::ast::ASTFlags::AssertionDefaultArg);
-        binding.assertionInstance = assertionDefaults;
-        slang::ast::AssertionInstanceExpression::ActualArg operand;
-        if (slang::ast::AssertionInstanceExpression::checkAssertionArg(
-                *node.defaultValueSyntax, node, binding, operand, false))
-          std::visit([&](const auto *value) { value->visit(*this); }, operand);
+        bool retained = false;
+        if (assertionDefaults->symbol->kind == slang::ast::SymbolKind::LetDecl)
+          if (const auto *property = node.defaultValueSyntax->template as_if<
+                                     slang::syntax::SimplePropertyExprSyntax>())
+            if (const auto *sequence =
+                    property->expr->template as_if<
+                        slang::syntax::SimpleSequenceExprSyntax>();
+                sequence && !sequence->repetition)
+              retained = importLetSource(*sequence->expr, binding, true);
+        if (!retained) {
+          binding.assertionInstance = assertionDefaults;
+          slang::ast::AssertionInstanceExpression::ActualArg operand;
+          if (slang::ast::AssertionInstanceExpression::checkAssertionArg(
+                  *node.defaultValueSyntax, node, binding, operand, false))
+            std::visit([&](const auto *value) { value->visit(*this); },
+                       operand);
+        }
       }
     } else if constexpr (std::same_as<T, slang::ast::LetDeclSymbol>) {
       if (!collectVPIReflection)
@@ -9679,7 +9762,8 @@ private:
               slang::ast::AssertionInstanceExpression::makeDefault(node);
           if (!body.bad())
             body.visit(*this);
-        }
+        } else
+          importLetSource(*node.exprSyntax, lexical, false);
       }
     } else if constexpr (std::same_as<T, slang::ast::PropertySymbol> ||
                          std::same_as<T, slang::ast::SequenceSymbol>) {

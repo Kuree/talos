@@ -651,6 +651,11 @@ public:
     patterns.add<ConcreteASTNodeConversion<slangir::SourceUnsupportedDefaultOp,
                                            ir::SVSourceUnsupportedDefaultOp>>(
         converter, &context);
+    patterns.add<
+        ConcreteASTNodeConversion<slangir::LetTemplateOp, ir::SVLetTemplateOp>,
+        ConcreteASTNodeConversion<slangir::LetFormalReferenceOp,
+                                  ir::SVLetFormalReferenceOp>>(converter,
+                                                               &context);
 #define SLANG_AST_NODE(Category, Kind, CppType)                                \
   patterns.add<                                                                \
       ConcreteASTNodeConversion<slangir::CppType##Op, ir::SV##CppType##Op>>(   \
