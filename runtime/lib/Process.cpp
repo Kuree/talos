@@ -8252,6 +8252,20 @@ talos_rt_status runScheduler(talos_rt_context *context,
   }
 }
 
+// A finished actor leaves no wake behind: its delay deadline or a ready node
+// would otherwise name an empty slot at a later checkpoint, as every other
+// release of a slot ensures. Out of line: the descriptor path is inlined into
+// the scheduler's drain loops.
+__attribute__((noinline, cold)) static void
+forgetFinishedNativeAOTSlotUnlocked(talos_rt_context *context, uint32_t slot) {
+  if (slot < context->nativeScheduleActorNodes.size())
+    for (auto [continuation, node] : context->nativeScheduleActorNodes[slot]) {
+      (void)continuation;
+      clearNativeAOTNodeReadyUnlocked(context, node);
+    }
+  removeNativeAOTDeadlineUnlocked(context, slot);
+}
+
 template <typename Readmit>
 static talos_rt_status executeSelectedDescriptor(
     talos_rt_context *context, talos_rt_process_instance_v1 *selected,
@@ -8626,6 +8640,8 @@ static talos_rt_status executeSelectedDescriptor(
             scheduled.instance ? scheduled.token : 0;
         context->nativeScheduleActorIndices[slot] =
             scheduled.instance ? selectedIndex : SIZE_MAX;
+        if (!scheduled.instance)
+          forgetFinishedNativeAOTSlotUnlocked(context, slot);
       }
     }
     if (scheduled.instance && !indexedBlocked(*context, scheduled))
