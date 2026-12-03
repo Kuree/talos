@@ -9795,8 +9795,11 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_set<uint64_t> multipleTypedefOwners;
   std::unordered_map<uint32_t, uint32_t> frozenEnumOwners;
   std::unordered_map<uint32_t, uint32_t> frozenEnumInventories;
-  std::unordered_set<uint32_t> importTargets, importedEnumConstants,
-      currentImports;
+  std::unordered_set<uint32_t> importTargets, importedEnumConstants;
+  std::unordered_set<uint32_t> transientImports;
+  auto *currentImports = &transientImports;
+  std::unordered_map<uint32_t, std::unordered_set<uint32_t>>
+      namedPackageImports;
   std::unordered_map<uint32_t, uint64_t> unresolvedParameterParents;
   std::unordered_map<uint32_t, uint32_t> foreachNullOwners;
   std::unordered_map<uint32_t, uint32_t> foreachCollections, foreachSlotCounts;
@@ -9996,9 +9999,16 @@ bool validateDatabaseImpl(const Database &database) {
       return false;
     ++expectedOrdinal;
     if (selector == uint32_t(talos::reflection::VPIRelationKind::ImportRel)) {
-      if (ordinal == 0)
-        currentImports.clear();
-      if (!currentImports.insert(packedTarget).second)
+      if (ordinal == 0) {
+        transientImports.clear();
+        currentImports = &transientImports;
+        if (sourceKind == uint32_t(talos::reflection::VPIObjectKind::Package)) {
+          uint32_t source = relationEndpoint(sourceTable, sourceIndex);
+          if (!compilationUnits.count(source))
+            currentImports = &namedPackageImports[source];
+        }
+      }
+      if (!currentImports->insert(packedTarget).second)
         return false;
       if (targetKind == uint32_t(talos::reflection::VPIObjectKind::EnumConst))
         importedEnumConstants.insert(packedTarget);
@@ -11290,7 +11300,11 @@ bool validateDatabaseImpl(const Database &database) {
       auto entry = relationAt(database, row);
       if (!relationMatches(entry, table, index, instance, false))
         return false;
-      enumPackages.insert(entry.getTargetIndexAndTable());
+      uint32_t package = entry.getTargetIndexAndTable();
+      auto imports = namedPackageImports.find(package);
+      if (imports != namedPackageImports.end() && imports->second.count(target))
+        return false;
+      enumPackages.insert(package);
     }
     uint32_t rootIndex = (database.root - database.scopes) / kScopeSize;
     uint64_t rootFirst = lowerBoundRelation(database, TableKind::Scope,
@@ -11307,8 +11321,9 @@ bool validateDatabaseImpl(const Database &database) {
           objectReferenceVPIKind(database, offset) != uint32_t(Kind::Package))
         continue;
       enumPackages.erase(package);
-      if (importTargets.empty()) {
-        if (enumPackages.empty())
+      auto imports = namedPackageImports.find(package);
+      if (importTargets.empty() && imports == namedPackageImports.end()) {
+        if (enumPackages.empty() && namedPackageImports.empty())
           break;
         continue;
       }
@@ -11340,14 +11355,21 @@ bool validateDatabaseImpl(const Database &database) {
         case uint16_t(Kind::PropertyDecl):
         case uint16_t(Kind::SequenceDecl):
         case uint16_t(Kind::LetDecl):
+          if (imports != namedPackageImports.end() &&
+              imports->second.count(target))
+            return false;
           importTargets.erase(target);
           break;
         }
       }
-      if (importTargets.empty() && enumPackages.empty())
+      if (imports != namedPackageImports.end())
+        namedPackageImports.erase(imports);
+      if (importTargets.empty() && enumPackages.empty() &&
+          namedPackageImports.empty())
         break;
     }
-    if (!importTargets.empty() || !enumPackages.empty())
+    if (!importTargets.empty() || !enumPackages.empty() ||
+        !namedPackageImports.empty())
       return false;
   }
   if (std::any_of(specparams.begin(), specparams.end(),

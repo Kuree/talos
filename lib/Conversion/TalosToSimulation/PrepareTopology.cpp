@@ -5020,15 +5020,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   // Resolve imports by semantic symbol identity. Package declarations and
   // compilation-unit declarations share the physical design root.
   SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SmallVector<Operation *>>>
-      unitImports;
+      packageImports;
   llvm::DenseMap<Operation *, IntegerAttr> importedEnumConstants;
   if (preserveVPIMethodBindings) {
     SymbolTableCollection importSymbols;
-    for (auto unit : semanticRoot.getBody()
-                         .front()
-                         .getOps<semantic::SVCompilationUnitSymbolOp>()) {
-      auto references =
-          unit->getAttrOfType<ArrayAttr>("talos.vpi_unit_imports");
+    for (Operation *scope : anchorSources) {
+      if (!isa<semantic::SVCompilationUnitSymbolOp,
+               semantic::SVPackageSymbolOp>(scope))
+        continue;
+      auto references = scope->getAttrOfType<ArrayAttr>("vpi_scope_imports");
+      if (!references && isa<semantic::SVCompilationUnitSymbolOp>(scope))
+        references = scope->getAttrOfType<ArrayAttr>("talos.vpi_unit_imports");
       if (!references)
         continue;
       SmallVector<Operation *> targets;
@@ -5039,15 +5041,15 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                       : nullptr;
         if (!target ||
             !target->getParentOfType<semantic::SVPackageSymbolOp>()) {
-          unit.emitOpError("VPI import must reference a package declaration");
+          scope->emitOpError("VPI import must reference a package declaration");
           return failure();
         }
         targets.push_back(target);
         if (isa<semantic::SVEnumValueSymbolOp>(target))
           importedEnumConstants.try_emplace(target);
       }
-      unitImports.emplace_back(anchorDeclarations.lookup(unit),
-                               std::move(targets));
+      packageImports.emplace_back(anchorDeclarations.lookup(scope),
+                                  std::move(targets));
     }
   }
 
@@ -6732,9 +6734,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   const auto *importEdge =
       reflection::findVPITraversal(uint32_t(VPIKind::Package), importSelector,
                                    reflection::VPITraversalMode::Iterate);
-  for (const auto &[unit, targets] : unitImports) {
+  for (const auto &[package, targets] : packageImports) {
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
-                                            FlatSymbolRefAttr::get(unit));
+                                            FlatSymbolRefAttr::get(package));
     llvm::SmallDenseSet<Attribute> seen;
     uint32_t ordinal = 0;
     for (Operation *target : targets) {
@@ -6771,7 +6773,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           !seen.insert(reference).second)
         continue;
       sim::SimVPIRelationDeclOp::create(
-          builder, unit->getLoc(), owner, importSelector,
+          builder, package->getLoc(), owner, importSelector,
           sim::VPIRelationMode::Iterate, ordinal++, reference);
     }
   }

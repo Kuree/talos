@@ -4015,8 +4015,22 @@ static void checkCompilationUnitImports(bool writable) {
       encodeCompilationUnitFixture(writable, encoded, execution));
 
   HeaderView header(encoded.designDatabase.data());
-  std::optional<uint64_t> firstImport, duplicateImport;
-  std::optional<uint32_t> unitVariable;
+  SemanticDirectoryView directory(encoded.designDatabase.data() +
+                                  header.getReserved());
+  std::optional<uint64_t> firstImport, duplicateImport, consumerImport,
+      consumerVariable;
+  std::optional<uint32_t> unitVariable, importedVariable;
+  auto packageName = [&](RelationView row) -> std::string_view {
+    if (unpackRelationSourceTable(row.getSourceKindAndTable()) !=
+        TableKind::StaticObject)
+      return {};
+    StaticObjectView object(encoded.designDatabase.data() +
+                            directory.getStaticObjectOffset() +
+                            row.getSourceIndex() * StaticObjectLayout.size);
+    return reinterpret_cast<const char *>(encoded.designDatabase.data() +
+                                          header.getStringOffset() +
+                                          object.getName());
+  };
   unsigned importCount = 0, nettypeInstanceRows = 0;
   for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
     uint64_t offset = header.getRelationOffset() + index * RelationLayout.size;
@@ -4030,18 +4044,36 @@ static void checkCompilationUnitImports(bool writable) {
     }
     if (kind != vpiPackage)
       continue;
-    if (row.getSelector() == vpiImport) {
-      ++importCount;
-      if (row.getOrdinal() == 0 && !firstImport)
-        firstImport = offset;
-      if (row.getOrdinal() == 1 && firstImport && !duplicateImport)
-        duplicateImport = offset;
+    if (row.getSelector() == vpiVariables &&
+        packageName(row) == "import_consumer::")
+      consumerVariable = offset;
+    if (row.getSelector() != vpiImport)
+      continue;
+    ++importCount;
+    std::string_view name = packageName(row);
+    if (name == "import_consumer::") {
+      if (row.getOrdinal() == 0)
+        consumerImport = offset;
+      uint32_t target = row.getTargetIndexAndTable();
+      if (unpackTableIndexKind(target) == TableKind::Object) {
+        ObjectView object(encoded.designDatabase.data() +
+                          header.getObjectOffset() +
+                          unpackTableIndex(target) * ObjectLayout.size);
+        if (unpackRecordKindPayload(object.getKindAndVPIKind()) == vpiIntVar)
+          importedVariable = target;
+      }
     }
+    if (name != "$unit::")
+      continue;
+    if (row.getOrdinal() == 0 && !firstImport)
+      firstImport = offset;
+    if (row.getOrdinal() == 1 && firstImport && !duplicateImport)
+      duplicateImport = offset;
   }
-  EXPECT_EQ(importCount, 9u);
+  EXPECT_EQ(importCount, 17u);
   EXPECT_EQ(nettypeInstanceRows, 1u);
   ASSERT_TRUE(firstImport && duplicateImport);
-  auto replaceImport = [&](uint64_t offset, uint32_t replacement) {
+  auto replaceTarget = [&](uint64_t offset, uint32_t replacement) {
     std::vector<uint8_t> image(encoded.designDatabase.begin(),
                                encoded.designDatabase.end());
     RelationWriter(image.data() + offset).setTargetIndexAndTable(replacement);
@@ -4051,7 +4083,7 @@ static void checkCompilationUnitImports(bool writable) {
     EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
   };
   RelationView first(encoded.designDatabase.data() + *firstImport);
-  replaceImport(*duplicateImport, first.getTargetIndexAndTable());
+  replaceTarget(*duplicateImport, first.getTargetIndexAndTable());
   // The replacement below is from a package-shaped scope but belongs to a
   // compilation unit. Select one from an actual unit relation.
   for (uint64_t index = 0; index != header.getRelationCount(); ++index) {
@@ -4065,7 +4097,13 @@ static void checkCompilationUnitImports(bool writable) {
     }
   }
   ASSERT_TRUE(unitVariable);
-  replaceImport(*firstImport, *unitVariable);
+  replaceTarget(*firstImport, *unitVariable);
+  ASSERT_TRUE(consumerImport && consumerVariable && importedVariable);
+  RelationView ownVariable(encoded.designDatabase.data() + *consumerVariable);
+  replaceTarget(*consumerImport, ownVariable.getTargetIndexAndTable());
+  // Even a second declaration inventory for the original imported variable
+  // cannot prove that the consuming package owns the declaration.
+  replaceTarget(*consumerVariable, *importedVariable);
 
   talos_rt_context *runtime = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
@@ -4120,29 +4158,20 @@ static void checkCompilationUnitImports(bool writable) {
     vpi_release_handle(instance);
   }
 
-  unsigned unitCount = 0;
-  vpiHandle roots = vpi_iterate(vpiInstance, nullptr);
-  ASSERT_NE(roots, nullptr);
-  while (vpiHandle unit = vpi_scan(roots)) {
-    if (!vpi_get(vpiUnit, unit)) {
-      EXPECT_EQ(vpi_iterate(vpiImport, unit), nullptr);
-      vpi_release_handle(unit);
-      continue;
-    }
-    ++unitCount;
-    auto local =
-        talos::test::findVPINamedMember(unit, vpiVariables, "local_global");
-    bool isMain = local != nullptr;
-    if (local)
-      vpi_release_handle(local);
-    vpiHandle imports = vpi_iterate(vpiImport, unit);
+  auto checkImports = [&](vpiHandle scope,
+                          const std::vector<std::string> &expectedNames) {
+    vpiHandle imports = vpi_iterate(vpiImport, scope);
     ASSERT_NE(imports, nullptr);
+    auto owner = vpi_handle(vpiUse, imports);
+    ASSERT_NE(owner, nullptr);
+    EXPECT_EQ(vpi_compare_objects(owner, scope), 1);
+    vpi_release_handle(owner);
     std::vector<std::string> names;
     while (vpiHandle imported = vpi_scan(imports)) {
       const char *name = vpi_get_str(vpiName, imported);
       ASSERT_NE(name, nullptr);
       names.emplace_back(name);
-      EXPECT_EQ(lookup(names.back().c_str(), unit), nullptr);
+      EXPECT_EQ(lookup(names.back().c_str(), scope), nullptr);
       if (names.back() == "ANON_READY") {
         EXPECT_EQ(vpi_get(vpiType, imported), vpiEnumConst);
         vpiHandle type = vpi_handle(vpiEnumTypespec, imported);
@@ -4180,14 +4209,51 @@ static void checkCompilationUnitImports(bool writable) {
       vpi_release_handle(imported);
     }
     llvm::sort(names);
-    EXPECT_EQ(
-        names,
-        isMain ? (std::vector<std::string>{"ANON_READY", "READY", "payload_t",
-                                           "shared", "status_t", "wire_value"})
-               : (std::vector<std::string>{"OTHER", "from_origin", "shared"}));
+    EXPECT_EQ(names, expectedNames);
+  };
+
+  auto consumer = lookup("import_consumer::");
+  ASSERT_NE(consumer, nullptr);
+  EXPECT_EQ(lookup("import_consumer::shared"), nullptr);
+  EXPECT_EQ(lookup("import_consumer::from_origin"), nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      checkImports(consumer, {"ANON_READY", "OTHER", "READY", "from_origin",
+                              "shared", "status_t"}));
+  ASSERT_NO_FATAL_FAILURE(checkImports(facade, {"from_origin"}));
+  auto exported = lookup("import_named_export::");
+  ASSERT_NE(exported, nullptr);
+  ASSERT_NO_FATAL_FAILURE(checkImports(exported, {"wire_value"}));
+  EXPECT_EQ(lookup("import_named_export::wire_value"), nullptr);
+
+  unsigned unitCount = 0;
+  vpiHandle roots = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(roots, nullptr);
+  while (vpiHandle unit = vpi_scan(roots)) {
+    if (vpi_get(vpiType, unit) != vpiPackage || !vpi_get(vpiUnit, unit)) {
+      if (!vpi_compare_objects(unit, consumer) &&
+          !vpi_compare_objects(unit, facade) &&
+          !vpi_compare_objects(unit, exported))
+        EXPECT_EQ(vpi_iterate(vpiImport, unit), nullptr);
+      vpi_release_handle(unit);
+      continue;
+    }
+    ++unitCount;
+    auto local =
+        talos::test::findVPINamedMember(unit, vpiVariables, "local_global");
+    if (local) {
+      vpi_release_handle(local);
+      ASSERT_NO_FATAL_FAILURE(
+          checkImports(unit, {"ANON_READY", "READY", "payload_t", "shared",
+                              "status_t", "wire_value"}));
+    } else {
+      ASSERT_NO_FATAL_FAILURE(
+          checkImports(unit, {"OTHER", "from_origin", "shared"}));
+    }
     vpi_release_handle(unit);
   }
   EXPECT_EQ(unitCount, 2u);
+  vpi_release_handle(consumer);
+  vpi_release_handle(exported);
   for (auto &entry : expected)
     vpi_release_handle(entry.second);
   vpi_release_handle(origin);
