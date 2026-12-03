@@ -399,6 +399,19 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     return emitOpError(
         "requires exactly one nonnegative scope or definition context");
   bool sourceOnly = getSourceOnly();
+  auto enumTypespec = get<metadata::VpiEnumTypespec>(*this);
+  if (enumTypespec) {
+    auto owner = SymbolTable::lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
+        *this, enumTypespec);
+    if (getVpiKind() != uint32_t(Kind::Constant) || sourceOnly ||
+        getDefinitionAttr() || !owner ||
+        owner.getTargetType().getKind() != VPITypeKind::Enum ||
+        owner.getTargetType() != getVpiTypeAttr() ||
+        (*this)->hasAttr("unbased_literal_spelling") ||
+        (*this)->hasAttr("time_literal_spelling") ||
+        (*this)->hasAttr("real_literal_spelling"))
+      return emitOpError("enum constant must retain its exact enum typespec");
+  }
   uint32_t flags = getSourceFlags().value_or(0);
   bool zero = reflection::isVPIZeroReplication(getVpiKind(),
                                                getOpType().value_or(0), flags);
@@ -518,7 +531,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     bool floating =
         (minTypMax && isFloating(semantics)) || isRealArithmetic(*this);
     if (!type || (floating ? (!type.getValue().isF64() || getDefinitionAttr())
-                           : (!isIntegral(semantics) ||
+                           : ((!isIntegral(semantics) && !enumTypespec) ||
                               !getPackedScalarType(type.getValue()) ||
                               !getPackedWidth(type.getValue()).value_or(0))))
       return emitOpError(
@@ -1251,6 +1264,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     if (owner == endpoints.end() || !scopes.count(*expression.getScopeId()))
       return expression.emitOpError("requires exact retained owner and scope");
     bool ownerExpression = isa<SimVPIExpressionDeclOp>(owner->second.operation);
+    if (get<metadata::VpiEnumTypespec>(expression)) {
+      auto parent =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
+      if (!parent ||
+          parent.getSourceFlags() != reflection::expressionLexicalBound)
+        return expression.emitOpError(
+            "enum constant requires a lexical bound operand");
+    }
     bool zero = reflection::isVPIZeroReplication(
         expression.getVpiKind(), expression.getOpType().value_or(0),
         expression.getSourceFlags().value_or(0));
@@ -2027,6 +2048,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             return false;
           if (lhs->kind == uint32_t(Kind::Constant)) {
             if (lhs->semantic != rhs->semantic || lhs->frozen != rhs->frozen ||
+                get<metadata::VpiEnumTypespec>(leftOp) !=
+                    get<metadata::VpiEnumTypespec>(rightOp) ||
                 leftOp->getAttr("unbased_literal_spelling") !=
                     rightOp->getAttr("unbased_literal_spelling"))
               return false;

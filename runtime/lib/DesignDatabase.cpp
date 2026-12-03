@@ -4548,9 +4548,21 @@ bool validateExpressions(
           expressionFloatingKind(database, read32(node + 4));
       bool realArithmetic = floatingKind && kind == Kind::Operation &&
                             talos::reflection::vpiRealArithmeticArity(code);
-      if (start != nextLocalOperand || uint64_t{start} + size > operands ||
+      bool enumConstant = false;
+      uint32_t semanticIndex = read32(node + 4);
+      if (kind == Kind::Constant &&
+          semanticIndex < database.semanticTypeCount) {
+        const uint8_t *type = database.data + database.semanticTypes +
+                              uint64_t{semanticIndex} * kSemanticTypeSize;
+        enumConstant = (read32(type) & 0xff) == TALOS_RT_DESIGN_SEMANTIC_ENUM &&
+                       read32(type + 16) != UINT32_MAX;
+      }
+      if ((enumConstant && (ordinal == 0 || definitionDefault ||
+                            code != talos::reflection::vpiIntegerConstant)) ||
+          start != nextLocalOperand || uint64_t{start} + size > operands ||
           (!sourceOnly && !floatingKind &&
-           !expressionIntegral(database, read32(node + 4), width, flags)))
+           !expressionIntegral(database, semanticIndex, width, flags,
+                               /*allowPackedConstants=*/enumConstant)))
         return false;
       if (floatingKind) {
         if (definitionDefault ||
@@ -4935,6 +4947,15 @@ bool validateExpressions(
                                !(kind == Kind::SequenceInst && child != 0))))
             return false;
           childKind = read16(childNode);
+          if (!lexicalBound && childKind == uint32_t(Kind::Constant) &&
+              read32(childNode + 4) < database.semanticTypeCount) {
+            const uint8_t *type =
+                database.data + database.semanticTypes +
+                uint64_t{read32(childNode + 4)} * kSemanticTypeSize;
+            if ((read32(type) & 0xff) == TALOS_RT_DESIGN_SEMANTIC_ENUM &&
+                read32(type + 16) != UINT32_MAX)
+              return false;
+          }
           bool boundChild = isLexicalBound(childNode);
           if (boundChild &&
               !(lexicalBound || (temporal && child >= firstBound)))
@@ -6994,12 +7015,16 @@ bool validateDatabaseImpl(const Database &database) {
       if (!packedObjectReferenceOffset(database, identityTarget,
                                        targetOffset) ||
           (kind != TALOS_RT_DESIGN_SEMANTIC_CLASS &&
-           kind != TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE))
+           kind != TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE &&
+           kind != TALOS_RT_DESIGN_SEMANTIC_ENUM))
         return false;
       uint32_t expectedTarget =
           kind == TALOS_RT_DESIGN_SEMANTIC_CLASS
               ? static_cast<uint32_t>(
                     talos::reflection::VPIObjectKind::ClassDefn)
+          : kind == TALOS_RT_DESIGN_SEMANTIC_ENUM
+              ? static_cast<uint32_t>(
+                    talos::reflection::VPIObjectKind::EnumTypespec)
               : static_cast<uint32_t>(
                     talos::reflection::VPIObjectKind::InterfaceTypespec);
       if (objectReferenceVPIKind(database, targetOffset) != expectedTarget)
@@ -7019,6 +7044,24 @@ bool validateDatabaseImpl(const Database &database) {
             read32(canonical + 12) != UINT32_MAX ||
             read32(canonical + 16) != identityTarget ||
             read32(canonical + 20) != name || read32(canonical + 24) != modport)
+          return false;
+      } else if (kind == TALOS_RT_DESIGN_SEMANTIC_ENUM) {
+        uint32_t targetRoot;
+        if (aliasObject != UINT32_MAX || edgeCount != 1 ||
+            !findSemanticRootBinding(database, identityTarget, targetRoot) ||
+            targetRoot >= database.semanticTypeCount)
+          return false;
+        const uint8_t *canonical = database.data + database.semanticTypes +
+                                   uint64_t{targetRoot} * kSemanticTypeSize;
+        uint32_t canonicalEdge = read32(canonical + 4);
+        if (read32(canonical) != encoded || read32(canonical + 8) != 1 ||
+            read32(canonical + 16) != UINT32_MAX ||
+            read32(canonical + 20) != name ||
+            canonicalEdge >= database.semanticTypeEdgeCount ||
+            read32(database.data + database.semanticTypeEdges +
+                   uint64_t{firstEdge} * kSemanticTypeEdgeSize) !=
+                read32(database.data + database.semanticTypeEdges +
+                       uint64_t{canonicalEdge} * kSemanticTypeEdgeSize))
           return false;
       }
     } else if (kind == TALOS_RT_DESIGN_SEMANTIC_CLASS ||

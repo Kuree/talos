@@ -797,7 +797,7 @@ LogicalResult materializeProceduralStatements(
 
 LogicalResult
 materializeScopedDeclarations(ModuleOp module, sim::SimDesignOp design,
-                              const PreparedScopedDeclarations &declarations,
+                              PreparedScopedDeclarations &declarations,
                               OpBuilder &builder) {
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
   for (auto statement : design.getOps<sim::SimStatementDeclOp>())
@@ -849,9 +849,10 @@ materializeScopedDeclarations(ModuleOp module, sim::SimDesignOp design,
   for (const auto &plan : declarations.constants) {
     if (!emitted.contains(plan.typespec))
       continue;
-    sim::SimVPIEnumConstDeclOp::create(
+    auto declaration = sim::SimVPIEnumConstDeclOp::create(
         builder, getSemanticLocation(plan.source), plan.id, plan.ordinal,
         plan.typespec.getValue(), plan.name, plan.value, plan.immutableValue);
+    declarations.enumConstants.try_emplace(plan.source, declaration);
   }
   // Deferred declarations under unsupported statement owners may be omitted.
   // Their symbols remain distinct, while the retained image inventories must

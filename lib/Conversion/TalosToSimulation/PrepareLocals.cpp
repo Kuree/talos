@@ -135,7 +135,9 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
           bool found = false;
           if (identity)
             for (auto declaration : design.getOps<sim::SimVPITypespecDeclOp>())
-              found |= declaration.getSourceTypeIdentityAttr() == identity;
+              found |= declaration.getOrigin() ==
+                           sim::VPITypespecOrigin::AnonymousEnum &&
+                       declaration.getSourceTypeIdentityAttr() == identity;
           complete &= found;
         }
       });

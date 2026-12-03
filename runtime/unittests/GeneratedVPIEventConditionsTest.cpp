@@ -597,6 +597,145 @@ TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
     vpi_release_handle(handle);
 }
 
+TEST(GeneratedDesignDatabase, CompilationUnitEnumeratorBounds) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, "read"));
+
+  auto image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  std::vector<uint64_t> enumTypes;
+  for (uint64_t i = 0; i != directory.getSemanticTypeCount(); ++i) {
+    uint64_t offset =
+        directory.getSemanticTypeOffset() + i * SemanticTypeLayout.size;
+    SemanticTypeView type(image.data() + offset);
+    if ((type.getKindAndFlags() & 0xff) == TALOS_RT_DESIGN_SEMANTIC_ENUM &&
+        type.getIdentityTargetIndexAndTable() != UINT32_MAX)
+      enumTypes.push_back(offset);
+  }
+  ASSERT_EQ(enumTypes.size(), 4u);
+  std::optional<uint32_t> enumeratorIdentity;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    RelationView row(image.data() + header.getRelationOffset() +
+                     i * RelationLayout.size);
+    if (row.getSelector() == vpiEnumConst) {
+      enumeratorIdentity = row.getTargetIndexAndTable();
+      break;
+    }
+  }
+  ASSERT_TRUE(enumeratorIdentity);
+  // The expression type's identity must be a typespec, not its member.
+  SemanticTypeWriter(image.data() + enumTypes.front())
+      .setIdentityTargetIndexAndTable(*enumeratorIdentity);
+  HeaderWriter(image.data())
+      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                               field::HeaderChecksum));
+  auto corrupt = execution;
+  corrupt.design_database = image.data();
+  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      runtime(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  std::vector<vpiHandle> retained;
+  auto keep = [&](vpiHandle item) {
+    if (item)
+      retained.push_back(item);
+    return item;
+  };
+  auto member = [&](vpiHandle owner, int selector, std::string_view name) {
+    if (auto iterator = vpi_iterate(selector, owner))
+      while (auto item = vpi_scan(iterator)) {
+        auto *local = vpi_get_str(vpiName, keep(item));
+        if (local && local == name) {
+          vpi_release_handle(iterator);
+          return item;
+        }
+      }
+    return vpiHandle{};
+  };
+  auto tail = [&](vpiHandle owner) {
+    vpiHandle last = nullptr;
+    if (auto iterator = vpi_iterate(vpiOperand, owner))
+      while (auto item = vpi_scan(iterator))
+        last = keep(item);
+    return last;
+  };
+  auto number = [](vpiHandle value) {
+    s_vpi_value data{};
+    data.format = vpiIntVal;
+    vpi_get_value(value, &data);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return data.value.integer;
+  };
+  auto check = [&](vpiHandle unit, const char *name, vpiHandle expectedType,
+                   const char *enumerator, int value, int width,
+                   bool signedType) {
+    SCOPED_TRACE(name);
+    auto declaration = member(unit, vpiSequenceDecl, name);
+    ASSERT_NE(declaration, nullptr);
+    auto body = keep(vpi_handle(vpiExpr, declaration));
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, body), vpiCycleDelayOp);
+    auto bound = tail(body);
+    ASSERT_NE(bound, nullptr);
+    EXPECT_EQ(vpi_get(vpiOpType, bound), vpiAddOp);
+    auto occurrence = tail(bound);
+    ASSERT_NE(occurrence, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, occurrence), vpiConstant);
+    EXPECT_EQ(vpi_get(vpiSize, occurrence), width);
+    EXPECT_EQ(vpi_get(vpiSigned, occurrence), signedType ? 1 : 0);
+    EXPECT_EQ(number(occurrence), value);
+    ASSERT_NE(vpi_get_str(vpiDecompile, bound), nullptr);
+
+    auto typespec = keep(vpi_handle(vpiTypespec, occurrence));
+    ASSERT_NE(typespec, nullptr);
+    EXPECT_EQ(vpi_compare_objects(typespec, expectedType), 1);
+    auto original = member(typespec, vpiEnumConst, enumerator);
+    ASSERT_NE(original, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, original), vpiEnumConst);
+    EXPECT_EQ(number(original), value);
+    EXPECT_EQ(vpi_compare_objects(occurrence, original), 0);
+  };
+  std::vector<vpiHandle> namedTypes, anonymousTypes;
+  auto units = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(units, nullptr);
+  while (auto unit = keep(vpi_scan(units))) {
+    if (vpi_get(vpiType, unit) != vpiPackage || !vpi_get(vpiUnit, unit))
+      continue;
+    auto named = member(unit, vpiTypedef, "delay_kind");
+    auto alias = member(unit, vpiTypedef, "delay_alias");
+    ASSERT_NE(named, nullptr);
+    ASSERT_NE(alias, nullptr);
+    auto aliased = keep(vpi_handle(vpiTypedefAlias, alias));
+    ASSERT_NE(aliased, nullptr);
+    EXPECT_EQ(vpi_compare_objects(aliased, named), 1);
+    auto variable = member(unit, vpiVariables, "anonymous_delay");
+    ASSERT_NE(variable, nullptr);
+    auto anonymous = keep(vpi_handle(vpiTypespec, variable));
+    ASSERT_NE(anonymous, nullptr);
+    EXPECT_EQ(vpi_get_str(vpiName, anonymous), nullptr);
+    namedTypes.push_back(named);
+    anonymousTypes.push_back(anonymous);
+    check(unit, "named_bound", named, "COUNT", 2, 8, true);
+    check(unit, "anonymous_bound", anonymous, "ANON_COUNT", 3, 4, false);
+  }
+  ASSERT_EQ(namedTypes.size(), 2u);
+  ASSERT_EQ(anonymousTypes.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(namedTypes[0], namedTypes[1]), 0);
+  EXPECT_EQ(vpi_compare_objects(anonymousTypes[0], anonymousTypes[1]), 0);
+  for (auto handle : retained)
+    vpi_release_handle(handle);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitSymbolicTiming) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

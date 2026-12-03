@@ -301,8 +301,9 @@ void VPIExpressionMaterializer::registerLexicalDeclaration(
 
 VPIExpressionMaterializer::VPIExpressionMaterializer(
     sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors,
-    OpBuilder &builder)
-    : design(design), declarations(design, descriptors), builder(builder) {
+    OpBuilder &builder, const VPIEnumConstantMap *enumConstants)
+    : design(design), declarations(design, descriptors), builder(builder),
+      enumConstants(enumConstants) {
   for (auto expression : design.getOps<sim::SimVPIExpressionDeclOp>())
     nextID = std::max(nextID, uint64_t(expression.getId()) + 1);
   for (Operation &operation : design.getBody().front())
@@ -826,6 +827,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool realArithmetic = false;
     bool letTemplate = false;
     DictionaryAttr lexicalBound{};
+    FlatSymbolRefAttr enumTypespec{};
   };
   SmallVector<Planned> plan;
   DenseMap<size_t, SmallVector<Operation *>> pendingMatchItems;
@@ -900,6 +902,29 @@ VPIExpressionMaterializer::resolveImpl(
                                 Attribute value) -> LogicalResult {
     if (auto reference = dyn_cast<SymbolRefAttr>(value)) {
       auto *declaration = sourceSymbols.lookupSymbolIn(module, reference);
+      if (isa_and_nonnull<semantic::SVEnumValueSymbolOp>(declaration)) {
+        auto enumerator = enumConstants ? enumConstants->lookup(declaration)
+                                        : sim::SimVPIEnumConstDeclOp{};
+        if (!enumerator || !enumerator.getImmutableValueAttr()) {
+          missingLexicalBound = true;
+          return success();
+        }
+        auto typespec = sourceSymbols.lookupSymbolIn<sim::SimVPITypespecDeclOp>(
+            design, enumerator.getEnumTypespecAttr());
+        if (!typespec) {
+          missingLexicalBound = true;
+          return success();
+        }
+        // 37.59 exposes the use as a Constant expression. The enum's
+        // declaration remains reachable through its exact 37.25 typespec.
+        Planned operand{source, {}};
+        operand.kind = uint32_t(Kind::Constant);
+        operand.frozen = enumerator.getImmutableValueAttr();
+        operand.type = operand.frozen.getType();
+        operand.semantic = typespec.getTargetType();
+        operand.enumTypespec = enumerator.getEnumTypespecAttr();
+        return success(succeeded(appendChild(index, std::move(operand))));
+      }
       auto endpoint = declarations.resolveDeclaration(declaration);
       if (!endpoint ||
           !(reflection::isVPIAssertionFormal(endpoint->kind) ||
@@ -2179,6 +2204,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (spelling)
         occurrence->setAttr("unbased_literal_spelling", spelling);
     }
+    if (node.enumTypespec)
+      sim::set<sim::metadata::VpiEnumTypespec>(occurrence, node.enumTypespec);
     if (reflection::isVPIClockingReference(node.kind))
       occurrence->setAttr("clocking_reference_name",
                           node.source->getAttr("member_name"));
@@ -3243,7 +3270,7 @@ LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedConcurrentAssertions &assertions, Block &assertionMetadata,
-    OpBuilder &builder) {
+    OpBuilder &builder, const VPIEnumConstantMap &enumConstants) {
   using Relation = reflection::VPIRelationKind;
   using Mode = reflection::VPITraversalMode;
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
@@ -3267,7 +3294,8 @@ LogicalResult materializeProceduralExpressionRelations(
             static_cast<uint32_t>(reflection::VPIObjectKind::CaseItem))
       caseItems[{relation.getSourceId(), relation.getOrdinal()}] =
           relation.getTargetStatementId();
-  VPIExpressionMaterializer materializer(design, descriptors, builder);
+  VPIExpressionMaterializer materializer(design, descriptors, builder,
+                                         &enumConstants);
   bool invalid = false;
   llvm::DenseMap<Attribute, SmallVector<Attribute>> uses;
   for (auto relation : design.getOps<sim::SimVPIRelationDeclOp>())

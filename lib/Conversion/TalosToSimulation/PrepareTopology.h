@@ -92,6 +92,9 @@ bool isStaticFormal(mlir::Operation *operation);
 /// Whether an operation is nested inside an executable semantic code unit.
 bool isNestedInCodeUnit(mlir::Operation *operation);
 
+using VPIEnumConstantMap =
+    llvm::DenseMap<mlir::Operation *, sim::SimVPIEnumConstDeclOp>;
+
 /// Frozen types and imports finalized after exact statement owners exist.
 struct PreparedScopedDeclarations {
   struct Typespec {
@@ -124,12 +127,13 @@ struct PreparedScopedDeclarations {
   };
   mlir::SmallVector<Typespec> typespecs;
   mlir::SmallVector<EnumConstant> constants;
+  VPIEnumConstantMap enumConstants;
   mlir::SmallVector<Imports> imports;
 };
 
 mlir::LogicalResult
 materializeScopedDeclarations(mlir::ModuleOp module, sim::SimDesignOp design,
-                              const PreparedScopedDeclarations &declarations,
+                              PreparedScopedDeclarations &declarations,
                               mlir::OpBuilder &builder);
 
 struct PreparedConcurrentAssertion {

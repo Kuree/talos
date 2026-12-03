@@ -1495,12 +1495,23 @@ vpiHandle makeTypespecHandle(VPIState *state, talos_rt_design_cursor_v1 base,
       return nullptr;
     return makeHandle(state, info.alias_object, exactType);
   }
-  if (info.kind == TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE &&
+  uint32_t baseType = 0;
+  const bool enumConstant =
+      info.kind == TALOS_RT_DESIGN_SEMANTIC_ENUM &&
+      info.identity_target.offset != 0 &&
+      talos_rt_cached_vpi_type(state->context, base, &baseType) ==
+          TALOS_RT_OK &&
+      baseType == vpiConstant;
+  if ((info.kind == TALOS_RT_DESIGN_SEMANTIC_VIRTUAL_INTERFACE ||
+       enumConstant) &&
       info.identity_target.offset != 0) {
+    uint32_t expectedType = info.kind == TALOS_RT_DESIGN_SEMANTIC_ENUM
+                                ? vpiEnumTypespec
+                                : vpiInterfaceTypespec;
     uint32_t exactType = 0;
     if (talos_rt_cached_vpi_type(state->context, info.identity_target,
                                  &exactType) != TALOS_RT_OK ||
-        exactType != vpiInterfaceTypespec)
+        exactType != expectedType)
       return nullptr;
     return makeHandle(state, info.identity_target, exactType);
   }

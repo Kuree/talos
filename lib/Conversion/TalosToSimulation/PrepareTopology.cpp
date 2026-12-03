@@ -4995,6 +4995,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       separator = namespaceSeparator;
     if (separator != StringRef::npos)
       hierarchy = hierarchy.take_front(separator);
+    // Slang spells a compilation-unit anonymous enumerator as ".NAME".
+    // The typespec is unindexed and its exact owner and source type identity
+    // distinguish it even when several units share this display prefix.
+    if (hierarchy.empty() &&
+        isa<semantic::SVCompilationUnitSymbolOp>(enumValue->getParentOp()))
+      hierarchy = "$unit";
     if (hierarchy.empty() || name.empty()) {
       emitError(getSemanticLocation(enumValue))
           << "VPI enum typespec is missing source names";
@@ -5026,7 +5032,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   // Keep the exact lexical owner. Procedural blocks acquire their VPI IDs
   // later, while a package or instance already has an immutable anchor.
   SmallVector<std::pair<Operation *, SmallVector<Operation *>>> scopeImports;
-  DenseMap<Operation *, sim::SimVPIEnumConstDeclOp> importedEnumConstants;
   SymbolTableCollection importSymbols;
   for (auto [source, references] : importSources) {
     Operation *owner = source;
@@ -5052,8 +5057,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                    "VPI import must reference a package declaration"),
                failure();
       targets.push_back(target);
-      if (isa<semantic::SVEnumValueSymbolOp>(target))
-        importedEnumConstants.try_emplace(target);
     }
     scopeImports.emplace_back(owner, std::move(targets));
   }
@@ -5085,9 +5088,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           builder, getSemanticLocation(enumValue), nextEnumConstId++,
           nextEnumOrdinal[inventory.identity]++, typespec.getValue(), name,
           inventory.constant.getValue(), *frozen);
-      if (auto imported = importedEnumConstants.find(enumValue);
-          imported != importedEnumConstants.end())
-        imported->second = declaration;
+      scopedDeclarations.enumConstants.try_emplace(enumValue, declaration);
     }
   }
 
@@ -6752,7 +6753,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       } else if (auto nettype = nettypeSymbols.lookup(target)) {
         symbol = nettype;
         kind = uint32_t(VPIKind::NettypeDecl);
-      } else if (auto literal = importedEnumConstants.lookup(target)) {
+      } else if (auto literal =
+                     scopedDeclarations.enumConstants.lookup(target)) {
         // Retained enum declarations can be renumbered during statement
         // inventory. Bind the final ID when emitting the relation.
         imports.targets.emplace_back(literal);

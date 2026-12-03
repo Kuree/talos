@@ -66,7 +66,8 @@ class VPIExpressionMaterializer {
 public:
   VPIExpressionMaterializer(sim::SimDesignOp design,
                             const llvm::StringMap<DescriptorInfo> &descriptors,
-                            mlir::OpBuilder &builder);
+                            mlir::OpBuilder &builder,
+                            const VPIEnumConstantMap *enumConstants = nullptr);
   void registerLexicalDeclaration(mlir::Operation *source,
                               sim::SimVPIObjectAnchorOp anchor);
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -102,6 +103,7 @@ private:
   sim::SimDesignOp design;
   VPIExpressionResolver declarations;
   mlir::OpBuilder &builder;
+  const VPIEnumConstantMap *enumConstants;
   uint64_t nextID = 0;
   /// Source declarations referenced by expression leaves; the source tree is
   /// not modified while relations are materialized.
@@ -116,7 +118,7 @@ mlir::LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedConcurrentAssertions &assertions, mlir::Block &assertionMetadata,
-    mlir::OpBuilder &builder);
+    mlir::OpBuilder &builder, const VPIEnumConstantMap &enumConstants);
 
 /// Retain authored attributes on exact physical VPI owners.
 mlir::LogicalResult materializeVPIAttributes(

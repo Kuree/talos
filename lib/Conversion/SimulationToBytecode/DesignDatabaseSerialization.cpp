@@ -5269,15 +5269,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
       return nettype.getTargetType();
     return {};
   };
-  std::function<std::optional<uint32_t>(sim::VPITypeSemanticsAttr)>
-      addSemanticType =
-          [&](sim::VPITypeSemanticsAttr semantic) -> std::optional<uint32_t> {
+  std::function<std::optional<uint32_t>(sim::VPITypeSemanticsAttr, uint32_t)>
+      internSemanticType;
+  auto addSemanticType = [&](sim::VPITypeSemanticsAttr semantic) {
+    return internSemanticType(semantic, UINT32_MAX);
+  };
+  internSemanticType = [&](sim::VPITypeSemanticsAttr semantic,
+                           uint32_t identityTarget) -> std::optional<uint32_t> {
     if (!semantic)
       return std::nullopt;
     uint32_t aliasObject = UINT32_MAX;
-    uint32_t identityTarget = UINT32_MAX;
     if (ArrayAttr aliases = semantic.getTypedefAliases();
-        aliases && !aliases.empty()) {
+        identityTarget == UINT32_MAX && aliases && !aliases.empty()) {
       auto alias = cast<SymbolRefAttr>(aliases[0]);
       auto target = typespecsBySymbol.find(alias.getRootReference().getValue());
       if (target == typespecsBySymbol.end()) {
@@ -6151,9 +6154,21 @@ SmallVector<uint8_t> serializeDesignDatabase(
               work.push_back(expression);
         }
         for (auto node : order) {
-          auto semantic = node.getSourceOnly()
-                              ? std::optional<uint32_t>(UINT32_MAX)
-                              : addSemanticType(node.getVpiTypeAttr());
+          uint32_t enumIdentity = UINT32_MAX;
+          if (auto enumTypespec =
+                  sim::get<sim::metadata::VpiEnumTypespec>(node)) {
+            auto target = typespecsBySymbol.lookup(enumTypespec.getValue());
+            auto found = typespecRefs.find(target);
+            if (found == typespecRefs.end() ||
+                !packSemanticObject(found->second, enumIdentity)) {
+              node.emitOpError("enum constant typespec was not serialized");
+              return {};
+            }
+          }
+          auto semantic =
+              node.getSourceOnly()
+                  ? std::optional<uint32_t>(UINT32_MAX)
+                  : internSemanticType(node.getVpiTypeAttr(), enumIdentity);
           auto frozen =
               node.getImmutableValueAttr()
                   ? internFrozenValue(node, node.getImmutableValueAttr())

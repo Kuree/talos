@@ -10093,9 +10093,8 @@ private:
           if (const auto *source = getUncanonicalizedSemanticType(node))
             appendDeclaredSelections(*source, attrs);
       // A display name is not an enum identity: separate compilation units may
-      // each legally declare `$unit::state_t`. Freeze Slang's exact matching
-      // type identity on aliases, constants, and enum-bearing values that must
-      // reconnect to one persistent typespec after the AST is erased.
+      // each legally declare `$unit::state_t`. Keep enum declaration
+      // identity separate from the type-matching rules used by type queries.
       if (const slang::ast::Type *source =
               getUncanonicalizedSemanticType(node)) {
         const slang::ast::Type &identityType = unwrapTypeAliases(*source);
@@ -10103,10 +10102,19 @@ private:
         if constexpr (std::same_as<BareNode, slang::ast::TypeAliasType> ||
                       std::same_as<BareNode, slang::ast::EnumValueSymbol>)
           retainIdentity = true;
-        if (retainIdentity)
-          attrs.set(
-              "vpi_source_type_identity",
-              builder.getI64IntegerAttr(matchingTypeIdentity(identityType)));
+        if (retainIdentity) {
+          int64_t identity = 0;
+          if (auto *enumeration =
+                  identityType.template as_if<slang::ast::EnumType>()) {
+            identity = enumTypeIdentities
+                           .try_emplace(enumeration, enumTypeIdentities.size())
+                           .first->second;
+          } else {
+            identity = matchingTypeIdentity(identityType);
+          }
+          attrs.set("vpi_source_type_identity",
+                    builder.getI64IntegerAttr(identity));
+        }
       }
     }
     if constexpr (std::derived_from<Node, slang::ast::Expression>)
@@ -11235,6 +11243,7 @@ private:
   SmallVector<PendingReferenceSeed, 2> currentPendingReferences;
   SmallVector<PendingReferenceArraySeed, 2> currentPendingReferenceArrays;
   llvm::DenseMap<const slang::ast::Type *, int64_t> matchingTypeIdentities;
+  llvm::DenseMap<const slang::ast::EnumType *, int64_t> enumTypeIdentities;
   SmallVector<const slang::ast::Type *, 4> matchingTypeRepresentatives;
   int64_t nextNodeId = 0;
   uint64_t nextAnonymousSymbolId = 0;

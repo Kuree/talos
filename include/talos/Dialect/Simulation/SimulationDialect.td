@@ -620,6 +620,8 @@ def TalosSimulationDialect : Dialect {
     // Exact declaration and remapped source type retained until unit lowering.
     "::mlir::FlatSymbolRefAttr":$vpi_local,
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,
+    // Exact owning enum typespec for a constant expression occurrence.
+    "::mlir::FlatSymbolRefAttr":$vpi_enum_typespec,
     // Exact procedural activation boundary retained until frame ABI lowering.
     "::mlir::UnitAttr":$vpi_frame_instrumentation,
     "::mlir::BoolAttr":$vpi_automatic,

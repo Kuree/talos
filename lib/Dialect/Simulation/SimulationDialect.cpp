@@ -874,7 +874,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiDefinitionMember, metadata::VpiExpressionIdentifier,
       metadata::VpiStatementId, metadata::VpiCallSite,
       metadata::VpiInventoryPruned, metadata::VpiResolutionNet,
-      metadata::VpiLocal, metadata::VpiDeclaredType,
+      metadata::VpiLocal, metadata::VpiDeclaredType, metadata::VpiEnumTypespec,
       metadata::VpiFrameInstrumentation, metadata::VpiAutomatic,
       metadata::VpiCellInstance, metadata::VpiImplicitGenerate,
       metadata::VpiAssertionLabel, metadata::VpiAssertionClock,
@@ -1043,6 +1043,10 @@ TalosSimulationDialect::verifyOperationAttribute(Operation *operation,
   if (attribute.getName().strref() == metadata::IntegerRange::getNameStr())
     return operation->emitOpError("attribute '")
            << attribute.getName().strref() << "' belongs on an argument";
+  if (attribute.getName().strref() == metadata::VpiEnumTypespec::getNameStr() &&
+      !isa<SimVPIExpressionDeclOp>(operation))
+    return operation->emitOpError(
+        "enum typespec metadata requires a VPI expression");
   return verifyDeclaredAttribute(operation, attribute);
 }
 
