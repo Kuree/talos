@@ -22,6 +22,45 @@ sequence symbolic(int wait_count, bit x);
   x ##wait_count x;
 endsequence
 
+sequence untyped_body(x);
+  ((x));
+endsequence
+
+sequence sequence_body(sequence s);
+  s;
+endsequence
+
+sequence sequence_repeat(sequence s);
+  s[*2];
+endsequence
+
+sequence untyped_match(x, int y = 2, local input int z = 5);
+  int saved;
+  (x, saved = y + z) ##1 (saved > 0);
+endsequence
+
+sequence root_match(x, int y);
+  int saved;
+  (x, saved = y);
+endsequence
+
+sequence untyped_computation(x);
+  !x;
+endsequence
+
+property property_body(property p);
+  p;
+endproperty
+
+property implication_body(property p);
+  1 |-> p;
+endproperty
+
+property property_match(bit x);
+  int saved;
+  (x, saved = 1);
+endproperty
+
 property checked(bit x, bit y = 1);
   @(posedge clk) disable iff (reset) x |=> y;
 endproperty

@@ -1178,6 +1178,21 @@ VPIExpressionMaterializer::resolveImpl(
       if (plan[index].sequenceStrength)
         return unsupported(); // A shared declaration has no sequence strength.
       auto type = source->getAttrOfType<TypeAttr>("semantic_type");
+      bool lexicalFormal =
+          lexicalAssertion && reflection::isVPIAssertionFormal(endpoint->kind);
+      if (lexicalFormal && type) {
+        if (isa<semantic::PropertyType>(type.getValue()) &&
+            (plan[index].sequenceOnly || retainedMatchItems.contains(index)))
+          return unsupported();
+        if (index != 0 && isa<semantic::SequenceType>(type.getValue())) {
+          const auto &parent = plan[plan[index].parent];
+          if ((parent.sourceFlags & reflection::expressionTemporal) &&
+              !parent.children.empty() && parent.children.front() == index &&
+              reflection::vpiTemporalOperandExcludesSequenceFormal(parent.code,
+                                                                   0))
+            return unsupported();
+        }
+      }
       if (index != 0 && (!type || !integral(type.getValue()))) {
         const auto &parent = plan[plan[index].parent];
         bool typedDeclaration =
@@ -1197,7 +1212,7 @@ VPIExpressionMaterializer::resolveImpl(
              parent.code == reflection::vpiPathDelayListOperation ||
              parent.code == reflection::vpiMinTypMaxOperation) &&
             type && binary64(type.getValue());
-        if (!typedDeclaration && !event && !floatingOperand &&
+        if (!typedDeclaration && !event && !floatingOperand && !lexicalFormal &&
             !plan[index].letTemplate)
           return unsupported();
       }
@@ -1676,9 +1691,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (kind == uint32_t(Kind::ClockedProp) && ordinal == 1)
         operand.sequenceClock = children.front();
       operand.sequenceOnly =
-          temporal && ((code >= 53 && code <= 61) ||
-                       (ordinal == 0 && (code == 51 || code == 52 ||
-                                         code == 87 || code == 88)));
+          temporal &&
+          reflection::vpiTemporalOperandRequiresSequence(code, ordinal);
       auto appended = appendChild(index, std::move(operand));
       if (failed(appended))
         return failure();
@@ -1718,7 +1732,13 @@ VPIExpressionMaterializer::resolveImpl(
   size_t rootIndex = projected(0);
   auto legal = [lexicalAssertion](uint32_t sourceKind, uint32_t selector,
                                   sim::VPIRelationMode mode,
-                                  uint32_t targetKind, bool lexical) {
+                                  uint32_t targetKind, bool lexical,
+                                  bool projectedMatch = false) {
+    if (lexicalAssertion && projectedMatch &&
+        reflection::isVPIFormalMatchItemSlot(
+            sourceKind, selector, mode == sim::VPIRelationMode::Iterate,
+            targetKind))
+      return true;
     const auto *edge = reflection::findVPITraversal(
         sourceKind, selector,
         mode == sim::VPIRelationMode::Handle
@@ -1935,7 +1955,7 @@ VPIExpressionMaterializer::resolveImpl(
     for (auto [index, child] : llvm::enumerate(node.children)) {
       auto slot = childSlot(node, index);
       if (!legal(node.kind, slot.selector, slot.mode, plan[child].kind,
-                 node.letTemplate))
+                 node.letTemplate, node.matchedSubject != SIZE_MAX))
         return unsupported();
       const auto &operand = plan[child];
       if (reflection::isVPIZeroReplication(operand.kind, operand.code,

@@ -19,7 +19,8 @@
 // statements. A bare assertion terminator has no pass action handle. All
 // assertion directives return their enclosing instance. Static directives
 // expose their source actions, resolved clocks, assertion flags, and property
-// specifications or instances. Sequence declarations expose formals and
+// specifications or instances. The declaration of p exposes its written
+// clock, implication, and cycle delay. Sequence declarations expose formals and
 // written local variables. Sequence instances expose declarations and arguments.
 // Multiclock sequences expose each clock and its local sequence body.
 
@@ -77,7 +78,7 @@ endmodule
 // CHECK-NEXT: vpiAlways objects=7 properties=6/6 relations=4/5 answers=70
 // CHECK-NEXT: vpiAssignment objects=2 properties=7/8 relations=3/8 answers=20
 // CHECK-NEXT: vpiBegin objects=1 properties=5/7 relations=3/21 answers=8
-// CHECK-NEXT: vpiConstant objects=27 properties=8/10 relations=3/5 answers=210
+// CHECK-NEXT: vpiConstant objects=28 properties=8/10 relations=3/5 answers=220
 // CHECK-NEXT: vpiDelayControl objects=6 properties=5/6 relations=3/5 answers=42
 // CHECK-NEXT: vpiEventControl objects=1 properties=5/6 relations=1/5 answers=6
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
@@ -88,7 +89,7 @@ endmodule
 // CHECK-NEXT: vpiNamedBegin objects=6 properties=7/7 relations=3/21 answers=54
 // CHECK-NEXT: vpiNet objects=4 properties=25/28 relations=6/24 answers=124
 // CHECK-NEXT: vpiNullStmt objects=1 properties=5/6 relations=1/3 answers=6
-// CHECK-NEXT: vpiOperation objects=18 properties=7/11 relations=4/7 answers=153
+// CHECK-NEXT: vpiOperation objects=21 properties=7/11 relations=4/7 answers=174
 // CHECK-NEXT: vpiPort objects=4 properties=12/14 relations=5/7 answers=68
 // CHECK-NEXT: vpiReg objects=6 properties=21/24 relations=8/24 answers=169
 // CHECK-NEXT: vpiSysTaskCall objects=2 properties=7/9 relations=1/6 answers=16
@@ -96,11 +97,12 @@ endmodule
 // CHECK-NEXT: vpiPackage objects=1 properties=19/23 relations=0/28 answers=19
 // CHECK-NEXT: vpiIntVar objects=1 properties=20/24 relations=1/19 answers=21
 // CHECK-NEXT: vpiIntTypespec objects=8 properties=5/6 relations=1/2 answers=34
+// CHECK-NEXT: vpiBitTypespec objects=1 properties=4/7 relations=1/6 answers=5
 // CHECK-NEXT: vpiLogicTypespec objects=20 properties=6/7 relations=1/6 answers=134
 // CHECK-NEXT: vpiClockingBlock objects=1 properties=9/9 relations=7/26 answers=16
 // CHECK-NEXT: vpiClockingIODecl objects=2 properties=9/9 relations=3/3 answers=22
 // CHECK-NEXT: vpiPropertyDecl objects=1 properties=7/7 relations=3/5 answers=10
-// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=35
+// CHECK-NEXT: vpiPropertySpec objects=5 properties=5/5 relations=3/3 answers=37
 // CHECK-NEXT: vpiMulticlockSequenceExpr objects=1 properties=3/6 relations=1/2 answers=4
 // CHECK-NEXT: vpiClockedSeq objects=2 properties=3/5 relations=2/2 answers=10
 // CHECK-NEXT: vpiPropertyInst objects=1 properties=9/10 relations=4/6 answers=13

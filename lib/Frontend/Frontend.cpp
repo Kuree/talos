@@ -8361,6 +8361,32 @@ private:
     return true;
   }
 
+  struct LexicalAssertionFormal {
+    const slang::ast::AssertionPortSymbol *formal;
+    slang::SourceRange range;
+  };
+  using LexicalAssertionFormals =
+      llvm::DenseMap<const slang::ast::SimpleAssertionExpr *,
+                     LexicalAssertionFormal>;
+
+  void importLexicalAssertionFormal(LexicalAssertionFormal reference) {
+    const auto &formal = *reference.formal;
+    auto attrs = originalSourceAttributes(reference.range);
+    attrs.set("referenced_symbol", getSemanticSymbolReference(formal));
+    attrs.set("referenced_path", builder.getStringAttr(getSymbolPath(formal)));
+    // Preserve the declared category, including the explicit untyped marker
+    // needed by the textual dialect. No value or data type is substituted.
+    attrs.set("semantic_type", TypeAttr::get(typeConverter.convert(
+                                   formal.declaredType.getType())));
+    attrs.set("is_signed", builder.getBoolAttr(false));
+    auto operation = slangir::NamedValueExpressionOp::create(
+        builder, sourceLocation(reference.range.start()), TypeRange{},
+        ValueRange{}, attrs.getAttrs());
+    operation.getBody().emplaceBlock();
+    pendingReferences.push_back(
+        {operation, &formal, builder.getStringAttr("referenced_symbol"), {}});
+  }
+
   template <typename Syntax>
   void importLexicalAssertionBody(const Syntax &syntax,
                                   const slang::ast::ASTContext &context) {
@@ -8399,15 +8425,78 @@ private:
     checkTiming.visit(syntax);
     if (needsActual)
       return;
+
+    // Slang leaves an invalid value for a formal with no actual. The
+    // surrounding assertion still has its written syntax and match list.
+    auto recoverFormal = [&](const ast::SimpleAssertionExpr &simple)
+        -> std::optional<LexicalAssertionFormal> {
+      const SyntaxNode *node = simple.syntax;
+      const SyntaxNode *ancestor = node;
+      while (ancestor && ancestor != &syntax)
+        ancestor = ancestor->parent;
+      if (!ancestor)
+        return std::nullopt; // A nested expansion has its own declaration.
+      while (node) {
+        if (auto *spec = node->as_if<PropertySpecSyntax>()) {
+          if (spec->clocking || spec->disable)
+            return std::nullopt;
+          node = spec->expr;
+        } else if (auto *property = node->as_if<SimplePropertyExprSyntax>()) {
+          node = property->expr;
+        } else if (auto *sequence = node->as_if<SimpleSequenceExprSyntax>()) {
+          node = sequence->expr;
+        } else if (auto *paren =
+                       node->as_if<ParenthesizedSequenceExprSyntax>()) {
+          if (paren->matchList || paren->repetition)
+            return std::nullopt;
+          node = paren->expr;
+        } else if (auto *paren =
+                       node->as_if<ParenthesizedPropertyExprSyntax>()) {
+          if (paren->matchList)
+            return std::nullopt;
+          node = paren->expr;
+        } else if (auto *paren = node->as_if<ParenthesizedExpressionSyntax>()) {
+          node = paren->expression;
+        } else {
+          break;
+        }
+      }
+      auto *name = node ? node->as_if<IdentifierNameSyntax>() : nullptr;
+      if (!name)
+        return std::nullopt;
+      const auto *symbol = context.scope->find(name->identifier.valueText());
+      auto *formal =
+          symbol ? symbol->as_if<ast::AssertionPortSymbol>() : nullptr;
+      if (!formal || formal->getParentScope() != context.scope)
+        return std::nullopt;
+      auto kind = formal->declaredType.getType().getCanonicalType().kind;
+      if (kind != ast::SymbolKind::UntypedType &&
+          kind != ast::SymbolKind::SequenceType &&
+          kind != ast::SymbolKind::PropertyType)
+        return std::nullopt;
+      return LexicalAssertionFormal{formal, name->sourceRange()};
+    };
     const auto &body = ast::AssertionExpr::bind(syntax, context);
     // Unsupported forms can leave an invalid nested expression even when
     // the outer assertion node is valid. Do not import that provisional AST.
     struct Check : ast::ASTVisitor<Check, ast::VisitFlags::AllGood |
                                               ast::VisitFlags::Bad> {
+      explicit Check(decltype(recoverFormal) &recover) : recover(recover) {}
+      decltype(recoverFormal) &recover;
+      LexicalAssertionFormals formals;
       bool invalid = false;
       void handle(const ast::InvalidAssertionExpr &) { invalid = true; }
       void handle(const ast::InvalidExpression &) { invalid = true; }
       void handle(const ast::InvalidTimingControl &) { invalid = true; }
+      void handle(const ast::SimpleAssertionExpr &simple) {
+        if (!simple.expr.bad()) {
+          simple.expr.visit(*this);
+        } else if (auto formal = recover(simple)) {
+          formals.try_emplace(&simple, *formal);
+        } else {
+          invalid = true;
+        }
+      }
       void handle(const ast::AssertionInstanceExpression &instance) {
         if (!instance.isRecursiveProperty)
           instance.body.visit(*this);
@@ -8419,7 +8508,7 @@ private:
           if (const auto *initializer = local->getInitializer())
             initializer->visit(*this);
       }
-    } check;
+    } check(recoverFormal);
     body.visit(check);
     if (check.invalid)
       return;
@@ -8436,8 +8525,11 @@ private:
         {record, &declaration, builder.getStringAttr("declaration"), {}});
     builder.setInsertionPointToStart(&record.getBody().emplaceBlock());
     const auto *saved = lexicalAssertionScope;
+    const auto *savedFormals = lexicalAssertionFormals;
     lexicalAssertionScope = context.scope;
+    lexicalAssertionFormals = &check.formals;
     body.visit(*this);
+    lexicalAssertionFormals = savedFormals;
     lexicalAssertionScope = saved;
   }
 
@@ -10131,6 +10223,14 @@ private:
       }
       if (canMakeDefaultAssertionInstance(node))
         slang::ast::AssertionInstanceExpression::makeDefault(node).visit(*this);
+    } else if constexpr (std::same_as<T, slang::ast::SimpleAssertionExpr>) {
+      auto formal = lexicalAssertionFormals
+                        ? lexicalAssertionFormals->lookup(&node)
+                        : LexicalAssertionFormal{};
+      if (formal.formal)
+        importLexicalAssertionFormal(formal);
+      else
+        this->visitDefault(node);
     } else if constexpr (std::same_as<T, slang::ast::LocalAssertionVarSymbol>) {
       if (!assertionLocalDeclaration)
         this->visitDefault(node);
@@ -10747,6 +10847,7 @@ private:
   ImportedAssertionClock *activeAssertionClock = nullptr;
   const slang::ast::AssertionInstanceDetails *assertionDefaults = nullptr;
   const slang::ast::Scope *lexicalAssertionScope = nullptr;
+  const LexicalAssertionFormals *lexicalAssertionFormals = nullptr;
   llvm::DenseMap<const slang::ast::ConcurrentAssertionStatement *,
                  AssertionClock>
       assertionClocks;

@@ -5,6 +5,7 @@
 
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITemporalBounds.h"
 
 #include <array>
 #include <cstdint>
@@ -102,11 +103,58 @@ inline constexpr bool isVPIAssertionFormalOperandSlot(uint32_t source,
   if (source == uint32_t(Kind::SequenceDecl))
     return target == uint32_t(Kind::SeqFormalDecl) &&
            selector == uint32_t(Rel::ExprRel);
+  if (source == uint32_t(Kind::Assignment))
+    return selector == uint32_t(Rel::RhsRel);
   return source == uint32_t(Kind::PropertySpec) &&
          target == uint32_t(Kind::PropFormalDecl) &&
          (selector == uint32_t(Kind::PropertyExpr) ||
           selector == uint32_t(Rel::ClockingEventRel) ||
           selector == uint32_t(Rel::DisableConditionRel));
+}
+
+inline constexpr bool isVPIAssertionBodySlot(uint32_t source, uint32_t selector,
+                                             bool iterate) {
+  using Kind = VPIObjectKind;
+  using Rel = VPIRelationKind;
+  return !iterate &&
+         ((source == uint32_t(Kind::SequenceDecl) &&
+           selector == uint32_t(Rel::ExprRel)) ||
+          (source == uint32_t(Kind::PropertySpec) &&
+           selector == uint32_t(Kind::PropertyExpr)));
+}
+
+inline constexpr bool vpiTemporalOperandRequiresSequence(uint32_t operation,
+                                                          uint64_t ordinal) {
+  return (operation >= 53 && operation <= 61) ||
+         (ordinal == 0 && (operation == 51 || operation == 52 ||
+                           operation == 87 || operation == 88));
+}
+
+inline constexpr bool vpiTemporalOperandExcludesSequenceFormal(
+    uint32_t operation, uint64_t ordinal) {
+  // IEEE 1800-2023 16.8.1. Sequence formals cannot be the Boolean
+  // expression of throughout, or use goto or nonconsecutive repetition.
+  return ordinal == 0 &&
+         (operation == 57 || operation == 59 || operation == 61);
+}
+
+inline constexpr bool isVPIFormalMatchProjectionSlot(
+    uint32_t source, uint32_t selector, bool iterate, uint32_t target,
+    uint32_t operation = 0, uint32_t flags = 0, uint64_t ordinal = 0) {
+  if (!isVPIAssertionFormalOperandSlot(source, selector, iterate, target))
+    return false;
+  if (!iterate)
+    return isVPIAssertionBodySlot(source, selector, iterate);
+
+  // IEEE 1800-2023 37.52 and 37.54. Boolean controls and numeric bounds
+  // are data expressions. Only assertion operands can carry match items.
+  const bool hasCondition =
+      vpiTemporalOperandExcludesSequenceFormal(operation, 0) ||
+      operation == 77 || operation == 78 || // if / if-else
+      (operation >= 83 && operation <= 86);  // accept / reject variants
+  return (flags & expressionTemporal) &&
+         ordinal < firstVPITemporalBound(operation) &&
+         (ordinal != 0 || !hasCondition);
 }
 
 inline constexpr bool isVPIClockingSkewSlot(uint32_t kind, uint32_t selector) {
@@ -149,6 +197,15 @@ inline constexpr bool isVPIMatchCall(uint32_t kind) {
   default:
     return false;
   }
+}
+
+// Only the projected use of a formal carries the match items.
+inline constexpr bool isVPIFormalMatchItemSlot(uint32_t source,
+                                               uint32_t selector, bool iterate,
+                                               uint32_t target) {
+  return isVPIAssertionFormal(source) && iterate &&
+         selector == uint32_t(VPIRelationKind::MatchItemRel) &&
+         (isVPIMatchAssignment(target) || isVPIMatchCall(target));
 }
 
 inline constexpr bool isVPIMatchLvalueSelection(uint32_t kind) {

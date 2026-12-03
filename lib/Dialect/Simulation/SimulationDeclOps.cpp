@@ -6689,11 +6689,16 @@ LogicalResult SimDesignOp::verifyRegions() {
         mode == reflection::VPITraversalMode::Iterate, *targetKind);
     if (assertionFormalSlot) {
       using Kind = reflection::VPIObjectKind;
-      auto target = dyn_cast_if_present<SimVPIObjectAnchorOp>(
-          symbolDeclaration(relation.getTarget()));
+      auto *target = symbolDeclaration(relation.getTarget());
       auto *owner = symbolDeclaration(relation.getSource());
-      if (auto anchor = dyn_cast_if_present<SimVPIObjectAnchorOp>(owner)) {
+      if (auto projection =
+              dyn_cast_if_present<SimVPIExpressionDeclOp>(target)) {
+        // The expression graph verifies the projection's subject and owner.
+        assertionFormalSlot = bool(projection.getMatchedSubjectAttr());
+      } else if (auto anchor =
+                     dyn_cast_if_present<SimVPIObjectAnchorOp>(owner)) {
         auto declaration = anchor;
+        auto formal = dyn_cast_if_present<SimVPIObjectAnchorOp>(target);
         if (anchor.getVpiKind() == uint32_t(Kind::PropertySpec))
           declaration = anchor.getParentAttr()
                             ? dyn_cast_if_present<SimVPIObjectAnchorOp>(
@@ -6701,26 +6706,45 @@ LogicalResult SimDesignOp::verifyRegions() {
                                       getContext(), anchor.getParentAttr())))
                             : SimVPIObjectAnchorOp{};
         assertionFormalSlot =
-            declaration && target &&
+            declaration && formal &&
             (declaration.getVpiKind() == uint32_t(Kind::PropertyDecl) ||
              declaration.getVpiKind() == uint32_t(Kind::SequenceDecl)) &&
-            target.getParentAttr() == FlatSymbolRefAttr::get(declaration);
+            formal.getParentAttr() == FlatSymbolRefAttr::get(declaration);
+        if (assertionFormalSlot) {
+          using Rel = reflection::VPIRelationKind;
+          auto selector = relation.getSelector();
+          auto type = formal.getVpiTypeAttr();
+          if (type && ((selector == uint32_t(Rel::DisableConditionRel) &&
+                        type.getKind() == VPITypeKind::Sequence) ||
+                       ((selector == uint32_t(Rel::DisableConditionRel) ||
+                         selector == uint32_t(Rel::ClockingEventRel)) &&
+                        type.getKind() == VPITypeKind::Property)))
+            assertionFormalSlot = false;
+        }
       } else {
         // Nested operand ownership is checked with the expression graph.
-        assertionFormalSlot =
-            target && isa_and_nonnull<SimVPIExpressionDeclOp>(owner);
+        assertionFormalSlot = isa_and_nonnull<SimVPIObjectAnchorOp>(target) &&
+                              isa_and_nonnull<SimVPIExpressionDeclOp>(owner);
       }
     }
-    if (!edge || edge->statementContainment ||
-        (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
-         !(declaredNetConnection &&
-           edge->automaticRelation ==
-               reflection::VPIAutomaticRelation::DirectPortConnection) &&
-         !(packageNetInventory &&
-           edge->automaticRelation ==
-               reflection::VPIAutomaticRelation::DirectChild)) ||
-        !(reflection::vpiObjectSetContains(edge->targets, *targetKind) ||
-          letFormalSlot || assertionFormalSlot))
+    bool formalMatchItem = false;
+    if (reflection::isVPIFormalMatchItemSlot(
+            *sourceKind, relation.getSelector(),
+            mode == reflection::VPITraversalMode::Iterate, *targetKind))
+      if (auto projection = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+              symbolDeclaration(relation.getSource())))
+        formalMatchItem = bool(projection.getMatchedSubjectAttr());
+    if (!formalMatchItem &&
+        (!edge || edge->statementContainment ||
+         (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
+          !(declaredNetConnection &&
+            edge->automaticRelation ==
+                reflection::VPIAutomaticRelation::DirectPortConnection) &&
+          !(packageNetInventory &&
+            edge->automaticRelation ==
+                reflection::VPIAutomaticRelation::DirectChild)) ||
+         !(reflection::vpiObjectSetContains(edge->targets, *targetKind) ||
+           letFormalSlot || assertionFormalSlot)))
       return relation.emitOpError(
           "is not a legal non-containment traversal in the generated VPI "
           "model");

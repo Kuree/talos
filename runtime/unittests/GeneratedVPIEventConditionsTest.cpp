@@ -285,39 +285,86 @@ TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
   auto image = encoded.designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
+  auto staticName = [&](uint32_t index) {
+    StaticObjectView object(image.data() + directory.getStaticObjectOffset() +
+                            uint64_t{index} * StaticObjectLayout.size);
+    return std::string_view(reinterpret_cast<const char *>(
+        image.data() + header.getStringOffset() + object.getName()));
+  };
+  std::optional<uint32_t> matchedSpec;
+  for (uint64_t i = 0; i != header.getRelationCount(); ++i) {
+    RelationView relation(image.data() + header.getRelationOffset() +
+                          i * RelationLayout.size);
+    auto source = relation.getSourceKindAndTable();
+    if (relation.getSelector() == vpiPropertySpec &&
+        unpackRelationSourceTable(source) == TableKind::StaticObject &&
+        unpackRelationSourceKind(source) == vpiPropertyDecl &&
+        staticName(relation.getSourceIndex()) == "$unit::property_match") {
+      matchedSpec = relation.getTargetIndexAndTable();
+      break;
+    }
+  }
+  ASSERT_TRUE(matchedSpec);
   std::vector<uint64_t> directBindings;
+  std::optional<uint64_t> untypedBinding, projectedBinding, matchedSpecBody;
   for (uint64_t i = 0; i != directory.getExpressionRootBindingCount(); ++i) {
-    ExpressionRootBindingView root(image.data() +
-                                   directory.getExpressionRootBindingOffset() +
-                                   i * ExpressionRootBindingLayout.size);
+    uint64_t offset = directory.getExpressionRootBindingOffset() +
+                      i * ExpressionRootBindingLayout.size;
+    ExpressionRootBindingView root(image.data() + offset);
     uint32_t packed = root.getOwnerIndexAndTable();
+    if (packed == *matchedSpec && root.getSelector() == vpiPropertyExpr)
+      matchedSpecBody = offset;
     if (root.getSelector() != vpiExpr ||
         unpackTableIndexKind(packed) != TableKind::StaticObject)
       continue;
     StaticObjectView owner(image.data() + directory.getStaticObjectOffset() +
                            unpackTableIndex(packed) * StaticObjectLayout.size);
-    if (owner.getVPIKind() != vpiSequenceDecl ||
-        std::string_view(reinterpret_cast<const char *>(
-            image.data() + header.getStringOffset() + owner.getName())) !=
-            "$unit::direct")
+    if (owner.getVPIKind() != vpiSequenceDecl)
       continue;
-    EXPECT_EQ(root.getTemplateIndex(), UINT32_MAX);
-    directBindings.push_back(directory.getExpressionLeafOffset() +
-                             root.getFirstLeaf() * ExpressionLeafLayout.size);
+    std::string_view name = staticName(unpackTableIndex(packed));
+    uint64_t firstLeaf = directory.getExpressionLeafOffset() +
+                         root.getFirstLeaf() * ExpressionLeafLayout.size;
+    if (name == "$unit::direct") {
+      EXPECT_EQ(root.getTemplateIndex(), UINT32_MAX);
+      directBindings.push_back(firstLeaf);
+    } else if (name == "$unit::untyped_body") {
+      EXPECT_EQ(root.getTemplateIndex(), UINT32_MAX);
+      untypedBinding = firstLeaf;
+    } else if (name == "$unit::root_match") {
+      EXPECT_NE(root.getTemplateIndex(), UINT32_MAX);
+      projectedBinding = firstLeaf;
+    }
   }
+  auto rejectsImage = [&] {
+    HeaderWriter(image.data())
+        .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
+                                                 field::HeaderChecksum));
+    auto corrupt = execution;
+    corrupt.design_database = image.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  };
+  auto rejectsWrongFormal = [&](uint64_t leaf, uint64_t replacement) {
+    auto *record = image.data() + leaf;
+    uint32_t original = ExpressionLeafView(record).getTarget();
+    uint32_t foreign =
+        ExpressionLeafView(image.data() + replacement).getTarget();
+    ASSERT_NE(original, foreign);
+    ExpressionLeafWriter(record).setTarget(foreign);
+    rejectsImage();
+    ExpressionLeafWriter(record).setTarget(original);
+  };
   ASSERT_EQ(directBindings.size(), 2u);
-  uint32_t otherFormal =
-      ExpressionLeafView(image.data() + directBindings[1]).getTarget();
-  ASSERT_NE(otherFormal,
-            ExpressionLeafView(image.data() + directBindings[0]).getTarget());
-  // A same-named, same-typed formal in the other compilation unit is invalid.
-  ExpressionLeafWriter(image.data() + directBindings[0]).setTarget(otherFormal);
-  HeaderWriter(image.data())
-      .setChecksum(talos_stable_image_checksum(image.data(), image.size(),
-                                               field::HeaderChecksum));
-  auto corrupt = execution;
-  corrupt.design_database = image.data();
-  EXPECT_EQ(talos_rt_v1_design_validate(&corrupt), TALOS_RT_INVALID_DESIGN);
+  ASSERT_TRUE(untypedBinding);
+  ASSERT_TRUE(projectedBinding);
+  // Preserve the leaf shape and change only the declaration identity.
+  rejectsWrongFormal(directBindings[0], directBindings[1]);
+  rejectsWrongFormal(*projectedBinding, *untypedBinding);
+  ASSERT_TRUE(matchedSpecBody);
+  // The property expression can carry match items. Its disable condition
+  // cannot, even when the subject is a formal of the same declaration.
+  ExpressionRootBindingWriter(image.data() + *matchedSpecBody)
+      .setSelector(vpiDisableCondition);
+  rejectsImage();
 
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
@@ -396,6 +443,108 @@ TEST(GeneratedDesignDatabase, CompilationUnitAssertionBodies) {
   auto symbolic = member(owner, vpiSequenceDecl, "symbolic");
   ASSERT_NE(symbolic, nullptr);
   EXPECT_EQ(vpi_handle(vpiExpr, symbolic), nullptr);
+
+  for (std::string_view name : {"untyped_body", "sequence_body"}) {
+    SCOPED_TRACE(name);
+    auto sequence = member(owner, vpiSequenceDecl, name);
+    ASSERT_NE(sequence, nullptr);
+    auto formals = scan(sequence, vpiSeqFormalDecl);
+    ASSERT_EQ(formals.size(), 1u);
+    auto body = keep(vpi_handle(vpiExpr, sequence));
+    ASSERT_NE(body, nullptr);
+    EXPECT_EQ(vpi_compare_objects(body, formals.front()), 1);
+    if (name == "untyped_body")
+      EXPECT_EQ(vpi_handle(vpiTypespec, body), nullptr);
+  }
+  auto repeated = member(owner, vpiSequenceDecl, "sequence_repeat");
+  ASSERT_NE(repeated, nullptr);
+  auto repeatedFormal = member(repeated, vpiSeqFormalDecl, "s");
+  ASSERT_NE(repeatedFormal, nullptr);
+  auto repetition = keep(vpi_handle(vpiExpr, repeated));
+  ASSERT_NE(repetition, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, repetition), vpiConsecutiveRepeatOp);
+  auto repetitionOperands = scan(repetition, vpiOperand);
+  ASSERT_EQ(repetitionOperands.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(repetitionOperands.front(), repeatedFormal), 1);
+  EXPECT_EQ(integer(repetitionOperands.back()), 2);
+
+  auto propertyBody = member(owner, vpiPropertyDecl, "property_body");
+  ASSERT_NE(propertyBody, nullptr);
+  auto bodySpec = keep(vpi_handle(vpiPropertySpec, propertyBody));
+  ASSERT_NE(bodySpec, nullptr);
+  auto propertyFormal = member(propertyBody, vpiPropFormalDecl, "p");
+  ASSERT_NE(propertyFormal, nullptr);
+  auto predicate = keep(vpi_handle(vpiPropertyExpr, bodySpec));
+  ASSERT_NE(predicate, nullptr);
+  EXPECT_EQ(vpi_compare_objects(predicate, propertyFormal), 1);
+
+  auto implicationBody = member(owner, vpiPropertyDecl, "implication_body");
+  ASSERT_NE(implicationBody, nullptr);
+  auto consequent = member(implicationBody, vpiPropFormalDecl, "p");
+  ASSERT_NE(consequent, nullptr);
+  auto implicationSpec = keep(vpi_handle(vpiPropertySpec, implicationBody));
+  ASSERT_NE(implicationSpec, nullptr);
+  auto implicationExpr = keep(vpi_handle(vpiPropertyExpr, implicationSpec));
+  ASSERT_NE(implicationExpr, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, implicationExpr), vpiOverlapImplyOp);
+  auto implicationOperands = scan(implicationExpr, vpiOperand);
+  ASSERT_EQ(implicationOperands.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(implicationOperands.back(), consequent), 1);
+
+  auto matchedProperty = member(owner, vpiPropertyDecl, "property_match");
+  ASSERT_NE(matchedProperty, nullptr);
+  auto matchedPropertySpec = keep(vpi_handle(vpiPropertySpec, matchedProperty));
+  ASSERT_NE(matchedPropertySpec, nullptr);
+  auto matchedPredicate =
+      keep(vpi_handle(vpiPropertyExpr, matchedPropertySpec));
+  ASSERT_NE(matchedPredicate, nullptr);
+  auto matchedFormal = member(matchedProperty, vpiPropFormalDecl, "x");
+  ASSERT_NE(matchedFormal, nullptr);
+  EXPECT_EQ(vpi_compare_objects(matchedPredicate, matchedFormal), 1);
+  EXPECT_EQ(scan(matchedPredicate, vpiMatchItem).size(), 1u);
+
+  for (std::string_view name : {"untyped_match", "root_match"}) {
+    SCOPED_TRACE(name);
+    auto sequence = member(owner, vpiSequenceDecl, name);
+    ASSERT_NE(sequence, nullptr);
+    auto formals = scan(sequence, vpiSeqFormalDecl);
+    auto locals = scan(sequence, vpiVariables);
+    ASSERT_EQ(locals.size(), 1u);
+    auto body = keep(vpi_handle(vpiExpr, sequence));
+    ASSERT_NE(body, nullptr);
+    bool delayedMatch = name == "untyped_match";
+    vpiHandle subject = body;
+    if (delayedMatch) {
+      ASSERT_EQ(vpi_get(vpiOpType, body), vpiCycleDelayOp);
+      auto operands = scan(body, vpiOperand);
+      ASSERT_EQ(operands.size(), 3u);
+      subject = operands.front();
+    }
+    ASSERT_EQ(formals.size(), delayedMatch ? 3u : 2u);
+    EXPECT_EQ(vpi_compare_objects(subject, formals.front()), 1);
+    EXPECT_EQ(vpi_handle(vpiTypespec, subject), nullptr);
+    EXPECT_TRUE(scan(formals.front(), vpiMatchItem).empty());
+    auto items = scan(subject, vpiMatchItem);
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(vpi_get(vpiType, items.front()), vpiAssignment);
+    auto lhs = keep(vpi_handle(vpiLhs, items.front()));
+    ASSERT_NE(lhs, nullptr);
+    EXPECT_EQ(vpi_compare_objects(lhs, locals.front()), 1);
+    auto rhs = keep(vpi_handle(vpiRhs, items.front()));
+    ASSERT_NE(rhs, nullptr);
+    if (delayedMatch) {
+      EXPECT_EQ(vpi_get(vpiOpType, rhs), vpiAddOp);
+      auto operands = scan(rhs, vpiOperand);
+      ASSERT_EQ(operands.size(), 2u);
+      EXPECT_EQ(vpi_compare_objects(operands[0], formals[1]), 1);
+      EXPECT_EQ(vpi_compare_objects(operands[1], formals[2]), 1);
+    } else {
+      EXPECT_EQ(vpi_compare_objects(rhs, formals[1]), 1);
+    }
+  }
+  auto calculation = member(owner, vpiSequenceDecl, "untyped_computation");
+  ASSERT_NE(calculation, nullptr);
+  EXPECT_EQ(vpi_handle(vpiExpr, calculation), nullptr);
 
   auto property = member(owner, vpiPropertyDecl, "checked");
   ASSERT_NE(property, nullptr);

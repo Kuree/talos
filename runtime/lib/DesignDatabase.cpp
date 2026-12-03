@@ -4576,8 +4576,9 @@ bool validateExpressions(
           talos::reflection::isVPIMatchAssignment(uint32_t(kind));
       if (matchProjection &&
           (definitionDefault || code || size < 2 ||
-           !talos::reflection::findVPITraversal(
-               uint32_t(kind), uint32_t(Rel::MatchItemRel), Mode::Iterate)))
+           !(talos::reflection::isVPIAssertionFormal(uint32_t(kind)) ||
+             talos::reflection::findVPITraversal(
+                 uint32_t(kind), uint32_t(Rel::MatchItemRel), Mode::Iterate))))
         return false;
       if (matchAssignment &&
           (!sourceOnly || definitionDefault || sourceFlags ||
@@ -4769,6 +4770,21 @@ bool validateExpressions(
           uint32_t childFlags = 0;
           uint32_t semantic = read32(shape);
           childKind = read16(shape + 4);
+          if (talos::reflection::isVPIAssertionFormal(childKind) &&
+              semantic < database.semanticTypeCount) {
+            uint32_t kind = read32(database.data + database.semanticTypes +
+                                   uint64_t{semantic} * kSemanticTypeSize) &
+                            0xff;
+            if ((kind == TALOS_RT_DESIGN_SEMANTIC_PROPERTY &&
+                 ((matchProjection && child == 0) ||
+                  (temporal &&
+                   talos::reflection::vpiTemporalOperandRequiresSequence(
+                       code, child)))) ||
+                (temporal && kind == TALOS_RT_DESIGN_SEMANTIC_SEQUENCE &&
+                 talos::reflection::vpiTemporalOperandExcludesSequenceFormal(
+                     code, child)))
+              return false;
+          }
           bool sequenceDecl = kind == Kind::SequenceInst && child == 0 &&
                               childKind == uint32_t(Kind::SequenceDecl);
           bool matchCall = matchProjection && child != 0 &&
@@ -4800,7 +4816,7 @@ bool validateExpressions(
             valid = semantic == UINT32_MAX;
           else if ((letTemplate &&
                     childKind == uint32_t(Kind::SeqFormalDecl)) ||
-                   (temporal &&
+                   ((temporal || (matchProjection && child == 0)) &&
                     talos::reflection::isVPIAssertionFormal(childKind)))
             valid =
                 semantic == UINT32_MAX || semantic < database.semanticTypeCount;
@@ -4940,15 +4956,26 @@ bool validateExpressions(
         }
         const auto *edge =
             talos::reflection::findVPITraversal(uint32_t(kind), selector, mode);
-        if (!edge || !(talos::reflection::vpiObjectSetContains(edge->targets,
-                                                               childKind) ||
-                       (!definitionDefault &&
-                        talos::reflection::isVPIAssertionFormalOperandSlot(
-                            uint32_t(kind), selector, mode == Mode::Iterate,
-                            childKind)) ||
-                       (letTemplate && talos::reflection::isVPILetFormalSlot(
-                                           uint32_t(kind), selector,
-                                           mode == Mode::Iterate, childKind))))
+        bool formalMatchItem =
+            matchProjection &&
+            talos::reflection::isVPIFormalMatchItemSlot(
+                uint32_t(kind), selector, mode == Mode::Iterate, childKind);
+        bool formalOperand =
+            !definitionDefault &&
+            (childNode ? talos::reflection::isVPIFormalMatchProjectionSlot(
+                             uint32_t(kind), selector, mode == Mode::Iterate,
+                             childKind, code, sourceFlags, child)
+                       : talos::reflection::isVPIAssertionFormalOperandSlot(
+                             uint32_t(kind), selector, mode == Mode::Iterate,
+                             childKind));
+        if (!formalMatchItem &&
+            (!edge ||
+             !(talos::reflection::vpiObjectSetContains(edge->targets,
+                                                       childKind) ||
+               formalOperand ||
+               (letTemplate && talos::reflection::isVPILetFormalSlot(
+                                   uint32_t(kind), selector,
+                                   mode == Mode::Iterate, childKind)))))
           return false;
       }
       if (zero && !positiveReplicationData)
@@ -5206,6 +5233,9 @@ bool validateExpressions(
         ((ownerKind == uint32_t(Kind::SequenceDecl) &&
           selector == uint16_t(Rel::ExprRel)) ||
          (ownerKind == uint32_t(Kind::PropertySpec) && propertyExpression));
+    bool assertionBody =
+        !definitionDefault &&
+        talos::reflection::isVPIAssertionBodySlot(ownerKind, selector, iterate);
     bool letTemplateRoot =
         recipe &&
         read16(expressionNode(database, recipe, 0)) ==
@@ -5249,6 +5279,17 @@ bool validateExpressions(
       if (talos::reflection::isVPIAssertionFormal(leaf.kind)) {
         uint32_t formal = 0;
         if (assertionScope) {
+          if (!recipe && !assertionBody &&
+              leaf.semantic < database.semanticTypeCount) {
+            uint32_t kind =
+                read32(database.data + database.semanticTypes +
+                       uint64_t{leaf.semantic} * kSemanticTypeSize) &
+                0xff;
+            if (kind == TALOS_RT_DESIGN_SEMANTIC_PROPERTY ||
+                (kind == TALOS_RT_DESIGN_SEMANTIC_SEQUENCE &&
+                 selector == uint16_t(Rel::DisableConditionRel)))
+              return false;
+          }
           assertionLexicalUses.emplace_back(owner, leaf.cursor);
         } else if (leaf.kind != uint32_t(Kind::SeqFormalDecl) || !letScope ||
                    (recipe && !letTemplateRoot) ||
@@ -5435,8 +5476,13 @@ bool validateExpressions(
         }
       }
     }
-    if (!talos::reflection::vpiObjectSetContains(
-            edge->targets, read16(expressionNode(database, recipe, 0))))
+    bool formalProjection =
+        assertionBody && read32(rootNode + 4) == UINT32_MAX &&
+        read32(rootNode + 28) == talos::reflection::expressionMatchProjection &&
+        talos::reflection::isVPIFormalMatchProjectionSlot(
+            ownerKind, selector, iterate, uint32_t(rootKind));
+    if (!formalProjection && !talos::reflection::vpiObjectSetContains(
+                                 edge->targets, uint32_t(rootKind)))
       return false;
     for (uint32_t ordinal = 0; ordinal != read32(recipe + 8); ++ordinal) {
       const uint8_t *node = expressionNode(database, recipe, ordinal);
@@ -5446,8 +5492,12 @@ bool validateExpressions(
           !letTemplateRoot)
         return false;
       if (!isClockingReferenceNode(node) && read32(node + 4) == UINT32_MAX &&
-          read32(node + 28) == talos::reflection::expressionMatchProjection)
+          read32(node + 28) == talos::reflection::expressionMatchProjection) {
+        if (talos::reflection::isVPIAssertionFormal(uint32_t(kind)) &&
+            !assertionBody)
+          return false;
         continue;
+      }
       if (talos::reflection::isVPIMatchAssignment(uint32_t(kind))) {
         auto firstOperand = [&](const uint8_t *expression) {
           return read32(

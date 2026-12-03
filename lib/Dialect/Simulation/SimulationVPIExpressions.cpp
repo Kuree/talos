@@ -464,9 +464,10 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     if (!sourceOnly || getDefinitionAttr() || getTypeAttr() ||
         getVpiTypeAttr() || getImmutableValueAttr() || getOpTypeAttr() ||
         getIndexedDirectionAttr() || getSourceFlagsAttr() ||
-        !reflection::findVPITraversal(getVpiKind(),
-                                      uint32_t(Relation::MatchItemRel),
-                                      reflection::VPITraversalMode::Iterate))
+        !(reflection::isVPIAssertionFormal(getVpiKind()) ||
+          reflection::findVPITraversal(getVpiKind(),
+                                       uint32_t(Relation::MatchItemRel),
+                                       reflection::VPITraversalMode::Iterate)))
       return emitOpError("requires an exact source-only match-item projection");
     return success();
   }
@@ -1165,10 +1166,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         return relation.emitOpError(
             "clocking skew requires a nonnegative constant expression");
     }
-  auto lexicalAssertion = [&](Operation *current) -> SimVPIObjectAnchorOp {
+  auto lexicalAssertion = [&](Operation *current,
+                              bool bodyOnly = false) -> SimVPIObjectAnchorOp {
     for (size_t depth = 0; current && depth != endpoints.size(); ++depth) {
       VPIObjectRefAttr owner;
-      if (auto expression = dyn_cast<SimVPIExpressionDeclOp>(current)) {
+      auto expression = dyn_cast<SimVPIExpressionDeclOp>(current);
+      if (expression) {
         owner = expression.getOwner();
       } else if (auto anchor = dyn_cast<SimVPIObjectAnchorOp>(current)) {
         if (anchor.getVpiKind() == uint32_t(Kind::SequenceDecl) ||
@@ -1178,6 +1181,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           owner = VPIObjectRefAttr::get(design.getContext(), parent);
       }
       auto next = owner ? endpoints.find(owner) : endpoints.end();
+      if (bodyOnly && expression && next != endpoints.end() &&
+          isa_and_nonnull<SimVPIObjectAnchorOp>(next->second.operation) &&
+          !reflection::isVPIAssertionBodySlot(
+              next->second.kind, expression.getSelector(),
+              expression.getMode() == VPIRelationMode::Iterate))
+        return {};
       current = next == endpoints.end() ? nullptr : next->second.operation;
     }
     return {};
@@ -1357,16 +1366,37 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       return expression.emitOpError(
           "expression scope disagrees with its source occurrence");
     bool privateSubject = expression.getSelector() == 0;
+    bool formalProjection =
+        expression.getMatchedSubjectAttr() &&
+        reflection::isVPIAssertionFormal(expression.getVpiKind());
+    bool iterate = expression.getMode() == VPIRelationMode::Iterate;
     const auto *edge = reflection::findVPITraversal(
         owner->second.kind, expression.getSelector(),
-        expression.getMode() == VPIRelationMode::Handle
-            ? reflection::VPITraversalMode::Handle
-            : reflection::VPITraversalMode::Iterate);
-    if (!privateSubject &&
+        iterate ? reflection::VPITraversalMode::Iterate
+                : reflection::VPITraversalMode::Handle);
+    bool formalMatchItem = false;
+    if (reflection::isVPIFormalMatchItemSlot(owner->second.kind,
+                                             expression.getSelector(), iterate,
+                                             expression.getVpiKind()))
+      if (auto projection = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+              owner->second.operation))
+        formalMatchItem = bool(projection.getMatchedSubjectAttr());
+    bool formalProjectionSlot = false;
+    if (formalProjection) {
+      auto parent =
+          dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
+      formalProjectionSlot = reflection::isVPIFormalMatchProjectionSlot(
+          owner->second.kind, expression.getSelector(), iterate,
+          expression.getVpiKind(), parent ? parent.getOpType().value_or(0) : 0,
+          parent ? parent.getSourceFlags().value_or(0) : 0,
+          expression.getOrdinal());
+    }
+    if (!privateSubject && !formalMatchItem &&
         (!edge || edge->statementContainment ||
          edge->automaticRelation != reflection::VPIAutomaticRelation::None ||
-         !reflection::vpiObjectSetContains(edge->targets,
-                                           expression.getVpiKind())))
+         !(reflection::vpiObjectSetContains(edge->targets,
+                                            expression.getVpiKind()) ||
+           formalProjectionSlot)))
       return expression.emitOpError(
           "owner relation is not a legal expression slot");
     auto &slot = relations[{
@@ -1435,10 +1465,20 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
             "matched subject must retain the exact operand kind");
       auto core =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(target->second.operation);
-      if (core ? (core.getMatchedSubjectAttr() || core.getOwner() != self ||
-                  core.getSelector() != 0 ||
-                  get<metadata::VpiExpressionIdentifier>(expression))
-               : !target->second.semantic)
+      if (formalProjection) {
+        auto formal =
+            dyn_cast_if_present<SimVPIObjectAnchorOp>(target->second.operation);
+        auto declaration = lexicalAssertion(expression, /*bodyOnly=*/true);
+        if (!declaration || !formal ||
+            formal.getParentAttr() != FlatSymbolRefAttr::get(declaration) ||
+            (target->second.semantic &&
+             target->second.semantic.getKind() == VPITypeKind::Property))
+          return expression.emitOpError(
+              "requires a formal of its exact assertion declaration");
+      } else if (core ? (core.getMatchedSubjectAttr() ||
+                         core.getOwner() != self || core.getSelector() != 0 ||
+                         get<metadata::VpiExpressionIdentifier>(expression))
+                      : !target->second.semantic)
         return expression.emitOpError("matched subject must retain an owned "
                                       "expression or typed declaration");
       if (auto identifier = get<metadata::VpiExpressionIdentifier>(expression))
@@ -1510,8 +1550,15 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           target != endpoints.end() &&
           reflection::isVPIAssertionFormal(target->second.kind);
       if (formalOperand) {
+        auto *declarationObject = target->second.operation;
+        if (auto projection = dyn_cast_if_present<SimVPIExpressionDeclOp>(
+                declarationObject)) {
+          auto subject = endpoints.find(projection.getMatchedSubjectAttr());
+          declarationObject =
+              subject == endpoints.end() ? nullptr : subject->second.operation;
+        }
         auto formal =
-            dyn_cast_if_present<SimVPIObjectAnchorOp>(target->second.operation);
+            dyn_cast_if_present<SimVPIObjectAnchorOp>(declarationObject);
         auto declaration =
             letTemplate ? letDeclaration : lexicalAssertion(expression);
         if (!formal || !declaration ||
@@ -1520,6 +1567,22 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
              formal.getOwnerOrdinal() >= templateRoot.getOwnerOrdinal()))
           return relation.emitOpError(
               "requires a formal of its exact declaration");
+        if (auto type = formal.getVpiTypeAttr();
+            type && (expression.getSourceFlags().value_or(0) &
+                     reflection::expressionTemporal)) {
+          uint64_t ordinal = relation.getOrdinal();
+          if ((type.getKind() == VPITypeKind::Property &&
+               reflection::vpiTemporalOperandRequiresSequence(code, ordinal)) ||
+              (type.getKind() == VPITypeKind::Sequence &&
+               reflection::vpiTemporalOperandExcludesSequenceFormal(code,
+                                                                    ordinal)))
+            return relation.emitOpError(
+                "formal type is invalid in this assertion operand");
+        }
+        if (reflection::isVPIMatchAssignment(expression.getVpiKind()) &&
+            (!isIntegral(target->second.semantic) || !target->second.width))
+          return relation.emitOpError(
+              "match assignment requires a typed integral formal");
       }
       bool sourceOnlyChild =
           target != endpoints.end() &&
