@@ -3363,9 +3363,16 @@ thread_local talos_rt_context *publicationBatchContext = nullptr;
 
 // The generated leaf of talos_rt_v1_scheduler_static_transition is valid
 // only while the installed exact-fanout plan is the active clean AOT kernel.
-// Otherwise the transition takes the ordinary transition path.
+// Otherwise the transition takes the ordinary transition path. So does every
+// transition while a runtime override is active. The generated writer
+// computes the transition from its own driver value, which does not model a
+// force, a procedural assign or a held VPI put on a net (IEEE 1800-2023
+// 10.6.1, 10.6.2, 38.34). Only the ordinary path drops the overridden bits
+// before it wakes waiters: a driver change behind an override is not a value
+// change of the overridden bits (9.4.2).
 bool staticTransitionTakesOrdinaryPath(const talos_rt_context *context) {
-  return activeNativeAOTContext != context || !canUseStaticAOTFanout(context) ||
+  return activeNativeAOTContext != context || context->overridesActive() ||
+         !canUseStaticAOTFanout(context) ||
          ((context->nativeSchedulePlan->flags &
            TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
           !context->nativeStaticEvalIslandCertified);
