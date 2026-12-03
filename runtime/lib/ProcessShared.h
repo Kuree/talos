@@ -223,6 +223,7 @@ void markNativeUnknownAllUnlocked(const talos_rt_context *context);
 bool designBytecodeReportsWritesUnlocked(const talos_rt_context *context);
 void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context);
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context);
+void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context);
 bool storeNativeScheduleStateUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
     uint64_t value, uint64_t unknown,

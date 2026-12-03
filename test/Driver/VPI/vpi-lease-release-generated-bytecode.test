@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-lease-release-generated.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: env STOP=102 %t/sim | FileCheck %S/vpi-lease-release-generated.sv --check-prefix=SHORT
+// RUN: env STOP=302 %t/sim | FileCheck %S/vpi-lease-release-generated.sv --check-prefix=LONG
+// RUN: env EVERY=1 STOP=198 %t/sim | FileCheck %S/vpi-lease-release-generated.sv --check-prefix=TOGGLE1
+// RUN: env EVERY=1 STOP=298 %t/sim | FileCheck %S/vpi-lease-release-generated.sv --check-prefix=TOGGLE2
+
+// The bytecode tier computes the values of vpi-lease-release-generated.sv
+// as the native tier does after each observation lease is released.

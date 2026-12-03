@@ -659,11 +659,72 @@ void publishNativeKnownnessChangeUnlocked(
   publish(recovered, plan->promotion_recheck_range);
 }
 
+// Whether static fanout wakes the wait an actor holds at `continuation`, so
+// that the wait needs no runtime subscription.
+static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
+                                         uint32_t actorSlot,
+                                         uint32_t continuation) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan)
+    return false;
+  // A continuation without an installed ingress keeps its runtime wait,
+  // regardless of whether other waits in this calendar use static fanout.
+  if (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) {
+    uint32_t node = findNativeAOTNodeUnlocked(context, actorSlot, continuation);
+    if (node >= context->nativeScheduleNodeIngress.size() ||
+        context->nativeScheduleNodeIngress[node] >=
+            context->nativeScheduleFanoutEntryCount)
+      return false;
+  }
+  return canUseStaticAOTFanout(context);
+}
+
+// The last observer left (IEEE 1800-2023 38.36) and the acquire below gave
+// every suspended actor a runtime subscription. At a time slot's entry, every
+// region of the slot before has drained (4.4-4.5), so no such wait holds a
+// wake. Once static fanout wakes waits again, drop the subscription of each
+// wait it owns, as the actor drops its own when it suspends there (see
+// executeAOTNode); left, each would be published to on every later change of
+// its signals. A wait with any other runtime registration keeps it.
+void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
+  if (!context->nativeSchedulePlan || context->nativeScheduleDeoptimized) {
+    context->nativeFannedOutSubscriptionsStale = false;
+    return;
+  }
+  // An intervening write or dirty root restores subscriptions for its own
+  // fine execution (disturbNativeScheduleUnlocked); wait for it to settle.
+  if (context->vpiObservationDemand ||
+      context->nativeScheduleExternalWritePending ||
+      context->nativeScheduleDirtyRootsPresent ||
+      !canUseStaticAOTFanout(context))
+    return;
+  context->nativeFannedOutSubscriptionsStale = false;
+  for (ScheduledProcess &scheduled : context->scheduledProcesses)
+    if (scheduled.instance && scheduled.started &&
+        scheduled.instance != context->activeNativeProcess &&
+        scheduled.aotActorSlot != UINT32_MAX && !scheduled.signalTriggered &&
+        (!scheduled.signalLatch || (!scheduled.signalLatch->triggered &&
+                                    !scheduled.signalLatch->affected)) &&
+        !scheduled.signalSubscriptions.empty() &&
+        !scheduled.computedObserverWaitRegistered &&
+        scheduled.waitGenerations.empty() &&
+        (scheduled.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
+         scheduled.suspendKind == TALOS_RT_SUSPEND_EDGE) &&
+        staticFanoutOwnsWaitUnlocked(context, scheduled.aotActorSlot,
+                                     scheduled.instance->continuation)) {
+      talos_rt_unregister_signal_wait_unlocked(
+          context, scheduled.signalSubscriptions, scheduled.token, false);
+      scheduled.signalLatch.reset();
+    }
+}
+
 void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
                                                       bool active) {
   if (!context || context->vpiObservationDemand == active)
     return;
   context->vpiObservationDemand = active;
+  context->nativeFannedOutSubscriptionsStale =
+      !active && context->nativeSchedulePlan != nullptr;
   if (!active)
     return;
   // IEEE 1800-2023 4.6, 38.36: a live subscriber needs the publication
@@ -688,8 +749,8 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   // A live observer also turns static fanout off (canUseStaticAOTFanout), so
   // a wait armed only through it would miss its event (IEEE 1800-2023 9.4.2,
   // 38.36.2). Give every such wait its runtime subscription, as for an
-  // intervening write. A subscription left after the observer goes away
-  // reaches the same ready bit as the fanout.
+  // intervening write. After the release, the next time slot drops those
+  // that static fanout owns again (dropFannedOutSubscriptionsUnlocked).
   if (context->nativeSchedulePlan && !context->nativeScheduleDeoptimized)
     for (ScheduledProcess &scheduled : context->scheduledProcesses)
       restoreNativeSubscriptionUnlocked(context, scheduled);
@@ -1402,19 +1463,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                               &action);
   talos_rt_status status = TALOS_RT_OK;
   auto ownsStaticSignalWait = [&](uint32_t continuation) {
-    const auto *plan = context->nativeSchedulePlan;
-    if (!plan)
-      return false;
-    // A continuation without an installed ingress keeps its runtime wait,
-    // regardless of whether other waits in this calendar use static fanout.
-    if (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) {
-      uint32_t node = findNativeAOTNodeUnlocked(context, actorSlot, continuation);
-      if (node >= context->nativeScheduleNodeIngress.size() ||
-          context->nativeScheduleNodeIngress[node] >=
-              context->nativeScheduleFanoutEntryCount)
-        return false;
-    }
-    return canUseStaticAOTFanout(context);
+    return staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
   };
   generatedActions &= tier == TALOS_RT_TIER_NATIVE;
   if (tier == TALOS_RT_TIER_BYTECODE) {

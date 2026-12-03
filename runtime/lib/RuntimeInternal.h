@@ -2844,6 +2844,9 @@ struct talos_rt_context {
   // Static startup inspection leaves this false, so loading an otherwise
   // inert read-only VPI library does not perturb the Tier-1 hot path.
   bool vpiObservationDemand = false;
+  // The last observer left while suspended actors kept the runtime
+  // subscriptions its arrival gave them (dropFannedOutSubscriptionsUnlocked).
+  bool nativeFannedOutSubscriptionsStale = false;
   // A static eval island may use exact fanout only after periodic preparation
   // has proved that no runtime Clause 31 primary is generated-writable.
   bool nativeStaticEvalIslandCertified = false;

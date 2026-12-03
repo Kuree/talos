@@ -13790,6 +13790,57 @@ TEST(Scheduler, UnknownSummaryClearsCleanRootsAndReportsRuntimeWrites) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, UnknownSummaryExportMarksOnlyRootsTheCopyChanges) {
+  // Rejoining copies the canonical planes into the generated ones, which
+  // the summary describes. A root whose unknown bits the copy changes is
+  // marked, in a later block or the last, partial word as well; one whose
+  // bits it leaves alone keeps its clear bit.
+  constexpr uint64_t bits = 64 * 70 + 13;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = bits;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  std::array<uint64_t, 71> value{}, unknown{};
+  auto *v = reinterpret_cast<uint8_t *>(value.data());
+  auto *u = reinterpret_cast<uint8_t *>(unknown.data());
+  const talos_rt_native_unknown_root_v1 roots[] = {{3 * 64, 64, 0, 0},
+                                                   {65 * 64, 64, 0, 0},
+                                                   {70 * 64, 13, 0, 0},
+                                                   {10 * 64, 64, 0, 0}};
+  uint64_t summary = 0;
+  ASSERT_EQ(talos_rt_v1_native_state_bind_unknown_summary(
+                context, u, bits, &summary, roots, 4, nullptr, 0),
+            TALOS_RT_OK);
+  const uint64_t all[] = {0, 0b1111};
+  auto refresh = [&] {
+    return talos_rt_v1_native_state_refresh_unknown_summary(context, all, 1,
+                                                            nullptr);
+  };
+  ASSERT_FALSE(context->stateValue.shared());
+  ASSERT_TRUE(importNativeStatePlanesUnlocked(context, v, u, bits));
+  ASSERT_EQ(refresh(), 1u);
+  context->stateValue[3] = 0x1234;
+  context->stateUnknown[65] = 4;
+  context->stateUnknown[70] = uint64_t{1} << 12;
+  EXPECT_TRUE(exportNativeStatePlanesUnlocked(context, v, u, bits));
+  EXPECT_EQ(summary, 0b0110u);
+  EXPECT_EQ(value[3], 0x1234u);
+  EXPECT_EQ(unknown[65], 4u);
+  EXPECT_EQ(unknown[70], uint64_t{1} << 12);
+  EXPECT_EQ(refresh(), 0u);
+  context->stateUnknown[65] = 0;
+  context->stateUnknown[70] = 0;
+  EXPECT_TRUE(exportNativeStatePlanesUnlocked(context, v, u, bits));
+  EXPECT_EQ(refresh(), 1u);
+  EXPECT_EQ(summary, 0u);
+  // An unchanged copy marks nothing.
+  EXPECT_TRUE(exportNativeStatePlanesUnlocked(context, v, u, bits));
+  EXPECT_EQ(summary, 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AllKnownSummaryRetainsUnknownsAcrossPartialKnownWrites) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

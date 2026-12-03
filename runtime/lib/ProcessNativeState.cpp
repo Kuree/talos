@@ -661,6 +661,54 @@ bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {
                                          context->execution->state_bit_count);
 }
 
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
+    defined(_WIN32)
+/// Copies the canonical unknown plane into `unknown`, the plane the unknown
+/// summary describes. Only the roots over a 64-bit word whose bits the copy
+/// changes can change their summary state, so only those are marked. A block
+/// of words that already matches is neither copied nor marked.
+static void copyCanonicalUnknownUnlocked(const talos_rt_context *context,
+                                         uint8_t *unknown, uint64_t bitCount) {
+  const auto *source =
+      reinterpret_cast<const uint8_t *>(context->stateUnknown.data());
+  size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);
+  if (!context->nativeUnknownSummary) {
+    std::memcpy(unknown, source, byteCount);
+    return;
+  }
+  uint64_t words = (bitCount + 63) / 64, run = UINT64_MAX;
+  auto close = [&](uint64_t word) {
+    if (run != UINT64_MAX)
+      markNativeUnknownRangeUnlocked(context, run * 64,
+                                     std::min(word * 64, bitCount) - run * 64);
+    run = UINT64_MAX;
+  };
+  for (uint64_t begin = 0; begin < words; begin += 64) {
+    uint64_t end = std::min(words, begin + 64);
+    size_t first = begin * 8, last = std::min<size_t>(end * 8, byteCount);
+    if (!std::memcmp(unknown + first, source + first, last - first)) {
+      close(begin);
+      continue;
+    }
+    for (uint64_t word = begin; word != end; ++word) {
+      uint64_t bits = std::min<uint64_t>(64, bitCount - word * 64);
+      uint64_t mask = bits == 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
+      uint64_t current = 0, next = 0;
+      std::memcpy(&current, unknown + word * 8, (bits + 7) / 8);
+      std::memcpy(&next, source + word * 8, (bits + 7) / 8);
+      if ((current ^ next) & mask) {
+        if (run == UINT64_MAX)
+          run = word;
+      } else {
+        close(word);
+      }
+    }
+    std::memcpy(unknown + first, source + first, last - first);
+  }
+  close(words);
+}
+#endif
+
 bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
                                      uint8_t *value, uint8_t *unknown,
                                      uint64_t bitCount) {
@@ -668,15 +716,16 @@ bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
     return false;
   if (context->stateValue.shared())
     return true;
-  markNativeUnknownAllUnlocked(context);
   size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)
+  if (!unknown || !context->stateUnknown.data())
+    markNativeUnknownAllUnlocked(context);
   if (byteCount != 0) {
     std::memcpy(value, context->stateValue.data(), byteCount);
     if (unknown) {
       if (context->stateUnknown.data())
-        std::memcpy(unknown, context->stateUnknown.data(), byteCount);
+        copyCanonicalUnknownUnlocked(context, unknown, bitCount);
       else
         std::memset(unknown, 0, byteCount);
     }
@@ -688,6 +737,7 @@ bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
     }
   }
 #else
+  markNativeUnknownAllUnlocked(context);
   std::fill_n(value, byteCount, uint8_t{0});
   if (unknown)
     std::fill_n(unknown, byteCount, uint8_t{0});
