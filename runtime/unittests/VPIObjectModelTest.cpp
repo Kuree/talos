@@ -2394,6 +2394,8 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         (descriptor.property == vpiBlocking &&
          descriptor.sourceType == vpiAssignment))
       expected = PropertyRealization::FixedImage;
+    if (descriptor.property == vpiJoinType)
+      expected = PropertyRealization::FixedImage;
     if ((descriptor.property == vpiTopModule ||
          descriptor.property == vpiCellInstance) &&
         descriptor.sourceType == vpiModule)

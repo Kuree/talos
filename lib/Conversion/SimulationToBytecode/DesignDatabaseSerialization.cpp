@@ -6727,7 +6727,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
           uint32_t selector = static_cast<uint32_t>(
               property.getSelector().getValue().getZExtValue());
           if ((isa<sim::SimStatementDeclOp>(operation) &&
-               (statementAssertionFlag(selector) ||
+               (statementAssertionFlag(selector) || selector == 603 ||
                 (selector == 41 &&
                  exactKind == uint32_t(VPIObjectKind::EventStmt)))) ||
               (unpackTableIndexKind(packedSource) == TableKind::StaticObject &&
@@ -7513,6 +7513,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
           flags |= statementEventBlockingKnown;
           if (cast<BoolAttr>(property.getValue()).getValue())
             flags |= statementEventBlocking;
+        } else if (selector == 603) {
+          flags |= encodeStatementJoinType(
+              cast<IntegerAttr>(property.getValue()).getUInt());
         }
       }
     writer.setFlags(flags);

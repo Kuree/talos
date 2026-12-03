@@ -6030,6 +6030,7 @@ bool validateDatabaseImpl(const Database &database) {
     uint16_t kindAndFlags = read16(record + 6);
     uint64_t payload = read64(record + 8);
     if (talos::reflection::statementAssertionFlag(selector) ||
+        selector == 603 || // vpiJoinType lives in the statement flags.
         (table == talos::reflection::TableKind::StaticObject &&
          talos::reflection::concurrentAssertionPropertyBits(selector).known))
       return false;
@@ -8494,7 +8495,8 @@ bool validateDatabaseImpl(const Database &database) {
         (flags & ~(TALOS_RT_DESIGN_STATEMENT_PROTECTED |
                    TALOS_RT_DESIGN_STATEMENT_SCOPE |
                    talos::reflection::statementAssertionTimingMask |
-                   talos::reflection::statementEventBlockingMask)) != 0)
+                   talos::reflection::statementEventBlockingMask |
+                   talos::reflection::statementJoinTypeMask)) != 0)
       return false;
     previousStatementID = id;
     using namespace talos::reflection;
@@ -8508,6 +8510,9 @@ bool validateDatabaseImpl(const Database &database) {
     if ((flags & statementEventBlockingMask) &&
         (!(flags & statementEventBlockingKnown) ||
          vpiKind != uint16_t(VPIObjectKind::EventStmt)))
+      return false;
+    if ((flags & statementJoinTypeMask) &&
+        !vpiObjectSetContains(VPIObjectSetID::ForkObjects, vpiKind))
       return false;
     const auto *kind = talos::reflection::findVPIObjectKind(vpiKind);
     if (!kind || kind->role != talos::reflection::VPIObjectRole::Concrete ||
@@ -13365,6 +13370,19 @@ talos_rt_status designVPIFixedProperty(const Database &database,
       return TALOS_RT_EOF;
     outValue->kind = uint8_t(talos::reflection::VPIPropertyValueKind::Integer);
     outValue->payload = (flags & flag) != 0;
+    return TALOS_RT_OK;
+  }
+  if (selector == 603) { // vpiJoinType
+    using namespace talos::reflection;
+    if (!isStatementOffset(database, cursor.offset))
+      return TALOS_RT_EOF;
+    const uint8_t *statement = database.data + cursor.offset;
+    uint16_t code = statementJoinTypeCode(read16(statement + 38));
+    if (!code || !vpiObjectSetContains(VPIObjectSetID::ForkObjects,
+                                       read16(statement + 36)))
+      return TALOS_RT_EOF;
+    outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
+    outValue->payload = code - 1;
     return TALOS_RT_OK;
   }
   if (selector == 41 && isStatementOffset(database, cursor.offset)) {

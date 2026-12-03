@@ -161,6 +161,19 @@ statementShape(Operation *source,
     bool sequential =
         block.getBlockKind() == semantic::SVStatementBlockKind::Sequential;
     shape.kind = sequential ? Kind::Begin : Kind::Fork;
+    switch (block.getBlockKind()) {
+    case semantic::SVStatementBlockKind::Sequential:
+      break;
+    case semantic::SVStatementBlockKind::JoinAll:
+      addIntegerProperty(shape, source, 603, 0); // vpiJoin
+      break;
+    case semantic::SVStatementBlockKind::JoinNone:
+      addIntegerProperty(shape, source, 603, 1); // vpiJoinNone
+      break;
+    case semantic::SVStatementBlockKind::JoinAny:
+      addIntegerProperty(shape, source, 603, 2); // vpiJoinAny
+      break;
+    }
     if (auto symbol = block.getBlockSymbolAttr()) {
       // Distinct unnamed blocks may reuse the same leaf spelling. Resolve the
       // exact source symbol path in its module namespace.

@@ -1228,7 +1228,11 @@ def UnitProperty : VPIProperty<"vpiUnit", 602, BooleanProperty,
   InstanceObjects, "37.10", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
 def JoinTypeProperty : VPIProperty<"vpiJoinType", 603, IntegerProperty,
-  ForkObjects, "37.12">;
+  ForkObjects, "37.12", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
+def JoinAllValue : VPIIntegerPropertyValue<JoinTypeProperty, 0>;
+def JoinNoneValue : VPIIntegerPropertyValue<JoinTypeProperty, 1>;
+def JoinAnyValue : VPIIntegerPropertyValue<JoinTypeProperty, 2>;
 def AccessTypeProperty : VPIProperty<"vpiAccessType", 604, IntegerProperty,
   AccessTypePropertyObjects, "37.8; 37.34; 37.41", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects, OptionalImageProperty,

@@ -261,6 +261,98 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, ForkJoinTypes) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  for (uint64_t i = 0; i != directory.getFixedPropertyCount(); ++i) {
+    FixedPropertyView property(image.data() +
+                               directory.getFixedPropertyOffset() +
+                               i * FixedPropertyLayout.size);
+    EXPECT_NE(property.getSelector(), vpiJoinType);
+  }
+  std::array<unsigned, 4> packedCounts{};
+  uint64_t beginOffset = 0;
+  auto legacyImage = image;
+  for (uint64_t i = 0; i != header.getStatementCount(); ++i) {
+    uint64_t offset = header.getStatementOffset() + i * StatementLayout.size;
+    StatementView stmt(image.data() + offset);
+    uint16_t code = statementJoinTypeCode(stmt.getFlags());
+    if (stmt.getVPIKind() == vpiFork || stmt.getVPIKind() == vpiNamedFork) {
+      ++packedCounts[code];
+      StatementWriter(legacyImage.data() + offset)
+          .setFlags(stmt.getFlags() & ~statementJoinTypeMask);
+    } else {
+      EXPECT_EQ(code, 0u);
+      if (stmt.getVPIKind() == vpiBegin)
+        beginOffset = offset;
+    }
+  }
+  EXPECT_EQ(packedCounts, (std::array<unsigned, 4>{0, 2, 2, 2}));
+  ASSERT_NE(beginOffset, 0u);
+  auto descriptorFor = [&](llvm::MutableArrayRef<uint8_t> bytes) {
+    HeaderWriter(bytes.data())
+        .setChecksum(talos_stable_image_checksum(bytes.data(), bytes.size(),
+                                                 field::HeaderChecksum));
+    auto descriptor = execution;
+    descriptor.design_database = bytes.data();
+    return descriptor;
+  };
+  auto malformed = image;
+  StatementWriter(malformed.data() + beginOffset)
+      .setFlags(StatementView(image.data() + beginOffset).getFlags() |
+                encodeStatementJoinType(vpiJoinNone));
+  auto invalid = descriptorFor(malformed);
+  EXPECT_EQ(talos_rt_v1_design_validate(&invalid), TALOS_RT_INVALID_DESIGN);
+
+  auto check = [](const talos_rt_execution_descriptor_v1 &descriptor,
+                  bool legacy) {
+    talos_rt_context *raw = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&descriptor, &raw),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        runtime(raw, talos_rt_v1_context_destroy);
+    ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+    char name[] = "top.run";
+    auto task = vpi_handle_by_name(name, nullptr);
+    ASSERT_NE(task, nullptr);
+    auto body = vpi_handle(vpiStmt, task);
+    ASSERT_NE(body, nullptr);
+    auto statements = vpi_iterate(vpiStmt, body);
+    ASSERT_NE(statements, nullptr);
+    for (auto [kind, join] :
+         {std::pair{vpiNamedFork, vpiJoin}, std::pair{vpiFork, vpiJoinAny},
+          std::pair{vpiNamedFork, vpiJoinNone}, std::pair{vpiFork, vpiJoin},
+          std::pair{vpiNamedFork, vpiJoinAny},
+          std::pair{vpiFork, vpiJoinNone}}) {
+      auto fork = vpi_scan(statements);
+      ASSERT_NE(fork, nullptr);
+      EXPECT_EQ(vpi_get(vpiType, fork), kind);
+      EXPECT_EQ(vpi_get(vpiJoinType, fork), legacy ? vpiUndefined : join);
+      EXPECT_EQ(vpi_chk_error(nullptr), legacy ? vpiNotice : 0);
+      vpi_release_handle(fork);
+    }
+    auto sequential = vpi_scan(statements);
+    ASSERT_NE(sequential, nullptr);
+    EXPECT_EQ(vpi_get(vpiType, sequential), vpiBegin);
+    EXPECT_EQ(vpi_scan(statements), nullptr);
+    for (auto handle : {sequential, body, task})
+      vpi_release_handle(handle);
+  };
+  ASSERT_NO_FATAL_FAILURE(check(execution, false));
+  auto legacy = descriptorFor(legacyImage);
+  ASSERT_NO_FATAL_FAILURE(check(legacy, true));
+}
+
 TEST(GeneratedDesignDatabase, ProceduralImports) {
   using namespace talos::reflection;
   talos::EncodedSimulationDesign encoded;

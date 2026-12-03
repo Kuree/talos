@@ -64,6 +64,18 @@ inline constexpr uint16_t statementEventBlocking = UINT16_C(1) << 6;
 inline constexpr uint16_t statementEventBlockingMask =
     statementEventBlockingKnown | statementEventBlocking;
 
+// IEEE 1800-2023 37.12 detail 6. Statement.Flags retains the join value
+// plus one, with zero denoting unavailable metadata in older images.
+inline constexpr unsigned statementJoinTypeShift = 7;
+inline constexpr uint16_t statementJoinTypeMask = UINT16_C(3)
+                                                  << statementJoinTypeShift;
+inline constexpr uint16_t encodeStatementJoinType(uint32_t join) {
+  return (join + 1) << statementJoinTypeShift;
+}
+inline constexpr uint16_t statementJoinTypeCode(uint16_t flags) {
+  return (flags & statementJoinTypeMask) >> statementJoinTypeShift;
+}
+
 // Assertion formals and clocking IO encode IEEE 1800-2023 37.48, 37.51 and
 // 37.53 directions in StaticObject.Flags. The property-formal input bit is
 // unchanged.
