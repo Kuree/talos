@@ -9,14 +9,15 @@
 namespace talos::letsource {
 
 template <typename Reference, typename Unary, typename Binary,
-          typename Conditional>
+          typename Conditional, typename Concatenation>
 bool isExpression(mlir::Operation &op) {
-  return mlir::isa<Reference, Unary, Binary, Conditional>(op) ||
+  return mlir::isa<Reference, Unary, Binary, Conditional, Concatenation>(op) ||
          op.hasTrait<mlir::OpTrait::SemanticExpressionNode>();
 }
 
 template <typename Let, typename Formal, typename Reference, typename Unary,
-          typename Binary, typename Conditional, typename Template>
+          typename Binary, typename Conditional, typename Concatenation,
+          typename Template>
 mlir::LogicalResult verifyTemplate(Template op) {
   auto *parent = op->getParentOp();
   auto formal = mlir::dyn_cast_if_present<Formal>(parent);
@@ -27,25 +28,30 @@ mlir::LogicalResult verifyTemplate(Template op) {
   for (mlir::Operation &sibling : *op->getBlock())
     if (&sibling != op.getOperation() &&
         (mlir::isa<Template>(sibling) ||
-         isExpression<Reference, Unary, Binary, Conditional>(sibling)))
+         isExpression<Reference, Unary, Binary, Conditional,
+                      Concatenation>(sibling)))
       return op.emitOpError("requires a unique lexical template expression");
   if (op.getBody().empty() || !llvm::hasSingleElement(op.getBody().front()) ||
-      !isExpression<Reference, Unary, Binary, Conditional>(
+      !isExpression<Reference, Unary, Binary, Conditional, Concatenation>(
           op.getBody().front().front()))
     return op.emitOpError("requires exactly one lexical expression");
   return mlir::success();
 }
 
 template <typename Template, typename Reference, typename Unary,
-          typename Binary, typename Conditional, typename Op>
-mlir::LogicalResult verifyExpression(Op op, size_t operands) {
-  if (!mlir::isa_and_nonnull<Template, Unary, Binary, Conditional>(
+          typename Binary, typename Conditional, typename Concatenation,
+          typename Op>
+mlir::LogicalResult verifyExpression(Op op, size_t operands,
+                                     bool variadic = false) {
+  if (!mlir::isa_and_nonnull<Template, Unary, Binary, Conditional, Concatenation>(
           op->getParentOp()) ||
       op->hasAttr("semantic_type"))
     return op.emitOpError("requires an unbound let template expression");
   auto &body = op.getBody();
-  if (body.empty() || body.front().getOperations().size() != operands ||
-      !llvm::all_of(body.front(), isExpression<Reference, Unary, Binary, Conditional>))
+  size_t count = body.empty() ? 0 : body.front().getOperations().size();
+  if (body.empty() || (variadic ? count < operands : count != operands) ||
+      !llvm::all_of(body.front(), isExpression<Reference, Unary, Binary,
+                                              Conditional, Concatenation>))
     return op.emitOpError("has invalid lexical operands");
   return mlir::success();
 }

@@ -1370,4 +1370,14 @@ def SVLetFormalReferenceOp
   let hasVerifier = 1;
 }
 
+def SVSourceConcatenationOp
+    : TalosASTNodeOp<"sv.source.concatenation", [], (ins UnitAttr:$replicated)> {
+  let summary = "unbound concatenation in a let template";
+  let description = [{
+    Owns the operands in source order. A replication prepends its multiplier
+    to the joined operands.
+  }];
+  let hasVerifier = 1;
+}
+
 #endif // TALOS_DIALECT_TALOS_TALOSASTOPSBASE_TD

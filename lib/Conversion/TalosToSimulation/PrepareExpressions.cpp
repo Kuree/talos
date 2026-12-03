@@ -1224,7 +1224,8 @@ VPIExpressionMaterializer::resolveImpl(
     bool sourceOnly = false;
     if (isa<semantic::SVSourceUnaryExpressionOp,
             semantic::SVSourceBinaryExpressionOp,
-            semantic::SVSourceConditionalExpressionOp>(source)) {
+            semantic::SVSourceConditionalExpressionOp,
+            semantic::SVSourceConcatenationOp>(source)) {
       if (!plan[index].letTemplate)
         return unsupported();
       const reflection::VPISourceOperatorDescriptor *operation = nullptr;
@@ -1235,12 +1236,15 @@ VPIExpressionMaterializer::resolveImpl(
                    dyn_cast<semantic::SVSourceBinaryExpressionOp>(source))
         operation = reflection::findVPISourceOperator(
             semantic::stringifySVBinaryOperator(binary.getOperatorKind()), 2);
+      else if (auto concat =
+                   dyn_cast<semantic::SVSourceConcatenationOp>(source))
+        code = concat.getReplicated() ? 34 : 33;
       else
         operation = reflection::findVPISourceOperator("conditional", 3);
-      if (!operation)
+      if (!operation && !code)
         return unsupported();
       plan[index].kind = uint32_t(Kind::Operation);
-      plan[index].code = operation->value;
+      plan[index].code = operation ? operation->value : code;
       plan[index].sourceOnly = true;
       plan[index].sourceFlags = reflection::expressionLetTemplate;
       for (Operation *child : getChildren(source))
@@ -1857,6 +1861,7 @@ VPIExpressionMaterializer::resolveImpl(
         (node.kind == uint32_t(Kind::IndexedPartSelect) &&
          (!knownBound(2) || *knownBound(2) <= 0)) ||
         (node.kind == uint32_t(Kind::Operation) && node.code == 34 &&
+         node.sourceFlags != reflection::expressionLetTemplate &&
          (!knownBound(0) || *knownBound(0) <= 0)))
       return unsupported();
     if (!node.sourceOnly && node.kind == uint32_t(Kind::Operation) &&

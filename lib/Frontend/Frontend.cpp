@@ -8035,6 +8035,20 @@ private:
                self(self, *conditional->left) &&
                self(self, *conditional->right);
       }
+      if (let) {
+        if (auto *concat =
+                node.as_if<slang::syntax::ConcatenationExpressionSyntax>()) {
+          for (auto *item : concat->expressions)
+            if (!self(self, *item))
+              return false;
+          return !concat->expressions.empty();
+        }
+        if (auto *replication =
+                node.as_if<
+                    slang::syntax::MultipleConcatenationExpressionSyntax>())
+          return self(self, *replication->expression) &&
+                 self(self, *replication->concatenation);
+      }
       if (node.kind == SyntaxKind::IdentifierName ||
           (let && slang::syntax::NameSyntax::isKind(node.kind)))
         return bool(valueReference(node.as<slang::syntax::NameSyntax>()));
@@ -8099,6 +8113,25 @@ private:
         self(self, *conditional->predicate->conditions[0]->expr);
         self(self, *conditional->left);
         self(self, *conditional->right);
+      } else if (let &&
+                 (node.kind == SyntaxKind::ConcatenationExpression ||
+                  node.kind == SyntaxKind::MultipleConcatenationExpression)) {
+        auto *replication =
+            node.as_if<slang::syntax::MultipleConcatenationExpressionSyntax>();
+        const auto &concat =
+            replication
+                ? *replication->concatenation
+                : node.as<slang::syntax::ConcatenationExpressionSyntax>();
+        if (replication)
+          exprAttrs.set("replicated", builder.getUnitAttr());
+        auto operation = slangir::SourceConcatenationOp::create(
+            builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(&operation.getBody().emplaceBlock());
+        if (replication)
+          self(self, *replication->expression);
+        for (auto *item : concat.expressions)
+          self(self, *item);
       } else if (node.kind == SyntaxKind::IdentifierName ||
                  (let && slang::syntax::NameSyntax::isKind(node.kind))) {
         auto reference = valueReference(node.as<slang::syntax::NameSyntax>());

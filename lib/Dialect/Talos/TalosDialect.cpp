@@ -867,13 +867,14 @@ LogicalResult SVLetTemplateOp::verify() {
   return letsource::verifyTemplate<
       SVLetDeclSymbolOp, SVAssertionPortSymbolOp, SVLetFormalReferenceOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
-      SVSourceConditionalExpressionOp>(*this);
+      SVSourceConditionalExpressionOp, SVSourceConcatenationOp>(*this);
 }
 
 LogicalResult SVLetFormalReferenceOp::verify() {
   return letsource::verifyExpression<
       SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
-      SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 0);
+      SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
+      SVSourceConcatenationOp>(*this, 0);
 }
 
 LogicalResult
@@ -896,7 +897,8 @@ LogicalResult SVSourceUnaryExpressionOp::verify() {
   if ((*this)->getParentOfType<SVLetTemplateOp>())
     return letsource::verifyExpression<
         SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
-        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 1);
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
+        SVSourceConcatenationOp>(*this, 1);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
@@ -911,7 +913,8 @@ LogicalResult SVSourceBinaryExpressionOp::verify() {
   if ((*this)->getParentOfType<SVLetTemplateOp>())
     return letsource::verifyExpression<
         SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
-        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 2);
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
+        SVSourceConcatenationOp>(*this, 2);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
@@ -923,12 +926,20 @@ LogicalResult SVSourceConditionalExpressionOp::verify() {
   if ((*this)->getParentOfType<SVLetTemplateOp>())
     return letsource::verifyExpression<
         SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
-        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp>(*this, 3);
+        SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
+        SVSourceConcatenationOp>(*this, 3);
   return sourceparameter::verifyValueExpression<
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
       SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
       SVIntegerLiteralOp, SVSourceParameterActualOp>(*this, 3);
+}
+
+LogicalResult SVSourceConcatenationOp::verify() {
+  return letsource::verifyExpression<
+      SVLetTemplateOp, SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
+      SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
+      SVSourceConcatenationOp>(*this, getReplicated() ? 2 : 1, true);
 }
 
 LogicalResult SVSourceTypeDefaultOp::verify() {

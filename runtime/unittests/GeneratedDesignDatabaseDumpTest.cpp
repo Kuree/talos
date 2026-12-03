@@ -3606,6 +3606,121 @@ TEST(GeneratedDesignDatabase, LetFillLiteralsTwoState) {
   checkLetFillLiterals(true);
 }
 
+static void checkLetConcatenations(bool writable) {
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  ASSERT_NO_FATAL_FAILURE(
+      encodeCompilationUnitFixture(writable, encoded, execution));
+  talos_rt_context *runtime = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &runtime),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(runtime, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(runtime, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(runtime), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(runtime), TALOS_RT_OK);
+
+  auto collect = [](PLI_INT32 selector, vpiHandle expression) {
+    std::vector<vpiHandle> result;
+    if (vpiHandle iterator = vpi_iterate(selector, expression))
+      while (vpiHandle item = vpi_scan(iterator))
+        result.push_back(item);
+    return result;
+  };
+  auto readInt = [](vpiHandle object) {
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    vpi_get_value(object, &value);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return value.value.integer;
+  };
+  auto packed = talos::test::findVPIUnitMember(vpiLetDecl, "pack_fields");
+  ASSERT_NE(packed, nullptr);
+  auto formals = collect(vpiSeqFormalDecl, packed);
+  ASSERT_EQ(formals.size(), 3u);
+  auto body = vpi_handle(vpiExpr, packed);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, body), vpiOperation);
+  EXPECT_EQ(vpi_get(vpiOpType, body), vpiConcatOp);
+  auto fields = collect(vpiOperand, body);
+  ASSERT_EQ(fields.size(), 3u);
+  EXPECT_EQ(readInt(fields[0]), 1);
+  EXPECT_EQ(readInt(fields[2]), 0);
+  EXPECT_EQ(vpi_get(vpiOpType, fields[1]), vpiMultiConcatOp);
+  auto replicated = collect(vpiOperand, fields[1]);
+  ASSERT_EQ(replicated.size(), 3u);
+  EXPECT_EQ(vpi_get(vpiOpType, replicated[0]), vpiAddOp);
+  auto multiplier = collect(vpiOperand, replicated[0]);
+  ASSERT_EQ(multiplier.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(multiplier[0], formals[0]), 1);
+  EXPECT_EQ(readInt(multiplier[1]), 1);
+  EXPECT_EQ(vpi_compare_objects(replicated[1], formals[1]), 1);
+  EXPECT_EQ(vpi_get(vpiOpType, replicated[2]), vpiConcatOp);
+  auto nested = collect(vpiOperand, replicated[2]);
+  ASSERT_EQ(nested.size(), 1u);
+  EXPECT_EQ(vpi_compare_objects(nested.front(), formals[2]), 1);
+  const char *spelling = vpi_get_str(vpiDecompile, body);
+  ASSERT_NE(spelling, nullptr);
+  EXPECT_TRUE(llvm::StringRef(spelling).contains("{ \\right }"));
+
+  auto defaulted = talos::test::findVPIUnitMember(vpiLetDecl, "default_word");
+  ASSERT_NE(defaulted, nullptr);
+  auto defaultFormals = collect(vpiSeqFormalDecl, defaulted);
+  ASSERT_EQ(defaultFormals.size(), 3u);
+  auto defaultValue = vpi_handle(vpiExpr, defaultFormals[2]);
+  ASSERT_NE(defaultValue, nullptr);
+  EXPECT_EQ(vpi_get(vpiOpType, defaultValue), vpiMultiConcatOp);
+  auto defaultOperands = collect(vpiOperand, defaultValue);
+  ASSERT_EQ(defaultOperands.size(), 3u);
+  EXPECT_EQ(vpi_compare_objects(defaultOperands[0], defaultFormals[0]), 1);
+  EXPECT_EQ(vpi_compare_objects(defaultOperands[1], defaultFormals[1]), 1);
+  EXPECT_EQ(readInt(defaultOperands[2]), 1);
+
+  auto zero = talos::test::findVPIUnitMember(vpiLetDecl, "zero_tail");
+  ASSERT_NE(zero, nullptr);
+  auto zeroBody = vpi_handle(vpiExpr, zero);
+  ASSERT_NE(zeroBody, nullptr);
+  auto zeroOperands = collect(vpiOperand, zeroBody);
+  ASSERT_EQ(zeroOperands.size(), 2u);
+  EXPECT_EQ(vpi_get(vpiOpType, zeroOperands[0]), vpiMultiConcatOp);
+  auto zeroRepeat = collect(vpiOperand, zeroOperands[0]);
+  ASSERT_EQ(zeroRepeat.size(), 2u);
+  EXPECT_EQ(readInt(zeroRepeat[0]), 0);
+
+  auto top = vpi_handle_by_name(const_cast<char *>("top"), nullptr);
+  ASSERT_NE(top, nullptr);
+  auto processes = collect(vpiProcess, top);
+  ASSERT_EQ(processes.size(), 1u);
+  auto block = vpi_handle(vpiStmt, processes.front());
+  ASSERT_NE(block, nullptr);
+  auto statements = collect(vpiStmt, block);
+  ASSERT_FALSE(statements.empty());
+  // IEEE 1800-2023 37.57 makes the call a let expr. Slang expands it in place
+  // and keeps no call (Import/let-invocation-arguments-slang-xfail.sv), so the
+  // right-hand side is the expanded concatenation.
+  auto invocation = vpi_handle(vpiRhs, statements.front());
+  ASSERT_NE(invocation, nullptr);
+  EXPECT_EQ(vpi_get(vpiType, invocation), vpiOperation);
+  EXPECT_EQ(readInt(invocation), 0xda);
+
+  for (const auto *group :
+       {&formals, &fields, &replicated, &multiplier, &nested, &defaultFormals,
+        &defaultOperands, &zeroOperands, &zeroRepeat, &processes, &statements})
+    for (auto handle : *group)
+      vpi_release_handle(handle);
+  for (auto handle : {packed, body, defaulted, defaultValue, zero, zeroBody,
+                      top, block, invocation})
+    vpi_release_handle(handle);
+}
+
+TEST(GeneratedDesignDatabase, LetConcatenationsRead) {
+  checkLetConcatenations(false);
+}
+
+TEST(GeneratedDesignDatabase, LetConcatenationsWritable) {
+  checkLetConcatenations(true);
+}
+
 static void checkCompilationUnitImports(bool writable) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};

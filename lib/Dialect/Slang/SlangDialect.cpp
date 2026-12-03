@@ -734,13 +734,14 @@ LogicalResult LetTemplateOp::verify() {
   return letsource::verifyTemplate<
       LetDeclSymbolOp, AssertionPortSymbolOp, LetFormalReferenceOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
-      SourceConditionalExpressionOp>(*this);
+      SourceConditionalExpressionOp, SourceConcatenationOp>(*this);
 }
 
 LogicalResult LetFormalReferenceOp::verify() {
   return letsource::verifyExpression<
       LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
-      SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 0);
+      SourceBinaryExpressionOp, SourceConditionalExpressionOp,
+      SourceConcatenationOp>(*this, 0);
 }
 
 LogicalResult
@@ -763,7 +764,8 @@ LogicalResult SourceUnaryExpressionOp::verify() {
   if ((*this)->getParentOfType<LetTemplateOp>())
     return letsource::verifyExpression<
         LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
-        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 1);
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp,
+        SourceConcatenationOp>(*this, 1);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
@@ -778,7 +780,8 @@ LogicalResult SourceBinaryExpressionOp::verify() {
   if ((*this)->getParentOfType<LetTemplateOp>())
     return letsource::verifyExpression<
         LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
-        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 2);
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp,
+        SourceConcatenationOp>(*this, 2);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
@@ -790,12 +793,20 @@ LogicalResult SourceConditionalExpressionOp::verify() {
   if ((*this)->getParentOfType<LetTemplateOp>())
     return letsource::verifyExpression<
         LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
-        SourceBinaryExpressionOp, SourceConditionalExpressionOp>(*this, 3);
+        SourceBinaryExpressionOp, SourceConditionalExpressionOp,
+        SourceConcatenationOp>(*this, 3);
   return sourceparameter::verifyValueExpression<
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
       IntegerLiteralOp, SourceParameterActualOp>(*this, 3);
+}
+
+LogicalResult SourceConcatenationOp::verify() {
+  return letsource::verifyExpression<
+      LetTemplateOp, LetFormalReferenceOp, SourceUnaryExpressionOp,
+      SourceBinaryExpressionOp, SourceConditionalExpressionOp,
+      SourceConcatenationOp>(*this, getReplicated() ? 2 : 1, true);
 }
 
 LogicalResult SourceTypeDefaultOp::verify() {
