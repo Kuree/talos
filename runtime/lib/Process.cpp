@@ -5072,6 +5072,30 @@ static bool sharesPackedNBAImage(const talos_rt_context *context,
   return true;
 }
 
+/// The generated plane's X/Z bits [bit, bit + width) before an NBA commit
+/// writes them, for the knownness publication in
+/// storeNativeScheduleStateUnlocked. While the runtime keeps canonical planes
+/// of its own (for example during a VPI observation lease), the update's own
+/// unknown plane can be the generated one, and the commit writes it before
+/// that call. Read afterwards, the old bits equal the new ones, no change is
+/// published, and a reader keeps a two-state proof although its input became
+/// X/Z (IEEE 1800-2023 6.3.1, 21.2.1.3). Empty when the commit does not write
+/// the generated plane before the call, which then reads the plane itself.
+static std::optional<uint64_t>
+generatedOldUnknown(const talos_rt_context *context,
+                    const uint8_t *canonicalUnknown, uint64_t canonicalOld,
+                    const uint8_t *updateUnknown, uint64_t bit,
+                    uint64_t width) {
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  if (!plan)
+    return std::nullopt;
+  if (plan->state_unknown == canonicalUnknown)
+    return canonicalOld;
+  if (plan->state_unknown && plan->state_unknown == updateUnknown)
+    return loadPackedBytes(plan->state_unknown, bit, width);
+  return std::nullopt;
+}
+
 static bool commitSharedScalarNBA(talos_rt_context *context,
                                   const ScheduledNBA &update, bool &changed,
                                   bool *held) {
@@ -7148,6 +7172,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
                                changedBits);
               storePackedBytes(transitions.posedge(), source, width, posedge);
               storePackedBytes(transitions.negedge(), source, width, negedge);
+              std::optional<uint64_t> nativeOldUnknown =
+                  generatedOldUnknown(context, canonicalUnknown, oldUnknown,
+                                      update.unknownPlane, destination, width);
               if (!sharedPacked) {
                 if (update.valuePlane && update.valuePlane != canonicalValue)
                   storePackedBytes(update.valuePlane, destination, width,
@@ -7160,11 +7187,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 storePackedBytes(canonicalUnknown, destination, width,
                                  newUnknown);
               }
-              std::optional<uint64_t> nativeOldUnknown;
-              if (context->nativeSchedulePlan &&
-                  canonicalUnknown ==
-                      context->nativeSchedulePlan->state_unknown)
-                nativeOldUnknown = oldUnknown;
               if (!storeNativeScheduleStateUnlocked(context, destination, width,
                                                     newValue, newUnknown,
                                                     nativeOldUnknown)) {
@@ -7307,17 +7329,18 @@ talos_rt_status runScheduler(talos_rt_context *context,
                   limb = value ? limb | mask : limb & ~mask;
                 }
               };
+              std::optional<uint64_t> nativeOldUnknown;
+              if (canonical)
+                nativeOldUnknown = generatedOldUnknown(
+                    context,
+                    reinterpret_cast<const uint8_t *>(
+                        context->stateUnknown.data()),
+                    oldUnknown ? 1 : 0, update.unknownPlane, planeBit, 1);
               apply(update.valuePlane, false, newValue);
               apply(update.unknownPlane, true, newUnknown);
               if (!automatic && !canonical)
                 markNativeUnknownBitsUnlocked(context, planeBit, 1,
                                               newUnknown ? 1 : 0);
-              std::optional<uint64_t> nativeOldUnknown;
-              if (canonical && context->nativeSchedulePlan &&
-                  reinterpret_cast<const uint8_t *>(
-                      context->stateUnknown.data()) ==
-                      context->nativeSchedulePlan->state_unknown)
-                nativeOldUnknown = oldUnknown ? 1 : 0;
               if (canonical && !storeNativeScheduleStateUnlocked(
                                    context, planeBit, 1, newValue ? 1 : 0,
                                    newUnknown ? 1 : 0, nativeOldUnknown)) {

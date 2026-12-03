@@ -120,6 +120,33 @@ static uint64_t managedScratchPlaneSize(const Layout &layout) {
              : ((uint64_t{layout.width} + 63) / 64) * 8;
 }
 
+/// The state planes a reference path captures. The path designates the
+/// variable itself for as long as it lives, also while its task waits (IEEE
+/// 1800-2023 13.5.2). Bound generated planes keep one address for the whole
+/// run and hold the current value of every clean root. The runtime's own copy
+/// can be a separate buffer, for example while a VPI observer is registered,
+/// and rejoining the generated planes frees it (CanonicalPlane::bind). A path
+/// made in between must not keep that address.
+static std::pair<uint8_t *, uint8_t *>
+referenceStatePlanes(talos_rt_context *context, uint64_t stateBitCount) {
+  uint8_t *value =
+      context->stateValue.empty()
+          ? nullptr
+          : reinterpret_cast<uint8_t *>(context->stateValue.data());
+  uint8_t *unknown =
+      context->stateUnknown.empty()
+          ? nullptr
+          : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+  if (value && context->nativeStateValue &&
+      context->nativeStateBitCount >= stateBitCount &&
+      (context->nativeStateUnknown || context->twoState())) {
+    value = context->nativeStateValue;
+    if (context->nativeStateUnknown)
+      unknown = context->nativeStateUnknown;
+  }
+  return {value, unknown};
+}
+
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                                 talos_rt_context *context, uint32_t siteIndex) {
   // The only caller is an INTRINSIC instruction of a function whose code was
@@ -1148,14 +1175,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
     talos_rt_object_v1 *path = nullptr;
-    uint8_t *stateValue =
-        context->stateValue.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateValue.data());
-    uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
     talos_rt_status status = talos_rt_v1_reference_path_assoc_create(
         lane, array, &key, watchOwner, ownerPayload, ownerManaged, stateValue,
         stateUnknown, image.stateBitCount, &path);
@@ -2468,14 +2489,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
     talos_rt_object_v1 *path = nullptr;
-    uint8_t *stateValue =
-        context->stateValue.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateValue.data());
-    uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
     talos_rt_status status = talos_rt_v1_reference_path_index_create(
         lane, readManaged(inputRegister(0)), static_cast<int64_t>(*index),
         watchOwner, ownerPayload, ownerManaged, watching ? stateValue : nullptr,
@@ -2507,14 +2522,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
-    uint8_t *stateValue =
-        typeOption && !context->stateValue.empty()
-            ? reinterpret_cast<uint8_t *>(context->stateValue.data())
-            : nullptr;
-    uint8_t *stateUnknown =
-        typeOption && !context->stateUnknown.empty()
-            ? reinterpret_cast<uint8_t *>(context->stateUnknown.data())
-            : nullptr;
+    auto [stateValue, stateUnknown] =
+        typeOption ? referenceStatePlanes(context, image.stateBitCount)
+                   : std::pair<uint8_t *, uint8_t *>{};
     talos_rt_object_v1 *path = nullptr;
     talos_rt_status status =
         talos_rt_v1_reference_path_covergroup_option_create(
@@ -2543,14 +2553,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_string_v1 string = 0;
     if (!readString(inputRegister(0), string))
       return TALOS_RT_INVALID_BYTECODE;
-    uint8_t *stateValue =
-        context->stateValue.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateValue.data());
-    uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
     talos_rt_status status = talos_rt_v1_reference_path_string_character_create(
         lane, string, static_cast<int64_t>(*index), watchOwner, ownerPayload,
         ownerManaged, stateValue, stateUnknown, image.stateBitCount, &path);
@@ -2584,14 +2588,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
-    uint8_t *stateValue =
-        context->stateValue.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateValue.data());
-    uint8_t *stateUnknown =
-        context->stateUnknown.empty()
-            ? nullptr
-            : reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+    auto [stateValue, stateUnknown] =
+        referenceStatePlanes(context, image.stateBitCount);
     talos_rt_object_v1 *path = nullptr;
     talos_rt_status status =
         talos_rt_v1_reference_path_aggregate_element_create(

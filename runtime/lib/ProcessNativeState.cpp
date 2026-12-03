@@ -1705,6 +1705,18 @@ static talos_rt_status nativeStateStorePlane(
         else
           context->continuousUnknown.assign(canonicalPlane->size(), 0);
       }
+      // Bound generated planes hold the current value of every clean root.
+      // While the runtime keeps a copy of its own (a VPI observer, SAIF or
+      // coverage), that copy is a mirror the next import refreshes and the
+      // rejoin discards. A store addressed to the copy, by bytecode or an NBA
+      // it queued, therefore stores the generated planes too; on the copy
+      // alone it would be lost although the write has happened (IEEE
+      // 1800-2023 4.5, 13.5.2).
+      if (!canonicalPlane->shared() &&
+          globalPlane == reinterpret_cast<uint8_t *>(canonicalPlane->data()) &&
+          hasBoundNativeStatePlanes(context, globalBitCount))
+        globalPlane = unknownPlane ? context->nativeStateUnknown
+                                   : context->nativeStateValue;
     }
     // IEEE 1800-2023 6.11.2 and 9.4.2: a generic captured-handle store must
     // invalidate cached two-state proofs when it introduces X/Z, and permit

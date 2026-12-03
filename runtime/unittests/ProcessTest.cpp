@@ -7299,12 +7299,12 @@ TEST(Scheduler, InactiveVPIUsesSharedPlanesAndReadersDetachAtBoundaries) {
     EXPECT_EQ(fast, 0u);
     EXPECT_EQ(stateFast, 0u);
     EXPECT_FALSE(canUseStaticAOTFanout(context));
+    // A generated store reaches only the generated planes; the runtime's own
+    // copy sees it at the next import.
     value[0] = 0xfeed;
     unknown[0] = 0;
     EXPECT_EQ(context->stateValue[0], 0x1234u);
     EXPECT_EQ(context->stateUnknown[0], 0x8000u);
-    context->stateValue[0] = 0xbeef;
-    context->stateUnknown[0] = 0x4000;
     context->observerDepth = 1;
     talos_rt_aot_observation_demand_changed_unlocked(context, false);
     refreshNativeStaticSpecializationFastUnlocked(context);
@@ -7318,8 +7318,11 @@ TEST(Scheduler, InactiveVPIUsesSharedPlanesAndReadersDetachAtBoundaries) {
     EXPECT_TRUE(canUseStaticAOTFanout(context));
     EXPECT_TRUE(context->stateValue.shared());
     EXPECT_TRUE(context->stateUnknown.shared());
-    EXPECT_EQ(value[0], 0xbeefu);
-    EXPECT_EQ(unknown[0], 0x4000u);
+    // The rejoin keeps that store rather than the older copy.
+    EXPECT_EQ(value[0], 0xfeedu);
+    EXPECT_EQ(unknown[0], 0u);
+    EXPECT_EQ(context->stateValue[0], 0xfeedu);
+    EXPECT_EQ(context->stateUnknown[0], 0u);
     EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
     context->nativeScheduleRunning = false;
     fast = 0;
@@ -7341,6 +7344,59 @@ TEST(Scheduler, InactiveVPIUsesSharedPlanesAndReadersDetachAtBoundaries) {
     context->nativeSchedulePlan = nullptr;
     talos_rt_v1_context_destroy(context);
   }
+}
+
+TEST(Scheduler, SplitPlaneRefStoreReachesGeneratedPlanesAcrossRejoin) {
+  // IEEE 1800-2023 13.5.2: a write through a ref argument writes the variable
+  // itself. While a VPI observer keeps the runtime's own copy apart from the
+  // generated planes, bytecode addresses that copy. The store also reaches
+  // the generated planes, which the rejoin keeps (4.5).
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 16;
+  execution.flags = TALOS_RT_EXECUTION_VPI_READ | TALOS_RT_EXECUTION_VPI_WRITE;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  std::array<uint64_t, 1> value{0x1234}, unknown{0x8000};
+  auto *v = reinterpret_cast<uint8_t *>(value.data());
+  auto *u = reinterpret_cast<uint8_t *>(unknown.data());
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 16),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+            TALOS_RT_OK);
+  uint32_t fast = 0;
+  talos_rt_native_schedule_plan plan{};
+  plan.state_value = v;
+  plan.state_unknown = u;
+  plan.state_bit_count = 16;
+  plan.specialization_fast = &fast;
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT;
+  context->nativeSchedulePlan = &plan;
+  context->nativeScheduleRunning = true;
+  talos_rt_aot_observation_demand_changed_unlocked(context, true);
+  ASSERT_FALSE(context->stateValue.shared());
+  uint8_t next = 0xa5, nextUnknown = 0x0f;
+  ASSERT_EQ(talos_rt_v1_argument_ref_store(
+                context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
+                reinterpret_cast<uint8_t *>(context->stateUnknown.data()), 16,
+                nullptr, talos_rt_v1_native_state_static_handle(1), 0, 8, 1, 1,
+                TALOS_RT_ARGUMENT_VALUE_BITS, &next, &nextUnknown),
+            TALOS_RT_OK);
+  EXPECT_EQ(value[0], 0x12a5u);
+  EXPECT_EQ(unknown[0], 0x800fu);
+  EXPECT_EQ(context->stateValue[0], 0x12a5u);
+  EXPECT_EQ(context->stateUnknown[0], 0x800fu);
+  talos_rt_aot_observation_demand_changed_unlocked(context, false);
+  refreshNativeStaticSpecializationFastUnlocked(context);
+  EXPECT_EQ(fast, 1u);
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_EQ(value[0], 0x12a5u);
+  EXPECT_EQ(unknown[0], 0x800fu);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  context->nativeScheduleRunning = false;
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_context_destroy(context);
 }
 
 TEST(Scheduler, VPIObservationDemandIsAColdReversibleAOTHandoff) {

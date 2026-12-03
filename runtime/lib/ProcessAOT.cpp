@@ -756,6 +756,24 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
       restoreNativeSubscriptionUnlocked(context, scheduled);
 }
 
+// Hand the plan's planes back to generated code after the runtime has run on
+// them. They hold the current value of every clean root (see the rejoin in
+// refreshNativeStaticSpecializationFastUnlocked), and the runtime's own copy,
+// when the two are not shared, can be older. Carry over the dirty roots only,
+// then bring that copy current. Copying it over the planes instead would undo
+// a store that generated code made after the runtime's last import, for
+// example a clock edge a process waits for (IEEE 1800-2023 4.5, 9.4.2).
+static bool
+handBackNativeStatePlanesUnlocked(talos_rt_context *context,
+                                  const talos_rt_native_schedule_plan *plan) {
+  if (!context->stateValue.shared() &&
+      !reconcileNativeDirtyRootsToPlanesUnlocked(context, plan))
+    return false;
+  return importNativeStatePlanesUnlocked(context, plan->state_value,
+                                         plan->state_unknown,
+                                         plan->state_bit_count);
+}
+
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
   if (context && context->nativeStateSpecializationFast &&
       !context->nativeSchedulePlan) {
@@ -818,13 +836,17 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
       !context->observerDepth && !context->observerForcesCanonicalPlane) {
     // IEEE 1800-2023 4.5-4.6: rejoin only at a clean scheduler boundary,
     // after intervention has been reconciled and the last reader has left.
-    if (!exportNativeStatePlanesUnlocked(context, context->nativeStateValue,
-                                         context->nativeStateUnknown,
-                                         context->nativeStateBitCount)) {
-      context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
-      *plan->specialization_fast = 0;
-      return;
-    }
+    // No dirty root is left. Every runtime store of a clean root reaches the
+    // generated planes: interpreted design stores and VPI puts sync them, a
+    // store addressed to the runtime's own copy stores them too
+    // (nativeStateStorePlane), and a bytecode activation exports its stores
+    // when it ends (executeAOTNode). So they hold the current value of every
+    // root.
+    // The copy can be older: generated code that the fine scheduler runs
+    // stores and fans out a clean root on the generated planes alone, and the
+    // copy sees that store only at the next import. Keep the generated planes;
+    // copying the runtime image over them would undo such a store, for
+    // example a port's clock edge, which its readers then miss (9.4.2).
     context->stateValue.bind(context->nativeStateValue,
                              context->stateValue.size());
     context->stateUnknown.bind(context->nativeStateUnknown,
@@ -3671,21 +3693,13 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     }
     {
       ContextMutexLock lock(context);
-      // Generated code that requested the end of the simulation inline wrote
-      // the native planes, which then hold the canonical state; the finishing
-      // path reconciles and imports them (finishOnRuntimeSide below).
-      bool generatedFinish =
-          transientStatus == TALOS_RT_TIER_UNAVAILABLE &&
-          context->schedulerFinishRequested.load(std::memory_order_relaxed);
-      if (plan->state_bit_count != 0 && !generatedFinish &&
-          !exportNativeStatePlanesUnlocked(context, plan->state_value,
-                                           plan->state_unknown,
-                                           plan->state_bit_count) &&
+      if (plan->state_bit_count != 0 &&
+          !handBackNativeStatePlanesUnlocked(context, plan) &&
           transientStatus == TALOS_RT_OK)
         transientStatus = TALOS_RT_LAYOUT_MISMATCH;
       // The fine scheduler has reached a canonical quiescent handback. Let the
-      // generated plan perform its one promotion scan now, after canonical
-      // export and before its Tier-1 entry is invoked again. Promotion is a
+      // generated plan perform its one promotion scan now, after the hand-back
+      // and before its Tier-1 entry is invoked again. Promotion is a
       // routing choice, so a false result does not delay the handback.
       if (transientStatus == TALOS_RT_OK && reachedBoundary &&
           plan->promotion_ready)
@@ -3722,9 +3736,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
       return finished;
     ContextMutexLock lock(context);
     if (plan->state_bit_count != 0 &&
-        !exportNativeStatePlanesUnlocked(context, plan->state_value,
-                                         plan->state_unknown,
-                                         plan->state_bit_count))
+        !handBackNativeStatePlanesUnlocked(context, plan))
       return TALOS_RT_LAYOUT_MISMATCH;
     return finished;
   };
@@ -3955,9 +3967,7 @@ nativeCheckpoint:
         }
         if (status == TALOS_RT_OK && plan->state_bit_count != 0) {
           ContextMutexLock lock(context);
-          if (!exportNativeStatePlanesUnlocked(context, plan->state_value,
-                                               plan->state_unknown,
-                                               plan->state_bit_count))
+          if (!handBackNativeStatePlanesUnlocked(context, plan))
             status = TALOS_RT_LAYOUT_MISMATCH;
         }
         goto checkpointDone;
@@ -4014,9 +4024,7 @@ nativeCheckpoint:
       {
         ContextMutexLock lock(context);
         if (plan->state_bit_count != 0 &&
-            !exportNativeStatePlanesUnlocked(context, plan->state_value,
-                                             plan->state_unknown,
-                                             plan->state_bit_count))
+            !handBackNativeStatePlanesUnlocked(context, plan))
           return TALOS_RT_LAYOUT_MISMATCH;
       }
     }
