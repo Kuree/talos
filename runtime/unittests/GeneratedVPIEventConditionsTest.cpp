@@ -230,7 +230,8 @@ TEST(GeneratedDesignDatabase, CompoundEventConditions) {
 static void
 encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
                           talos_rt_execution_descriptor_v1 &execution,
-                          const char *profile = "full") {
+                          const char *profile = "full",
+                          std::string_view protectedStatement = {}) {
   using namespace talos;
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
@@ -244,6 +245,17 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   (*module)->setAttr("llvm.data_layout",
                      mlir::StringAttr::get(&context, "e-p:64:64-i64:64"));
   auto design = *module->getOps<sim::SimDesignOp>().begin();
+  if (!protectedStatement.empty()) {
+    unsigned marked = 0;
+    design->walk([&](sim::SimStatementDeclOp statement) {
+      if (auto name = statement.getName();
+          name && *name == llvm::StringRef(protectedStatement)) {
+        statement.setIsProtected(true);
+        ++marked;
+      }
+    });
+    ASSERT_EQ(marked, 1u);
+  }
   SimulationBytecodeOptions options;
   options.vpi = profile;
   auto encoded = encodeSimulationDesign(design, options);
@@ -287,7 +299,7 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
     if (stmt.getFlags() & statementGeneratedScope)
       generated.push_back(offset);
   }
-  EXPECT_EQ(scoped, 12u);
+  EXPECT_EQ(scoped, 14u);
   ASSERT_EQ(generated.size(), 2u);
   auto rejects = [&](llvm::MutableArrayRef<uint8_t> malformed) {
     HeaderWriter(malformed.data())
@@ -349,6 +361,13 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   auto named = [&](const char *name) {
     return keep(vpi_handle_by_name(const_cast<char *>(name), nullptr));
   };
+  auto checkName = [&](const char *path, vpiHandle expected,
+                       vpiHandle scope = nullptr) {
+    SCOPED_TRACE(path);
+    auto found = keep(vpi_handle_by_name(const_cast<char *>(path), scope));
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(vpi_compare_objects(found, expected), 1);
+  };
   auto scan = [&](vpiHandle owner, int selector) {
     std::vector<vpiHandle> result;
     if (auto iterator = vpi_iterate(selector, owner)) {
@@ -385,6 +404,9 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   EXPECT_EQ(vpi_get(vpiJoinType, fork), vpiJoinAny);
   checkOwner(outer, top);
   checkOwner(fork, top);
+  checkName("top.outer", outer);
+  checkName("named_fork", fork, top);
+  EXPECT_EQ(named("top.outer."), nullptr);
   EXPECT_EQ(llvm::count_if(scopes,
                            [](auto object) {
                              return vpi_get(vpiType, object) == vpiFork;
@@ -397,6 +419,12 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   ASSERT_NE(namedNested, nullptr);
   checkOwner(namedNested, outer);
   EXPECT_STREQ(vpi_get_str(vpiFullName, namedNested), "top.outer.nested");
+  checkName("top.outer.nested", namedNested);
+  checkName("nested", namedNested, outer);
+  auto accessible = scan(namedNested, vpiVariables);
+  ASSERT_EQ(accessible.size(), 1u);
+  checkName("top.outer.nested.accessible", accessible.front());
+  checkName("accessible", accessible.front(), namedNested);
   auto unnamedScope = llvm::find_if(
       nested, [](auto child) { return vpi_get(vpiType, child) == vpiBegin; });
   ASSERT_NE(unnamedScope, nested.end());
@@ -405,12 +433,17 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   ASSERT_NE(action, nullptr);
   checkOwner(action, outer);
   EXPECT_STREQ(vpi_get_str(vpiFullName, action), "top.outer.labeled.action");
+  checkName("top.outer.labeled.action", action);
+  checkName("labeled.action", action, outer);
+  EXPECT_EQ(named("top.outer.action"), nullptr);
   EXPECT_EQ(vpi_get_str(vpiFullName, unnamed), nullptr);
   auto hidden = scan(unnamed, vpiInternalScope);
   ASSERT_EQ(hidden.size(), 1u);
   EXPECT_STREQ(vpi_get_str(vpiName, hidden.front()), "in_unnamed");
   EXPECT_EQ(vpi_get_str(vpiFullName, hidden.front()), nullptr);
   checkOwner(hidden.front(), unnamed);
+  EXPECT_EQ(named("top.outer.in_unnamed"), nullptr);
+  checkName("in_unnamed", hidden.front(), unnamed);
 
   auto worker = named("top.worker");
   ASSERT_NE(worker, nullptr);
@@ -419,6 +452,16 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   checkOwner(taskScopes.front(), worker);
   EXPECT_STREQ(vpi_get_str(vpiFullName, taskScopes.front()),
                "top.worker.in_task");
+  checkName("top.worker.in_task", taskScopes.front());
+  checkName("in_task", taskScopes.front(), worker);
+  auto package = named("top::");
+  ASSERT_NE(package, nullptr);
+  auto packageWorker = member(scan(package, vpiInternalScope), "package_work");
+  ASSERT_NE(packageWorker, nullptr);
+  auto packageScopes = scan(packageWorker, vpiInternalScope);
+  ASSERT_EQ(packageScopes.size(), 1u);
+  checkName("top::package_work.package_block", packageScopes.front());
+  checkName("package_work.package_block", packageScopes.front(), package);
 
   auto left = named("top.left");
   auto right = named("top.right");
@@ -443,6 +486,10 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
     auto composed = std::string(fullName) + "." + nestedName;
     EXPECT_STREQ(vpi_get_str(vpiFullName, children.front()), composed.c_str());
     checkOwner(children.front(), scope);
+    checkName(fullName, scope);
+    checkName(composed.c_str(), children.front());
+    checkName(nestedName, children.front(), scope);
+    checkName((std::string("$root.") + composed).c_str(), children.front());
   }
 
   vpiHandle unit = nullptr;
@@ -457,9 +504,60 @@ TEST(GeneratedDesignDatabase, StatementScopes) {
   EXPECT_STREQ(vpi_get_str(vpiFullName, unitScopes.front()),
                "$unit::unit_work.unit_block");
   checkOwner(unitScopes.front(), unitWorker);
+  auto unitChildren = scan(unitScopes.front(), vpiInternalScope);
+  ASSERT_EQ(unitChildren.size(), 1u);
   EXPECT_EQ(named("$unit::unit_work.unit_block"), nullptr);
+  char unitBlock[] = "unit_block";
+  char unitInner[] = "unit_inner";
+  EXPECT_EQ(vpi_handle_by_name(unitBlock, unitWorker), nullptr);
+  EXPECT_EQ(vpi_handle_by_name(unitInner, unitScopes.front()), nullptr);
   for (auto handle : handles)
     vpi_release_handle(handle);
+  runtime.reset();
+
+  for (std::string_view protectedName : {"outer", "labeled", "in_unnamed"}) {
+    SCOPED_TRACE(protectedName);
+    talos::EncodedSimulationDesign protectedImage;
+    talos_rt_execution_descriptor_v1 protectedDesign{};
+    ASSERT_NO_FATAL_FAILURE(encodeSourceTimingFixture(
+        protectedImage, protectedDesign, profile, protectedName));
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&protectedDesign, &raw),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        protectedRuntime(raw, talos_rt_v1_context_destroy);
+    ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+    handles.clear();
+    auto protectedBase = named("top.outer");
+    ASSERT_NE(protectedBase, nullptr);
+    if (protectedName == "in_unnamed") {
+      auto children = scan(protectedBase, vpiInternalScope);
+      auto foundUnnamed = llvm::find_if(children, [](auto child) {
+        return vpi_get(vpiType, child) == vpiBegin;
+      });
+      ASSERT_NE(foundUnnamed, children.end());
+      char missing[] = "in_unnamed.missing";
+      EXPECT_EQ(vpi_handle_by_name(missing, *foundUnnamed), nullptr);
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
+    } else {
+      EXPECT_EQ(named("top.outer.labeled.action"), nullptr);
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
+      char relative[] = "labeled.action";
+      EXPECT_EQ(vpi_handle_by_name(relative, protectedBase), nullptr);
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
+      char missing[] = "labeled.missing";
+      EXPECT_EQ(vpi_handle_by_name(missing, protectedBase), nullptr);
+      EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
+      if (protectedName == "labeled") {
+        char unaffected[] = "nested";
+        EXPECT_NE(keep(vpi_handle_by_name(unaffected, protectedBase)), nullptr);
+        EXPECT_EQ(vpi_chk_error(nullptr), 0);
+      }
+    }
+    for (auto handle : handles)
+      vpi_release_handle(handle);
+  }
 }
 
 TEST(GeneratedDesignDatabase, ForkJoinTypes) {

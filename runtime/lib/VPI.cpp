@@ -1275,8 +1275,24 @@ vpiHandle threadParent(__vpiHandle *source) {
   return parent ? makeThreadHandle(source->owner, parent) : nullptr;
 }
 
+// Separators inside an escaped identifier are part of the identifier (23.6).
+size_t hierarchySeparator(std::string_view path) {
+  size_t first = 0;
+  if (!path.empty() && path.front() == '\\') {
+    first = path.find_first_of(" \t\r\n\f\v");
+    if (first == std::string_view::npos)
+      return first;
+  }
+  for (size_t i = first; i < path.size(); ++i)
+    if (path[i] == '.' ||
+        (path[i] == ':' && i + 1 < path.size() && path[i + 1] == ':'))
+      return i;
+  return std::string_view::npos;
+}
+
 bool lookup(VPIState *state, const std::string &name,
-            talos_rt_design_cursor_v1 &cursor);
+            talos_rt_design_cursor_v1 &cursor, size_t *statementStart,
+            bool *protectedParent);
 
 bool fixedProtectionFor(VPIState *state, talos_rt_design_cursor_v1 cursor,
                         bool &isProtected) {
@@ -1309,33 +1325,46 @@ bool fixedProtectionFor(VPIState *state, talos_rt_design_cursor_v1 cursor,
   return true;
 }
 
-bool protectedNameIntermediate(VPIState *state, const std::string &name) {
-  auto protectedPrefix = [&](size_t prefixSize) {
+bool protectedNameIntermediate(VPIState *state, const std::string &name,
+                               size_t stop = std::string_view::npos) {
+  auto protectedPrefix = [&](size_t prefixSize) -> std::optional<bool> {
     if (prefixSize == 0 || prefixSize == name.size())
-      return false;
+      return std::nullopt;
     talos_rt_design_cursor_v1 intermediate{};
-    if (!lookup(state, name.substr(0, prefixSize), intermediate))
-      return false;
-    bool isProtected = false;
-    if (!fixedProtectionFor(state, intermediate, isProtected))
-      return true;
-    if (!isProtected)
-      return false;
+    bool protectedParent = false;
+    if (!lookup(state, name.substr(0, prefixSize), intermediate, nullptr,
+                &protectedParent))
+      return std::nullopt;
+    if (!protectedParent) {
+      bool isProtected = false;
+      if (!fixedProtectionFor(state, intermediate, isProtected))
+        return true;
+      if (!isProtected)
+        return false;
+    }
     setError(state, "hierarchical lookup crosses a protected VPI scope",
              vpiError);
     return true;
   };
-  for (size_t separator = 0; separator < name.size(); ++separator) {
-    if (name[separator] == '.' && protectedPrefix(separator))
-      return true;
-    if (name[separator] == ':' && separator + 1 < name.size() &&
-        name[separator + 1] == ':') {
-      // Packages conventionally retain the trailing separator in their
-      // indexed name, while class scopes do not.  Probe both canonical forms.
-      if (protectedPrefix(separator) || protectedPrefix(separator + 2))
-        return true;
-      ++separator;
+  std::string_view path(name);
+  for (size_t first = 0; first < path.size();) {
+    size_t separator = hierarchySeparator(path.substr(first));
+    if (separator == std::string_view::npos)
+      break;
+    separator += first;
+    if (separator >= stop)
+      break;
+    first = separator + 1;
+    if (path[separator] == ':') {
+      // Prefer the package spelling over a module with the same name.
+      if (auto package = protectedPrefix(++first)) {
+        if (*package)
+          return true;
+        continue;
+      }
     }
+    if (protectedPrefix(separator).value_or(false))
+      return true;
   }
   return false;
 }
@@ -3099,37 +3128,51 @@ bool globalTimeExponent(VPIState *state, int32_t &exponent) {
   return true;
 }
 
+struct StatementNameComponent {
+  talos_rt_design_cursor_v1 cursor;
+  std::string_view name;
+};
+
+bool collectStatementName(const talos_rt_context *context,
+                          talos_rt_design_cursor_v1 &cursor, uint64_t stop,
+                          std::vector<StatementNameComponent> &components) {
+  while (cursor.offset != stop) {
+    const uint8_t *data = nullptr;
+    uint64_t size = 0;
+    if (talos_rt_cached_design_name(context, cursor, &data, &size) !=
+        TALOS_RT_OK)
+      return false;
+    if (size)
+      components.push_back(
+          {cursor, {reinterpret_cast<const char *>(data), size}});
+    else {
+      bool scope = false;
+      if (talos_rt_cached_vpi_statement_is_scope(context, cursor, &scope) !=
+              TALOS_RT_OK ||
+          scope)
+        return false;
+    }
+    // A named assertion is a hierarchy component even though its action
+    // uses the nearest enclosing lexical scope (IEEE 1800-2023 23.6).
+    talos_rt_design_cursor_v1 parent{};
+    auto status =
+        talos_rt_cached_vpi_statement_parent(context, cursor, &parent);
+    if (status == TALOS_RT_EOF)
+      return stop == 0;
+    if (status != TALOS_RT_OK)
+      return false;
+    cursor = parent;
+  }
+  return true;
+}
+
 bool fullNameForStatement(__vpiHandle *handle, std::string &name) {
   TALOS_RT_TRY {
     auto *context = handle->owner->context;
-    std::vector<std::string_view> components;
+    std::vector<StatementNameComponent> components;
     talos_rt_design_cursor_v1 cursor = handle->cursor;
-    while (true) {
-      const uint8_t *data = nullptr;
-      uint64_t size = 0;
-      if (talos_rt_cached_design_name(context, cursor, &data, &size) !=
-          TALOS_RT_OK)
-        return false;
-      if (size)
-        components.emplace_back(reinterpret_cast<const char *>(data), size);
-      else {
-        bool scope = false;
-        if (talos_rt_cached_vpi_statement_is_scope(context, cursor, &scope) !=
-                TALOS_RT_OK ||
-            scope)
-          return false;
-      }
-      // A named assertion is a hierarchy component even though its action
-      // uses the nearest enclosing lexical scope (IEEE 1800-2023 23.6).
-      talos_rt_design_cursor_v1 parent{};
-      auto status =
-          talos_rt_cached_vpi_statement_parent(context, cursor, &parent);
-      if (status == TALOS_RT_EOF)
-        break;
-      if (status != TALOS_RT_OK)
-        return false;
-      cursor = parent;
-    }
+    if (!collectStatementName(context, cursor, 0, components))
+      return false;
     bool statement = false;
     if (talos_rt_cached_vpi_statement_enclosing_scope(
             context, cursor, &cursor, &statement) != TALOS_RT_OK ||
@@ -3153,7 +3196,7 @@ bool fullNameForStatement(__vpiHandle *handle, std::string &name) {
         name.push_back('.');
       else if (name.size() < 2 || name.compare(name.size() - 2, 2, "::") != 0)
         name.append("::");
-      name.append(*component);
+      name.append(component->name);
       first = false;
     }
     return true;
@@ -3194,11 +3237,178 @@ findMatchingDesignObject(VPIState *state, talos_rt_design_cursor_v1 cursor,
   return TALOS_RT_EOF;
 }
 
-bool lookup(VPIState *state, const std::string &name,
-            talos_rt_design_cursor_v1 &cursor) {
+std::string_view statementIdentifier(std::string_view name) {
+  if (name.empty() || name.front() != '\\')
+    return name;
+  name.remove_prefix(1);
+  constexpr std::string_view whitespace = " \t\r\n\f\v";
+  size_t end = name.find_first_of(whitespace);
+  if (end != std::string_view::npos &&
+      name.find_first_not_of(whitespace, end) != std::string_view::npos)
+    return {};
+  return name.substr(0, end);
+}
+
+struct StatementNameMatch {
+  talos_rt_design_cursor_v1 cursor;
+  uint32_t type;
+  bool protectedParent;
+};
+
+// Follow only the scoped statements owned by this exact scope. Containment
+// can introduce extra named components, such as an assertion label.
+std::optional<StatementNameMatch>
+lookupStatementPath(VPIState *state, talos_rt_design_cursor_v1 owner,
+                    bool statementOwner, std::string_view path) {
+  TALOS_RT_TRY {
+    auto *context = state->context;
+    std::vector<StatementNameComponent> components;
+    while (!path.empty()) {
+      VPIRelationRange range{};
+      if (talos_rt_cached_vpi_relation_range(context, owner, vpiInternalScope,
+                                             true, &range) != TALOS_RT_OK)
+        return std::nullopt;
+      std::optional<StatementNameMatch> match;
+      std::string_view rest;
+      for (uint64_t i = 0; i != range.count; ++i) {
+        talos_rt_design_cursor_v1 child{};
+        uint32_t kind = 0;
+        bool statement = false;
+        if (talos_rt_cached_vpi_relation_target(context, range.first + i,
+                                                &child, &kind,
+                                                &statement) != TALOS_RT_OK ||
+            !statement)
+          continue;
+        auto parent = child;
+        components.clear();
+        if (!collectStatementName(
+                context, parent, statementOwner ? owner.offset : 0, components))
+          continue;
+        std::string_view suffix = path;
+        bool matches = true;
+        for (auto component = components.rbegin();
+             component != components.rend(); ++component) {
+          size_t separator = hierarchySeparator(suffix);
+          if (suffix.empty() ||
+              statementIdentifier(suffix.substr(0, separator)) !=
+                  statementIdentifier(component->name) ||
+              (separator != std::string_view::npos &&
+               (suffix[separator] != '.' || separator + 1 == suffix.size()))) {
+            matches = false;
+            break;
+          }
+          suffix = separator == std::string_view::npos
+                       ? std::string_view{}
+                       : suffix.substr(separator + 1);
+          if (!suffix.empty()) {
+            bool isProtected = false;
+            if (!fixedProtectionFor(state, component->cursor, isProtected))
+              return std::nullopt;
+            if (isProtected)
+              return StatementNameMatch{component->cursor, 0, true};
+          }
+        }
+        if (!matches)
+          continue;
+        if (match)
+          return std::nullopt;
+        match = StatementNameMatch{child, kind, false};
+        rest = suffix;
+      }
+      if (!match || rest.empty())
+        return match;
+      owner = match->cursor;
+      statementOwner = true;
+      path = rest;
+    }
+    return std::nullopt;
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not resolve a statement scope name", vpiSystem);
+    return std::nullopt;
+  }
+}
+
+bool designLookupByName(VPIState *state, std::string_view name,
+                        talos_rt_design_cursor_v1 &cursor) {
   return talos_rt_cached_design_lookup(
              state->context, reinterpret_cast<const uint8_t *>(name.data()),
              name.size(), &cursor) == TALOS_RT_OK;
+}
+
+bool lookup(VPIState *state, const std::string &name,
+            talos_rt_design_cursor_v1 &cursor, size_t *statementStart,
+            bool *protectedParent) {
+  if (statementStart)
+    *statementStart = std::string_view::npos;
+  if (protectedParent)
+    *protectedParent = false;
+  if (designLookupByName(state, name, cursor))
+    return true;
+  if (talos::reflection::isVPICompilationUnitName(name))
+    return false;
+  std::string_view path(name);
+  talos_rt_design_cursor_v1 owner{};
+  size_t suffix = 0;
+  // Find the indexed lexical ancestor. Subsequent names are resolved from its
+  // internal scope inventory, with no additional name-index rows.
+  for (size_t first = 0; first < path.size();) {
+    size_t separator = hierarchySeparator(path.substr(first));
+    if (separator == std::string_view::npos)
+      break;
+    separator += first;
+    bool namespaceSeparator = path[separator] == ':';
+    first = separator + (namespaceSeparator ? 2 : 1);
+    talos_rt_design_cursor_v1 candidate{};
+    if (!(namespaceSeparator &&
+          designLookupByName(state, path.substr(0, first), candidate))) {
+      if (!designLookupByName(state, path.substr(0, separator), candidate))
+        break;
+      if (namespaceSeparator) {
+        uint32_t type = 0;
+        if (talos_rt_cached_vpi_type(state->context, candidate, &type) !=
+                TALOS_RT_OK ||
+            (type != vpiPackage && type != vpiClassDefn &&
+             type != vpiClassTypespec))
+          return false;
+      }
+    }
+    owner = candidate;
+    suffix = first;
+  }
+  if (!owner.offset)
+    return false;
+  auto match = lookupStatementPath(state, owner, false, path.substr(suffix));
+  if (!match)
+    return false;
+  cursor = match->cursor;
+  if (statementStart)
+    *statementStart = suffix;
+  if (protectedParent)
+    *protectedParent = match->protectedParent;
+  return true;
+}
+
+bool statementScopeAllowsLookup(__vpiHandle *scope) {
+  auto *context = scope->owner->context;
+  auto cursor = scope->cursor;
+  bool isScope = false;
+  if (talos_rt_cached_vpi_statement_is_scope(context, cursor, &isScope) !=
+          TALOS_RT_OK ||
+      !isScope)
+    return false;
+  bool statement = true;
+  while (statement)
+    if (talos_rt_cached_vpi_statement_enclosing_scope(
+            context, cursor, &cursor, &statement) != TALOS_RT_OK)
+      return false;
+  const uint8_t *data = nullptr;
+  uint64_t size = 0;
+  return talos_rt_cached_design_name(context, cursor, &data, &size) ==
+             TALOS_RT_OK &&
+         size &&
+         !talos::reflection::isVPICompilationUnitName(
+             std::string_view(reinterpret_cast<const char *>(data), size));
 }
 
 bool isTypespecVPIKind(uint32_t type) {
@@ -4865,7 +5075,7 @@ vpiHandle handleSyntheticSelectionByName(VPIState *state,
       if (baseEnd != name.size() && name[baseEnd] != '[' &&
           name[baseEnd] != '.')
         continue;
-      if (lookup(state, name.substr(0, baseEnd), cursor))
+      if (designLookupByName(state, name.substr(0, baseEnd), cursor))
         break;
     }
     if (baseEnd == 0 || baseEnd == name.size())
@@ -11960,8 +12170,23 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
       return classPathByName(base, requested);
     sourceClassDefinitionOrigin = base->classDefinitionOrigin;
     std::string prefix;
-    if (!nameFor(base, prefix))
+    if (base->statement) {
+      if (!statementScopeAllowsLookup(base))
+        return nullptr;
+      if (auto match =
+              lookupStatementPath(state, base->cursor, true, requested)) {
+        if (match->protectedParent) {
+          setError(state, "hierarchical lookup crosses a protected VPI scope",
+                   vpiError);
+          return nullptr;
+        }
+        return makeRelatedHandle(base, match->cursor, match->type, true);
+      }
+      if (!fullNameForStatement(base, prefix))
+        return nullptr;
+    } else if (!nameFor(base, prefix)) {
       return nullptr;
+    }
     if (talos::reflection::isVPICompilationUnitName(prefix))
       return nullptr;
     if (sourceType == vpiClassDefn || sourceType == vpiClassTypespec)
@@ -11982,16 +12207,21 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
   }
   talos_rt_design_cursor_v1 cursor{};
   std::string resolvedName = requested;
-  bool found = lookup(state, requested, cursor);
+  size_t statementStart = std::string_view::npos;
+  bool protectedParent = false;
+  bool found =
+      lookup(state, requested, cursor, &statementStart, &protectedParent);
   if (!found && !compatibilityName.empty()) {
-    found = lookup(state, compatibilityName, cursor);
+    found = lookup(state, compatibilityName, cursor, &statementStart,
+                   &protectedParent);
     if (found)
       resolvedName = compatibilityName;
   }
   if (!found && (!scope || absolute) &&
       (requested.size() < 2 ||
        requested.compare(requested.size() - 2, 2, "::") != 0)) {
-    found = lookup(state, requested + "::", cursor);
+    found = lookup(state, requested + "::", cursor, &statementStart,
+                   &protectedParent);
     if (found)
       resolvedName = requested + "::";
   }
@@ -12010,7 +12240,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
       uint32_t prefixType = 0;
       std::string prefixName = requested.substr(0, split);
       vpiHandle prefixHandle = nullptr;
-      if (lookup(state, prefixName, prefix) &&
+      if (designLookupByName(state, prefixName, prefix) &&
           talos_rt_cached_vpi_type(state->context, prefix, &prefixType) ==
               TALOS_RT_OK &&
           prefixType == vpiClassVar)
@@ -12047,8 +12277,21 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
       setError(state, "hierarchical VPI name was not found", vpiNotice);
     return nullptr;
   }
-  if (protectedNameIntermediate(state, resolvedName))
+  if (protectedParent) {
+    setError(state, "hierarchical lookup crosses a protected VPI scope",
+             vpiError);
     return nullptr;
+  }
+  // The statement walk already checked its own intermediate components.
+  if (protectedNameIntermediate(state, resolvedName, statementStart))
+    return nullptr;
+  if (statementStart != std::string_view::npos) {
+    uint32_t type = 0;
+    if (talos_rt_cached_vpi_type(state->context, cursor, &type) != TALOS_RT_OK)
+      return nullptr;
+    return base && !absolute ? makeRelatedHandle(base, cursor, type, true)
+                             : makeHandle(state, cursor, type, true);
+  }
   talos_rt_design_info_v1 info{};
   uint32_t exactType = 0;
   if (talos_rt_cached_design_info(state->context, cursor, &info) !=

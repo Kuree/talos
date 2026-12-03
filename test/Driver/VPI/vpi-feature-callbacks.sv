@@ -32,8 +32,7 @@ module top;
     if (count == 0) begin
       $showscopes;
       dpi_fail();
-      // vpi_handle_by_name cannot find a block inside a procedure, so obj is
-      // NULL; the runtime's failed lookup is not the application's error.
+      // The callback receives the named block and preserves the pending error.
       $scope(top.blk);
       dpi_check();
     end
@@ -72,7 +71,9 @@ endmodule
 // CHECK-NEXT: scope=1 level=0
 // CHECK-NEXT: kt
 // CHECK-NEXT: cbPLIError
-// CHECK-NEXT: cbInteractiveScopeChange t=5 obj=null
+// CHECK-NEXT: cbInteractiveScopeChange t=5 obj=top.blk
+// CHECK-NEXT: nested scope=1
+// CHECK-NEXT: cbPLIError
 // CHECK-NEXT: kept level=3
 // CHECK-NEXT: reset=1
 // CHECK-NEXT: timer returns

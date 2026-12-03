@@ -8,16 +8,28 @@
 int unit_sink;
 task unit_work();
   begin : unit_block
-    unit_sink = 1;
+    begin : unit_inner
+      unit_sink = 1;
+    end
   end
 endtask
+
+package top;
+  int package_sink;
+  task package_work();
+    begin : package_block
+      package_sink = 1;
+    end
+  endtask
+endpackage
 
 module top;
   int sink;
   initial begin : outer
     begin
       begin : nested
-        sink = 2;
+        static int accessible = 2;
+        sink = accessible;
       end
     end
     begin
@@ -60,5 +72,6 @@ module top;
   initial begin
     worker();
     $unit::unit_work();
+    top::package_work();
   end
 endmodule

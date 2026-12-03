@@ -1,6 +1,5 @@
 // CLAUSE: Scope: named blocks are scopes reachable through vpiInternalScope, an unnamed begin is one only with a declaration, and vpiJoinType reports a fork's join
-// XFAIL: *
-// Hierarchical name lookup cannot yet resolve the named statement scope top.blk.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.12/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
