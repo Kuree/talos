@@ -14224,6 +14224,10 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
                ? static_cast<PLI_INT32>(value)
                : vpiUndefined;
   }
+  // IEEE 1800-2023 22.9. The derived form is used for packages,
+  // including compilation units, which have no input ports.
+  if (property == vpiUnconnDrive)
+    return vpiHighZ;
   if (property == vpiLocalVarDecls && handle->statement) {
     bool isScope = false;
     if (talos_rt_cached_vpi_statement_is_scope(

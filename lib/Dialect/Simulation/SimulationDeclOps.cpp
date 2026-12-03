@@ -397,10 +397,18 @@ LogicalResult SimVPIDefinitionDeclOp::verify() {
     if (getPrimitiveTypeAttr())
       return emitOpError(
           "only primitive definitions may specify a primitive type");
+    if (auto netType = getDefaultNetType())
+      if (!reflection::findVPIIntegerPropertyValue(13, *netType))
+        return emitOpError("invalid default net type for a definition");
+    if (auto drive = getUnconnectedDrive())
+      if (!reflection::findVPIIntegerPropertyValue(14, *drive))
+        return emitOpError("invalid unconnected port drive for a definition");
     return verifyDefinitionLocation(*this, getVpiKind(),
                                     getDefinitionLocAttr());
   case Kind::Gate:
   case Kind::Switch: {
+    if (getDefaultNetTypeAttr() || getUnconnectedDriveAttr())
+      return emitOpError("primitive definitions do not carry port directives");
     if (!getPrimitiveTypeAttr())
       return emitOpError("primitive definition requires a primitive type");
     const auto *primitive =
@@ -1400,6 +1408,13 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   if (getIsCompilationUnitAttr() &&
       getVpiKind() != static_cast<uint32_t>(reflection::VPIObjectKind::Package))
     return emitOpError("compilation-unit anchor must have vpiPackage kind");
+  if (getIsCompilationUnitAttr())
+    if (auto properties = reflectionProperties(*this))
+      for (auto property :
+           properties.getProperties().getAsRange<VPIPropertyAttr>())
+        if (property.getSelector().getInt() == 13)
+          return emitOpError(
+              "compilation units have no single default net type");
   if (getIsCompilationUnitAttr() && getParentAttr())
     return emitOpError("compilation-unit anchor cannot have a lexical parent");
   if (getParentAttr() &&

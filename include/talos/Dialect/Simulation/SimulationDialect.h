@@ -725,6 +725,8 @@ using DefaultDecayTime = TalosSimulationDialect::DefaultDecayTimeAttrHelper;
 using DefaultTriregStrength =
     TalosSimulationDialect::DefaultTriregStrengthAttrHelper;
 using VpiDefinitionName = TalosSimulationDialect::VpiDefinitionNameAttrHelper;
+using VpiDefNetType = TalosSimulationDialect::VpiDefNetTypeAttrHelper;
+using VpiUnconnDrive = TalosSimulationDialect::VpiUnconnDriveAttrHelper;
 using VpiDefaultClocking = TalosSimulationDialect::VpiDefaultClockingAttrHelper;
 using VpiIdentityDelegated =
     TalosSimulationDialect::VpiIdentityDelegatedAttrHelper;

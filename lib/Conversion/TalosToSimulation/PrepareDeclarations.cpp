@@ -1905,9 +1905,11 @@ FailureOr<PreparedScopeDeclarations> materializeScopeDeclarations(
     LocationAttr definitionLoc;
     if (auto file = location->findInstanceOf<FileLineColLoc>())
       definitionLoc = file;
-    sim::SimVPIDefinitionDeclOp::create(builder, location, symbol, vpiKind,
-                                        definitionName.getValue(),
-                                        definitionLoc, IntegerAttr{});
+    sim::SimVPIDefinitionDeclOp::create(
+        builder, location, symbol, vpiKind, definitionName.getValue(),
+        definitionLoc, IntegerAttr{},
+        sim::get<sim::metadata::VpiDefNetType>(definition),
+        sim::get<sim::metadata::VpiUnconnDrive>(definition));
     FlatSymbolRefAttr result =
         FlatSymbolRefAttr::get(builder.getContext(), symbol);
     definitionSymbols[definition] = {result, definitionName};

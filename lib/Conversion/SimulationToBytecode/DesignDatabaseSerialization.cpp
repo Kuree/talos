@@ -6482,6 +6482,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
           auto string = dyn_cast<StringAttr>(value);
           agrees = string && string.getValue() ==
                                  definition.declaration.getDefinitionName();
+        } else if (selector == 13 || selector == 14) {
+          auto integer = dyn_cast<IntegerAttr>(value);
+          auto directive = selector == 13
+                               ? definition.declaration.getDefaultNetType()
+                               : definition.declaration.getUnconnectedDrive();
+          agrees = integer && directive && *directive == integer.getUInt();
         } else if (selector == 15) {
           auto string = dyn_cast<StringAttr>(value);
           agrees = string && !definition.source.file.empty() &&
@@ -7946,7 +7952,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
                             index * DefinitionLayout.size);
     writer.setVPIKind(
         static_cast<uint16_t>(definition.declaration.getVpiKind()));
-    writer.setFlags(definition.declaration.getPrimitiveType().value_or(0));
+    auto declaration = definition.declaration;
+    writer.setFlags(
+        declaration.getPrimitiveType().value_or(encodeDefinitionDirectives(
+            declaration.getDefaultNetType().value_or(0),
+            declaration.getUnconnectedDrive().value_or(0))));
     writer.setName(static_cast<uint32_t>(
         intern(definition.declaration.getDefinitionName())));
     writer.setFile(definition.source.file.empty()

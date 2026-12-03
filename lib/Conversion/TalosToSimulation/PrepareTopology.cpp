@@ -1994,6 +1994,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       if (auto mode = sim::get<sim::metadata::VpiDefDelayMode>(source))
         properties.push_back(sim::VPIPropertyAttr::get(
             builder.getContext(), builder.getI32IntegerAttr(47), mode));
+    // Packages are their own declaration instances and have no shared
+    // definition.
+    if (sourceKind == VPIKind::Package)
+      if (auto netType = sim::get<sim::metadata::VpiDefNetType>(source))
+        properties.push_back(sim::VPIPropertyAttr::get(
+            builder.getContext(), builder.getI32IntegerAttr(13), netType));
     StringAttr definitionName =
         sim::get<sim::metadata::VpiDefinitionName>(source);
     if (!definitionName)
@@ -2380,7 +2386,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         auto declared = sim::SimVPIDefinitionDeclOp::create(
             builder, getSemanticLocation(source), symbol, subtype->objectKind,
             name.getValue(), LocationAttr{},
-            builder.getI32IntegerAttr(subtype->value));
+            builder.getI32IntegerAttr(subtype->value), IntegerAttr{},
+            IntegerAttr{});
         definition = FlatSymbolRefAttr::get(declared);
       }
       sim::SimVPIDefinitionBindingOp::create(

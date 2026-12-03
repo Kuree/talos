@@ -404,8 +404,10 @@ def FixedProperty : ReflectionLayout<"FixedProperty", 16,
 // are sorted by that key for allocation-free binary lookup. Relative string
 // offsets are 32-bit offsets into the canonical image string pool.
 def DefinitionVPIKind : ReflectionField<"VPIKind", 0, U16LE>;
-// Kind data: zero for module/interface/program, validated vpiPrimType
-// for built-in primitive definitions. No per-instance property copy.
+// For module, interface and program definitions, bits 0..3 carry the default
+// net type and bits 4..5 carry the unconnected input port drive. Zero in each
+// field represents unavailable metadata. Built-in primitive definitions use
+// the field for their validated vpiPrimType.
 def DefinitionFlags : ReflectionField<"Flags", 2, U16LE>;
 def DefinitionName : ReflectionField<"Name", 4, U32LE>;
 def DefinitionFile : ReflectionField<"File", 8, U32LE>;

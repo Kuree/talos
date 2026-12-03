@@ -18,6 +18,22 @@ constexpr bool isVPICompilationUnitName(std::string_view name) {
          name.substr(0, compilationUnitPrefix.size()) == compilationUnitPrefix;
 }
 
+// Definition.Flags stores these directives for modules, interfaces and
+// programs (IEEE 1800-2023 22.8, 22.9 and 37.10). Zero means unavailable.
+// Gate and switch definitions use the same field for their primitive subtype.
+inline constexpr uint16_t definitionDirectiveMask = 0x3f;
+inline constexpr unsigned definitionUnconnectedDriveShift = 4;
+inline constexpr uint16_t encodeDefinitionDirectives(uint16_t netType,
+                                                     uint16_t drive) {
+  return netType | (drive << definitionUnconnectedDriveShift);
+}
+inline constexpr uint16_t definitionDefaultNetType(uint16_t flags) {
+  return flags & 0xf;
+}
+inline constexpr uint16_t definitionUnconnectedDrive(uint16_t flags) {
+  return (flags & definitionDirectiveMask) >> definitionUnconnectedDriveShift;
+}
+
 // CallSiteBinding.Flags. The call was written in a sequence_match_item slot
 // (IEEE 1800-2023 16.11) and may be borrowed by its operand projection.
 inline constexpr uint32_t callSiteSequenceMatchItem = UINT32_C(1) << 3;

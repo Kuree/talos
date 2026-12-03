@@ -86,7 +86,9 @@ def SimVPIDefinitionDeclOp : SimOp<"vpi_definition.decl", [
   let arguments = (ins SymbolNameAttr:$sym_name, I32Attr:$vpi_kind,
                        StrAttr:$definition_name,
                        OptionalAttr<LocationAttr>:$definition_loc,
-                       OptionalAttr<I32Attr>:$primitive_type);
+                       OptionalAttr<I32Attr>:$primitive_type,
+                       OptionalAttr<I32Attr>:$default_net_type,
+                       OptionalAttr<I32Attr>:$unconnected_drive);
   let assemblyFormat = [{
     $sym_name `type` $vpi_kind `name` $definition_name
     (`definition_loc` $definition_loc^)?

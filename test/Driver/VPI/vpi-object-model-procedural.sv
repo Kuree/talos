@@ -114,7 +114,7 @@ endmodule
 // CHECK-NEXT: vpiIf objects=1 properties=6/7 relations=3/5 answers=9
 // CHECK-NEXT: vpiIfElse objects=1 properties=6/7 relations=2/6 answers=8
 // CHECK-NEXT: vpiInitial objects=3 properties=5/5 relations=4/5 answers=27
-// CHECK-NEXT: vpiModule objects=1 properties=21/27 relations=8/52 answers=29
+// CHECK-NEXT: vpiModule objects=1 properties=23/27 relations=8/52 answers=31
 // CHECK-NEXT: vpiNamedBegin objects=1 properties=7/7 relations=4/21 answers=11
 // CHECK-NEXT: vpiNamedEvent objects=4 properties=12/12 relations=6/10 answers=68
 // CHECK-NEXT: vpiNamedFork objects=1 properties=7/8 relations=2/21 answers=9
@@ -135,7 +135,7 @@ endmodule
 // CHECK-NEXT: vpiWhile objects=1 properties=5/6 relations=3/5 answers=8
 // CHECK-NEXT: vpiRange objects=5 properties=6/6 relations=2/2 answers=38
 // CHECK-NEXT: vpiNamedEventArray objects=1 properties=10/10 relations=5/8 answers=15
-// CHECK-NEXT: vpiPackage objects=1 properties=18/23 relations=0/28 answers=18
+// CHECK-NEXT: vpiPackage objects=1 properties=19/23 relations=0/28 answers=19
 // CHECK-NEXT: vpiIntVar objects=10 properties=21/24 relations=5/19 answers=240
 // CHECK-NEXT: vpiBitVar objects=1 properties=21/24 relations=7/23 answers=28
 // CHECK-NEXT: vpiIntTypespec objects=36 properties=5/6 relations=1/2 answers=164

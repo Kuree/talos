@@ -824,9 +824,18 @@ def DefNameProperty : VPIProperty<"vpiDefName", 9, StringProperty,
 def ProtectedProperty : VPIProperty<"vpiProtected", 10, BooleanProperty,
   ProtectedLegacyObjects, "37.10; 37.36; 37.85">;
 def DefNetTypeProperty : VPIProperty<"vpiDefNetType", 13, IntegerProperty,
-  InstanceObjects, "37.10">;
+  InstanceObjects, "37.10", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, DerivedProperty, PackageSource,
+  NoPropertyObjects, DefinitionInstanceObjects>;
+// IEEE 1800-2023 22.8. Supply and user-defined types are explicit declarations.
+foreach value = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13] in
+  def DefNetTypeValue#value : VPIIntegerPropertyValue<DefNetTypeProperty, value>;
 def UnconnDriveProperty : VPIProperty<"vpiUnconnDrive", 14, IntegerProperty,
-  InstanceObjects, "37.10">;
+  InstanceObjects, "37.10", StaticProperty, DeniedWhenProtected, 0,
+  NoPropertyObjects, NoPropertyObjects, DerivedProperty, NoPropertyObjects,
+  NoPropertyObjects, DefinitionInstanceObjects>;
+foreach value = [1, 2, 3] in
+  def UnconnDriveValue#value : VPIIntegerPropertyValue<UnconnDriveProperty, value>;
 def DefFileProperty : VPIProperty<"vpiDefFile", 15, StringProperty,
   DefinitionLocationObjects, "37.10; 37.83", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,

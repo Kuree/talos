@@ -261,6 +261,119 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   ASSERT_EQ(talos_rt_v1_design_validate(&execution), TALOS_RT_OK);
 }
 
+TEST(GeneratedDesignDatabase, CompilationUnitDirectives) {
+  using namespace talos::reflection;
+  talos::EncodedSimulationDesign encoded;
+  talos_rt_execution_descriptor_v1 execution{};
+  const char *profile = std::getenv("TALOS_TEST_VPI");
+  ASSERT_NE(profile, nullptr);
+  bool joined = std::string_view(profile) == "full";
+  ASSERT_NO_FATAL_FAILURE(
+      encodeSourceTimingFixture(encoded, execution, profile));
+
+  const auto &image = encoded.designDatabase;
+  HeaderView header(image.data());
+  SemanticDirectoryView directory(image.data() + header.getReserved());
+  uint64_t pullUp = 0;
+  for (uint64_t i = 0; i != directory.getDefinitionCount(); ++i) {
+    uint64_t offset =
+        directory.getDefinitionOffset() + i * DefinitionLayout.size;
+    DefinitionView definition(image.data() + offset);
+    const char *name = reinterpret_cast<const char *>(
+        image.data() + header.getStringOffset() + definition.getName());
+    if (std::string_view(name) != "pull_up")
+      continue;
+    EXPECT_EQ(pullUp, 0u);
+    pullUp = offset;
+    EXPECT_EQ(definitionDefaultNetType(definition.getFlags()), vpiTri0);
+    EXPECT_EQ(definitionUnconnectedDrive(definition.getFlags()), vpiPull1);
+  }
+  ASSERT_NE(pullUp, 0u);
+  for (uint64_t i = 0; i != directory.getFixedPropertyCount(); ++i) {
+    FixedPropertyView property(image.data() +
+                               directory.getFixedPropertyOffset() +
+                               i * FixedPropertyLayout.size);
+    EXPECT_NE(property.getSelector(), vpiUnconnDrive);
+    if (property.getSelector() == vpiDefNetType)
+      EXPECT_EQ(unpackTableIndexKind(property.getSourceIndexAndTable()),
+                TableKind::StaticObject);
+  }
+  for (auto [flags, expected] :
+       {std::pair{uint16_t(0), TALOS_RT_OK},
+        std::pair{encodeDefinitionDirectives(vpiSupply1, vpiPull1),
+                  TALOS_RT_INVALID_DESIGN},
+        std::pair{uint16_t(0x40), TALOS_RT_INVALID_DESIGN}}) {
+    auto mutated = image;
+    DefinitionWriter(mutated.data() + pullUp).setFlags(flags);
+    HeaderWriter(mutated.data())
+        .setChecksum(talos_stable_image_checksum(mutated.data(), mutated.size(),
+                                                 field::HeaderChecksum));
+    auto descriptor = execution;
+    descriptor.design_database = mutated.data();
+    EXPECT_EQ(talos_rt_v1_design_validate(&descriptor), expected);
+    if (expected != TALOS_RT_OK)
+      continue;
+    talos_rt_context *legacy = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&descriptor, &legacy),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        guard(legacy, talos_rt_v1_context_destroy);
+    ASSERT_EQ(talos_rt_v1_vpi_startup(legacy, nullptr, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_end_compile(legacy), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_start_simulation(legacy), TALOS_RT_OK);
+    char name[] = "top.up_a";
+    auto instance = vpi_handle_by_name(name, nullptr);
+    ASSERT_NE(instance, nullptr);
+    EXPECT_EQ(vpi_get(vpiDefNetType, instance), vpiUndefined);
+    EXPECT_EQ(vpi_get(vpiUnconnDrive, instance), vpiUndefined);
+    vpi_release_handle(instance);
+  }
+
+  talos_rt_context *raw = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
+  auto check = [](const char *name, int netType, int drive) {
+    SCOPED_TRACE(name);
+    vpiHandle object = vpi_handle_by_name(const_cast<char *>(name), nullptr);
+    ASSERT_NE(object, nullptr);
+    EXPECT_EQ(vpi_get(vpiDefNetType, object), netType);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_EQ(vpi_get(vpiUnconnDrive, object), drive);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    vpi_release_handle(object);
+  };
+  check("first_package::", vpiTri1, vpiHighZ);
+  check("file_start::", joined ? vpiTri1 : vpiWire, vpiHighZ);
+  check("explicit_only::", vpiNone, vpiHighZ);
+  check("top", vpiWire, vpiHighZ);
+  check("top.first", vpiTri1, vpiPull0);
+  check("top.up_a", vpiTri0, vpiPull1);
+  check("top.up_b", vpiTri0, vpiPull1);
+  check("top.io", vpiNone, vpiPull0);
+  check("top.p", vpiNone, vpiPull0);
+  check("top.no", vpiNone, vpiHighZ);
+
+  vpiHandle instances = vpi_iterate(vpiInstance, nullptr);
+  ASSERT_NE(instances, nullptr);
+  unsigned units = 0;
+  while (vpiHandle instance = vpi_scan(instances)) {
+    if (vpi_get(vpiType, instance) == vpiPackage &&
+        vpi_get(vpiUnit, instance)) {
+      ++units;
+      EXPECT_EQ(vpi_get(vpiDefNetType, instance), vpiUndefined);
+      EXPECT_EQ(vpi_get(vpiUnconnDrive, instance), vpiHighZ);
+      EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    }
+    vpi_release_handle(instance);
+  }
+  EXPECT_EQ(units, joined ? 1u : 2u);
+}
+
 TEST(GeneratedDesignDatabase, CompilationUnitTimeScale) {
   talos::EncodedSimulationDesign encoded;
   talos_rt_execution_descriptor_v1 execution{};

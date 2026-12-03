@@ -881,6 +881,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiAssertionClockInferred, metadata::VpiAssertionClockOrigin,
       metadata::VpiDefDelayMode, metadata::DefaultDecayTime,
       metadata::DefaultTriregStrength, metadata::VpiDefinitionName,
+      metadata::VpiDefNetType, metadata::VpiUnconnDrive,
       metadata::VpiDefaultClocking, metadata::VpiIdentityDelegated,
       metadata::InternalState, metadata::VpiBoxType,
       metadata::VpiSourceTypeIdentity, metadata::VpiTop,

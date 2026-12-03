@@ -2415,6 +2415,7 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
       expected = PropertyRealization::FixedImage;
     if (descriptor.sourceType == vpiPackage &&
         (descriptor.property == vpiDefName ||
+         descriptor.property == vpiDefNetType ||
          descriptor.property == vpiTimeUnit ||
          descriptor.property == vpiTimePrecision))
       expected = PropertyRealization::FixedImage;
@@ -2427,7 +2428,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
                                     descriptor.sourceType == vpiProgram;
     if (definitionInstance && (descriptor.property == vpiDefName ||
                                descriptor.property == vpiDefFile ||
-                               descriptor.property == vpiDefLineNo))
+                               descriptor.property == vpiDefLineNo ||
+                               descriptor.property == vpiDefNetType ||
+                               descriptor.property == vpiUnconnDrive))
       expected = PropertyRealization::DefinitionImage;
     if ((descriptor.sourceType == vpiGate ||
          descriptor.sourceType == vpiSwitch) &&

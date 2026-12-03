@@ -907,6 +907,53 @@ slangir::NetKind convertEnum(slang::ast::NetType::NetKind kind) {
   return static_cast<slangir::NetKind>(static_cast<int>(kind));
 }
 
+int32_t vpiDefaultNetType(slang::ast::NetType::NetKind kind) {
+  using Net = slang::ast::NetType;
+  switch (kind) {
+  case Net::Wire:
+    return 1;
+  case Net::WAnd:
+    return 2;
+  case Net::WOr:
+    return 3;
+  case Net::Tri:
+    return 4;
+  case Net::Tri0:
+    return 5;
+  case Net::Tri1:
+    return 6;
+  case Net::TriReg:
+    return 7;
+  case Net::TriAnd:
+    return 8;
+  case Net::TriOr:
+    return 9;
+  case Net::Unknown:
+    return 12; // The parser uses Unknown for explicit none.
+  case Net::UWire:
+    return 13;
+  case Net::Supply0:
+  case Net::Supply1:
+  case Net::UserDefined:
+  case Net::Interconnect:
+    llvm_unreachable("not a default_nettype directive operand");
+  }
+  llvm_unreachable("unknown default net type");
+}
+
+int32_t vpiUnconnectedDrive(slang::ast::UnconnectedDrive drive) {
+  using Drive = slang::ast::UnconnectedDrive;
+  switch (drive) {
+  case Drive::None:
+    return 1; // vpiHighZ
+  case Drive::Pull1:
+    return 2;
+  case Drive::Pull0:
+    return 3;
+  }
+  llvm_unreachable("unknown unconnected drive");
+}
+
 slangir::CoverageTransitionRepeatKind
 convertEnum(slang::ast::CoverageBinSymbol::TransRangeList::RepeatKind kind) {
   using Source = slang::ast::CoverageBinSymbol::TransRangeList;
@@ -5541,6 +5588,18 @@ private:
                     builder.getBoolAttr(true));
       }
     }
+
+    if constexpr (std::same_as<T, slang::ast::PackageSymbol> ||
+                  std::same_as<T, slang::ast::DefinitionSymbol>)
+      if (collectVPIReflection)
+        attrs.set(sim::metadata::VpiDefNetType::getNameStr(),
+                  builder.getI32IntegerAttr(
+                      vpiDefaultNetType(node.defaultNetType.netKind)));
+    if constexpr (std::same_as<T, slang::ast::DefinitionSymbol>)
+      if (collectVPIReflection)
+        attrs.set(sim::metadata::VpiUnconnDrive::getNameStr(),
+                  builder.getI32IntegerAttr(
+                      vpiUnconnectedDrive(node.unconnectedDrive)));
 
     if constexpr (std::same_as<T, slang::ast::PackageSymbol>) {
       attrs.set(sim::metadata::VpiDefinitionName::getNameStr(),

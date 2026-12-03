@@ -6018,6 +6018,7 @@ bool validateDatabaseImpl(const Database &database) {
   bool havePreviousFixedProperty = false;
   uint32_t previousFixedSource = 0;
   uint16_t previousFixedSelector = 0;
+  bool fixedDefaultNetType = false;
   std::vector<bool> protectedStatements(database.statementCount, false);
   for (uint64_t index = 0; index != database.fixedPropertyCount; ++index) {
     const uint8_t *record =
@@ -6046,6 +6047,9 @@ bool validateDatabaseImpl(const Database &database) {
          std::tie(packedSource, selector) <=
              std::tie(previousFixedSource, previousFixedSelector)))
       return false;
+    if (packedSource != previousFixedSource)
+      fixedDefaultNetType = false;
+    fixedDefaultNetType |= selector == 13; // vpiDefNetType
     havePreviousFixedProperty = true;
     previousFixedSource = packedSource;
     previousFixedSelector = selector;
@@ -6178,6 +6182,7 @@ bool validateDatabaseImpl(const Database &database) {
       using namespace talos::reflection;
       uint64_t offset = 0;
       if (exactKind != uint32_t(VPIObjectKind::Package) ||
+          fixedDefaultNetType ||
           (table != TableKind::Object && table != TableKind::StaticObject) ||
           !packedObjectReferenceOffset(database, packedSource, offset) ||
           recordedScopeOffset(database, table, database.data + offset) !=
@@ -8944,15 +8949,20 @@ bool validateDatabaseImpl(const Database &database) {
     using Kind = talos::reflection::VPIObjectKind;
     bool primitive = kind == static_cast<uint16_t>(Kind::Gate) ||
                      kind == static_cast<uint16_t>(Kind::Switch);
+    using namespace talos::reflection;
     const auto *primitiveType =
-        primitive ? talos::reflection::findVPIBuiltinPrimitive(flags) : nullptr;
-    if ((primitive ? !primitiveType || primitiveType->objectKind != kind ||
-                         file != 0 || line != 0 || memberCount != 0 ||
-                         relationCount != 0
-                   : (kind != static_cast<uint16_t>(Kind::Module) &&
-                      kind != static_cast<uint16_t>(Kind::Interface) &&
-                      kind != static_cast<uint16_t>(Kind::Program)) ||
-                         flags != 0) ||
+        primitive ? findVPIBuiltinPrimitive(flags) : nullptr;
+    uint16_t netType = definitionDefaultNetType(flags);
+    uint16_t drive = definitionUnconnectedDrive(flags);
+    if ((primitive
+             ? !primitiveType || primitiveType->objectKind != kind ||
+                   file != 0 || line != 0 || memberCount != 0 ||
+                   relationCount != 0
+             : !vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
+                                     kind) ||
+                   (flags & ~definitionDirectiveMask) ||
+                   (netType && !findVPIIntegerPropertyValue(13, netType)) ||
+                   (drive && !findVPIIntegerPropertyValue(14, drive))) ||
         name == 0 || line > INT32_MAX || (file == 0) != (line == 0) ||
         (memberCount != 0 && firstMember != nextDefinitionMember) ||
         firstMember > database.definitionMemberCount ||
@@ -9125,7 +9135,10 @@ bool validateDatabaseImpl(const Database &database) {
       expectedBindings += !definitionAssignment(
           database.data + database.definitionMembers +
           uint64_t{firstMember + ordinal} * kDefinitionMemberSize);
-    if (read16(definition + 2) != 0 || bindingCount != expectedBindings)
+    if (!talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::DefinitionInstanceObjects,
+            read16(definition)) ||
+        bindingCount != expectedBindings)
       return false;
     uint32_t previousMember = 0;
     for (uint32_t ordinal = 0; ordinal != bindingCount; ++ordinal) {
@@ -9434,7 +9447,7 @@ bool validateDatabaseImpl(const Database &database) {
         break;
       uint16_t selector = read16(property + 4);
       if (selector == 9 || selector == 15 || selector == 16 ||
-          (primitive && selector == 33))
+          (primitive ? selector == 33 : selector == 13 || selector == 14))
         return false;
       ++fixedPropertyIndex;
     }
@@ -13533,7 +13546,10 @@ talos_rt_status designVPIFixedProperty(const Database &database,
   // interface, program, and built-in primitive instances. Validated images
   // cannot also carry a fixed row for these selectors on a bound source, so
   // avoid a guaranteed miss in the larger general property table.
-  if (selector == 9 || selector == 15 || selector == 16 || selector == 33) {
+  bool definitionDirective = table == talos::reflection::TableKind::Scope &&
+                             (selector == 13 || selector == 14);
+  if (selector == 9 || selector == 15 || selector == 16 || selector == 33 ||
+      definitionDirective) {
     uint32_t low = 0;
     uint32_t high = static_cast<uint32_t>(database.definitionBindingCount);
     while (low != high) {
@@ -13554,13 +13570,20 @@ talos_rt_status designVPIFixedProperty(const Database &database,
           return TALOS_RT_INVALID_DESIGN;
         const uint8_t *definition = database.data + database.definitions +
                                     uint64_t{definitionIndex} * kDefinitionSize;
-        if (selector == 33) {
-          uint16_t primitiveType = read16(definition + 2);
-          if (primitiveType == 0)
+        if (selector == 13 || selector == 14 || selector == 33) {
+          using namespace talos::reflection;
+          bool instance = vpiObjectSetContains(
+              VPIObjectSetID::DefinitionInstanceObjects, read16(definition));
+          if (instance == (selector == 33))
             return TALOS_RT_EOF;
-          outValue->kind = static_cast<uint8_t>(
-              talos::reflection::VPIPropertyValueKind::Integer);
-          outValue->payload = primitiveType;
+          uint16_t flags = read16(definition + 2);
+          uint16_t value = selector == 13   ? definitionDefaultNetType(flags)
+                           : selector == 14 ? definitionUnconnectedDrive(flags)
+                                            : flags;
+          if (!value)
+            return TALOS_RT_EOF;
+          outValue->kind = uint8_t(VPIPropertyValueKind::Integer);
+          outValue->payload = value;
           return TALOS_RT_OK;
         }
         if (selector == 16) {
