@@ -31,6 +31,7 @@
 #define TALOS_RT_VPI_DYNAMIC_STARTUP 1
 #include <dlfcn.h>
 #include <elf.h>
+#include <link.h>
 #elif defined(__APPLE__)
 #define TALOS_RT_VPI_DYNAMIC_STARTUP 1
 #include <dlfcn.h>
@@ -982,6 +983,18 @@ void setError(VPIState *state, const char *message, int level = vpiError,
     state->errorLevel = level;
   }
   TALOS_RT_CATCH_ALL {}
+}
+
+bool isSystemTfName(std::string_view name) noexcept {
+  return name.size() > 1 && name.front() == '$' &&
+         std::all_of(name.begin() + 1, name.end(), [](unsigned char c) {
+           return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '$';
+         });
+}
+
+bool isSystemFuncType(int32_t type) noexcept {
+  return type >= vpiIntFunc && type <= vpiSizedSignedFunc;
 }
 
 bool dynamicHandleIsLive(const __vpiHandle &handle, talos_rt_gc_lane_v1 *lane) {
@@ -11929,9 +11942,8 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
   ActiveStateGuard bindingGuard(state.get());
   for (uint64_t moduleIndex = 0; moduleIndex != moduleCount; ++moduleIndex) {
     const char *name = modules[moduleIndex];
-    if (!name || !*name) {
+    if (!name || !*name)
       return TALOS_RT_INVALID_ARGUMENT;
-    }
 #if !defined(TALOS_RT_VPI_DYNAMIC_STARTUP)
     // Same status as a failed dlopen, because that is what happened from the
     // caller's side; the message carries the reason it can never succeed here.
@@ -11966,6 +11978,11 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
       setError(state.get(), "VPI startup table is not readable");
       return TALOS_RT_INVALID_DESIGN;
     }
+    if (region.AllocationBase != static_cast<void *>(module)) {
+      setError(state.get(), "VPI startup table belongs to a different module",
+               vpiSystem);
+      return TALOS_RT_INVALID_DESIGN;
+    }
     size_t available =
         region.RegionSize - (static_cast<const char *>(symbol) -
                              static_cast<const char *>(region.BaseAddress));
@@ -11975,7 +11992,11 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
       return TALOS_RT_INVALID_DESIGN;
     }
 #else
-    void *module = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+    int loaderFlags = RTLD_LAZY | RTLD_NOLOAD;
+#if defined(__APPLE__)
+    loaderFlags |= RTLD_FIRST;
+#endif
+    void *module = dlopen(name, loaderFlags);
     if (!module) {
       setError(state.get(), dlerror(), vpiSystem);
       return TALOS_RT_IO_ERROR;
@@ -12015,6 +12036,15 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
     Dl_info addressInfo{};
     void *extra = nullptr;
     if (dladdr1(symbol, &addressInfo, &extra, RTLD_DL_SYMENT) != 0 && extra) {
+      link_map *loadedModule = nullptr;
+      void *tableModule = nullptr;
+      if (dlinfo(module, RTLD_DI_LINKMAP, &loadedModule) != 0 ||
+          dladdr1(symbol, &addressInfo, &tableModule, RTLD_DL_LINKMAP) == 0 ||
+          !loadedModule || tableModule != loadedModule) {
+        setError(state.get(), "VPI startup table belongs to a different module",
+                 vpiSystem);
+        return TALOS_RT_INVALID_DESIGN;
+      }
       const auto *elfSymbol = static_cast<const Elf64_Sym *>(extra);
       entries = static_cast<size_t>(elfSymbol->st_size / sizeof(void *));
     }
@@ -18465,8 +18495,7 @@ vpi_register_systf(p_vpi_systf_data registration) {
     return nullptr;
   }
   if (registration->type == vpiSysFunc &&
-      (registration->sysfunctype < vpiIntFunc ||
-       registration->sysfunctype > vpiSizedSignedFunc)) {
+      !isSystemFuncType(registration->sysfunctype)) {
     setError(state, "unsupported VPI system function return type");
     return nullptr;
   }
@@ -18476,14 +18505,7 @@ vpi_register_systf(p_vpi_systf_data registration) {
                     "nonempty");
     return nullptr;
   }
-  for (const unsigned char *character =
-           reinterpret_cast<const unsigned char *>(registration->tfname + 1);
-       *character; ++character) {
-    if ((*character >= 'A' && *character <= 'Z') ||
-        (*character >= 'a' && *character <= 'z') ||
-        (*character >= '0' && *character <= '9') || *character == '_' ||
-        *character == '$')
-      continue;
+  if (!isSystemTfName(registration->tfname)) {
     setError(state, "VPI system task/function name is not a simple identifier");
     return nullptr;
   }
