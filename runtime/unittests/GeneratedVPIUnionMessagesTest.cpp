@@ -377,16 +377,12 @@ TEST(GeneratedDesignDatabase, MailboxUnionMessages) {
                   std::string::npos);
       if (active == 1)
         EXPECT_NE(expression.find('"' + text + '"'), std::string::npos);
+      // 37.59 detail 2: one space on each side of a list separator.
       if (active == 3)
-        EXPECT_NE(expression.find("'{" + binary(51)), std::string::npos);
-      if (active == 4) {
-        const auto first = expression.find(binary(71));
-        const auto second = expression.find(binary(72));
-        ASSERT_NE(first, std::string::npos);
-        ASSERT_NE(second, std::string::npos);
-        EXPECT_LT(first, second);
-        EXPECT_NE(expression.find("'{"), std::string::npos);
-      }
+        EXPECT_EQ(expression, "tagged record '{" + binary(51) + "}");
+      if (active == 4)
+        EXPECT_EQ(expression,
+                  "tagged items '{" + binary(71) + " , " + binary(72) + "}");
     }
     s_vpi_value write{};
     write.format = vpiIntVal;

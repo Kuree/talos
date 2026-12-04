@@ -143,6 +143,11 @@ void probe(void) {
   printf("top=%s intersect=%d\n", str(vpiType, e), e && vpi_get(vpiOpType, e) == vpiIntersectOp);
   printf("top decompile=%s\n", str(vpiDecompile, e));
   printf("calls decompile=%s\n", str(vpiDecompile, expr_of("top.c_calls")));
+  printf("package decompile=%s\n", str(vpiDecompile, expr_of("top.c_package")));
+  printf("escaped decompile=%s\n", str(vpiDecompile, expr_of("top.c_escaped")));
+  vpiHandle matched = vpi_handle_by_name("top.matched_decl", 0);
+  printf("match decompile=%s\n",
+         str(vpiDecompile, matched ? vpi_handle(vpiExpr, matched) : 0));
   vpiHandle it = e ? vpi_iterate(vpiOperand, e) : 0;
   vpiHandle inst = it ? vpi_scan(it) : 0, delay = it ? vpi_scan(it) : 0;
   printf("operand0=%s", str(vpiType, inst));

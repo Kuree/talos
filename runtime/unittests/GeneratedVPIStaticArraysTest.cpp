@@ -1366,7 +1366,7 @@ TEST(GeneratedVPIStaticArrays, ReadsTemporalOperandsAndStrength) {
   ASSERT_NE(spelling, nullptr);
   EXPECT_NE(std::string_view(spelling).find("s_eventually["),
             std::string_view::npos);
-  EXPECT_NE(std::string_view(spelling).find(":$]"), std::string_view::npos);
+  EXPECT_NE(std::string_view(spelling).find(" : $]"), std::string_view::npos);
   for (vpiHandle handle :
        {assertion, specification, temporal, property, lower, upper})
     EXPECT_EQ(vpi_release_handle(handle), 1);

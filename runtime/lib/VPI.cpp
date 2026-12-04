@@ -16174,6 +16174,12 @@ static bool decimalConstantSpelling(const talos_rt_context *context,
   return true;
 }
 
+// IEEE 1800-2023 37.59 detail 2: "Each operand and operator shall be
+// separated by a single space character." Every decompiler below spells a
+// list separator and a range or label colon with one space on each side.
+static constexpr std::string_view decompileComma = " , ";
+static constexpr std::string_view decompileColon = " : ";
+
 static bool decompileSnapshotScalar(__vpiHandle *handle,
                                     const VPISnapshotValue &value,
                                     std::string &result) {
@@ -16320,7 +16326,7 @@ static bool decompileSnapshot(__vpiHandle *handle,
       continue;
     }
     if (frame.next)
-      result += ", ";
+      result += decompileComma;
     const auto *child = node.children[frame.next++];
     stack.push_back({child});
   }
@@ -16560,6 +16566,36 @@ static void stripHierarchicalPrefix(std::string &name) {
     name.erase(0, separator + 1);
 }
 
+// How an instantiation names a declaration: the last component of its
+// design name, keeping the package or compilation-unit scope that qualifies
+// it, since `pkg::s(a)` does not mean `s(a)` where the package is not
+// imported (37.59 detail 2 asks for a functionally equivalent expression).
+// Design names spell each component as in source, an escaped identifier up
+// to its terminating white space (5.6.1), so the spelling needs no escaping
+// and a '.' or "::" inside an escaped identifier separates nothing.
+static std::string_view instantiationSpelling(std::string_view designName) {
+  size_t component = 0;
+  size_t scope = std::string_view::npos;
+  for (size_t index = 0; index < designName.size();) {
+    if (designName[index] == '\\') {
+      index = designName.find_first_of(" \t\r\n", index);
+      continue;
+    }
+    if (designName[index] == '.') {
+      component = ++index;
+      scope = std::string_view::npos;
+    } else if (designName.substr(index, 2) == "::") {
+      if (scope == std::string_view::npos)
+        scope = component;
+      component = index += 2;
+    } else {
+      ++index;
+    }
+  }
+  return designName.substr(scope == std::string_view::npos ? component
+                                                          : scope);
+}
+
 bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
   struct Pending {
     talos_rt_design_cursor_v1 cursor{};
@@ -16721,7 +16757,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           children[first].bound = true;
           ordered.push_back(std::move(children[first]));
           if (first + 1 != children.size()) {
-            ordered.push_back(token(":"));
+            ordered.push_back(token(std::string(decompileColon)));
             children[first + 1].bound = true;
             ordered.push_back(std::move(children[first + 1]));
           }
@@ -16800,7 +16836,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         ordered.push_back(token("("));
         for (size_t index = 0; index != children.size(); ++index) {
           if (index)
-            ordered.push_back(token(", "));
+            ordered.push_back(token(std::string(decompileComma)));
           ordered.push_back(std::move(children[index]));
         }
         ordered.push_back(token(")"));
@@ -16842,10 +16878,10 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           ordered.push_back(token("default"));
         for (size_t index = 1; index != children.size(); ++index) {
           if (index != 1)
-            ordered.push_back(token(", "));
+            ordered.push_back(token(std::string(decompileComma)));
           ordered.push_back(std::move(children[index]));
         }
-        ordered.push_back(token(": "));
+        ordered.push_back(token(std::string(decompileColon)));
         ordered.push_back(std::move(children[0]));
         ordered.push_back(token("; "));
       } else if (item.kind == vpiMulticlockSequenceExpr) {
@@ -16999,7 +17035,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       } else if (item.kind == vpiOperation && expression.code == vpiListOp) {
         for (auto &child : children) {
           if (&child != children.data())
-            ordered.push_back(token(", "));
+            ordered.push_back(token(std::string(decompileComma)));
           ordered.push_back(std::move(child));
         }
       } else if (item.kind == vpiOperation) {
@@ -17012,7 +17048,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         for (size_t index = repeated ? 1 : 0; index != children.size();
              ++index) {
           if (index != size_t(repeated))
-            ordered.push_back(token(" , "));
+            ordered.push_back(token(std::string(decompileComma)));
           ordered.push_back(std::move(children[index]));
         }
         ordered.push_back(token(repeated ? " } }" : " }"));
@@ -17030,17 +17066,16 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         declaration.owner = handle->owner;
         declaration.cursor = children[0].cursor;
         declaration.exactVpiType = vpiSequenceDecl;
-        Pending name;
-        name.nameToken = true;
-        if (!nameFor(&declaration, name.token))
+        std::string designName;
+        if (!nameFor(&declaration, designName))
           return false;
-        stripHierarchicalPrefix(name.token);
-        ordered.push_back(std::move(name));
+        ordered.push_back(
+            token(std::string(instantiationSpelling(designName))));
         if (children.size() > 1) {
           ordered.push_back(token("("));
           for (size_t index = 1; index != children.size(); ++index) {
             if (index != 1)
-              ordered.push_back(token(", "));
+              ordered.push_back(token(std::string(decompileComma)));
             ordered.push_back(std::move(children[index]));
           }
           ordered.push_back(token(")"));
@@ -17058,9 +17093,10 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         ordered.push_back(token(" [ "));
         ordered.push_back(std::move(children[1]));
         if (!bit) {
-          ordered.push_back(token(item.kind == vpiPartSelect ? " : "
-                                  : expression.code == 1     ? " +: "
-                                                             : " -: "));
+          ordered.push_back(
+              token(item.kind == vpiPartSelect ? std::string(decompileColon)
+                    : expression.code == 1     ? " +: "
+                                               : " -: "));
           ordered.push_back(std::move(children[2]));
         }
         ordered.push_back(token(" ]"));

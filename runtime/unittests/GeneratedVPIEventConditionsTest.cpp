@@ -890,7 +890,7 @@ TEST(GeneratedDesignDatabase, CompilationUnitConstantCallBounds) {
 
   vpiHandle closed = nullptr, noFormals = nullptr;
   for (auto [name, spelling, countOperands, expectedCallee, value] :
-       {std::tuple{"named_call", "timing_functions::add(.rhs(2), .lhs(n))", 3u,
+       {std::tuple{"named_call", "timing_functions::add(.rhs(2) , .lhs(n))", 3u,
                    add, -1},
         std::tuple{"defaulted_call", "timing_functions::add(n)", 3u, add, -1},
         std::tuple{"closed_call", "count(1 + 1)", 3u, count, 3},
@@ -3852,7 +3852,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   EXPECT_EQ(value.value.integer, 4);
   const char *decompiled = vpi_get_str(vpiDecompile, authored);
   ASSERT_NE(decompiled, nullptr);
-  EXPECT_STREQ(decompiled, "T, T + 1");
+  EXPECT_STREQ(decompiled, "T , T + 1");
   std::array<s_vpi_time, 6> values{};
   s_vpi_delay request{};
   request.da = values.data();

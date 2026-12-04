@@ -1445,9 +1445,9 @@ private:
   SmallVector<std::pair<const slang::ast::Symbol *, bool>, 4> invocations;
 };
 
-// IEEE 1800-2023 37.59 detail 2: vpiDecompile separates each operand and
-// operator by a single space. Print the preprocessed tokens of a written node
-// that way, keeping punctuation tight.
+// IEEE 1800-2023 37.59 detail 2: separate operands and operators with one
+// space. Format written tokens like the runtime decompiler, with spaces
+// around commas and colons and no added space inside parentheses.
 static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
   using namespace slang::syntax;
   using Kind = slang::parsing::TokenKind;
@@ -1458,7 +1458,6 @@ static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
     case Kind::CloseParenthesis:
     case Kind::CloseBracket:
     case Kind::CloseBrace:
-    case Kind::Comma:
     case Kind::Dot:
     case Kind::DoubleColon:
     case Kind::Apostrophe:
