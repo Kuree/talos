@@ -304,9 +304,8 @@ module attributes {llvm.data_layout = "e-i64:64", native.debug_timing} {
 
 // -----
 
-// The pulse guards read nets. A net read is an input bit like a variable
-// load; with writable VPI even a net with one driver keeps its read (IEEE
-// 1800-2023 38.34), so the guard proof must not depend on its forwarding.
+// The pulse guards read undriven nets. The guard proof treats each net read
+// as a symbolic input bit, just like a variable load.
 // TRACE: talos Active re-arm interleaving: members=2 handoffs=2 source-ordered=0 alternatives=1
 // TRACE-NEXT: talos Active re-arm interleaving realized: whole-body re-arm
 // LOWER-LABEL: design @net_guards

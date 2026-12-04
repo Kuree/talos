@@ -8,7 +8,7 @@
 // time step of the change.
 // CHECK: before t=5
 // CHECK-NEXT: dirty_rd_en=1 evict=1 buffer_next=0 tx_next=1
-// CHECK-NEXT: after t=10
+// CHECK-NEXT: after t=5
 module top;
   bit send_ready = 0;
   bit return_ready = 0;
@@ -32,7 +32,7 @@ module top;
     $display("before t=%0t", $time);
     send_ready = 1;
     return_ready = 1;
-    #5;
+    #0;
     $display("dirty_rd_en=%b evict=%b buffer_next=%b tx_next=%b", dirty_rd_en,
              evict, buffer_next, tx_next);
     $display("after t=%0t", $time);

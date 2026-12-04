@@ -5305,10 +5305,10 @@ mapPreemptionSites(ArrayRef<analysis::ActivationRegionStep> preemptions,
   return sites;
 }
 
-/// `bodyCuts`: the compiler's inventory of writers is complete, so a
+/// `allowBodyCuts`: the compiler's inventory of writers is complete, so a
 /// source-ordered cut inside a body can be certified; otherwise only virtual
 /// re-arms after complete bodies are realized.
-void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
+void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts) {
   analysis::HandleDataflowAnalysis handles(design);
   handles.prepare(design);
   analysis::ControlActivationAnalysis controlActivations(design);
@@ -5349,7 +5349,11 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
     SmallVector<Operation *> sites;
     DenseMap<Operation *, ArrayAttr> afters, runOrders;
     DenseMap<Operation *, unsigned> resumeRuns;
-    bool ordered = false;
+    bool hasBodyCut() const {
+      return llvm::any_of(sites, [](Operation *site) {
+        return !sim::isSuspensionOp(site);
+      });
+    }
   };
   struct CohortPlan {
     SmallVector<sim::SimFuncOp> members;
@@ -5386,7 +5390,6 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
       continue;
     auto encode = [&](bool ordered) -> std::optional<Encoding> {
       Encoding encoding;
-      encoding.ordered = ordered;
       SmallVector<Operation *> selectedSites;
       if (ordered)
         selectedSites = orderedSites;
@@ -5497,9 +5500,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
     // lost (9.4.2). A virtual re-arm compares its watched values after the
     // window, whoever wrote them.
     auto realizable = [&](const Encoding &encoding) {
-      return bodyCuts || llvm::all_of(encoding.sites, [](Operation *site) {
-               return sim::isSuspensionOp(site);
-             });
+      return allowBodyCuts || !encoding.hasBodyCut();
     };
     CohortPlan cohortPlan;
     for (const auto *activation : cohort)
@@ -5717,7 +5718,6 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
     DenseMap<Operation *, Operation *> current;
     auto translate = [&](const Encoding &encoding) {
       Encoding result;
-      result.ordered = encoding.ordered;
       for (Operation *site : encoding.sites) {
         Operation *now = current.lookup(site);
         now = now ? now : site;
@@ -5734,6 +5734,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
     };
     for (const Encoding &alternative : cohortPlan.alternatives) {
       Encoding encoding = translate(alternative);
+      bool hasBodyCut = encoding.hasBodyCut();
       IRMapping backupMapping;
       llvm::MapVector<Operation *, OwningOpRef<sim::SimFuncOp>> originals;
       for (sim::SimFuncOp member : cohortPlan.members)
@@ -5779,8 +5780,8 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
         changed = true;
         if (trace)
           llvm::errs() << "talos Active re-arm interleaving realized: "
-                       << (encoding.ordered ? "source-ordered cut"
-                                            : "whole-body re-arm")
+                       << (hasBodyCut ? "source-ordered cut"
+                                      : "whole-body re-arm")
                        << '\n';
         break;
       }
@@ -5811,13 +5812,14 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   auto originalGraph = design.getComputeGraphAttr();
   bool rearm =
       interleaveRearms && originalGraph && originalGraph.getWorkers() == 1;
-  bool bodyCuts = analysis::SimulationVPIAnalysis::compute(design)
-                      .preservesStaticDependencies();
+  bool allowBodyCuts =
+      rearm && analysis::SimulationVPIAnalysis::compute(design)
+                   .preservesStaticDependencies();
   // Fusion analyses below are destroyed first. The new query then sees the
   // final original owners; materialized evaluators are never preempted.
   llvm::scope_exit finishRearms([&] {
     if (rearm)
-      materializeRearmInterleavings(design, bodyCuts);
+      materializeRearmInterleavings(design, allowBodyCuts);
   });
   // One mutable index serves every cohort and standalone activation. Keep
   // creations and rejected clones in sync so lookup is independent of the
