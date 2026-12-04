@@ -30,8 +30,7 @@ module top;
   end
   import "DPI-C" context function int c37_find(input string name);
   initial begin
-    if (!checks::run()) $fatal(1, "package assertion");
-    immediate_site: assert (clk == 0);
+    immediate_site: assert (checks::run());
     begin : explicit_block
       assert property (@(posedge clk) 1'b1);
     end

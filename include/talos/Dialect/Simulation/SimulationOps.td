@@ -445,6 +445,10 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
     identifies a statically resolved source declaration, not a dynamic override.
     A user-defined system task call (IEEE 1800-2023 36.9.1) carries its dense
     slot, which the runtime binds to a VPI registration at startup.
+    An expression function call with a packed integral or real result keeps
+    its elaborated result `type` and `vpi_type`, so an operation can use the
+    call as an operand. Only executing the call produces its value (IEEE 1800-2023
+    37.3.5).
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$code_unit_id, I64Attr:$scope_id,
@@ -453,11 +457,13 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
                        OptionalAttr<I64Attr>:$enclosing_statement_id,
                        OptionalAttr<I64Attr>:$callee_code_unit_id,
                        UnitAttr:$is_indirect, UnitAttr:$is_match_item,
-                       OptionalAttr<I32Attr>:$user_task_slot);
+                       OptionalAttr<I32Attr>:$user_task_slot,
+                       OptionalAttr<TypeAttr>:$type,
+                       OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type);
   let assemblyFormat = [{$sym_name `id` $id `in` $code_unit_id `scope`
     $scope_id `type` $vpi_kind `name` $name
     (`statement` $statement_id^)? (`within` $enclosing_statement_id^)?
-    (`callee` $callee_code_unit_id^)? prop-dict attr-dict}];
+    (`callee` $callee_code_unit_id^)? (`:` $type^)? prop-dict attr-dict}];
   let hasVerifier = 1;
 }
 

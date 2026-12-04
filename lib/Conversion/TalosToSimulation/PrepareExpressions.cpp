@@ -20,6 +20,23 @@
 using namespace mlir;
 
 namespace talos::simlowering {
+
+bool isPackedIntegralSemanticType(Type type, bool includeTime) {
+  for (;;) {
+    if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))
+      type = array.getElementType();
+    else if (auto array = dyn_cast<semantic::PackedArrayType>(type))
+      type = array.getElementType();
+    else
+      return isa<semantic::IntegralType, semantic::LogicType>(type) ||
+             (includeTime && isa<semantic::TimeType>(type));
+  }
+}
+
+bool isRealSemanticType(Type type) {
+  return isa<semantic::RealType, semantic::RealtimeType>(type);
+}
+
 std::optional<SpecifyPathOperands>
 getSpecifyPathOperands(ir::SVTimingPathSymbolOp path) {
   auto children = getChildren(path);
@@ -799,19 +816,9 @@ VPIExpressionMaterializer::resolveImpl(
   bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
                             ownerKind == uint32_t(Kind::SysTaskCall);
   auto integral = [systemCallArgument](Type type) {
-    for (;;) {
-      if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))
-        type = array.getElementType();
-      else if (auto array = dyn_cast<semantic::PackedArrayType>(type))
-        type = array.getElementType();
-      else
-        return isa<semantic::IntegralType, semantic::LogicType>(type) ||
-               (systemCallArgument && isa<semantic::TimeType>(type));
-    }
+    return isPackedIntegralSemanticType(type, systemCallArgument);
   };
-  auto binary64 = [](Type type) {
-    return isa<semantic::RealType, semantic::RealtimeType>(type);
-  };
+  auto binary64 = isRealSemanticType;
   bool clockingSkew = reflection::isVPIClockingSkewSlot(ownerKind, selector);
   struct Planned {
     Operation *source;
@@ -1477,6 +1484,47 @@ VPIExpressionMaterializer::resolveImpl(
       plan[index].identifier = builder.getStringAttr(getDebugName(target));
       continue;
     }
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
+    auto timeQuery = systemCallArgument && call && call.getIsSystemCall() &&
+                             getChildren(call).empty()
+                         ? reflection::vpiTimeQuery(call.getCalleeName())
+                         : reflection::VPITimeQuery::None;
+    // Match items and live time arguments use their own expression plans.
+    if (call && !plan[index].matchItem &&
+        timeQuery == reflection::VPITimeQuery::None) {
+      // IEEE 1800-2023 37.42 and 37.59: a call operand is the call occurrence
+      // that its executable code and callbacks already expose. Only
+      // procedural code has call occurrences.
+      auto site = sim::get<sim::metadata::VpiCallSite>(call);
+      auto occurrence =
+          site ? sourceSymbols.lookupSymbolIn<sim::SimVPICallDeclOp>(design,
+                                                                     site)
+               : sim::SimVPICallDeclOp{};
+      if (!occurrence || occurrence.getStatementId() ||
+          occurrence.getIsMatchItem() || occurrence.getScopeId() != scope ||
+          plan[index].sequenceStrength)
+        return unsupported();
+      // An operand needs the call's elaborated result type: integral, or
+      // real where the operator takes a real operand.
+      if (index != 0) {
+        Type type = call.getSemanticType();
+        const auto &parent = plan[plan[index].parent];
+        bool floatingOperand =
+            parent.kind == uint32_t(Kind::Operation) &&
+            (parent.realArithmetic ||
+             parent.code == reflection::vpiPathDelayListOperation ||
+             parent.code == reflection::vpiMinTypMaxOperation) &&
+            type && binary64(type);
+        if (!occurrence.getVpiTypeAttr() ||
+            (!(type && integral(type)) && !floatingOperand))
+          return unsupported();
+      }
+      plan[index].kind = occurrence.getVpiKind();
+      plan[index].endpoint = VPIExpressionEndpoint{
+          sim::VPIObjectRefAttr::get(builder.getContext(), site),
+          plan[index].kind};
+      continue;
+    }
     if (auto endpoint = declarations.resolve(source)) {
       if (plan[index].sequenceStrength)
         return unsupported(); // A shared declaration has no sequence strength.
@@ -1814,15 +1862,11 @@ VPIExpressionMaterializer::resolveImpl(
         return unsupported();
       kind = uint32_t(Kind::Constant);
       code = time ? reflection::vpiTimeConstant : reflection::vpiRealConstant;
-    } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
-               systemCallArgument && call && call.getIsSystemCall() &&
-               reflection::vpiTimeQuery(call.getCalleeName()) !=
-                   reflection::VPITimeQuery::None &&
-               getChildren(call).empty()) {
+    } else if (timeQuery != reflection::VPITimeQuery::None) {
       // IEEE 1800-2023 20.3 and 37.42 detail 7: retain the call and its type.
       // The VPI evaluator reads its time only when the application asks.
       kind = uint32_t(Kind::SysFuncCall);
-      code = uint32_t(reflection::vpiTimeQuery(call.getCalleeName()));
+      code = uint32_t(timeQuery);
       plan[index].systemCallSpelling = call.getCalleeNameAttr();
     } else if (isa<semantic::SVStringLiteralOp>(source) && systemCallArgument) {
       // IEEE 1800-2023 5.9: an unsigned integral constant of eight bits per

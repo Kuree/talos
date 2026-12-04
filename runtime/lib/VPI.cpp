@@ -7045,6 +7045,30 @@ bool knownExpressionInteger(__vpiHandle *handle,
   return true;
 }
 
+// IEEE 1800-2023 37.3.5: only executing a function call produces its value. A
+// source call has one only when elaboration retained its result.
+bool unretainedCallValue(__vpiHandle *handle) {
+  const auto type = vpiTypeForHandle(handle);
+  if (handle->form != VPIObjectForm::Design ||
+      (type != vpiFuncCall && type != vpiMethodFuncCall &&
+       type != vpiSysFuncCall))
+    return false;
+  VPIExpressionInfo expression{};
+  if (type == vpiSysFuncCall &&
+      talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                     &expression) == TALOS_RT_OK &&
+      talos::reflection::vpiTimeQuery(expression.kind, expression.code) !=
+          talos::reflection::VPITimeQuery::None)
+    return false;
+  VPIFrozenValue frozen{};
+  if (talos_rt_cached_vpi_frozen_value(handle->owner->context, handle->cursor,
+                                       &frozen) == TALOS_RT_OK)
+    return false;
+  setError(handle->owner,
+           "source function call has no retained invocation result", vpiNotice);
+  return true;
+}
+
 struct VPIExpressionPhase {
   uint32_t operand;
   talos_rt_design_cursor_v1 semantic{};
@@ -7105,6 +7129,8 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
       leaf.dynamicObject = handle->dynamicObject;
       leaf.dynamicIdentity = handle->dynamicIdentity;
       inheritExpressionContext(leaf, *handle);
+      if (unretainedCallValue(&leaf))
+        return false;
       const auto *policy = valuePolicyFor(&leaf);
       VPIValueSource source{};
       Evaluated result;
@@ -17343,24 +17369,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
   } else {
     if (!allowProtectedSource(handle, "vpi_get_value"))
       return;
-    VPIExpressionInfo call{};
-    const auto type = vpiTypeForHandle(handle);
-    if (handle->form == VPIObjectForm::Design &&
-        (type == vpiFuncCall ||
-         (type == vpiSysFuncCall &&
-          talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
-                                         &call) == TALOS_RT_OK &&
-          talos::reflection::vpiTimeQuery(call.kind, call.code) ==
-              talos::reflection::VPITimeQuery::None))) {
-      VPIFrozenValue frozen{};
-      if (talos_rt_cached_vpi_frozen_value(
-              handle->owner->context, handle->cursor, &frozen) != TALOS_RT_OK) {
-        setError(handle->owner,
-                 "source function call has no retained invocation result",
-                 vpiNotice);
-        return;
-      }
-    }
+    if (unretainedCallValue(handle))
+      return;
     if (handle->form == VPIObjectForm::SnapshotValue &&
         (!handle->snapshot->readable ||
          (handle->snapshot->variableView && !handle->snapshot->integral &&

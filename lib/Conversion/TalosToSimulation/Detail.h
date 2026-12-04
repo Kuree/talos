@@ -452,6 +452,12 @@ struct SemanticSelectionLayout {
 std::optional<SemanticSelectionLayout>
 getSemanticSelectionLayout(::mlir::Type type);
 
+/// A packed integral semantic type: an integral or logic element, possibly
+/// within packed arrays.
+bool isPackedIntegralSemanticType(::mlir::Type type, bool includeTime = false);
+/// A real or realtime semantic type.
+bool isRealSemanticType(::mlir::Type type);
+
 /// Normalized type of a semantic node's `semantic_type` attribute.
 ::mlir::FailureOr<::mlir::Type>
 getNormalizedSemanticType(::mlir::Operation *op);

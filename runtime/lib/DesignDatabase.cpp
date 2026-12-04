@@ -3935,15 +3935,16 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
             talos::reflection::VPIObjectSetID::InstanceObjects, out.kind) ||
         talos::reflection::vpiObjectSetContains(
             talos::reflection::VPIObjectSetID::InstanceArrayObjects,
-            out.kind) ||
-        talos::reflection::isVPIMatchCall(out.kind)) {
+            out.kind)) {
       out.semantic = UINT32_MAX;
       return true;
     }
     if (findSemanticRootBinding(database, packed, out.semantic))
       return true;
+    // A match-item call (a task or void function) has no result type.
     out.semantic = UINT32_MAX;
-    return talos::reflection::isVPIAssertionFormal(out.kind);
+    return talos::reflection::isVPIAssertionFormal(out.kind) ||
+           talos::reflection::isVPIMatchCall(out.kind);
   }
   uint32_t binding = 0, memberIndex = payload;
   if (tag == 0) {
@@ -4492,6 +4493,7 @@ bool originalBuiltinTypeDefault(const Database &database, uint32_t index,
 bool validateExpressions(
     const Database &database, std::vector<uint8_t> &frozenReferenced,
     std::unordered_set<uint32_t> &unclaimedMatchCalls,
+    const std::unordered_set<uint32_t> &operandCalls,
     std::vector<std::pair<uint64_t, uint64_t>> &assertionLexicalUses,
     std::vector<std::pair<uint64_t, uint32_t>> &lexicalCallScopes,
     std::vector<std::pair<uint32_t, uint32_t>> &letFormalProofs,
@@ -5601,14 +5603,22 @@ bool validateExpressions(
                  uint64_t{first + leafIndex} * kExpressionLeafSize);
       if (encoded >> 30 == 2)
         boundUsed[encoded & ((UINT32_C(1) << 30) - 1)] = 1;
-      if (talos::reflection::isVPIMatchCall(leaf.kind)) {
+      // A call leaf is a match item (16.11) of a projection, or a typed
+      // function call operand (37.59). Either is a call in the same scope.
+      if (talos::reflection::isVPIMatchCall(leaf.kind) ||
+          leaf.kind == uint32_t(Kind::SysFuncCall)) {
         uint32_t packed = 0;
-        if (!recipe || !isObjectOffset(database, leaf.cursor) ||
+        if (!isObjectOffset(database, leaf.cursor) ||
             !packedObjectReferenceForCursor(database, leaf.cursor, packed) ||
             read64(database.data + leaf.cursor + 16) !=
-                database.scopes + uint64_t{scope} * kScopeSize ||
-            !unclaimedMatchCalls.erase(packed))
+                database.scopes + uint64_t{scope} * kScopeSize)
           return false;
+        if (operandCalls.count(packed)) {
+          if (leaf.semantic == UINT32_MAX)
+            return false;
+        } else if (!recipe || !unclaimedMatchCalls.erase(packed)) {
+          return false;
+        }
       }
       if (recipe) {
         const uint8_t *shape = database.data + database.expressionLeafShapes +
@@ -9217,6 +9227,7 @@ bool validateDatabaseImpl(const Database &database) {
   }
   std::unordered_set<uint32_t> callObjects;
   std::unordered_set<uint32_t> unclaimedMatchCalls;
+  std::unordered_set<uint32_t> operandCalls;
   std::unordered_map<uint32_t, uint32_t> callOwners;
   std::unordered_set<uint32_t> callScopes;
   if (database.threadOriginBindingCount || database.callSiteBindingCount) {
@@ -9348,6 +9359,12 @@ bool validateDatabaseImpl(const Database &database) {
             !talos::reflection::isVPIMatchCall(kind))
           return false;
         unclaimedMatchCalls.insert(packed);
+      } else if (talos::reflection::unpackTableIndexKind(packed) ==
+                     TableKind::Object &&
+                 (kind == uint32_t(Kind::FuncCall) ||
+                  kind == uint32_t(Kind::MethodFuncCall) ||
+                  kind == uint32_t(Kind::SysFuncCall))) {
+        operandCalls.insert(packed);
       }
       uint32_t initializer = 0;
       if (findInitializerSource(database, read64(codeUnit + 8), initializer) &&
@@ -9925,8 +9942,8 @@ bool validateDatabaseImpl(const Database &database) {
   std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
   std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
-                           assertionLexicalUses, lexicalCallScopes,
-                           letFormalProofs, attributeTargets,
+                           operandCalls, assertionLexicalUses,
+                           lexicalCallScopes, letFormalProofs, attributeTargets,
                            specifyTermSignals, primitiveDelayArities))
     return false;
   if (nextParameterValue != database.definitionParameterValueCount ||

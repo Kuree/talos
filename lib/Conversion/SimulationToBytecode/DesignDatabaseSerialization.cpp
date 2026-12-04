@@ -5225,6 +5225,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       return binding.getEffectiveType();
     if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(identity))
       return expression.getVpiTypeAttr();
+    if (auto call = dyn_cast<sim::SimVPICallDeclOp>(identity))
+      return call.getVpiTypeAttr();
     if (auto net = dyn_cast<sim::SimNetDeclOp>(identity))
       return net.getVpiTypeAttr();
     if (auto netIdentity = dyn_cast<sim::SimVPINetIdentityDeclOp>(identity))
@@ -6065,10 +6067,6 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                 : staticObjects[object->index].identity;
       uint32_t type = UINT32_MAX;
       auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(use);
-      auto call = dyn_cast_if_present<sim::SimVPICallDeclOp>(identity);
-      bool matchCall =
-          call && call.getIsMatchItem() && relation &&
-          relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel);
       bool calledFunction =
           relation &&
           relation.getSelector() == uint32_t(VPIObjectKind::Function) &&
@@ -6078,11 +6076,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                object->vpiKind) ||
           vpiObjectSetContains(VPIObjectSetID::InstanceArrayObjects,
                                object->vpiKind);
-      if (!matchCall && !calledFunction && !scopeObject &&
+      if (!calledFunction && !scopeObject &&
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
-        if (!index && (semantic || !isVPIAssertionFormal(object->vpiKind)))
+        // A call without a packed result (a task, a void function, a match
+        // item) is an untyped leaf.
+        if (!index &&
+            (semantic || !(isVPIAssertionFormal(object->vpiKind) ||
+                           isa_and_present<sim::SimVPICallDeclOp>(identity))))
           return std::nullopt;
         type = index.value_or(UINT32_MAX);
       }

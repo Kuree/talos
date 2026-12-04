@@ -38,12 +38,14 @@ int c37_find(const char *name) {
       const char *label = vpi_get_str(vpiName, item);
       if (label && strcmp(label, "immediate_site") == 0 &&
           vpi_get(vpiType, item) == vpiImmediateAssert) {
+        // IEEE 1800-2023 37.55: the condition is the call checks::run().
         vpiHandle condition = vpi_handle(vpiExpr, item);
-        if (!condition || vpi_get(vpiType, condition) != vpiOperation)
-          return 0;
-        s_vpi_value value = {.format = vpiIntVal};
-        vpi_get_value(condition, &value);
-        if (value.value.integer != 1)
+        vpiHandle callee =
+            condition ? vpi_handle(vpiFunction, condition) : 0;
+        const char *callee_name =
+            callee ? vpi_get_str(vpiFullName, callee) : 0;
+        if (!condition || vpi_get(vpiType, condition) != vpiFuncCall ||
+            !callee_name || strcmp(callee_name, "checks::run") != 0)
           return 0;
         ++named_immediate;
       }

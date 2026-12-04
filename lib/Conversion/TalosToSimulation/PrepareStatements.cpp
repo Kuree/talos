@@ -1018,12 +1018,28 @@ materializeProceduralCalls(sim::SimDesignOp design, const PreparedUnits &units,
           return call.emitOpError("invalid user system task call site");
         userTaskSlot = builder.getI32IntegerAttr(nextUserTaskSlot++);
       }
+      // IEEE 1800-2023 37.59: a function call is an expr. Its elaborated
+      // result type types an operation that uses it as an operand; a call
+      // statement is never an operand.
+      TypeAttr resultType;
+      sim::VPITypeSemanticsAttr resultSemantics;
+      if (Type type = call.getSemanticType();
+          !task && !statementID && type &&
+          (isPackedIntegralSemanticType(type) || isRealSemanticType(type))) {
+        auto normalized = getNormalizedSemanticType(call);
+        auto semantics =
+            makeVPITypeSemantics(type, getSemanticLocation(call), {}, call);
+        if (failed(normalized) || failed(semantics))
+          return failure();
+        resultType = TypeAttr::get(*normalized);
+        resultSemantics = *semantics;
+      }
       auto declaration = sim::SimVPICallDeclOp::create(
           builder, getSemanticLocation(call),
           ("__talos_vpi_call_" + Twine(nextID)).str(), nextID, unit.id,
           owner.getScopeId(), static_cast<uint32_t>(kind), call.getCalleeName(),
-          statementID, enclosingID, calleeID, isVirtual, matchItem,
-          userTaskSlot);
+          statementID, enclosingID, calleeID, isVirtual, matchItem, userTaskSlot,
+          resultType, resultSemantics);
       symbols.insert(declaration);
       sim::set<sim::metadata::VpiCallSite>(
           call, FlatSymbolRefAttr::get(declaration.getSymNameAttr()));

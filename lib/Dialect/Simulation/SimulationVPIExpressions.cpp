@@ -811,8 +811,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       endpoints[numeric(VPIObjectRefKind::Statement, statement.getIdAttr())] = {
           statement, statement.getVpiKind(), statement.getScopeId()};
     else if (auto call = dyn_cast<SimVPICallDeclOp>(operation))
-      endpoints[symbolic(call.getSymNameAttr())] = {call, call.getVpiKind(),
-                                                    call.getScopeId()};
+      endpoints[symbolic(call.getSymNameAttr())] = {
+          call, call.getVpiKind(), call.getScopeId(),
+          call.getType().value_or(Type{}), call.getVpiTypeAttr()};
     else if (auto port = dyn_cast<SimPortDeclOp>(operation))
       endpoints[numeric(VPIObjectRefKind::Port, port.getIdAttr())] = {
           port, uint32_t(Kind::Port), port.getScopeId(), port.getType(),
@@ -1883,6 +1884,17 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           selector == uint32_t(Relation::ParentRel) &&
           (expression.getVpiKind() == uint32_t(Kind::VarSelect) ||
            get<metadata::VpiExpressionMemberIndex>(expression));
+      // IEEE 1800-2023 37.59: a call operand is the call occurrence in the
+      // same scope; its elaborated result type types the operand.
+      auto callOperand =
+          target == endpoints.end()
+              ? SimVPICallDeclOp{}
+              : dyn_cast_if_present<SimVPICallDeclOp>(target->second.operation);
+      if (callOperand && (callOperand.getStatementId() ||
+                          callOperand.getIsMatchItem() ||
+                          callOperand.getScopeId() != expression.getScopeId()))
+        return relation.emitOpError(
+            "call operand requires an expression call in the same scope");
       if (target == endpoints.end() ||
           (!zeroChild && !borrowed && !virtualClockPrefix && !floatingDelay &&
            !floatingOperand && !selectParent &&

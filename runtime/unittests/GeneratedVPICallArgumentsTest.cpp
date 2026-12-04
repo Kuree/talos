@@ -131,8 +131,8 @@ TEST(GeneratedDesignDatabase, CallArguments) {
   while (auto use = keep(vpi_scan(uses))) {
     ++useCount;
     int line = vpi_get(vpiLineNo, use);
-    EXPECT_TRUE(line == 101 || line == 102 || line == 104 || line == 108 ||
-                line == 203);
+    EXPECT_TRUE(line == 101 || line == 102 || line == 103 || line == 104 ||
+                line == 108 || line == 203);
     if (line == 203) {
       EXPECT_EQ(vpi_get(vpiType, use), vpiFuncCall);
       ASSERT_TRUE(calls.emplace(line, use).second);
@@ -141,7 +141,7 @@ TEST(GeneratedDesignDatabase, CallArguments) {
       EXPECT_EQ(vpi_compare_objects(use, calls.at(line)), 1);
     }
   }
-  EXPECT_EQ(useCount, 5u);
+  EXPECT_EQ(useCount, 6u);
   ASSERT_TRUE(calls.count(203));
   auto arguments = [&](vpiHandle call) {
     std::vector<vpiHandle> result;
@@ -188,7 +188,13 @@ TEST(GeneratedDesignDatabase, CallArguments) {
   EXPECT_EQ(vpi_get(vpiOpType, castArguments[1]), vpiCastOp);
   EXPECT_EQ(value(castArguments[1]), 4);
   EXPECT_NE(keep(vpi_handle(vpiTypespec, castArguments[1])), nullptr);
-  for (int line : {103, 105, 106, 107})
+  // IEEE 1800-2023 37.42 and 37.59: a nested function call is an argument
+  // expr, the same call occurrence its executable code exposes.
+  auto nested = arguments(calls.at(103));
+  ASSERT_EQ(nested.size(), 2u);
+  EXPECT_EQ(vpi_compare_objects(nested[0], a), 1);
+  EXPECT_EQ(vpi_compare_objects(nested[1], calls.at(203)), 1);
+  for (int line : {105, 106, 107})
     EXPECT_TRUE(arguments(calls.at(line)).empty());
   auto direct = arguments(calls.at(108));
   ASSERT_EQ(direct.size(), 1u);
