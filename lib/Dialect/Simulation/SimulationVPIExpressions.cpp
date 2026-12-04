@@ -403,6 +403,8 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   bool sourceOnly = getSourceOnly();
   bool lexicalCall = reflection::isVPILexicalFunctionCall(getVpiKind());
   auto spelling = (*this)->getAttrOfType<StringAttr>("lexical_system_call");
+  auto timeQuery = spelling ? reflection::vpiTimeQuery(spelling.getValue())
+                            : reflection::VPITimeQuery::None;
   if (getVpiKind() == uint32_t(Kind::SysFuncCall)) {
     if (!spelling ||
         reflection::lexicalSystemFunction(spelling.getValue()).empty() ||
@@ -564,8 +566,17 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     auto type = getTypeAttr();
     auto semantics = getVpiTypeAttr();
     bool floating =
-        (minTypMax && isFloating(semantics)) || isRealArithmetic(*this);
-    if (spelling && (!semantics || !semantics.getIsSigned() ||
+        (minTypMax && isFloating(semantics)) || isRealArithmetic(*this) ||
+        timeQuery == reflection::VPITimeQuery::Realtime;
+    if (timeQuery != reflection::VPITimeQuery::None) {
+      if (!semantics || !type || getImmutableValueAttr() ||
+          (floating ? !isFloating(semantics)
+                    : semantics.getIsSigned() ||
+                          integralWidth(semantics) !=
+                              (timeQuery == reflection::VPITimeQuery::Time
+                                   ? 64u : 32u)))
+        return emitOpError("simulation time query requires its exact return type");
+    } else if (spelling && (!semantics || !semantics.getIsSigned() ||
                      (semantics.getKind() != VPITypeKind::Integer &&
                       semantics.getKind() != VPITypeKind::Int) ||
                      integralWidth(semantics) != 32))
@@ -1550,8 +1561,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         expression->getAttrOfType<StringAttr>("lexical_system_call");
     bool typeQuery = systemCall && reflection::lexicalSystemFunction(
                                        systemCall.getValue()) == "$bits";
-    bool lexicalBound = lexicalCall || expression.getSourceFlags() ==
-                                           reflection::expressionLexicalBound;
+    bool liveTime = systemCall &&
+                    reflection::vpiTimeQuery(systemCall.getValue()) !=
+                        reflection::VPITimeQuery::None;
+    bool lexicalBound = (lexicalCall && !liveTime) ||
+                        expression.getSourceFlags() ==
+                            reflection::expressionLexicalBound;
     if (lexicalBound) {
       auto parent =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(owner->second.operation);
@@ -1903,6 +1918,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  : nullptr;
     };
     if (systemCall) {
+      if (liveTime) {
+        if (!children.empty())
+          return expression.emitOpError("simulation time query takes no arguments");
+        continue;
+      }
       if (children.size() != 1 || !one(Relation::ArgumentRel))
         return expression.emitOpError(
             "lexical system call requires one argument");

@@ -4561,7 +4561,9 @@ bool validateExpressions(
   };
   auto isLexicalBound = [](const uint8_t *node) {
     return node &&
-           (talos::reflection::isVPILexicalFunctionCall(read16(node)) ||
+           ((talos::reflection::isVPILexicalFunctionCall(read16(node)) &&
+             talos::reflection::vpiTimeQuery(read16(node), read16(node + 2)) ==
+                 talos::reflection::VPITimeQuery::None) ||
             (read16(node) == uint32_t(Kind::Operation) &&
              read32(node + 4) == UINT32_MAX &&
              read32(node + 28) == talos::reflection::expressionLexicalBound));
@@ -4599,6 +4601,8 @@ bool validateExpressions(
       bool lexicalCall =
           talos::reflection::isVPILexicalFunctionCall(uint32_t(kind));
       uint16_t code = read16(node + 2);
+      auto timeQuery = talos::reflection::vpiTimeQuery(uint32_t(kind), code);
+      bool liveTime = timeQuery != talos::reflection::VPITimeQuery::None;
       bool minTypMax = kind == Kind::Operation &&
                        code == talos::reflection::vpiMinTypMaxOperation;
       bool delayList = kind == Kind::Operation &&
@@ -4635,7 +4639,8 @@ bool validateExpressions(
         return false;
       if (floatingKind) {
         if (definitionDefault ||
-            (!floatingLiteral && !minTypMax && !realArithmetic))
+            (!floatingLiteral && !minTypMax && !realArithmetic &&
+             timeQuery != talos::reflection::VPITimeQuery::Realtime))
           return false;
         width = 64;
       }
@@ -4691,13 +4696,23 @@ bool validateExpressions(
            !talos::reflection::vpiMatchAssignmentArity(code) ||
            size != talos::reflection::vpiMatchAssignmentArity(code)))
         return false;
-      if (lexicalCall && (code || !assertionSlots[0].count || sourceOnly))
-        return false;
-      if (systemCall &&
-          (width != 32 || !(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) ||
-           ((flags & 0xff) != TALOS_RT_DESIGN_SEMANTIC_INTEGER &&
-            (flags & 0xff) != TALOS_RT_DESIGN_SEMANTIC_INT)))
-        return false;
+      if (liveTime) {
+        using talos::reflection::VPITimeQuery;
+        if (sourceOnly || size != 1 || read32(node + 28) != UINT32_MAX ||
+            (timeQuery == VPITimeQuery::Realtime
+                 ? !floatingKind
+                 : width != (timeQuery == VPITimeQuery::Time ? 64u : 32u) ||
+                       (flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED)))
+          return false;
+      } else if (lexicalCall) {
+        if (code || !assertionSlots[0].count || sourceOnly)
+          return false;
+        if (systemCall &&
+            (width != 32 || !(flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) ||
+             ((flags & 0xff) != TALOS_RT_DESIGN_SEMANTIC_INTEGER &&
+              (flags & 0xff) != TALOS_RT_DESIGN_SEMANTIC_INT)))
+          return false;
+      }
       if (!lexicalCall && !matchProjection && assertionStructure &&
           (!sourceOnly || definitionDefault || code ||
            !assertionSlots[0].count ||
@@ -4939,7 +4954,8 @@ bool validateExpressions(
             if (name.empty() || !spellingOffset ||
                 database.data[database.strings + spellingOffset - 1] != 0 ||
                 read16(shape + 6) ||
-                !lexicalCallScope(database, semantic, callScope, scopeKind))
+                !lexicalCallScope(database, semantic, callScope, scopeKind) ||
+                talos::reflection::vpiTimeQuery(name) != timeQuery)
               return false;
             std::string_view spelling;
             if (!getString(database, database.strings + spellingOffset,
@@ -5562,9 +5578,19 @@ bool validateExpressions(
           return false;
         if (!leaf.kind || leaf.kind == uint32_t(Kind::Function)) {
           uint32_t packedScope = read32(shape);
-          if (!assertionBody || (callScope && *callScope != packedScope))
-            return false;
-          callScope = packedScope;
+          using namespace talos::reflection;
+          auto timeQuery = vpiTimeQuery(lexicalSystemFunction(database, shape));
+          if (timeQuery != VPITimeQuery::None) {
+            if (ownerKind != uint32_t(Kind::SysTaskCall) ||
+                selector != uint16_t(Rel::ArgumentRel) || !iterate ||
+                unpackTableIndexKind(packedScope) != TableKind::Scope ||
+                unpackTableIndex(packedScope) != scope)
+              return false;
+          } else {
+            if (!assertionBody || (callScope && *callScope != packedScope))
+              return false;
+            callScope = packedScope;
+          }
         } else if (leaf.semantic != read32(shape)) {
           return false;
         }

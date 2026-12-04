@@ -103,9 +103,13 @@ module top;
 `ifdef REFUSED
   struct packed { logic [3:0] f; } st;
   int associative[int];
+  int counter;
+  function int increment();
+    return ++counter;
+  endfunction
   initial begin
     $t(associative[1]);
-    $t(st, $time);
+    $t(st, increment());
     $t(1, top);
   end
 `elsif VALUE

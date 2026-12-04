@@ -6256,7 +6256,16 @@ SmallVector<uint8_t> serializeDesignDatabase(
           }
           uint32_t first = static_cast<uint32_t>(operands.size());
           if (systemCall) {
+            auto timeQuery = vpiTimeQuery(systemCall.getValue());
             auto scope = callScope();
+            if (timeQuery != VPITimeQuery::None) {
+              code = uint16_t(timeQuery);
+              auto index = scopeIndices.find(*context);
+              uint32_t packed = 0;
+              if (index != scopeIndices.end() &&
+                  tryPackTableIndex(TableKind::Scope, index->second, packed))
+                scope = packed;
+            }
             if (!scope || leaves.size() >= (uint32_t{1} << 31)) {
               node.emitOpError("lexical system call has no exact scope");
               return {};

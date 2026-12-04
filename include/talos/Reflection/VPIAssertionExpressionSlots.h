@@ -111,7 +111,28 @@ inline constexpr bool isVPILexicalFunctionCall(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::SysFuncCall);
 }
 
+// A live time query needs no source arguments or stored result. The compact
+// SysFuncCall code distinguishes it from a lexical call with a frozen result.
+enum class VPITimeQuery : uint16_t { None, Time, Stime, Realtime };
+inline constexpr VPITimeQuery vpiTimeQuery(std::string_view name) {
+  if (name == "$time")
+    return VPITimeQuery::Time;
+  if (name == "$stime")
+    return VPITimeQuery::Stime;
+  if (name == "$realtime")
+    return VPITimeQuery::Realtime;
+  return VPITimeQuery::None;
+}
+inline constexpr VPITimeQuery vpiTimeQuery(uint32_t kind, uint32_t code) {
+  return kind == uint32_t(VPIObjectKind::SysFuncCall) &&
+                 code <= uint32_t(VPITimeQuery::Realtime)
+             ? static_cast<VPITimeQuery>(code)
+             : VPITimeQuery::None;
+}
+
 inline constexpr std::string_view lexicalSystemFunction(std::string_view text) {
+  if (vpiTimeQuery(text) != VPITimeQuery::None)
+    return text;
   size_t end = text.find('(');
   if (end == std::string_view::npos || text.back() != ')')
     return {};

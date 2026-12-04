@@ -7115,7 +7115,10 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
     };
     while (!pending.empty()) {
       Pending &current = pending.back();
-      bool frozenCall =
+      using talos::reflection::VPITimeQuery;
+      auto timeQuery =
+          talos::reflection::vpiTimeQuery(current.info.kind, current.info.code);
+      bool sourceCall =
           talos::reflection::isVPILexicalFunctionCall(current.info.kind);
       bool liveSelection = current.info.kind == vpiVarSelect ||
                            talos::reflection::isVPIExpressionMember(
@@ -7127,7 +7130,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
               ? talos::reflection::vpiMinTypMaxOperand(current.info.sourceFlags)
               : 0;
       uint32_t operandCount =
-          frozenCall ? 0 : (minTypMax ? 1 : current.info.operandCount);
+          sourceCall ? 0 : (minTypMax ? 1 : current.info.operandCount);
       if (current.next != operandCount) {
         talos_rt_design_cursor_v1 child{};
         uint32_t kind = 0;
@@ -7227,7 +7230,40 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                      vpiNotice);
           return false;
         }
-      } else if (current.info.kind == vpiConstant || frozenCall) {
+      } else if (timeQuery != VPITimeQuery::None) {
+        __vpiHandle time;
+        time.owner = handle->owner;
+        time.cursor = current.cursor;
+        time.exactVpiType = vpiSysFuncCall;
+        auto scope = timeScopeFor(&time);
+        int32_t precision = 0;
+        if (!scope || !globalTimeExponent(time.owner, precision)) {
+          if (!time.owner->errorLevel)
+            setError(time.owner, "simulation time query has no time scale",
+                     vpiNotice);
+          return false;
+        }
+        uint64_t scale = 1;
+        for (int32_t exponent = precision; exponent < scope->timeUnit;
+             ++exponent) {
+          if (scale > UINT64_MAX / 10)
+            return false;
+          scale *= 10;
+        }
+        uint64_t ticks = time.owner->context->schedulerTime;
+        if (timeQuery == VPITimeQuery::Realtime) {
+          double scaled = static_cast<double>(ticks) / static_cast<double>(scale);
+          std::memcpy(result.value.data(), &scaled, sizeof(scaled));
+        } else {
+          // 20.3.1 and 20.3.2: round to the nearest local time unit without
+          // overflowing during rounding, then keep the low bits for $stime.
+          uint64_t rounded = ticks / scale +
+                             (ticks % scale >= scale / 2 + scale % 2);
+          result.value.front() = timeQuery == VPITimeQuery::Stime
+                                     ? static_cast<uint32_t>(rounded)
+                                     : rounded;
+        }
+      } else if (current.info.kind == vpiConstant || sourceCall) {
         VPIFrozenValue frozen{};
         if (talos_rt_cached_vpi_frozen_value(
                 handle->owner->context, current.cursor, &frozen) != TALOS_RT_OK)
@@ -7449,9 +7485,11 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
   VPIExpressionInfo expression{};
   // Constant calls read their frozen result through the packed value path.
   if (source.form == VPIObjectForm::Design &&
-      !talos::reflection::isVPILexicalFunctionCall(source.exactType) &&
       talos_rt_cached_vpi_expression(handle->owner->context, source.cursor,
-                                     &expression) == TALOS_RT_OK)
+                                     &expression) == TALOS_RT_OK &&
+      (!talos::reflection::isVPILexicalFunctionCall(source.exactType) ||
+       talos::reflection::vpiTimeQuery(expression.kind, expression.code) !=
+           talos::reflection::VPITimeQuery::None))
     return readExpressionValue(handle, expression, value, unknown);
   if (source.form == VPIObjectForm::SnapshotValue) {
     if (!handle->snapshot->readable) {
@@ -17299,7 +17337,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
         (type == vpiFuncCall ||
          (type == vpiSysFuncCall &&
           talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
-                                         &call) == TALOS_RT_OK))) {
+                                         &call) == TALOS_RT_OK &&
+          talos::reflection::vpiTimeQuery(call.kind, call.code) ==
+              talos::reflection::VPITimeQuery::None))) {
       VPIFrozenValue frozen{};
       if (talos_rt_cached_vpi_frozen_value(
               handle->owner->context, handle->cursor, &frozen) != TALOS_RT_OK) {

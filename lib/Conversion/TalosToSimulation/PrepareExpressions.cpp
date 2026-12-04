@@ -795,14 +795,19 @@ VPIExpressionMaterializer::resolveImpl(
       selector == uint32_t(Kind::NamedEvent) &&
       isa<semantic::SVElementSelectExpressionOp>(expression))
     return declarations.resolveNamedEventElement(expression);
-  auto integral = [](Type type) {
+  // An argument of a system task or function call (37.42).
+  bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
+                            (ownerKind == uint32_t(Kind::SysTaskCall) ||
+                             ownerKind == uint32_t(Kind::SysFuncCall));
+  auto integral = [systemCallArgument](Type type) {
     for (;;) {
       if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))
         type = array.getElementType();
       else if (auto array = dyn_cast<semantic::PackedArrayType>(type))
         type = array.getElementType();
       else
-        return isa<semantic::IntegralType, semantic::LogicType>(type);
+        return isa<semantic::IntegralType, semantic::LogicType>(type) ||
+               (systemCallArgument && isa<semantic::TimeType>(type));
     }
   };
   auto binary64 = [](Type type) {
@@ -850,10 +855,6 @@ VPIExpressionMaterializer::resolveImpl(
     plan.front().sourceOnly = true;
     plan.front().sourceFlags = reflection::expressionOneStep;
   }
-  // An argument of a system task or function call (37.42).
-  bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
-                            (ownerKind == uint32_t(Kind::SysTaskCall) ||
-                             ownerKind == uint32_t(Kind::SysFuncCall));
   // IEEE 1800-2023 37.42: a system task or function argument may also be an
   // omitted argument, null, or a scope.
   if (systemCallArgument) {
@@ -1814,6 +1815,16 @@ VPIExpressionMaterializer::resolveImpl(
         return unsupported();
       kind = uint32_t(Kind::Constant);
       code = time ? reflection::vpiTimeConstant : reflection::vpiRealConstant;
+    } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
+               systemCallArgument && call && call.getIsSystemCall() &&
+               reflection::vpiTimeQuery(call.getCalleeName()) !=
+                   reflection::VPITimeQuery::None &&
+               getChildren(call).empty()) {
+      // IEEE 1800-2023 20.3 and 37.42 detail 7: retain the call and its type.
+      // The VPI evaluator reads its time only when the application asks.
+      kind = uint32_t(Kind::SysFuncCall);
+      code = uint32_t(reflection::vpiTimeQuery(call.getCalleeName()));
+      plan[index].systemCallSpelling = call.getCalleeNameAttr();
     } else if (isa<semantic::SVStringLiteralOp>(source) && systemCallArgument) {
       // IEEE 1800-2023 5.9: an unsigned integral constant of eight bits per
       // character; 37.42 detail 8: a vpiConstant of vpiConstType
@@ -1986,8 +1997,10 @@ VPIExpressionMaterializer::resolveImpl(
           !clockingSkew && kind == uint32_t(Kind::Operation) && sourceType &&
           binary64(sourceType.getValue()) &&
           reflection::vpiRealArithmeticArity(code) != 0;
+      bool liveRealtime = reflection::vpiTimeQuery(kind, code) ==
+                          reflection::VPITimeQuery::Realtime;
       bool floating = sourceType && binary64(sourceType.getValue()) &&
-                      (floatingLiteral ||
+                      (floatingLiteral || liveRealtime ||
                        (kind == uint32_t(Kind::Operation) &&
                         code == reflection::vpiMinTypMaxOperation) ||
                        plan[index].realArithmetic);
@@ -3634,8 +3647,12 @@ LogicalResult materializeProceduralExpressionRelations(
         // here rather than read as nothing at run time.
         auto containsCall = [](Operation *argument) {
           return argument
-              ->walk([](semantic::SVCallExpressionOp) {
-                return WalkResult::interrupt();
+              ->walk([](semantic::SVCallExpressionOp call) {
+                return call.getIsSystemCall() &&
+                               reflection::vpiTimeQuery(call.getCalleeName()) !=
+                                   reflection::VPITimeQuery::None
+                           ? WalkResult::advance()
+                           : WalkResult::interrupt();
               })
               .wasInterrupted();
         };
