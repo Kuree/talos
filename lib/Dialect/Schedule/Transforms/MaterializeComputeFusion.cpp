@@ -5305,7 +5305,10 @@ mapPreemptionSites(ArrayRef<analysis::ActivationRegionStep> preemptions,
   return sites;
 }
 
-void materializeRearmInterleavings(sim::SimDesignOp design) {
+/// `bodyCuts`: the compiler's inventory of writers is complete, so a
+/// source-ordered cut inside a body can be certified; otherwise only virtual
+/// re-arms after complete bodies are realized.
+void materializeRearmInterleavings(sim::SimDesignOp design, bool bodyCuts) {
   analysis::HandleDataflowAnalysis handles(design);
   handles.prepare(design);
   analysis::ControlActivationAnalysis controlActivations(design);
@@ -5484,13 +5487,27 @@ void materializeRearmInterleavings(sim::SimDesignOp design) {
     // A source-ordered cut settles in one pass but needs prefix-input
     // proofs. Whole bodies with virtual re-arms and net-change rechecks need
     // none and remain the fallback (IEEE 1800-2023 4.7, 9.4.2).
+    //
+    // A body cut's prefix-input proof covers the design's own writers only.
+    // With --vpi=full, a foreign write can also land in the handoff window:
+    // a vpiNoDelay put from a cbValueChange callback that a peer's write
+    // triggers, or from a context import that a process running in the
+    // window calls (IEEE 1800-2023 38.34, 38.36.1). A write to an input read
+    // before the cut would occur while the event control is unarmed and be
+    // lost (9.4.2). A virtual re-arm compares its watched values after the
+    // window, whoever wrote them.
+    auto realizable = [&](const Encoding &encoding) {
+      return bodyCuts || llvm::all_of(encoding.sites, [](Operation *site) {
+               return sim::isSuspensionOp(site);
+             });
+    };
     CohortPlan cohortPlan;
     for (const auto *activation : cohort)
       cohortPlan.members.push_back(sources.lookup(activation));
     if (hasOrdered)
-      if (auto encoding = encode(true))
+      if (auto encoding = encode(true); encoding && realizable(*encoding))
         cohortPlan.alternatives.push_back(std::move(*encoding));
-    if (auto encoding = encode(false))
+    if (auto encoding = encode(false); encoding && realizable(*encoding))
       cohortPlan.alternatives.push_back(std::move(*encoding));
     if (cohortPlan.alternatives.empty() ||
         llvm::is_contained(cohortPlan.members, sim::SimFuncOp{}))
@@ -5792,14 +5809,15 @@ void materializeRearmInterleavings(sim::SimDesignOp design) {
 void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
   auto originalGraph = design.getComputeGraphAttr();
-  bool rearm = interleaveRearms && originalGraph &&
-               originalGraph.getWorkers() == 1 &&
-               originalGraph.getVpi() != schedule::ComputeVPIMode::Full;
+  bool rearm =
+      interleaveRearms && originalGraph && originalGraph.getWorkers() == 1;
+  bool bodyCuts = analysis::SimulationVPIAnalysis::compute(design)
+                      .preservesStaticDependencies();
   // Fusion analyses below are destroyed first. The new query then sees the
   // final original owners; materialized evaluators are never preempted.
   llvm::scope_exit finishRearms([&] {
     if (rearm)
-      materializeRearmInterleavings(design);
+      materializeRearmInterleavings(design, bodyCuts);
   });
   // One mutable index serves every cohort and standalone activation. Keep
   // creations and rejected clones in sync so lookup is independent of the
