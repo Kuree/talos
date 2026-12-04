@@ -15,6 +15,7 @@
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -166,10 +167,10 @@ ControlActivationAnalysis::ControlActivationAnalysis(sim::SimDesignOp design) {
           callers[callee].push_back(function);
         else
           mayReport(function);
-      } else if (isa<sim::SimDeferredEnqueueOp, sim::SimDPICallOp,
-                     sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                     sim::SimClassVirtualTaskCallOp, sim::SimVPICallPrepareOp,
-                     CallOpInterface>(op))
+      } else if (mayRunForeignDesignCode(op) ||
+                 isa<sim::SimDeferredEnqueueOp, sim::SimClassDirectCallOp,
+                     sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp,
+                     sim::SimVPICallPrepareOp, CallOpInterface>(op))
         mayReport(function);
     });
   }

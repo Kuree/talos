@@ -107,8 +107,9 @@ struct TalosSimRefineContinuousSensitivityPass
     // Overrides also invalidate the ordinary continuous-assignment contract.
     if (design
             .walk([](Operation *op) {
-              return isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
-                         sim::SimReleaseOverrideOp, sim::SimDPICallOp>(op)
+              return analysis::mayRunForeignDesignCode(op) ||
+                             isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
+                                 sim::SimReleaseOverrideOp>(op)
                          ? WalkResult::interrupt()
                          : WalkResult::advance();
             })

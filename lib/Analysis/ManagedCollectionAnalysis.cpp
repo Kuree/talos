@@ -1,6 +1,7 @@
 //===- ManagedCollectionAnalysis.cpp - Managed heap collection points ----===//
 
 #include "talos/Analysis/ManagedCollectionAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -416,8 +417,9 @@ bool mayAllocateManagedStorage(Operation *operation) {
 }
 
 bool isCompiledCall(Operation *operation) {
-  return isa<sim::SimCallOp, sim::SimClassDirectCallOp,
-             sim::SimClassVirtualCallOp, sim::SimDPICallOp,
+  return mayRunForeignDesignCode(operation) ||
+         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
+             sim::SimClassVirtualCallOp,
              schedule::NativeSynchronousClassCallOp>(operation);
 }
 

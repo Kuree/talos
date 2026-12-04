@@ -748,7 +748,7 @@ static bool finishEvalBody(sim::SimDesignOp design, sim::SimFuncOp function,
             isa<sim::SimControlEnterOp, sim::SimControlLeaveOp>(op))
           return WalkResult::advance();
         if (analysis::observesExecutingThread(op) ||
-            isa<sim::SimCallOp, sim::SimDPICallOp>(op))
+            analysis::mayRunForeignDesignCode(op) || isa<sim::SimCallOp>(op))
           return WalkResult::interrupt();
         return (isMemoryEffectFree(op) ||
                 isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimNetReadOp,
@@ -1876,10 +1876,11 @@ uint64_t localizeActivationStorage(
       function
           .walk([](Operation *op) {
             return sim::isSuspensionOp(op) ||
+                           analysis::mayRunForeignDesignCode(op) ||
                            isa<sim::SimTaskCallOp, sim::SimClassDirectCallOp,
                                sim::SimClassVirtualCallOp,
-                               sim::SimClassVirtualTaskCallOp,
-                               sim::SimDPICallOp, sim::SimSpawnOp>(op)
+                               sim::SimClassVirtualTaskCallOp, sim::SimSpawnOp>(
+                               op)
                        ? WalkResult::interrupt()
                        : WalkResult::advance();
           })
@@ -2416,10 +2417,12 @@ promotePrivateStaticTemporaries(sim::SimFuncOp function,
   bool mayReenter =
       function
           .walk([](Operation *operation) {
-            return isa<sim::SimCallOp, sim::SimTaskCallOp,
-                       sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                       sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp,
-                       sim::SimSpawnOp>(operation)
+            return analysis::mayRunForeignDesignCode(operation) ||
+                           isa<sim::SimCallOp, sim::SimTaskCallOp,
+                               sim::SimClassDirectCallOp,
+                               sim::SimClassVirtualCallOp,
+                               sim::SimClassVirtualTaskCallOp, sim::SimSpawnOp>(
+                               operation)
                        ? WalkResult::interrupt()
                        : WalkResult::advance();
           })

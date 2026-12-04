@@ -11,6 +11,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -301,12 +302,15 @@ struct Lowering {
                           "indirect work is not implemented");
             return WalkResult::interrupt();
           }
-          if (auto call = dyn_cast<sim::SimDPICallOp>(op))
-            if (call.getIsContext()) {
-              call.emitError("retention process selection through context DPI "
-                             "calls is not implemented");
-              return WalkResult::interrupt();
-            }
+          if (analysis::mayRunForeignDesignCode(op, /*contextOnly=*/true)) {
+            op->emitError(
+                isa<sim::SimDPICallOp>(op)
+                    ? "retention process selection through context DPI calls "
+                      "is not implemented"
+                    : "retention process selection through user-defined "
+                      "system tasks is not implemented");
+            return WalkResult::interrupt();
+          }
           if (!isa<sim::SimCallOp, sim::SimTaskCallOp,
                    sim::SimClassDirectCallOp>(op))
             return WalkResult::advance();

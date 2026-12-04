@@ -15,6 +15,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -282,10 +283,10 @@ LogicalResult synchronousHelper(sim::SimCallOp call) {
         return WalkResult::interrupt();
       }
       bool asynchronous =
-          sim::isSuspensionOp(op) ||
+          sim::isSuspensionOp(op) || analysis::mayRunForeignDesignCode(op) ||
           isa<sim::SimSpawnOp, sim::SimTaskCallOp,
-              sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp,
-              sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp>(op);
+              sim::SimClassVirtualTaskCallOp, sim::SimClassDirectCallOp,
+              sim::SimClassVirtualCallOp>(op);
       if (auto interface = dyn_cast<MemoryEffectOpInterface>(op)) {
         SmallVector<MemoryEffects::EffectInstance> effects;
         interface.getEffects(effects);
@@ -1486,9 +1487,9 @@ struct Lowering {
         if (auto call = dyn_cast<sim::SimCallOp>(op))
           if (failed(synchronousHelper(call)))
             return WalkResult::interrupt();
-        if (isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                sim::SimClassVirtualTaskCallOp, sim::SimTaskCallOp,
-                sim::SimDPICallOp>(op)) {
+        if (analysis::mayRunForeignDesignCode(op) ||
+            isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+                sim::SimClassVirtualTaskCallOp, sim::SimTaskCallOp>(op)) {
           // These calls do not expose the closed synchronous body audited
           // above. In particular an indirect method can enqueue an NBA that
           // would escape this domain's epoch and cancellation instrumentation.

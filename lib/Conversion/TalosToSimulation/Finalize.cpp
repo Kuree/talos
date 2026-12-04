@@ -1,6 +1,7 @@
 //===- Finalize.cpp - Verify the executable simulation boundary ---------===//
 
 #include "Detail.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Frontend/UPF.h"
@@ -489,9 +490,10 @@ struct PruneUnusedInitializationBindingsPass
       if (auto function = dyn_cast<sim::SimFuncOp>(operation))
         observable |= function.isExternal();
       observable |=
-          isa<sim::SimDPICallOp, sim::SimProcessCurrentOp,
-              sim::SimProcessRandomStateOp, sim::SimProcessSetRandomStateOp,
-              sim::SimProcessControlOp>(operation);
+          analysis::mayRunForeignDesignCode(operation) ||
+          isa<sim::SimProcessCurrentOp, sim::SimProcessRandomStateOp,
+              sim::SimProcessSetRandomStateOp, sim::SimProcessControlOp>(
+              operation);
       if (auto interface = dyn_cast<MemoryEffectOpInterface>(operation)) {
         SmallVector<MemoryEffects::EffectInstance> effects;
         interface.getEffects(effects);

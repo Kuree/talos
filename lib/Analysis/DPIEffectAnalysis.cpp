@@ -17,6 +17,12 @@ using namespace mlir;
 
 namespace talos::analysis {
 
+bool mayRunForeignDesignCode(Operation *operation, bool contextOnly) {
+  if (auto call = dyn_cast<sim::SimDPICallOp>(operation))
+    return !contextOnly || call.getIsContext();
+  return isa<sim::SimVPIUserSystemTaskOp>(operation);
+}
+
 namespace {
 
 /// Effects a transparent export closure may have: values, its own locals and
@@ -60,9 +66,9 @@ bool isTransparentOperation(Operation *operation) {
   // A call is judged by its callee, which the closure walk visits.
   if (isa<sim::SimCallOp>(operation))
     return true;
-  if (sim::isSuspensionOp(operation) ||
+  if (sim::isSuspensionOp(operation) || mayRunForeignDesignCode(operation) ||
       isa<sim::SimSpawnOp, sim::SimProcessControlOp, sim::SimControlDisableOp,
-          sim::SimDPICallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp,
+          sim::SimTaskCallOp, sim::SimClassDirectCallOp,
           sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(
           operation))
     return false;
@@ -130,12 +136,13 @@ DPIEffectAnalysis::DPIEffectAnalysis(sim::SimDesignOp design) {
   else
     transparentExports = exportClosuresAreTransparent(design);
   transparentContext = vpiOff && transparentExports;
-  opaqueCalls = anyNested<sim::SimDPICallOp>(
-      design, [&](sim::SimDPICallOp call) { return mayAccessDesign(call); });
+  opaqueCalls = anyNested<Operation *>(
+      design, [&](Operation *op) { return mayAccessDesign(op); });
 }
 
-bool DPIEffectAnalysis::mayAccessDesign(sim::SimDPICallOp call) const {
-  return call.getIsContext() && !transparentContext;
+bool DPIEffectAnalysis::mayAccessDesign(Operation *operation) const {
+  return !transparentContext &&
+         mayRunForeignDesignCode(operation, /*contextOnly=*/true);
 }
 
 bool DPIEffectAnalysis::mayReachDesignThroughExports(

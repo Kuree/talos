@@ -9,6 +9,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "talos/Analysis/ActivationPhaseAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
@@ -220,9 +221,10 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
   // block. Bind the individual source accesses as well, so an opaque read
   // or write cannot reach a named queue through a different address family.
   auto opaque = [&](Operation *op) {
-    if (isa<sim::SimDumpVarsOp, sim::SimDumpAllOp, sim::SimDumpControlOp,
+    if (analysis::mayRunForeignDesignCode(op) ||
+        isa<sim::SimDumpVarsOp, sim::SimDumpAllOp, sim::SimDumpControlOp,
             sim::SimDumpFlushOp, sim::SimDumpPortsOp,
-            sim::SimDumpPortsControlOp, sim::SimDPICallOp, sim::SimOverrideOp,
+            sim::SimDumpPortsControlOp, sim::SimOverrideOp,
             sim::SimReleaseOverrideOp, sim::SimDynamicOverrideOp,
             sim::SimSupplyControlOp, sim::SimPowerCancelNBAOp,
             sim::SimPowerNBAOp, sim::SimPowerNBAViewOp>(op))

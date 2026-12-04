@@ -2,6 +2,7 @@
 
 #include "../SimulationToLLVMCoroutine/SimulationNBALowering.h"
 #include "../SimulationToLLVMCoroutine/SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
@@ -333,8 +334,9 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
             else
               facts.foreignCalls = true;
           }
-          if (isa<sim::SimDPICallOp, sim::SimClassDirectCallOp,
-                  sim::SimClassVirtualCallOp>(operation))
+          if (analysis::mayRunForeignDesignCode(operation) ||
+              isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp>(
+                  operation))
             facts.foreignCalls = true;
         });
       });

@@ -2,6 +2,7 @@
 
 #include "BytecodeRegisterPlanning.h"
 
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -72,10 +73,11 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         for (Value result : operation.getResults())
           consider(result);
 
-        if (isa<BranchOpInterface, sim::SimCallOp, sim::SimTaskCallOp,
+        if (analysis::mayRunForeignDesignCode(&operation) ||
+            isa<BranchOpInterface, sim::SimCallOp, sim::SimTaskCallOp,
                 sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp,
-                sim::SimSpawnOp, sim::SimReturnOp>(operation)) {
+                sim::SimClassVirtualTaskCallOp, sim::SimSpawnOp,
+                sim::SimReturnOp>(operation)) {
           for (Value operand : operation.getOperands())
             force(operand);
           for (Value result : operation.getResults())

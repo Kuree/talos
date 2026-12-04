@@ -14,6 +14,7 @@
 
 #include "../../../Conversion/SimulationToSchedule/NativePipeline.h"
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/PersistentIntMap.h"
@@ -349,10 +350,9 @@ private:
       }
       // IEEE 1800-2023 35.5.3: a context import may call exported subroutines
       // or VPI, which may write any state.
-      if (resource == sim::ExternalResource::get())
-        if (auto dpi = dyn_cast<sim::SimDPICallOp>(op);
-            dpi && dpi.getIsContext())
-          return State();
+      if (resource == sim::ExternalResource::get() &&
+          analysis::mayRunForeignDesignCode(op, /*contextOnly=*/true))
+        return State();
       // Writes to the scheduler, heap, I/O and other runtime resources do
       // not change design state now; NBA updates apply in a later region
       // (4.9.4). An unnamed resource may be anything.

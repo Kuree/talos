@@ -298,7 +298,7 @@ void removeDeadPrivateStores(sim::SimDesignOp design) {
   for (auto function : design.getOps<sim::SimFuncOp>()) {
     auto facts = handles.derive(function);
     function.walk([&](Operation *op) {
-      foreign |= isa<sim::SimDPICallOp>(op);
+      foreign |= analysis::mayRunForeignDesignCode(op);
       if (auto call = dyn_cast<sim::SimCallOp>(op)) {
         auto callee = symbols.lookupSymbolIn<sim::SimFuncOp>(
             design, call.getCalleeAttr());

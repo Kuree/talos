@@ -1097,6 +1097,8 @@ public:
               sim::SimAssertionControlDynamicOp>(op))
         llvm::errs() << "talos final report proof: control boundary "
                      << op->getName() << '\n';
+      if (analysis::mayRunForeignDesignCode(op) && !isa<sim::SimDPICallOp>(op))
+        controlled = true;
       if (auto call = dyn_cast<sim::SimDPICallOp>(op)) {
         if (debug && foreign.mayReachDesignThroughExports(call))
           llvm::errs() << "talos final report proof: context export boundary "
@@ -1134,7 +1136,8 @@ public:
       if (!canonical ||
           isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimRefStoreOp,
               sim::SimDriverDriveOp, sim::SimNBAEnqueueOp, sim::SimRefCopyOp,
-              sim::SimRefAllocOp, sim::SimDisplayOp, sim::SimDPICallOp>(op))
+              sim::SimRefAllocOp, sim::SimDisplayOp>(op) ||
+          analysis::mayRunForeignDesignCode(op))
         return;
       sim::SimFuncOp callee;
       if (auto call = dyn_cast<sim::SimCallOp>(op))

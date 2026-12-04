@@ -4,6 +4,7 @@
 #include "SimulationTableProcess.h"
 #include "SimulationProcessCoroutineLowering.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -61,8 +62,8 @@ analyzeTableProcess(sim::SimFuncOp function,
             if (op == function.getOperation())
               return WalkResult::advance();
             StringRef name = op->getName().getStringRef();
-            if (isa<CallOpInterface, sim::SimRefAllocOp, sim::SimSpawnOp,
-                    sim::SimDPICallOp>(op) ||
+            if (analysis::mayRunForeignDesignCode(op) ||
+                isa<CallOpInterface, sim::SimRefAllocOp, sim::SimSpawnOp>(op) ||
                 name.starts_with("simulation.control.") ||
                 name.starts_with("simulation.process.") ||
                 llvm::any_of(op->getOperandTypes(), unsafeType) ||

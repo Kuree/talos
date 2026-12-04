@@ -6,6 +6,7 @@
 #include "NativeStateAccess.h"
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
@@ -1216,7 +1217,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
         bool terminalWait = isTerminalWait(block);
         for (Operation &operation : *block) {
           if ((sim::isSuspensionOp(&operation) && !terminalWait) ||
-              isa<sim::SimReturnOp, sim::SimDPICallOp>(operation)) {
+              isa<sim::SimReturnOp>(operation) ||
+              analysis::mayRunForeignDesignCode(&operation)) {
             supported = false;
             break;
           }

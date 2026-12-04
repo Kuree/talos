@@ -1,6 +1,7 @@
 //===- NativeMethodEligibilityAnalysis.cpp - Native method closures -------===//
 
 #include "talos/Analysis/NativeMethodEligibilityAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -96,9 +97,10 @@ NativeMethodEligibilityAnalysis::NativeMethodEligibilityAnalysis(
           isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>(operation);
       if (((!taskCall || function.getEntryKind() != sim::EntryKind::Task) &&
            sim::isSuspensionOp(operation)) ||
-          isa<sim::SimControlNonlocalExitOp, sim::SimDPICallOp,
-              sim::SimFinishOp, sim::SimStopOp, sim::SimFatalOp,
-              sim::SimErrorOp, sim::SimProgramExitOp>(operation))
+          mayRunForeignDesignCode(operation) ||
+          isa<sim::SimControlNonlocalExitOp, sim::SimFinishOp, sim::SimStopOp,
+              sim::SimFatalOp, sim::SimErrorOp, sim::SimProgramExitOp>(
+              operation))
         reject(index);
       StringRef callee;
       if (auto call = dyn_cast<sim::SimCallOp>(operation))

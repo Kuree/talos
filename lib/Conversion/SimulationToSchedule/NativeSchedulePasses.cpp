@@ -306,8 +306,8 @@ bool hasOnlyConstantDPIQueryExports(ModuleOp module) {
       if (operation == function.getOperation())
         return;
       valid &=
-          operation->getNumRegions() == 0 &&
-          !isa<CallOpInterface, sim::SimDPICallOp>(operation) &&
+          operation->getNumRegions() == 0 && !isa<CallOpInterface>(operation) &&
+          !analysis::mayRunForeignDesignCode(operation) &&
           isMemoryEffectFree(operation) &&
           llvm::all_of(operation->getOperandTypes(),
                        analysis::isPlainValueType) &&
@@ -995,9 +995,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         runtimeCalendar && !vpi.allowsRead() && !hasDPIExports &&
         native::has<native::ClosedExecutable>(module) &&
         !metadataDesign
-             .walk([](sim::SimDPICallOp call) {
-               return call.getIsContext() ? WalkResult::interrupt()
-                                          : WalkResult::advance();
+             .walk([](Operation *op) {
+               return analysis::mayRunForeignDesignCode(op,
+                                                        /*contextOnly=*/true)
+                          ? WalkResult::interrupt()
+                          : WalkResult::advance();
              })
              .wasInterrupted();
     auto hotFor =

@@ -4,12 +4,21 @@
 #ifndef TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 #define TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 
+namespace mlir {
+class Operation;
+}
+
 namespace talos::sim {
 class SimDesignOp;
 class SimDPICallOp;
 } // namespace talos::sim
 
 namespace talos::analysis {
+
+/// A VPI user task or a DPI import. Pass contextOnly when the hazard requires
+/// access beyond the import's C arguments and results.
+bool mayRunForeignDesignCode(mlir::Operation *operation,
+                             bool contextOnly = false);
 
 /// Classifies DPI imports that can affect design state beyond their operands.
 /// Non-context imports are local to their value arguments. With VPI off, a
@@ -28,11 +37,12 @@ public:
   /// Record export transparency on `design` from its current summaries.
   static void record(sim::SimDesignOp design);
 
-  /// Whether `call` may access or control design state through foreign code.
-  bool mayAccessDesign(sim::SimDPICallOp call) const;
+  /// Whether `operation` may access or control design state through foreign
+  /// code.
+  bool mayAccessDesign(mlir::Operation *operation) const;
   /// Whether `call` may do so through an export, ignoring VPI.
   bool mayReachDesignThroughExports(sim::SimDPICallOp call) const;
-  /// Whether some DPI call of the design may access design state.
+  /// Whether some foreign call of the design may access design state.
   bool anyCallMayAccessDesign() const { return opaqueCalls; }
   /// Whether every export closure is transparent in the sense above.
   bool exportsAreTransparent() const { return transparentExports; }

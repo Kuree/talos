@@ -1,5 +1,6 @@
 //===- PublicationBarriers.cpp - Event-time snapshot boundaries ---------===//
 
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -239,12 +240,15 @@ struct PrepareUPFSnapshotPublicationsPass
       function.walk([&](Operation *operation) {
         if (operation == function)
           return;
-        if (auto call = dyn_cast<sim::SimDPICallOp>(operation)) {
-          if (call.getIsContext()) {
-            call.emitError("snapshot publication boundaries for context DPI "
-                           "imports are not implemented");
-            invalid = true;
-          }
+        if (analysis::mayRunForeignDesignCode(operation,
+                                              /*contextOnly=*/true)) {
+          operation->emitError(
+              isa<sim::SimDPICallOp>(operation)
+                  ? "snapshot publication boundaries for context DPI imports "
+                    "are not implemented"
+                  : "snapshot publication boundaries for user-defined system "
+                    "tasks are not implemented");
+          invalid = true;
         }
         if (isa<sim::SimPublicationBatchBeginOp, sim::SimPublicationBatchEndOp>(
                 operation))

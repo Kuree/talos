@@ -1,4 +1,5 @@
 #include "talos/Analysis/ThreadObservationAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -24,14 +25,16 @@ bool observesExecutingThread(Operation *operation) {
           schedule::NativeSpawnOp, sim::SimCovergroupClockingSpawnOp>(
           operation))
     return true;
-  if (auto dpi = dyn_cast<sim::SimDPICallOp>(operation))
-    return dpi.getIsContext();
+  if (mayRunForeignDesignCode(operation, /*contextOnly=*/true))
+    return true;
   // Native preparation lowers some of the operations above, and DPI imports,
   // to runtime calls before eval owners are planned.
   auto call = dyn_cast<LLVM::CallOp>(operation);
   std::optional<StringRef> callee = call ? call.getCallee() : std::nullopt;
   return callee &&
-         hasNativeRuntimeEffect(*callee, native_runtime::ObservesThread);
+         (hasNativeRuntimeEffect(*callee, native_runtime::ObservesThread) ||
+          *callee ==
+              getNativeRuntimeSymbol(NativeRuntimeEntry::VpiUserSystemTask));
 }
 
 bool observesStartupWorkers(Operation *root) {
@@ -43,8 +46,7 @@ bool observesStartupWorkers(Operation *root) {
                 sim::SimVPIFrameEnterOp, sim::SimVPIFrameEnterPreparedOp,
                 sim::SimVPIFrameEnterForeignOp>(op))
           return WalkResult::interrupt();
-        if (auto call = dyn_cast<sim::SimDPICallOp>(op);
-            call && call.getIsContext())
+        if (mayRunForeignDesignCode(op, /*contextOnly=*/true))
           return WalkResult::interrupt();
         return WalkResult::advance();
       })

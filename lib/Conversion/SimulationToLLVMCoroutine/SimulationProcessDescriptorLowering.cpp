@@ -2,6 +2,7 @@
 
 #include "SimulationProcessWrapperLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -65,8 +66,9 @@ bool scanUnmanagedNativeBody(sim::SimFuncOp function,
                 if (auto call = dyn_cast<sim::SimCallOp>(operation))
                   return unmanagedCall(call) ? WalkResult::advance()
                                              : WalkResult::interrupt();
-                return isa<CallOpInterface, sim::SimGCSafepointOp,
-                           sim::SimDPICallOp>(operation)
+                return analysis::mayRunForeignDesignCode(operation) ||
+                               isa<CallOpInterface, sim::SimGCSafepointOp>(
+                                   operation)
                            ? WalkResult::interrupt()
                            : WalkResult::advance();
               })
