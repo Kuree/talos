@@ -6110,11 +6110,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;
-        // A call without a packed result (a task, a void function, a match
-        // item) is an untyped leaf.
-        if (!index &&
-            (semantic || !(isVPIAssertionFormal(object->vpiKind) ||
-                           isa_and_present<sim::SimVPICallDeclOp>(identity))))
+        // A match-item call (a task or void function) is an untyped leaf.
+        // Any other call leaf is a typed function call; the validator rejects
+        // an untyped one.
+        auto call = dyn_cast_if_present<sim::SimVPICallDeclOp>(identity);
+        if (!index && (semantic || !(isVPIAssertionFormal(object->vpiKind) ||
+                                     (call && call.getIsMatchItem()))))
           return std::nullopt;
         type = index.value_or(UINT32_MAX);
       }

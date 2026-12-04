@@ -1510,8 +1510,15 @@ VPIExpressionMaterializer::resolveImpl(
           occurrence.getIsMatchItem() || occurrence.getScopeId() != scope ||
           plan[index].sequenceStrength)
         return unsupported();
-      // An operand needs the call's elaborated result type: integral, or
-      // real where the operator takes a real operand.
+      // The call's elaborated result type gives the expression its value
+      // shape, so a call whose declaration records none is unsupported at
+      // every position. Declarations record real results and those of
+      // isPackedIntegralSemanticType; the other integral results of IEEE
+      // 1800-2023 6.11.1 (packed structures, packed unions, enums) are a
+      // known gap. An operand must be integral, or real where the operator
+      // takes a real operand.
+      if (!occurrence.getVpiTypeAttr())
+        return unsupported();
       if (index != 0) {
         Type type = call.getSemanticType();
         const auto &parent = plan[plan[index].parent];
@@ -1521,8 +1528,7 @@ VPIExpressionMaterializer::resolveImpl(
              parent.code == reflection::vpiPathDelayListOperation ||
              parent.code == reflection::vpiMinTypMaxOperation) &&
             type && binary64(type);
-        if (!occurrence.getVpiTypeAttr() ||
-            (!(type && integral(type)) && !floatingOperand))
+        if (!(type && integral(type)) && !floatingOperand)
           return unsupported();
       }
       plan[index].kind = occurrence.getVpiKind();
