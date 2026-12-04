@@ -190,7 +190,7 @@ TEST(GeneratedDesignDatabase, IntegralExpressionOperators) {
   put("b", 10);
   EXPECT_EQ(bits(widened), "0000001000001000"); // (250+10)<<1, no 8-bit wrap.
   EXPECT_EQ(bits(expression("unsigned_context")), "1111111100000111");
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, widened), "\\a + \\b << 8'b00000001");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, widened), "a + b << 8'b00000001");
   auto operands = vpi_iterate(vpiOperand, widened);
   ASSERT_NE(operands, nullptr);
   auto sum = keep(vpi_scan(operands));
@@ -371,7 +371,7 @@ TEST(GeneratedDesignDatabase, SourceIntegralOperators) {
   auto widened = expressions.at("widened");
   EXPECT_EQ(vpi_get(vpiSize, widened), 16);
   EXPECT_EQ(vpi_get(vpiSigned, widened), 0);
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, widened), "\\a + \\b << 8'b00000001");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, widened), "a + b << 8'b00000001");
   auto operands = children(vpiOperand, widened);
   ASSERT_EQ(operands.size(), 2u);
   EXPECT_EQ(vpi_get(vpiOpType, operands[0]), vpiAddOp);

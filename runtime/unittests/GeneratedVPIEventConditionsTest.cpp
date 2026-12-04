@@ -153,7 +153,7 @@ static void checkEventConditions(unsigned expectedDirect) {
         }
         EXPECT_EQ(vpi_scan(operands), nullptr);
         EXPECT_STREQ(vpi_get_str(vpiDecompile, condition),
-                     "posedge \\clk or negedge \\reset or posedge \\clk ");
+                     "posedge clk or negedge reset or posedge clk");
       } else {
         EXPECT_EQ(operation, vpiIffOp);
         ASSERT_EQ(iffControl, nullptr);
@@ -3129,7 +3129,7 @@ TEST(GeneratedDesignDatabase, PrimitiveAuthoredDelays) {
   EXPECT_EQ(vpi_get(vpiOpType, gateItems[0]), vpiAddOp);
   const char *additionSpelling = vpi_get_str(vpiDecompile, gateItems[0]);
   ASSERT_NE(additionSpelling, nullptr);
-  EXPECT_TRUE(llvm::StringRef(additionSpelling).starts_with("\\D + "));
+  EXPECT_STREQ(additionSpelling, "D + 1");
   auto addition = operands(gateItems[0]);
   ASSERT_EQ(addition.size(), 2u);
   compare(addition[0], specparam);
@@ -3827,7 +3827,7 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelays) {
   EXPECT_EQ(value.value.integer, 4);
   const char *decompiled = vpi_get_str(vpiDecompile, authored);
   ASSERT_NE(decompiled, nullptr);
-  EXPECT_NE(std::string_view(decompiled).find("\\T"), std::string_view::npos);
+  EXPECT_STREQ(decompiled, "T, T + 1");
   std::array<s_vpi_time, 6> values{};
   s_vpi_delay request{};
   request.da = values.data();

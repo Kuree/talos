@@ -3826,7 +3826,8 @@ static void checkLetConcatenations(bool writable) {
   EXPECT_EQ(vpi_compare_objects(nested.front(), formals[2]), 1);
   const char *spelling = vpi_get_str(vpiDecompile, body);
   ASSERT_NE(spelling, nullptr);
-  EXPECT_TRUE(llvm::StringRef(spelling).contains("{ \\right }"));
+  EXPECT_STREQ(spelling,
+               "{ 1'b1 , { copies + 1 { left , { right } } } , 1'b0 }");
 
   auto defaulted = talos::test::findVPIUnitMember(vpiLetDecl, "default_word");
   ASSERT_NE(defaulted, nullptr);

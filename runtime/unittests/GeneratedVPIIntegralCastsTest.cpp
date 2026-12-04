@@ -163,9 +163,9 @@ TEST(GeneratedDesignDatabase, IntegralCasts) {
   EXPECT_EQ(vpi_get(vpiSize, operand[0]), 32);
   EXPECT_EQ(vpi_get(vpiSigned, operand[0]), 0);
   EXPECT_STREQ(vpi_get_str(vpiDecompile, expressions.at("widen")),
-               "signed'(int'(\\a ))");
+               "signed'(int'(a))");
   EXPECT_STREQ(vpi_get_str(vpiDecompile, expressions.at("aliased")),
-               "signed'(8'(\\f ))");
+               "signed'(8'(f))");
   // Re-reading the occurrence observes storage; no evaluated value is cached.
   put("a", 6);
   put("s", 1);

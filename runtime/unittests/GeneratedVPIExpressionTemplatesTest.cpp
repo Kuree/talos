@@ -208,16 +208,10 @@ TEST(GeneratedDesignDatabase, CompactExpressionTemplates) {
   EXPECT_EQ(value(get(vpiRightRange, upper)), 8);
   EXPECT_EQ(vpi_get(vpiConstType, get(vpiLeftRange, upper)), vpiIntConst);
   EXPECT_EQ(vpi_get(vpiConstantSelect, upper), 1);
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, upper),
-               "\\bits [ 32'sb00000000000000000000000000001111 : "
-               "32'sb00000000000000000000000000001000 ]");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, upper), "bits [ 15 : 8 ]");
   const char *decompiled = vpi_get_str(vpiDecompile, leftRhs);
   ASSERT_NE(decompiled, nullptr);
-  EXPECT_EQ(std::string(decompiled),
-            "{ \\bits [ 32'sb00000000000000000000000000001111 : "
-            "32'sb00000000000000000000000000001000 ] , "
-            "\\bits [ 32'sb00000000000000000000000000000111 : "
-            "32'sb00000000000000000000000000000000 ] }");
+  EXPECT_EQ(std::string(decompiled), "{ bits [ 15 : 8 ] , bits [ 7 : 0 ] }");
 
   s_vpi_value rejectedWrite{};
   rejectedWrite.format = vpiIntVal;
@@ -437,8 +431,7 @@ TEST(GeneratedDesignDatabase, ContextualExpressionParameters) {
   }
   EXPECT_EQ(count, 4u);
   EXPECT_TRUE(expectedUses.empty());
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, part),
-               "\\Word [ \\N : 32'sb00000000000000000000000000000000 ]");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, part), "Word [ N : 0 ]");
   for (auto handle : handles)
     vpi_release_handle(handle);
 }

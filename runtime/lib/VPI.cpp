@@ -15850,6 +15850,330 @@ extern "C" TALOS_VPI_EXPORT PLI_INT64 vpi_get64(PLI_INT32 property,
   return vpiUndefined;
 }
 
+// IEEE 1800-2023 Annex B, Table B.1, in byte order.
+static constexpr std::string_view reservedKeywords[] = {
+    "accept_on",
+    "alias",
+    "always",
+    "always_comb",
+    "always_ff",
+    "always_latch",
+    "and",
+    "assert",
+    "assign",
+    "assume",
+    "automatic",
+    "before",
+    "begin",
+    "bind",
+    "bins",
+    "binsof",
+    "bit",
+    "break",
+    "buf",
+    "bufif0",
+    "bufif1",
+    "byte",
+    "case",
+    "casex",
+    "casez",
+    "cell",
+    "chandle",
+    "checker",
+    "class",
+    "clocking",
+    "cmos",
+    "config",
+    "const",
+    "constraint",
+    "context",
+    "continue",
+    "cover",
+    "covergroup",
+    "coverpoint",
+    "cross",
+    "deassign",
+    "default",
+    "defparam",
+    "design",
+    "disable",
+    "dist",
+    "do",
+    "edge",
+    "else",
+    "end",
+    "endcase",
+    "endchecker",
+    "endclass",
+    "endclocking",
+    "endconfig",
+    "endfunction",
+    "endgenerate",
+    "endgroup",
+    "endinterface",
+    "endmodule",
+    "endpackage",
+    "endprimitive",
+    "endprogram",
+    "endproperty",
+    "endsequence",
+    "endspecify",
+    "endtable",
+    "endtask",
+    "enum",
+    "event",
+    "eventually",
+    "expect",
+    "export",
+    "extends",
+    "extern",
+    "final",
+    "first_match",
+    "for",
+    "force",
+    "foreach",
+    "forever",
+    "fork",
+    "forkjoin",
+    "function",
+    "generate",
+    "genvar",
+    "global",
+    "highz0",
+    "highz1",
+    "if",
+    "iff",
+    "ifnone",
+    "ignore_bins",
+    "illegal_bins",
+    "implements",
+    "implies",
+    "import",
+    "incdir",
+    "include",
+    "initial",
+    "inout",
+    "input",
+    "inside",
+    "instance",
+    "int",
+    "integer",
+    "interconnect",
+    "interface",
+    "intersect",
+    "join",
+    "join_any",
+    "join_none",
+    "large",
+    "let",
+    "liblist",
+    "library",
+    "local",
+    "localparam",
+    "logic",
+    "longint",
+    "macromodule",
+    "matches",
+    "medium",
+    "modport",
+    "module",
+    "nand",
+    "negedge",
+    "nettype",
+    "new",
+    "nexttime",
+    "nmos",
+    "nor",
+    "noshowcancelled",
+    "not",
+    "notif0",
+    "notif1",
+    "null",
+    "or",
+    "output",
+    "package",
+    "packed",
+    "parameter",
+    "pmos",
+    "posedge",
+    "primitive",
+    "priority",
+    "program",
+    "property",
+    "protected",
+    "pull0",
+    "pull1",
+    "pulldown",
+    "pullup",
+    "pulsestyle_ondetect",
+    "pulsestyle_onevent",
+    "pure",
+    "rand",
+    "randc",
+    "randcase",
+    "randsequence",
+    "rcmos",
+    "real",
+    "realtime",
+    "ref",
+    "reg",
+    "reject_on",
+    "release",
+    "repeat",
+    "restrict",
+    "return",
+    "rnmos",
+    "rpmos",
+    "rtran",
+    "rtranif0",
+    "rtranif1",
+    "s_always",
+    "s_eventually",
+    "s_nexttime",
+    "s_until",
+    "s_until_with",
+    "scalared",
+    "sequence",
+    "shortint",
+    "shortreal",
+    "showcancelled",
+    "signed",
+    "small",
+    "soft",
+    "solve",
+    "specify",
+    "specparam",
+    "static",
+    "string",
+    "strong",
+    "strong0",
+    "strong1",
+    "struct",
+    "super",
+    "supply0",
+    "supply1",
+    "sync_accept_on",
+    "sync_reject_on",
+    "table",
+    "tagged",
+    "task",
+    "this",
+    "throughout",
+    "time",
+    "timeprecision",
+    "timeunit",
+    "tran",
+    "tranif0",
+    "tranif1",
+    "tri",
+    "tri0",
+    "tri1",
+    "triand",
+    "trior",
+    "trireg",
+    "type",
+    "typedef",
+    "union",
+    "unique",
+    "unique0",
+    "unsigned",
+    "until",
+    "until_with",
+    "untyped",
+    "use",
+    "uwire",
+    "var",
+    "vectored",
+    "virtual",
+    "void",
+    "wait",
+    "wait_order",
+    "wand",
+    "weak",
+    "weak0",
+    "weak1",
+    "while",
+    "wildcard",
+    "wire",
+    "with",
+    "within",
+    "wor",
+    "xnor",
+    "xor",
+};
+static_assert([] {
+  for (size_t index = 1; index != std::size(reservedKeywords); ++index)
+    if (!(reservedKeywords[index - 1] < reservedKeywords[index]))
+      return false;
+  return true;
+}());
+
+// IEEE 1800-2023 5.6 and 5.6.1: a simple identifier is a letter or underscore
+// followed by letters, digits, $ and _; a keyword is not an identifier unless
+// escaped (5.6.2). Any other declared name needs the escaped form, which ends
+// in white space. Escaping every keyword of Table B.1 keeps the spelling an
+// identifier under any `begin_keywords version (22.14).
+static bool needsEscapedSpelling(std::string_view name) {
+  auto start = [](char character) {
+    return (character >= 'a' && character <= 'z') ||
+           (character >= 'A' && character <= 'Z') || character == '_';
+  };
+  if (name.empty() || !start(name.front()))
+    return true;
+  for (char character : name.substr(1))
+    if (!start(character) && !(character >= '0' && character <= '9') &&
+        character != '$')
+      return true;
+  return std::binary_search(std::begin(reservedKeywords),
+                            std::end(reservedKeywords), name);
+}
+
+// The decimal spelling of a known integral constant between 0 and 2^31 - 1.
+// IEEE 1800-2023 5.7.1: an unsized decimal literal is a signed integer of at
+// least 32 bits; Talos gives it exactly 32. With integerTyped, only a 32-bit
+// signed constant is spelled so, keeping the literal's value and type. A
+// temporal bound is a non-negative integer constant whose type does not
+// matter (16.7, 16.9.2, 16.12.10, 16.12.11, 16.12.13).
+static bool decimalConstantSpelling(const talos_rt_context *context,
+                                    talos_rt_design_cursor_v1 cursor,
+                                    bool integerTyped, std::string &result) {
+  VPIFrozenValue value{};
+  if (talos_rt_cached_vpi_frozen_value(context, cursor, &value) !=
+          TALOS_RT_OK ||
+      (value.kindAndFlags & talos::reflection::frozenValueKindMask) !=
+          static_cast<uint32_t>(talos::reflection::FrozenValueKind::Packed) ||
+      !value.bitWidth)
+    return false;
+  const uint64_t bytes = (value.bitWidth - 1) / 8 + 1;
+  if (bytes > UINT64_MAX / 2 || value.payloadSize != bytes * 2)
+    return false;
+  if (integerTyped) {
+    talos_rt_design_cursor_v1 semantic{};
+    talos_rt_design_semantic_type_info_v1 info{};
+    if (value.bitWidth != 32 ||
+        talos_rt_cached_design_semantic_root(context, cursor, &semantic) !=
+            TALOS_RT_OK ||
+        talos_rt_cached_design_semantic_type_info(context, semantic, &info) !=
+            TALOS_RT_OK ||
+        !(info.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED))
+      return false;
+  }
+  uint64_t number = 0;
+  for (uint64_t byte = 0; byte != bytes; ++byte) {
+    if (value.payload[bytes + byte])
+      return false; // An unknown bit has no decimal spelling.
+    if (!value.payload[byte])
+      continue;
+    if (byte >= 4)
+      return false;
+    number |= uint64_t{value.payload[byte]} << (8 * byte);
+  }
+  if (number > INT32_MAX)
+    return false;
+  result = std::to_string(number);
+  return true;
+}
+
 static bool decompileSnapshotScalar(__vpiHandle *handle,
                                     const VPISnapshotValue &value,
                                     std::string &result) {
@@ -15956,14 +16280,17 @@ static bool decompileSnapshot(__vpiHandle *handle,
         stack.pop_back();
         continue;
       }
-      // Escape the exact declared identifier, including keywords and dots.
-      result += "tagged \\" + node.tagName + " ";
+      bool escaped = needsEscapedSpelling(node.tagName);
+      result += escaped ? "tagged \\" : "tagged ";
+      result += node.tagName;
       const VPISnapshotValue *active = nullptr;
       for (const auto *child : node.children)
         if (child->name == node.tagName) {
           active = child;
           break;
         }
+      if (escaped || active)
+        result += ' ';
       if (!active) { // A void tag contains no expression (7.3.2).
         stack.pop_back();
         continue;
@@ -16052,11 +16379,11 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
         std::string_view name(
             reinterpret_cast<const char *>(nameProperty.stringData),
             nameProperty.stringSize);
-        // Escaping every declared identifier also handles escaped keywords
-        // without duplicating the language's keyword table in the runtime.
-        append("\\");
+        bool escape = needsEscapedSpelling(name);
+        if (escape)
+          append("\\");
         append(name);
-        escapedIdentifier = true;
+        escapedIdentifier = escape;
         continue;
       }
       if (item.type == vpiConstant) {
@@ -16072,6 +16399,11 @@ bool decompileSourceExpression(__vpiHandle *handle, std::string &result) {
             append("1step");
             continue;
           }
+        }
+        std::string decimal;
+        if (decimalConstantSpelling(context, item.cursor, true, decimal)) {
+          append(decimal);
+          continue;
         }
         VPIFrozenValue value{};
         talos_rt_design_cursor_v1 semantic{};
@@ -16236,6 +16568,8 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
     std::string token;
     // A token that is a declaration's name rather than fixed syntax.
     bool nameToken = false;
+    // A temporal delay, repetition or range bound.
+    bool bound = false;
     uint32_t parentPrecedence = 0;
     bool parenthesizeEqual = false;
     bool temporalParent = false;
@@ -16254,9 +16588,11 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       text += value;
     };
     auto appendIdentifier = [&](std::string_view identifier) {
-      append("\\");
+      bool escape = needsEscapedSpelling(identifier);
+      if (escape)
+        append("\\");
       append(identifier);
-      escaped = true;
+      escaped = escape;
     };
     auto token = [](std::string value) {
       Pending item;
@@ -16296,6 +16632,12 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         if (talos::reflection::isVPIUnbasedLiteralCode(expression.code)) {
           char spelling[] = {'\'', "01xz"[expression.code & 3]};
           append(std::string_view(spelling, sizeof(spelling)));
+          continue;
+        }
+        std::string decimal;
+        if (item.bound &&
+            decimalConstantSpelling(context, item.cursor, false, decimal)) {
+          append(decimal);
           continue;
         }
         __vpiHandle literal;
@@ -16376,9 +16718,11 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           ordered.push_back(std::move(children[index]));
         };
         auto range = [&](unsigned first) {
+          children[first].bound = true;
           ordered.push_back(std::move(children[first]));
           if (first + 1 != children.size()) {
             ordered.push_back(token(":"));
+            children[first + 1].bound = true;
             ordered.push_back(std::move(children[first + 1]));
           }
         };

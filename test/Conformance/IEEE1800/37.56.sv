@@ -4,39 +4,39 @@
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
 // CHECK: top.ma expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=b
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=b
 // CHECK-NEXT: clocked count=2
 // CHECK: top.merge expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a ##1 b
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=e
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a ##1 b
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=e
 // CHECK-NEXT: clocked count=2
 // CHECK: top.paren expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=b
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=e
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=b
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=e
 // CHECK-NEXT: clocked count=3
 // CHECK: top.inherited expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=b
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=b
 // CHECK-NEXT: clocked count=2
 // CHECK: top.same expr=vpiOperation
 // CHECK-NEXT: clocked count=0
 // CHECK: top.declared expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a ##[2:3] b
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=e
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a ##[2:3] b
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=e
 // CHECK-NEXT: clocked count=2
 // CHECK: top.named_call expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=call leaf_at_c2
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=call leaf_at_c2
 // CHECK-NEXT: clocked count=2
 // CHECK: top.match_decl expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=first_match
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=first_match
 // CHECK-NEXT: clocked count=2
 // CHECK: top.intersect_decl expr=vpiMulticlockSequenceExpr
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c1 seq=a
-// CHECK-NEXT: clocked=vpiClockedSeq event=posedge {{\\?}}c2 seq=intersect
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c1 seq=a
+// CHECK-NEXT: clocked=vpiClockedSeq event=posedge c2 seq=intersect
 // CHECK-NEXT: clocked count=2
 
 module top;

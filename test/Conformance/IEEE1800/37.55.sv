@@ -6,8 +6,8 @@
 // CHECK: assert passed
 // CHECK: assume failed
 // CHECK: covered
-// CHECK: ia type=vpiImmediateAssert deferred=0 final=0 expr=a{{ *}}=={{ *}}{{(1|32'sb0{31}1)}} value=1 stmt=vpiSysTaskCall else=vpiSysTaskCall
-// CHECK: iu type=vpiImmediateAssume deferred=0 final=0 expr=a{{ *}}=={{ *}}{{(0|32'sb0{32})}} value=0 stmt=null else=vpiSysTaskCall
+// CHECK: ia type=vpiImmediateAssert deferred=0 final=0 expr=a == 1 value=1 stmt=vpiSysTaskCall else=vpiSysTaskCall
+// CHECK: iu type=vpiImmediateAssume deferred=0 final=0 expr=a == 0 value=0 stmt=null else=vpiSysTaskCall
 // CHECK: ic type=vpiImmediateCover deferred=0 final=0 expr=a value=1 stmt=vpiSysTaskCall else=null
 // CHECK: d0 type=vpiImmediateAssert deferred=1 final=0 expr=a value=1 stmt=null else=null
 // CHECK: df type=vpiImmediateAssert deferred=1 final=1 expr=a value=1 stmt=null else=null

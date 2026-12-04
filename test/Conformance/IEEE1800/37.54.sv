@@ -4,8 +4,8 @@
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
 // CHECK: top=vpiOperation intersect=1
-// CHECK-NEXT: top decompile=\s (\a , \b ) intersect \a ##[32'b00000000000000000000000000000001:32'b00000000000000000000000000000010] \b {{$}}
-// CHECK-NEXT: calls decompile=\parameter_items ##32'b00000000000000000000000000000001 \pair (\a , \b ){{$}}
+// CHECK-NEXT: top decompile=s(a, b) intersect a ##[1:2] b{{$}}
+// CHECK-NEXT: calls decompile=parameter_items ##1 pair(a, b){{$}}
 // CHECK-NEXT: operand0=vpiSequenceInst decl=s
 // CHECK-NEXT: arg a
 // CHECK-NEXT: arg b

@@ -3,29 +3,29 @@
 // RUN: %clang -c -fPIC %S/Inputs/37.52/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
-// CHECK: pa spec=vpiPropertySpec event=posedge {{\\?}}clk disable=rst expr=vpiOperation
+// CHECK: pa spec=vpiPropertySpec event=posedge clk disable=rst expr=vpiOperation
 // CHECK-NEXT: overlap_imply=1 nexttime=0
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operand b
 // CHECK-NEXT: operands=2
-// CHECK: pn spec=vpiPropertySpec event=negedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK: pn spec=vpiPropertySpec event=negedge clk disable=null expr=vpiOperation
 // CHECK-NEXT: overlap_imply=0 nexttime=1 strong=1
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operands=1
-// CHECK: pw spec=vpiPropertySpec event=negedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK: pw spec=vpiPropertySpec event=negedge clk disable=null expr=vpiOperation
 // CHECK-NEXT: overlap_imply=0 nexttime=1 strong=0
-// CHECK: p0 spec=vpiPropertySpec event=negedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK: p0 spec=vpiPropertySpec event=negedge clk disable=null expr=vpiOperation
 // CHECK-NEXT: overlap_imply=0 nexttime=1 strong=0
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operand 0
 // CHECK-NEXT: operands=2
-// CHECK: pe spec=vpiPropertySpec event=posedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK: pe spec=vpiPropertySpec event=posedge clk disable=null expr=vpiOperation
 // CHECK-NEXT: overlap_imply=0 nexttime=0 strong=1
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operand 2
 // CHECK-NEXT: operand $
 // CHECK-NEXT: operands=3
-// CHECK: pb spec=vpiPropertySpec event=posedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK: pb spec=vpiPropertySpec event=posedge clk disable=null expr=vpiOperation
 // CHECK-NEXT: overlap_imply=0 nexttime=0 strong=0
 // CHECK-NEXT: operand a
 // CHECK-NEXT: operand 1
@@ -44,7 +44,7 @@
 // CHECK-NEXT: sequence operands=1,1,1
 // CHECK: case kind=vpiCaseProperty condition=key
 // CHECK-NEXT: case item=vpiCasePropertyItem labels 0 1 body=vpiClockedProp
-// CHECK-NEXT: nested event=posedge {{\\?}}clk body=a
+// CHECK-NEXT: nested event=posedge clk body=a
 // CHECK-NEXT: case item=vpiCasePropertyItem labels 2 body=vpiReg
 // CHECK-NEXT: case item=vpiCasePropertyItem labels-null body=vpiReg
 // CHECK: sequence formal and actual use property clock=0,0

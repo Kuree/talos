@@ -162,8 +162,7 @@ TEST(GeneratedDesignDatabase, ClassActuals) {
   read(two, 2);
   read(relation(vpiRhs, ordered[1]), 7);
   read(relation(vpiExpr, formals.at("P")), 3);
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, operation),
-               "\\N + 32'sb00000000000000000000000000000010");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, operation), "N + 2");
   EXPECT_EQ(vpi_get(vpiType, relation(vpiRhs, ordered[0])), vpiBitTypespec);
   auto originalQ = relation(vpiExpr, formals.at("Q"));
   ASSERT_NE(originalQ, nullptr);

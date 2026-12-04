@@ -124,8 +124,7 @@ TEST(GeneratedDesignDatabase, SharedParameterDefaults) {
     expressions[index] = expression;
     EXPECT_EQ(vpi_get(vpiType, expression), vpiOperation);
     EXPECT_EQ(vpi_get(vpiOpType, expression), vpiAddOp);
-    EXPECT_STREQ(vpi_get_str(vpiDecompile, expression),
-                 "\\P + 32'sb00000000000000000000000000000001");
+    EXPECT_STREQ(vpi_get_str(vpiDecompile, expression), "P + 1");
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
     auto operands = children(vpiOperand, expression);
     ASSERT_EQ(operands.size(), 2u);

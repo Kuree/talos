@@ -390,10 +390,11 @@ TEST(GeneratedDesignDatabase, SourceBitSelections) {
     if (entry.first != "net_bit")
       EXPECT_EQ(read(rhs), "1");
   }
+  // IEEE 1800-2023 5.6.1: only the name with dots needs the escaped form.
   EXPECT_STREQ(vpi_get_str(vpiDecompile, selections.at("dynamic_bit")),
-               "\\a.with.dot [ \\index ]");
+               "\\a.with.dot [ index ]");
   EXPECT_STREQ(vpi_get_str(vpiDecompile, selections.at("constant_bit")),
-               "\\a.with.dot [ 32'sb00000000000000000000000000000111 ]");
+               "\\a.with.dot [ 7 ]");
   EXPECT_EQ(vpi_compare_objects(
                 keep(vpi_handle(vpiParent, selections.at("parameter_bit"))),
                 named("top.P")),

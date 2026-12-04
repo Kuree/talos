@@ -5,7 +5,7 @@
 // RUN: %t.exe
 // CHECK: block type=vpiClockingBlock name=cb
 // CHECK: full=top.cb
-// CHECK: event=posedge {{(\\)?clk *$}}
+// CHECK: event=posedge clk{{$}}
 // CHECK: default input_skew=2 output_skew=3 input_edge_none=1 output_edge_none=1
 // CHECK: default_clocking=cb
 // CHECK-DAG: io a input=1 output=0 expr=a input_skew=2 input_neg=0

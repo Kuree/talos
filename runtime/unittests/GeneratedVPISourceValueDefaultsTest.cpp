@@ -150,7 +150,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
   EXPECT_EQ(vpi_get(vpiSigned, sourceLiteral), 1);
   EXPECT_EQ(vpi_get(vpiSize, sourceLiteral), 32);
   EXPECT_EQ(vpi_get(vpiConstType, sourceLiteral), vpiIntConst);
-  EXPECT_EQ(decompile(sourceLiteral), binary(4));
+  EXPECT_EQ(decompile(sourceLiteral), "4");
   auto sourceAdd = keep(vpi_handle(vpiExpr, source[2]));
   EXPECT_EQ(vpi_get(vpiOpType, sourceAdd), vpiAddOp);
   EXPECT_STREQ(vpi_get_str(vpiOpType, sourceAdd), "vpiAddOp");
@@ -160,7 +160,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
   EXPECT_EQ(vpi_get(vpiType, sourceOperands[0]), vpiParameter);
   EXPECT_EQ(vpi_compare_objects(sourceOperands[0], source[0]), 1);
   EXPECT_EQ(integer(sourceOperands[1]), 2);
-  EXPECT_EQ(decompile(sourceAdd), "\\N + " + binary(2));
+  EXPECT_EQ(decompile(sourceAdd), "N + 2");
 
   auto conditionalClass = unitClass("H");
   EXPECT_EQ(vpi_iterate(vpiClassTypespec, conditionalClass), nullptr);
@@ -172,11 +172,8 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
   const std::array<const char *, 4> conditionalNames{"Simple", "Condition",
                                                      "Left", "Right"};
   const std::array<std::string, 4> conditionalText{
-      "\\N ? " + binary(2) + " : " + binary(3),
-      "(\\N ? " + binary(4) + " : " + binary(5) + ") ? " + binary(6) + " : " +
-          binary(7),
-      "\\N ? (\\N ? " + binary(8) + " : " + binary(9) + ") : " + binary(10),
-      "\\N ? " + binary(11) + " : \\N ? " + binary(12) + " : " + binary(13)};
+      "N ? 2 : 3", "(N ? 4 : 5) ? 6 : 7", "N ? (N ? 8 : 9) : 10",
+      "N ? 11 : N ? 12 : 13"};
   for (size_t index = 0; index != conditionalNames.size(); ++index) {
     SCOPED_TRACE(conditionalNames[index]);
     auto parameter = parameterOfH(conditionalNames[index]);
@@ -227,7 +224,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
     }
     auto original = keep(vpi_handle(vpiExpr, parameters[0]));
     EXPECT_EQ(integer(original), 4);
-    EXPECT_EQ(decompile(parameters[0]), "\\P ");
+    EXPECT_EQ(decompile(parameters[0]), "P");
     EXPECT_EQ(vpi_compare_objects(original, parameters[0]), 0);
     auto repeated = keep(vpi_handle(vpiExpr, parameters[0]));
     EXPECT_EQ(vpi_compare_objects(repeated, original), 1);
@@ -237,7 +234,7 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
     EXPECT_EQ(vpi_compare_objects(children[0], parameters[0]), 1);
     EXPECT_EQ(integer(children[0]), 9);
     EXPECT_EQ(integer(children[1]), 2);
-    EXPECT_EQ(decompile(add), "\\P + " + binary(2));
+    EXPECT_EQ(decompile(add), "P + 2");
     s_vpi_value unavailable{};
     unavailable.format = vpiIntVal;
     vpi_get_value(add, &unavailable);
@@ -246,23 +243,24 @@ TEST(GeneratedDesignDatabase, SourceValueDefaults) {
     EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
     auto multiply = keep(vpi_handle(vpiExpr, parameters[2]));
     EXPECT_EQ(vpi_get(vpiOpType, multiply), vpiMultOp);
-    EXPECT_EQ(decompile(multiply), "(\\P + " + binary(2) + ") * " + binary(3));
+    EXPECT_EQ(decompile(multiply), "(P + 2) * 3");
     auto negative = keep(vpi_handle(vpiExpr, parameters[3]));
     EXPECT_EQ(integer(negative), -1);
     EXPECT_EQ(vpi_get(vpiSigned, negative), 1);
+    // A negative value has no unsized decimal literal (5.7.1).
     EXPECT_EQ(decompile(negative), binary(UINT32_MAX));
     auto escaped = keep(vpi_handle(vpiExpr, parameters[5]));
     children = operands(escaped);
     ASSERT_EQ(children.size(), 2u);
     EXPECT_EQ(vpi_compare_objects(children[0], parameters[4]), 1);
-    EXPECT_EQ(decompile(escaped), "\\E.p + " + binary(2));
+    EXPECT_EQ(decompile(escaped), "\\E.p + 2");
     auto repeatedParameter = keep(vpi_handle(vpiExpr, parameters[6]));
     children = operands(repeatedParameter);
     ASSERT_EQ(children.size(), 2u);
     EXPECT_EQ(vpi_compare_objects(children[0], parameters[0]), 1);
     EXPECT_EQ(vpi_compare_objects(children[1], parameters[0]), 1);
     EXPECT_EQ(vpi_compare_objects(children[0], children[1]), 1);
-    EXPECT_EQ(decompile(repeatedParameter), "\\P + \\P ");
+    EXPECT_EQ(decompile(repeatedParameter), "P + P");
   }
 
   auto cursor = [&](const char *name) {

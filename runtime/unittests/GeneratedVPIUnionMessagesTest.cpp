@@ -364,7 +364,14 @@ TEST(GeneratedDesignDatabase, MailboxUnionMessages) {
       const std::string expression(rendered);
       const std::array<const char *, 5> fields{"number", "text", "none",
                                                "record", "items"};
-      EXPECT_EQ(expression.find(std::string("tagged \\") + fields[active]), 0u);
+      // A simple identifier needs no escape (5.6), and a void tag has no
+      // expression after it (7.3.2).
+      if (active == 2)
+        EXPECT_EQ(expression, "tagged none");
+      else
+        EXPECT_EQ(
+            expression.find(std::string("tagged ") + fields[active] + " "), 0u)
+            << expression;
       if (active == 0)
         EXPECT_NE(expression.find(binary(static_cast<uint32_t>(-23))),
                   std::string::npos);

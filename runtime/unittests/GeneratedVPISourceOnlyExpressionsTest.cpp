@@ -125,11 +125,9 @@ TEST(GeneratedDesignDatabase, SourceOnlyExpressions) {
   ASSERT_NE(events, nullptr);
   EXPECT_EQ(vpi_get(vpiOpType, arithmetic), vpiMultOp);
   EXPECT_EQ(vpi_get(vpiOpType, events), vpiEventOrOp);
-  EXPECT_STREQ(vpi_get_str(vpiDecompile, arithmetic),
-               "(\\word + 32'sb00000000000000000000000000000010) * "
-               "32'sb00000000000000000000000000000011");
+  EXPECT_STREQ(vpi_get_str(vpiDecompile, arithmetic), "(word + 2) * 3");
   EXPECT_STREQ(vpi_get_str(vpiDecompile, events),
-               "posedge \\word iff \\word or negedge \\word ");
+               "posedge word iff word or negedge word");
   for (auto expression : {arithmetic, events}) {
     EXPECT_EQ(vpi_get(vpiSize, expression), vpiUndefined);
     s_vpi_error_info error{};
