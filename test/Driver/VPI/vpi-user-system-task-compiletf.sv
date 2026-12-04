@@ -6,7 +6,6 @@
 
 // CHECK: compiletf value refused in state 1
 // CHECK-NEXT: compiletf delay refused in state 1
-// CHECK-NEXT: compiletf finish refused in state 1
 // CHECK-NEXT: calltf value 3 delay 1
 
 //--- design.sv
@@ -46,8 +45,6 @@ static PLI_INT32 compile(PLI_BYTE8 *data) {
   s_vpi_delay delay = {.da = time, .no_of_delays = 2, .time_type = vpiSimTime};
   vpi_put_delays(vpi_handle_by_name("top.g", NULL), &delay);
   report("delay");
-  vpi_control(vpiFinish, 0);
-  report("finish");
   return 0;
 }
 

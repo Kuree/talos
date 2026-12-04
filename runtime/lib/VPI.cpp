@@ -768,6 +768,11 @@ struct VPIState {
   std::vector<uint32_t> userTasksByCursor;
   // The slot whose compiletf or calltf is running (37.42 detail 3).
   uint32_t activeUserTask = UINT32_MAX;
+  struct CompiletfTermination {
+    PLI_INT32 operation;
+    uint32_t diagnostic;
+  };
+  std::optional<CompiletfTermination> compiletfTermination;
   // IEEE temporary results are invalidated by the next routine call of the
   // same family, irrespective of which object handle was used.
   std::string propertyStringScratch;
@@ -1177,9 +1182,8 @@ VPIState *requireState() {
   return state;
 }
 
-// IEEE 1800-2023 38.37.1 places compiletf while the simulation structure is
-// built. We read 36.10.2's availability at cbEndOfCompile as permitting
-// compiletf to inspect the source without mutating the simulation.
+// The simulation data structure is still being built during compiletf
+// (IEEE 1800-2023 38.37.1, lines 74603–74609). Reject writes to that structure.
 bool rejectCompiletfMutation(VPIState *state, const char *message) {
   if (!state || state->phase != VPIPhase::CompilingSystemTasks)
     return false;
@@ -12325,6 +12329,31 @@ VPIUserTaskSite *userTaskForHandle(__vpiHandle *handle) {
   return site.cursor.offset == offset ? &site : nullptr;
 }
 
+talos_rt_status applyCompiletfTermination(VPIState &state, uint32_t slot,
+                                         VPIState::CompiletfTermination request) {
+  bool finish = request.operation == vpiFinish;
+  // Match the HDL termination diagnostic at time zero (IEEE 1800-2023
+  // 20.2, Table 20-1, lines 40758–40768). Use the SV call site's provenance.
+  if (request.diagnostic != 0) {
+    const uint8_t *file = nullptr;
+    uint64_t fileSize = 0;
+    uint32_t line = 0, column = 0;
+    const char *name = finish ? "$finish" : "$stop";
+    if (talos_rt_cached_design_source(state.context,
+                                      state.userTasks[slot].cursor, &file,
+                                      &fileSize, &line, &column) != TALOS_RT_OK ||
+        fileSize == 0) {
+      std::fprintf(stderr, "%s: <unknown>:0: simulation time 0\n", name);
+    } else {
+      std::fprintf(stderr, "%s: %.*s:%u: simulation time 0\n", name,
+                   static_cast<int>(std::min<uint64_t>(fileSize, INT_MAX)),
+                   reinterpret_cast<const char *>(file), line);
+    }
+  }
+  return finish ? talos_rt_v1_scheduler_finish(state.context, request.diagnostic)
+                : talos_rt_v1_scheduler_stop(state.context, request.diagnostic);
+}
+
 talos_rt_status invokeUserSystemTask(VPIState &state, uint32_t slot,
                                      bool compiling) {
   const VPISystemTf &registration = *state.userTasks[slot].registration;
@@ -12352,7 +12381,13 @@ talos_rt_status invokeUserSystemTask(VPIState &state, uint32_t slot,
   }
   runPendingReset(&state);
   --state.callbackDepth;
-  if (compiling || status != TALOS_RT_OK)
+  if (compiling) {
+    auto request = std::exchange(state.compiletfTermination, std::nullopt);
+    return request && status == TALOS_RT_OK
+               ? applyCompiletfTermination(state, slot, *request)
+               : status;
+  }
+  if (status != TALOS_RT_OK)
     return status;
   // Value changes the routine made are delivered once it returns, as after
   // an imported DPI call.
@@ -21226,19 +21261,21 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
   switch (operation) {
   case vpiStop:
   case vpiFinish: {
-    if (rejectCompiletfMutation(
-            state, "stop and finish are not available while compiletf runs, "
-                   "before cbEndOfCompile"))
+    uint32_t diagnostic = static_cast<uint32_t>(va_arg(arguments, PLI_INT32));
+    // IEEE 1800-2023 36.10.2 (lines 65189–65209) restricts startup and
+    // sizetf. During compiletf, defer $stop or $finish until the application
+    // routine returns (38.4, lines 71257–71266), before time-zero processes.
+    if (state->phase == VPIPhase::CompilingSystemTasks &&
+        state->activeUserTask != UINT32_MAX) {
+      state->compiletfTermination = VPIState::CompiletfTermination{
+          operation, diagnostic};
+      result = 1;
       break;
-    // IEEE 1800-2023 38.4: the diagnostic level is the $stop or $finish
-    // argument.
-    PLI_INT32 diagnostic = va_arg(arguments, PLI_INT32);
+    }
     talos_rt_status status =
         operation == vpiFinish
-            ? talos_rt_v1_scheduler_finish(state->context,
-                                           static_cast<uint32_t>(diagnostic))
-            : talos_rt_v1_scheduler_stop(state->context,
-                                         static_cast<uint32_t>(diagnostic));
+            ? talos_rt_v1_scheduler_finish(state->context, diagnostic)
+            : talos_rt_v1_scheduler_stop(state->context, diagnostic);
     result = status == TALOS_RT_OK;
     if (!result)
       setError(state, "VPI simulation control failed");
