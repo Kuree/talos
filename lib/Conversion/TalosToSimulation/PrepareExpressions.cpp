@@ -1489,7 +1489,8 @@ VPIExpressionMaterializer::resolveImpl(
                              getChildren(call).empty()
                          ? reflection::vpiTimeQuery(call.getCalleeName())
                          : reflection::VPITimeQuery::None;
-    // Match items and live time arguments use their own expression plans.
+    // Match-item calls are planned with their projection below. Live time
+    // queries use the on-demand plan for user-task arguments.
     if (call && !plan[index].matchItem &&
         timeQuery == reflection::VPITimeQuery::None) {
       // IEEE 1800-2023 37.42 and 37.59: a call operand is the call occurrence
