@@ -72,6 +72,15 @@ inline constexpr uint32_t timingCheckWritePhaseMask =
     3u << timingCheckWritePhaseShift;
 inline constexpr uint32_t timingCheckWriteAllCorners = 1u << 13;
 
+// The static object ID a timing check's VPI handle carries: its anchor's
+// inventory ID with the plain static-object tag (two low bits clear), as the
+// design database encodes it. vpi_put_delays finds the check's delay cells
+// by this ID.
+inline constexpr uint64_t maxVPITimingCheckInventoryID = UINT32_MAX / 4;
+constexpr uint64_t vpiTimingCheckObjectID(uint64_t inventoryId) {
+  return inventoryId * 4;
+}
+
 constexpr bool vpiTimingCheckSupportsWrite(uint32_t type) {
   // Comparison-only coordinators can use a new window at the next event.
   // Nochange and skew timers retain history/deadlines in their original window.

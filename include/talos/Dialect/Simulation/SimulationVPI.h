@@ -75,7 +75,8 @@ struct VPIDelayCellOwner {
   /// TALOS_RT_VPI_DELAY_CELL_PRIMITIVE or _TIMING_CHECK.
   uint32_t kind = 0;
   /// The key vpi_put_delays resolves for the object: a primitive's actor
-  /// code unit, or a timing check's static object record ID.
+  /// code unit, or a timing check's static object ID
+  /// (reflection::vpiTimingCheckObjectID).
   uint64_t identity = 0;
   /// The compile-time active delays in design-precision ticks, one per cell.
   llvm::SmallVector<int64_t, 3> delays;
@@ -108,7 +109,7 @@ getVPIDelayCellArguments(SimFuncOp function);
 
 /// Check the delay table, that each cell is its own design-lifetime i64
 /// storage starting at its owner's compiled delay, and that each code unit
-/// reading cells is the actor of the primitive that owns them.
+/// reading cells is the actor or coordinator of the object that owns them.
 mlir::LogicalResult verifyVPIDelayCells(SimDesignOp design);
 
 } // namespace talos::sim

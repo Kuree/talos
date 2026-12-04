@@ -1393,7 +1393,4 @@ TALOS_NATIVE_RUNTIME(RecursiveBitstreamLinkAnchor,
                      talos_rt_v1_recursive_bitstream_link_anchor, SIG(V), None)
 #endif
 
-TALOS_NATIVE_RUNTIME(VPITimingLimits, talos_rt_v1_vpi_timing_limits,
-                     SIG(V, Ptr, I64, I64, I64, Ptr), None)
-
 #undef TALOS_NATIVE_RUNTIME

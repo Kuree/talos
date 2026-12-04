@@ -1531,7 +1531,6 @@ enum {
   TALOS_RT_INTRINSIC_V1_STRING_PARSE_REAL_CONSTANT = UINT32_C(0x00010487),
   TALOS_RT_INTRINSIC_V1_MANAGED_NBA_MASKED = UINT32_C(0x00010488),
   TALOS_RT_INTRINSIC_V1_RANDOM_FUNCTION_STAGE = UINT32_C(0x00010489),
-  TALOS_RT_INTRINSIC_V1_VPI_TIMING_LIMITS = UINT32_C(0x0001048a),
   TALOS_RT_INTRINSIC_V1_VPI_ROOT = UINT32_C(0x00011000),
   TALOS_RT_INTRINSIC_V1_VPI_CHILD = UINT32_C(0x00011001),
   TALOS_RT_INTRINSIC_V1_VPI_SIBLING = UINT32_C(0x00011002),
@@ -5034,10 +5033,6 @@ uint32_t talos_rt_v1_scheduler_wait_order_failed(talos_rt_context *context);
 // process and exact compiler site. Zero means no complete cohort is pending.
 uint64_t talos_rt_v1_clock_occurrence_consume(talos_rt_context *context,
                                               uint64_t occurrence_site);
-// Return one coherent active limit pair for a writable timing coordinator.
-void talos_rt_v1_vpi_timing_limits(talos_rt_context *, uint64_t identity,
-                                   uint64_t default_first,
-                                   uint64_t default_second, uint64_t *limits);
 // Update one static IEEE 1800 `$nochange` pending-window state. A zero
 // occurrence mask finalizes the slot and returns its accumulated reports.
 uint64_t talos_rt_v1_nochange_update(talos_rt_context *context,

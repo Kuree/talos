@@ -4,6 +4,7 @@
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -463,6 +464,19 @@ std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type) {
 std::optional<VPIDelayCellOwner>
 getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor) {
   VPIDelayCellOwner owner;
+  if (auto limits = anchor->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          "vpi_timing_check_limits");
+      limits && anchor->hasAttr("vpi_timing_check_write_policy")) {
+    // IEEE 1800-2023 31.2: one or two limits, in argument order.
+    if (limits.empty() || limits.size() > 2 ||
+        anchor.getInventoryId() > reflection::maxVPITimingCheckInventoryID)
+      return std::nullopt;
+    owner.kind = TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK;
+    owner.identity =
+        reflection::vpiTimingCheckObjectID(anchor.getInventoryId());
+    owner.delays.assign(limits.asArrayRef().begin(), limits.asArrayRef().end());
+    return owner;
+  }
   auto delays =
       anchor->getAttrOfType<mlir::DenseI64ArrayAttr>("vpi_primitive_delays");
   auto actor =
@@ -606,6 +620,10 @@ mlir::LogicalResult verifyVPIDelayCells(SimDesignOp design) {
         function.getCodeUnitId() != owner->identity)
       return function.emitOpError(
           "reads the delay cells of another primitive's actor");
+    if (owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK &&
+        !sim::has<metadata::TimingCheckCoordinator>(function))
+      return function.emitOpError(
+          "reads a timing check's delay cells outside its coordinator");
   }
   return mlir::success();
 }

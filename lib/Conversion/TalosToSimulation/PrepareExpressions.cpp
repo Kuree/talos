@@ -3354,7 +3354,7 @@ LogicalResult materializeVPISpecify(
         reflection::vpiTimingCheckSupportsWrite(type) &&
         check->hasAttr("talos.basic_timing_check") &&
         !sim::has<sim::metadata::NegativeTimingAdjusted>(check) && times &&
-        anchor.getInventoryId() <= UINT32_MAX / 4) {
+        anchor.getInventoryId() <= reflection::maxVPITimingCheckInventoryID) {
       auto phase =
           check->getAttrOfType<IntegerAttr>("vpi_timing_check_selected_phase");
       if (phase && phase.getType().isSignlessInteger(32) &&
@@ -3372,8 +3372,10 @@ LogicalResult materializeVPISpecify(
           policy |= reflection::timingCheckWriteAllCorners;
         anchor->setAttr("vpi_timing_check_write_policy",
                         builder.getI32IntegerAttr(policy));
-        check->setAttr("talos.vpi_timing_write_identity",
-                       builder.getI64IntegerAttr(4 * anchor.getInventoryId()));
+        check->setAttr(
+            "talos.vpi_timing_write_identity",
+            builder.getI64IntegerAttr(
+                reflection::vpiTimingCheckObjectID(anchor.getInventoryId())));
       }
     }
 

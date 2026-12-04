@@ -99,6 +99,28 @@ module {
 
 // -----
 
+// A combined check has one cell per limit.
+module {
+  simulation.design @one_cell_for_two_limits {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "cell"
+        {simulation.initial_value = 2 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    // expected-error @+1 {{requires one delay cell per writable delay}}
+    simulation.vpi_object.anchor @check id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0>,
+        vpi_timing_check_limits = array<i64: 2, 3>,
+        vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 8 : i32>]>}
+  }
+}
+
+// -----
+
 // An object VPI never writes loads exactly its compiled delays.
 module {
   simulation.design @wrong_start {
@@ -145,5 +167,35 @@ module {
         vpi_primitive_delay_code_unit = 1 : i64,
         vpi_primitive_delay_write_policy = 4096 : i32,
         vpi_primitive_delays = array<i64: 2>}
+  }
+}
+
+// -----
+
+// A timing check's limits are loaded by its own coordinator.
+module {
+  simulation.design @outside_coordinator {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 1 function hierarchy "top.reader"
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "cell"
+        {simulation.initial_value = 4 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @check id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0>,
+        vpi_timing_check_limits = array<i64: 4>,
+        vpi_timing_check_write_policy = 12288 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>,
+        vpi_timing_check_limit_corners = array<i64: 1, 4, 4, 4>}
+    // expected-error @+1 {{reads a timing check's delay cells outside its coordinator}}
+    simulation.func private @reader(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.vpi_delay_cells = array<i64: 0>} {
+      simulation.return
+    }
   }
 }

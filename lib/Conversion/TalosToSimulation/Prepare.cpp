@@ -10940,11 +10940,11 @@ void TalosSimPreparePass::runOnOperation() {
   if (invalid)
     return abort();
 
-  // IEEE 1800-2023 38.32: under --vpi=full, each gate whose delays VPI may
-  // rewrite keeps its active delays in cells: 2-state i64 storage words that
-  // start at its compiled delays in the initial state image and that
-  // vpi_put_delays stores. The gate's actor captures the cells and loads them
-  // where it would use constant delays.
+  // IEEE 1800-2023 38.32: under --vpi=full, each object whose delays VPI
+  // may rewrite keeps its active delays in cells: 2-state i64 storage words
+  // that start at its compiled delays in the initial state image and that
+  // vpi_put_delays stores. The object's actor or coordinator captures the
+  // cells and loads them where it would use constant delays.
   llvm::DenseMap<Operation *,
                  SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
       delayCellCaptures;
@@ -11140,6 +11140,34 @@ void TalosSimPreparePass::runOnOperation() {
        failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
                                        descriptors, builder))))
     return abort();
+  // IEEE 1800-2023 38.32: a timing check whose limits VPI may rewrite reads
+  // its active limits from cells as well; its coordinator finds them by the
+  // check's object ID. The cells start at the anchor's limits, which, like
+  // the coordinator's frozen ticks, are the check's limit arguments in
+  // design-precision ticks (a writable check is never negative-adjusted).
+  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> timingCheckDelayCells;
+  if (enableVPITimingWrites) {
+    llvm::DenseMap<uint64_t, sim::SimVPIObjectAnchorOp> writableChecks;
+    for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
+      if (auto owner = sim::getVPIDelayCellOwner(anchor);
+          owner && owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK)
+        writableChecks[owner->identity] = anchor;
+    for (const PreparedUnit &unit : preparedUnits->units) {
+      auto identity =
+          isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)
+              ? unit.source->getAttrOfType<IntegerAttr>(
+                    "talos.vpi_timing_write_identity")
+              : IntegerAttr{};
+      auto anchor = identity ? writableChecks.lookup(identity.getUInt())
+                             : sim::SimVPIObjectAnchorOp{};
+      if (!anchor)
+        continue;
+      auto cells = allocateDelayCells(anchor, unit.source);
+      if (failed(cells))
+        return abort();
+      timingCheckDelayCells[identity.getUInt()] = *cells;
+    }
+  }
   auto &unitCaptures = preparedCaptures->descriptors;
   // Only the image initializes a cell and only VPI writes it, so a cell read
   // orders no unit after another.
@@ -12332,9 +12360,17 @@ void TalosSimPreparePass::runOnOperation() {
       functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
       if (auto identity = unit.source->getAttrOfType<IntegerAttr>(
-              "talos.vpi_timing_write_identity"))
+              "talos.vpi_timing_write_identity")) {
+        auto cells = timingCheckDelayCells.find(identity.getUInt());
+        if (cells == timingCheckDelayCells.end()) {
+          emitError(getSemanticLocation(unit.source))
+              << "VPI-writable timing check has no delay cells";
+          invalid = true;
+          continue;
+        }
         functionAttrs.push_back(
-            builder.getNamedAttr("vpi_timing_write_identity", identity));
+            sim::named<sim::metadata::VpiDelayCells>(cells->second));
+      }
       auto times = unit.source->getAttrOfType<DenseI64ArrayAttr>(
           "timing_check_arg_time_fs");
       auto isTime = unit.source->getAttrOfType<DenseI64ArrayAttr>(

@@ -999,14 +999,17 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
                                      builder.getI64IntegerAttr(value));
   };
   Value firstLimitValue, secondLimitValue;
-  if (auto identity =
-          function->getAttrOfType<IntegerAttr>("vpi_timing_write_identity")) {
-    auto snapshot = sim::SimTimingCheckLimitsOp::create(
-        builder, location, i64, i64, context, identity,
-        frozenLimit(ticks[firstLimit]),
-        combined ? frozenLimit(ticks[3]) : zero64);
-    firstLimitValue = snapshot.getFirst();
-    secondLimitValue = snapshot.getSecond();
+  if (auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function)) {
+    // IEEE 1800-2023 38.32: VPI may replace the limits, so compare with the
+    // active ones loaded from the check's cells (both of a combined check's).
+    if (delayCells.size() != (combined ? 2u : 1u))
+      return function.emitError(
+          "a VPI-writable timing check has one delay cell per limit");
+    auto limits = loadVPIDelayCells(delayCells, location);
+    if (failed(limits))
+      return failure();
+    firstLimitValue = (*limits)[0];
+    secondLimitValue = combined ? (*limits)[1] : zero64;
   }
   auto comparisonLimit = [&](size_t slot) -> Value {
     if (firstLimitValue)

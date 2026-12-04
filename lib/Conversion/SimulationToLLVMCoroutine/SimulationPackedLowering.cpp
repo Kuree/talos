@@ -1485,7 +1485,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimEventCreateOp, sim::SimEventTriggerOp, sim::SimEventTriggeredOp,
         sim::SimClockingOutputTrackOp, sim::SimClockingOutputCurrentOp,
         sim::SimClockingBlockEventPendingOp, sim::SimWaitOrderFailedOp,
-        sim::SimClockOccurrenceConsumeOp, sim::SimTimingCheckLimitsOp,
+        sim::SimClockOccurrenceConsumeOp,
         sim::SimNoChangeUpdateOp, sim::SimEventEqualOp,
         sim::SimDisableChildrenOp, sim::SimControlEnterOp,
         sim::SimControlLeaveOp, sim::SimControlDisableOp,

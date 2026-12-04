@@ -2648,8 +2648,9 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
   const char *profile = std::getenv("TALOS_TEST_VPI");
   ASSERT_NE(profile, nullptr);
   bool writable = std::string_view(profile) == "full";
+  DelayCellFixture delayCells;
   ASSERT_NO_FATAL_FAILURE(
-      encodeSourceTimingFixture(encoded, execution, profile));
+      encodeSourceTimingFixture(encoded, execution, profile, {}, &delayCells));
   const talos_rt_dpi_scope_v1 scopes[] = {
       {0, UINT64_MAX, "$root", 5, -12, -12, 0},
       {1, 0, "top", 3, -9, -12, 0},
@@ -2664,6 +2665,10 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
             TALOS_RT_OK);
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(delayCells.start(raw), TALOS_RT_OK);
+  // Only --vpi=full gives the writable checks cells, holding their limits.
+  EXPECT_EQ(delayCells.holds({2000}), writable);
+  EXPECT_EQ(delayCells.holds({2000, 3000}), writable);
   ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
@@ -2724,6 +2729,9 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     read(width, 1, true, {5000, 6000, 7100});
     read(width, 1, false, {7100});
     read(otherWidth, 1, false, {2000});
+    // The executing coordinators compare with the active limits in cells.
+    EXPECT_TRUE(delayCells.holds({7100}));
+    EXPECT_TRUE(delayCells.holds({2000}));
     auto authored = vpi_handle(vpiDelay, width);
     ASSERT_NE(authored, nullptr);
     s_vpi_value value{};
@@ -2739,20 +2747,25 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     vpi_put_delays(width, &change);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(width, 1, true, {5000, 6000, 8100});
+    EXPECT_TRUE(delayCells.holds({8100}));
+    EXPECT_FALSE(delayCells.holds({7100}));
 
     change.no_of_delays = 2;
     change.append_flag = false;
     input[0].low = 4000;
     input[1].high = UINT32_MAX;
     input[1].low = UINT32_MAX;
+    std::vector<uint64_t> published = delayCells.words();
     vpi_put_delays(combined, &change);
     EXPECT_NE(vpi_chk_error(nullptr), 0);
     read(combined, 2, false, {2000, 3000});
+    EXPECT_EQ(delayCells.words(), published);
     input[1].high = 0;
     input[1].low = 9000;
     vpi_put_delays(combined, &change);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(combined, 2, true, {2000, 2000, 4000, 3000, 3000, 9000});
+    EXPECT_TRUE(delayCells.holds({4000, 9000}));
 
     change.mtm_flag = true;
     for (unsigned index = 0; index != input.size(); ++index)
@@ -2761,6 +2774,7 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(combined, 2, true, {1000, 2000, 3000, 4000, 5000, 6000});
     read(combined, 2, false, {3000, 6000});
+    EXPECT_TRUE(delayCells.holds({3000, 6000}));
   } else {
     EXPECT_NE(vpi_chk_error(nullptr), 0);
     read(width, 1, true, {2000, 2000, 2000});
