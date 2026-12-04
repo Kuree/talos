@@ -234,9 +234,15 @@ TEST(GeneratedDesignDatabase, CompoundEventConditions) {
 // talos_rt_v1_vpi_bind_delay_cells), with the compiled delays the state image
 // starts the cells at.
 struct DelayCellFixture {
+  // A gate by its full name, or a timing check by its module's full name and
+  // its vpiTchkType.
+  using Object = std::pair<std::string, int>;
+
   std::vector<uint64_t> cellBits;
   std::vector<uint64_t> initial;
   std::vector<uint64_t> owners;
+  // The object of each owner record, in record order.
+  std::vector<Object> objects;
   talos_rt_context *context = nullptr;
 
   talos_rt_status bind(talos_rt_context *target) {
@@ -272,21 +278,36 @@ struct DelayCellFixture {
       result.push_back(word(bit));
     return result;
   }
-  // Whether some owner's cells hold exactly `expected`.
-  bool holds(llvm::ArrayRef<uint64_t> expected) const {
-    if (!context)
+  // Whether the cells of `object` itself hold exactly `expected`. The object
+  // is a named gate or a timing check.
+  bool holds(vpiHandle object, llvm::ArrayRef<uint64_t> expected) const {
+    Object key;
+    if (vpi_get(vpiType, object) == vpiTchk) {
+      vpiHandle module = vpi_handle(vpiModule, object);
+      const char *name = module ? vpi_get_str(vpiFullName, module) : nullptr;
+      if (name)
+        key = {name, vpi_get(vpiTchkType, object)};
+      if (module)
+        vpi_release_handle(module);
+      if (!name)
+        return false;
+    } else if (const char *name = vpi_get_str(vpiFullName, object)) {
+      key = {name, 0};
+    } else {
       return false;
-    for (size_t index = 0; index != owners.size();
-         index += TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS) {
-      if (owners[index + 3] != expected.size())
-        continue;
-      bool equal = true;
-      for (auto [slot, ticks] : llvm::enumerate(expected))
-        equal &= word(cellBits[owners[index + 2] + slot]) == ticks;
-      if (equal)
-        return true;
     }
-    return false;
+    auto found = llvm::find(objects, key);
+    if (!context || found == objects.end())
+      return false;
+    const uint64_t *owner =
+        owners.data() +
+        (found - objects.begin()) * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS;
+    if (owner[3] != expected.size())
+      return false;
+    for (auto [index, ticks] : llvm::enumerate(expected))
+      if (word(cellBits[owner[2] + index]) != ticks)
+        return false;
+    return true;
   }
 };
 
@@ -336,6 +357,38 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
       delayCells->initial.push_back(initial.getValue().getZExtValue());
     }
     delayCells->owners.assign(table->owners.begin(), table->owners.end());
+    delayCells->objects.resize(table->owners.size() /
+                               TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS);
+    for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>()) {
+      if (!sim::get<sim::metadata::VpiDelayCells>(anchor))
+        continue;
+      auto owner = sim::getVPIDelayCellOwner(anchor);
+      ASSERT_TRUE(owner);
+      size_t record = 0;
+      while (record != delayCells->objects.size() &&
+             (table->owners[record * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS] !=
+                  owner->kind ||
+              table->owners[record * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS +
+                            1] != owner->identity))
+        ++record;
+      ASSERT_NE(record, delayCells->objects.size());
+      DelayCellFixture::Object object{anchor.getHierarchicalName().str(), 0};
+      if (owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK) {
+        auto module =
+            mlir::SymbolTable::lookupNearestSymbolFrom<sim::SimVPIObjectAnchorOp>(
+                design, anchor.getParentAttr());
+        auto properties =
+            anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties");
+        ASSERT_TRUE(module && properties);
+        object.first = module.getHierarchicalName().str();
+        for (auto property :
+             properties.getProperties().getAsRange<sim::VPIPropertyAttr>())
+          if (property.getSelector().getInt() == vpiTchkType)
+            object.second = mlir::cast<mlir::IntegerAttr>(property.getValue())
+                                .getInt();
+      }
+      delayCells->objects[record] = std::move(object);
+    }
   }
   SimulationBytecodeOptions options;
   options.vpi = profile;
@@ -2666,9 +2719,6 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       guard(raw, talos_rt_v1_context_destroy);
   ASSERT_EQ(delayCells.start(raw), TALOS_RT_OK);
-  // Only --vpi=full gives the writable checks cells, holding their limits.
-  EXPECT_EQ(delayCells.holds({2000}), writable);
-  EXPECT_EQ(delayCells.holds({2000, 3000}), writable);
   ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
@@ -2711,6 +2761,10 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
   ASSERT_NE(width, nullptr);
   ASSERT_NE(otherWidth, nullptr);
   ASSERT_NE(combined, nullptr);
+  // Only --vpi=full gives the writable checks cells, holding their limits.
+  EXPECT_EQ(delayCells.holds(width, {2000}), writable);
+  EXPECT_EQ(delayCells.holds(otherWidth, {2000}), writable);
+  EXPECT_EQ(delayCells.holds(combined, {2000, 3000}), writable);
   read(width, 1, true, {2000, 2000, 2000});
   read(combined, 2, false, {2000, 3000});
 
@@ -2730,8 +2784,8 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     read(width, 1, false, {7100});
     read(otherWidth, 1, false, {2000});
     // The executing coordinators compare with the active limits in cells.
-    EXPECT_TRUE(delayCells.holds({7100}));
-    EXPECT_TRUE(delayCells.holds({2000}));
+    EXPECT_TRUE(delayCells.holds(width, {7100}));
+    EXPECT_TRUE(delayCells.holds(otherWidth, {2000}));
     auto authored = vpi_handle(vpiDelay, width);
     ASSERT_NE(authored, nullptr);
     s_vpi_value value{};
@@ -2747,8 +2801,7 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     vpi_put_delays(width, &change);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(width, 1, true, {5000, 6000, 8100});
-    EXPECT_TRUE(delayCells.holds({8100}));
-    EXPECT_FALSE(delayCells.holds({7100}));
+    EXPECT_TRUE(delayCells.holds(width, {8100}));
 
     change.no_of_delays = 2;
     change.append_flag = false;
@@ -2765,7 +2818,7 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     vpi_put_delays(combined, &change);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(combined, 2, true, {2000, 2000, 4000, 3000, 3000, 9000});
-    EXPECT_TRUE(delayCells.holds({4000, 9000}));
+    EXPECT_TRUE(delayCells.holds(combined, {4000, 9000}));
 
     change.mtm_flag = true;
     for (unsigned index = 0; index != input.size(); ++index)
@@ -2774,7 +2827,7 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     read(combined, 2, true, {1000, 2000, 3000, 4000, 5000, 6000});
     read(combined, 2, false, {3000, 6000});
-    EXPECT_TRUE(delayCells.holds({3000, 6000}));
+    EXPECT_TRUE(delayCells.holds(combined, {3000, 6000}));
   } else {
     EXPECT_NE(vpi_chk_error(nullptr), 0);
     read(width, 1, true, {2000, 2000, 2000});
@@ -2903,7 +2956,7 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(gate, 3, false, {13, 16, 19});
     // The executing actor reads the active bank from its cells.
-    EXPECT_TRUE(delayCells.holds({13, 16, 19}));
+    EXPECT_TRUE(delayCells.holds(gate, {13, 16, 19}));
     write.mtm_flag = false;
     write.no_of_delays = 2;
     times[0].low = 4;
@@ -2911,8 +2964,7 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     vpi_put_delays(gate, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(gate, 3, true, {11, 12, 4, 14, 15, 9, 17, 18, 4});
-    EXPECT_FALSE(delayCells.holds({13, 16, 19}));
-    EXPECT_TRUE(delayCells.holds({4, 9, 4}));
+    EXPECT_TRUE(delayCells.holds(gate, {4, 9, 4}));
     vpi_put_delays(composed, &write);
     EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
     check(composed, 3, false, {2, 3, 2});
@@ -2922,6 +2974,7 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     vpi_put_delays(firstGate, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(firstGate, 3, false, {4, 9, 4});
+    EXPECT_TRUE(delayCells.holds(firstGate, {4, 9, 4}));
     vpi_put_delays(unnamed, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(unnamed, 3, false, {4, 9, 4});
@@ -3178,7 +3231,8 @@ TEST(GeneratedDesignDatabase, PrimitiveAuthoredDelays) {
     vpi_put_delays(first, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     checkTicks(first, {11, 19, 11});
-    EXPECT_TRUE(delayCells.holds({11, 19, 11}));
+    EXPECT_TRUE(delayCells.holds(first, {11, 19, 11}));
+    EXPECT_TRUE(delayCells.holds(other, {3000, fall, 7000}));
     checkTicks(other, {3000, fall, 7000});
     compare(vpi_handle(vpiDelay, first), gateDelay);
     EXPECT_EQ(integerValue(gateItems[0]), 3);
