@@ -19,7 +19,8 @@
 // WARN: warning: VPI registration of $display does not override the built-in system task or function of that name; the built-in runs
 // CHECK: compiletf probe-data: put refused in state 1
 // CHECK-NEXT: compiletf probe-data: put refused in state 1
-// CHECK-NEXT: before cbEndOfCompile: compiletf $probe 2 $invert 1 $finish_now 1
+// CHECK-NEXT: compiletf probe-data: put refused in state 1
+// CHECK-NEXT: before cbEndOfCompile: compiletf $probe 3 $invert 1 $finish_now 1
 
 // 9.2.2.2.1: "The arguments of the task calls are added to the sensitivity
 // list" of an always_comb. Its calltf writes b (38.34), which the second
@@ -28,13 +29,21 @@
 // CHECK-NEXT: b=1100 c=1101
 // CHECK-NEXT: b=10x1 c=10x0
 
-// The calltf reads automatic variables of every enclosing scope (37.43).
+// 37.42 detail 8: a string literal is a vpiConstant of vpiConstType
+// vpiStringConst (6), an omitted argument a vpiOperation of vpiOpType vpiNullOp
+// (36), null a vpiConstant of vpiConstType vpiNullConst (11); the calltf reads
+// automatic variables of every enclosing scope (37.43).
 // CHECK-NEXT: built-in call
 // CHECK-NEXT: calltf probe-data: $probe type 57 user 1 registered $probe execution 1
 // CHECK-NEXT:   top.outer.x = 1
+// CHECK-NEXT:   string "ab"
+// CHECK-NEXT:   operation 36
+// CHECK-NEXT:   constant type 11
 // CHECK-NEXT:   top.outer.inner.z = 3
 // CHECK-NEXT:   statement $display user 0
 // CHECK-NEXT:   statement $probe user 1
+// CHECK-NEXT: calltf probe-data: $probe type 57 user 1 registered $probe execution 1
+// CHECK-NEXT:   module top
 // CHECK-NEXT: calltf probe-data: $probe type 57 user 1 registered $probe execution 1
 // CHECK-NEXT:   top.s = 9
 // CHECK-NEXT: calltf probe-data: $probe type 57 user 1 registered $probe execution 2
@@ -63,8 +72,9 @@ module top;
     begin : inner
       automatic int z = 3;
       $display("built-in call");
-      $probe(x, z);
+      $probe(x, "ab", , null, z);
     end
+    $probe(top);
     repeat (2) $probe(s);
     $finish_now;
     $display("executed after vpiFinish");

@@ -429,6 +429,13 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
         (*this)->hasAttr("real_literal_spelling"))
       return emitOpError("enum constant must retain its exact enum typespec");
   }
+  if (get<metadata::VpiStringConstant>(*this) &&
+      (getVpiKind() != uint32_t(Kind::Constant) || sourceOnly ||
+       getDefinitionAttr() || enumTypespec ||
+       (*this)->hasAttr("unbased_literal_spelling") ||
+       (*this)->hasAttr("time_literal_spelling") ||
+       (*this)->hasAttr("real_literal_spelling")))
+    return emitOpError("string constant must be a typed literal constant");
   uint32_t flags = getSourceFlags().value_or(0);
   bool zero = reflection::isVPIZeroReplication(getVpiKind(),
                                                getOpType().value_or(0), flags);
@@ -513,6 +520,16 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   }
   bool unbounded = sourceOnly && getVpiKind() == uint32_t(Kind::Constant);
   bool oneStep = unbounded && flags == reflection::expressionOneStep;
+  // IEEE 1800-2023 37.42 detail 8: null and an omitted argument occur only as
+  // system task or function arguments.
+  bool nullConstant = unbounded && flags == reflection::expressionNullConstant;
+  bool systemArgument = getSelector() == uint32_t(Relation::ArgumentRel) &&
+                        getMode() == VPIRelationMode::Iterate &&
+                        !getDefinitionAttr();
+  if ((nullConstant || getOpType() == reflection::vpiNullOperation) &&
+      (!sourceOnly || !systemArgument))
+    return emitOpError("null and an omitted argument require a source-only "
+                       "system call argument slot");
   bool minTypMax = getOpType() == reflection::vpiMinTypMaxOperation;
   if (getOpType() == reflection::vpiPathDelayListOperation &&
       (getVpiKind() != uint32_t(Kind::Operation) || !sourceOnly ||
@@ -603,7 +620,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       reflection::integralOperatorRule(*operation) ==
           reflection::VPIIntegralOperatorRule::Unsupported)
     return emitOpError("unsupported exact expression operator");
-  if (flags && !oneStep && !minTypMax &&
+  if (flags && !oneStep && !nullConstant && !minTypMax &&
       (!sourceOnly || getDefinitionAttr() ||
        !(kind == Kind::Operation
              ? (flags == reflection::expressionLetTemplate ||
@@ -2017,6 +2034,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         if (!children.empty())
           return expression.emitOpError(
               "unbounded constant cannot have operands");
+        continue;
+      }
+      // IEEE 1800-2023 37.42 detail 8: an omitted argument has no operands.
+      if (expression.getOpType() == reflection::vpiNullOperation) {
+        if (!children.empty())
+          return expression.emitOpError("an omitted argument has no operands");
         continue;
       }
       auto operands = children.find(uint32_t(Relation::OperandRel));

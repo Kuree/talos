@@ -1521,13 +1521,43 @@ static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
 // IEEE 1800-2023 36.9.1: a VPI startup routine registers a user-defined system
 // task when the simulator starts, so the compiler cannot know its
 // registration. The call keeps its source arguments unevaluated (36.4, 37.42
-// detail 7: applications read them on demand).
+// detail 7: applications read them on demand), and an argument may be empty
+// (37.42 detail 8) or name a scope such as an instance (37.42 vpiArgument).
 class UserSystemTask final : public slang::ast::SystemSubroutine {
 public:
   explicit UserSystemTask(std::string_view name)
       : SystemSubroutine(std::string(name), slang::ast::SubroutineKind::Task) {}
 
   bool isArgUnevaluated(size_t) const override { return true; }
+  bool allowEmptyArgument(size_t) const override { return true; }
+
+  const slang::ast::Expression &
+  bindArgument(size_t argIndex, const slang::ast::ASTContext &context,
+               const slang::syntax::ExpressionSyntax &syntax,
+               const Args &args) const override {
+    using namespace slang::ast;
+    if (slang::syntax::NameSyntax::isKind(syntax.kind)) {
+      // IEEE 1800-2023 23.8: "The name of a module or module instance is
+      // sufficient to identify the module and its location in the
+      // hierarchy." Resolve the name hierarchically, as $dumpvars resolves
+      // a module argument (21.7.1.2).
+      LookupResult result;
+      Lookup::name(syntax.as<slang::syntax::NameSyntax>(), context,
+                   LookupFlags::ForceHierarchical | LookupFlags::AllowRoot |
+                       LookupFlags::AllowUnit,
+                   result);
+      if (result.found && !result.found->isValue() &&
+          result.selectors.empty() &&
+          (result.found->kind == SymbolKind::Instance ||
+           result.found->kind == SymbolKind::InstanceArray ||
+           result.found->kind == SymbolKind::Root ||
+           result.found->kind == SymbolKind::CompilationUnit))
+        return ArbitrarySymbolExpression::fromSyntax(
+            context.getCompilation(), syntax.as<slang::syntax::NameSyntax>(),
+            context, LookupFlags::AllowRoot | LookupFlags::AllowUnit);
+    }
+    return SystemSubroutine::bindArgument(argIndex, context, syntax, args);
+  }
 
   const slang::ast::Type &
   checkArguments(const slang::ast::ASTContext &context, const Args &,

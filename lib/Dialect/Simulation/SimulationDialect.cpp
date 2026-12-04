@@ -875,16 +875,16 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiStatementId, metadata::VpiCallSite,
       metadata::VpiInventoryPruned, metadata::VpiResolutionNet,
       metadata::VpiLocal, metadata::VpiDeclaredType, metadata::VpiEnumTypespec,
-      metadata::VpiFrameInstrumentation, metadata::VpiAutomatic,
-      metadata::VpiCellInstance, metadata::VpiImplicitGenerate,
-      metadata::VpiAssertionLabel, metadata::VpiAssertionClock,
-      metadata::VpiAssertionClockInferred, metadata::VpiAssertionClockOrigin,
-      metadata::VpiDefDelayMode, metadata::DefaultDecayTime,
-      metadata::DefaultTriregStrength, metadata::VpiDefinitionName,
-      metadata::VpiDefNetType, metadata::VpiUnconnDrive,
-      metadata::VpiDefaultClocking, metadata::VpiIdentityDelegated,
-      metadata::InternalState, metadata::VpiBoxType,
-      metadata::VpiSourceTypeIdentity, metadata::VpiTop,
+      metadata::VpiStringConstant, metadata::VpiFrameInstrumentation,
+      metadata::VpiAutomatic, metadata::VpiCellInstance,
+      metadata::VpiImplicitGenerate, metadata::VpiAssertionLabel,
+      metadata::VpiAssertionClock, metadata::VpiAssertionClockInferred,
+      metadata::VpiAssertionClockOrigin, metadata::VpiDefDelayMode,
+      metadata::DefaultDecayTime, metadata::DefaultTriregStrength,
+      metadata::VpiDefinitionName, metadata::VpiDefNetType,
+      metadata::VpiUnconnDrive, metadata::VpiDefaultClocking,
+      metadata::VpiIdentityDelegated, metadata::InternalState,
+      metadata::VpiBoxType, metadata::VpiSourceTypeIdentity, metadata::VpiTop,
       metadata::DumpportsScope, metadata::DynamicCastEnumValues,
       metadata::DynamicCastTask, metadata::EnumFormatNames,
       metadata::EnumFormatValues, metadata::EnumFormats,
@@ -1047,6 +1047,11 @@ TalosSimulationDialect::verifyOperationAttribute(Operation *operation,
       !isa<SimVPIExpressionDeclOp>(operation))
     return operation->emitOpError(
         "enum typespec metadata requires a VPI expression");
+  if (attribute.getName().strref() ==
+          metadata::VpiStringConstant::getNameStr() &&
+      !isa<SimVPIExpressionDeclOp>(operation))
+    return operation->emitOpError(
+        "string constant metadata requires a VPI expression");
   return verifyDeclaredAttribute(operation, attribute);
 }
 

@@ -4603,6 +4603,14 @@ bool validateExpressions(
                        code == talos::reflection::vpiMinTypMaxOperation;
       bool delayList = kind == Kind::Operation &&
                        code == talos::reflection::vpiPathDelayListOperation;
+      // IEEE 1800-2023 37.42 detail 8: null and an omitted argument are whole
+      // system call arguments.
+      if (sourceOnly && ordinal != 0 &&
+          ((kind == Kind::Constant &&
+            code == talos::reflection::vpiNullConstant) ||
+           (kind == Kind::Operation &&
+            code == talos::reflection::vpiNullOperation)))
+        return false;
       if (delayList && (!sourceOnly || ordinal != 0 || definitionDefault))
         return false;
       uint32_t floatingKind =
@@ -4723,7 +4731,9 @@ bool validateExpressions(
         if (assertionStructure || matchProjection || matchAssignment) {
           // Arity and optional sequence strength were checked above.
         } else if (kind == Kind::Constant) {
-          if (definitionDefault || (code != 10 && code != vpiOneStepConstant) ||
+          if (definitionDefault ||
+              (code != 10 && code != vpiOneStepConstant &&
+               code != vpiNullConstant) ||
               size || read32(node + 28) != UINT32_MAX)
             return false;
         } else if (kind != Kind::Operation ||
@@ -4759,7 +4769,8 @@ bool validateExpressions(
         bool unbased = talos::reflection::isVPIUnbasedLiteralCode(code);
         if ((!lexicalCall &&
              (size || (!floatingLiteral && !unbased &&
-                       code != talos::reflection::vpiIntegerConstant))) ||
+                       code != talos::reflection::vpiIntegerConstant &&
+                       code != talos::reflection::vpiStringConstant))) ||
             !expressionFrozen(database, value, frozen) ||
             (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                 uint32_t(expectedKind) ||

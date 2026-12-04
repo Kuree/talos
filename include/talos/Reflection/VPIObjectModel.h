@@ -95,6 +95,10 @@ findVPISourceOnlyOperator(uint32_t operation) {
       return &descriptor;
   return nullptr;
 }
+// IEEE 1800-2023 37.42 detail 8: "An empty (omitted) argument (see 21.2.1)
+// shall be represented as an expression with a vpiType of vpiOperation and a
+// vpiOpType of vpiNullOp." It has no operands.
+inline constexpr uint32_t vpiNullOperation = 36;
 inline constexpr bool validVPISourceOnlyArity(uint32_t operation,
                                               uint32_t operands) {
   // 37.59 detail 5 requires an exact target Typespec for every cast. An
@@ -114,6 +118,8 @@ inline constexpr bool validVPISourceOnlyArity(uint32_t operation,
     return operands == 1;
   case 68: // vpiIffOp
     return operands == 2;
+  case vpiNullOperation:
+    return operands == 0;
   default:
     return false;
   }

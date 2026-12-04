@@ -6229,6 +6229,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
             code = vpiOneStepConstant;
             frozen = UINT32_MAX;
           }
+          if (node.getVpiKind() == uint32_t(VPIObjectKind::Constant) &&
+              node.getSourceOnly() && frozen == expressionNullConstant) {
+            code = vpiNullConstant;
+            frozen = UINT32_MAX;
+          }
+          if (sim::get<sim::metadata::VpiStringConstant>(node))
+            code = vpiStringConstant;
           auto subject = node.getMatchedSubjectAttr();
           if (subject) {
             code = 0;

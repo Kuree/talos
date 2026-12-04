@@ -55,3 +55,61 @@ module {
     }
   }
 }
+
+// -----
+
+module {
+  simulation.design @string_metadata {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    // expected-error@+1 {{string constant metadata requires a VPI expression}}
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 57 name "$t" {simulation.vpi_string_constant}
+  }
+}
+
+// -----
+
+// IEEE 1800-2023 37.42 detail 8: null (a source-only vpiConstant, source
+// flags 512) and an omitted argument (vpiOperation, vpiOpType vpiNullOp 36)
+// are whole system task arguments (selector 89, vpiArgument).
+
+module {
+  simulation.design @null_outside_argument {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 57 name "$t" <{user_task_slot = 0 : i32}>
+    // expected-error@+1 {{null and an omitted argument require a source-only system call argument slot}}
+    simulation.vpi_expression.decl @null id 0 type 7 in 1 owned_by <kind = symbol, symbol = @call> selector 88 iterate ordinal 0 <{source_flags = 512 : i32, source_only}>
+  }
+}
+
+// -----
+
+module {
+  simulation.design @omitted_with_value {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 57 name "$t" <{user_task_slot = 0 : i32}>
+    // expected-error@+1 {{null and an omitted argument require a source-only system call argument slot}}
+    simulation.vpi_expression.decl @omitted id 0 type 39 in 1 owned_by <kind = symbol, symbol = @call> selector 89 iterate ordinal 0 <{op_type = 36 : i32}>
+  }
+}
+
+// -----
+
+// Detail 8: a string literal argument is a vpiConstant of vpiConstType
+// vpiStringConst; it keeps its typed value, so it is never source-only.
+
+module {
+  simulation.design @string_source_only {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 57 name "$t" <{user_task_slot = 0 : i32}>
+    // expected-error@+1 {{string constant must be a typed literal constant}}
+    simulation.vpi_expression.decl @text id 0 type 7 in 1 owned_by <kind = symbol, symbol = @call> selector 89 iterate ordinal 0 <{source_only}> {simulation.vpi_string_constant}
+  }
+}

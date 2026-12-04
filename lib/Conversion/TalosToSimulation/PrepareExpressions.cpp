@@ -847,6 +847,52 @@ VPIExpressionMaterializer::resolveImpl(
     plan.front().sourceOnly = true;
     plan.front().sourceFlags = reflection::expressionOneStep;
   }
+  // An argument of a system task or function call (37.42).
+  bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
+                            (ownerKind == uint32_t(Kind::SysTaskCall) ||
+                             ownerKind == uint32_t(Kind::SysFuncCall));
+  // IEEE 1800-2023 37.42: a system task or function argument may also be an
+  // omitted argument, null, or a scope.
+  if (systemCallArgument) {
+    if (isa<semantic::SVEmptyArgumentExpressionOp>(expression)) {
+      // Detail 8: vpiOperation with vpiOpType vpiNullOp.
+      plan.front().kind = uint32_t(Kind::Operation);
+      plan.front().code = reflection::vpiNullOperation;
+      plan.front().sourceOnly = true;
+    } else if (isa<semantic::SVNullLiteralOp>(expression)) {
+      // Detail 8: vpiConstant with vpiConstType vpiNullConst.
+      plan.front().kind = uint32_t(Kind::Constant);
+      plan.front().sourceOnly = true;
+      plan.front().sourceFlags = reflection::expressionNullConstant;
+    } else if (isa<semantic::SVArbitrarySymbolExpressionOp>(expression)) {
+      // A scope argument is the scope object itself; an instance's is the
+      // object of its body.
+      auto reference =
+          expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      Operation *scope = reference && module
+                             ? sourceSymbols.lookupSymbolIn(module, reference)
+                             : nullptr;
+      if (isa_and_nonnull<semantic::SVInstanceSymbolOp>(scope)) {
+        auto bodies = getChildren(scope);
+        auto body = llvm::find_if(bodies, [](Operation *child) {
+          return isa<semantic::SVInstanceBodySymbolOp>(child);
+        });
+        scope = body == bodies.end() ? nullptr : *body;
+      }
+      auto anchor = scope ? sim::get<sim::metadata::VpiAnchor>(scope)
+                          : FlatSymbolRefAttr{};
+      auto object =
+          anchor ? sourceSymbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(
+                       design, anchor)
+                 : sim::SimVPIObjectAnchorOp{};
+      if (!object)
+        return unsupported();
+      plan.front().endpoint = VPIExpressionEndpoint{
+          sim::VPIObjectRefAttr::get(builder.getContext(), anchor),
+          object.getVpiKind()};
+      plan.front().kind = object.getVpiKind();
+    }
+  }
   bool proceduralEvent = ownerKind == uint32_t(Kind::EventControl) &&
                          selector == uint32_t(Rel::ConditionRel);
   plan.front().sequenceOnly = sequenceOnly;
@@ -1762,6 +1808,14 @@ VPIExpressionMaterializer::resolveImpl(
         return unsupported();
       kind = uint32_t(Kind::Constant);
       code = time ? reflection::vpiTimeConstant : reflection::vpiRealConstant;
+    } else if (isa<semantic::SVStringLiteralOp>(source) && systemCallArgument) {
+      // IEEE 1800-2023 5.9: an unsigned integral constant of eight bits per
+      // character; 37.42 detail 8: a vpiConstant of vpiConstType
+      // vpiStringConst.
+      if (!source->getAttrOfType<StringAttr>("constant_value"))
+        return unsupported();
+      kind = uint32_t(Kind::Constant);
+      code = reflection::vpiStringConstant;
     } else if (isa<semantic::SVIntegerLiteralOp,
                    semantic::SVUnbasedUnsizedIntegerLiteralOp>(source)) {
       auto value = source->getAttrOfType<StringAttr>("constant_value");
@@ -1923,6 +1977,25 @@ VPIExpressionMaterializer::resolveImpl(
           return unsupported();
         plan[index].frozen = sim::FrozenConstantAttr::get(
             builder.getContext(), *normalized, builder.getF64FloatAttr(scaled),
+            false);
+      } else if (kind == uint32_t(Kind::Constant) &&
+                 code == reflection::vpiStringConstant) {
+        // 5.9: the first character is the most significant byte, and a
+        // literal narrower than its type is zero-extended on the left.
+        StringRef text =
+            source->getAttrOfType<StringAttr>("constant_value").getValue();
+        unsigned width = *sim::getPackedWidth(*normalized);
+        if (uint64_t(text.size()) * 8 > width)
+          return unsupported();
+        APInt value(width, 0);
+        for (char character : text)
+          value = value.shl(8) | APInt(width, uint8_t(character));
+        auto planeType = builder.getIntegerType(width);
+        plan[index].frozen = sim::FrozenConstantAttr::get(
+            builder.getContext(), *normalized,
+            builder.getArrayAttr(
+                {builder.getIntegerAttr(planeType, value),
+                 builder.getIntegerAttr(planeType, APInt(width, 0))}),
             false);
       } else if (kind == uint32_t(Kind::Constant)) {
         auto frozen = freezeSemanticConstant(source);
@@ -2339,6 +2412,10 @@ VPIExpressionMaterializer::resolveImpl(
     }
     if (node.systemCallSpelling)
       occurrence->setAttr("lexical_system_call", node.systemCallSpelling);
+    if (node.kind == uint32_t(Kind::Constant) &&
+        node.code == reflection::vpiStringConstant)
+      sim::set<sim::metadata::VpiStringConstant>(occurrence,
+                                                 builder.getUnitAttr());
     if (node.enumTypespec)
       sim::set<sim::metadata::VpiEnumTypespec>(occurrence, node.enumTypespec);
     if (reflection::isVPIClockingReference(node.kind))
@@ -3525,6 +3602,7 @@ LogicalResult materializeProceduralExpressionRelations(
         } else if (supported || userTask) {
           auto owner = sim::VPIObjectRefAttr::get(builder.getContext(), site);
           size_t unavailable = 0;
+          bool refused = false;
           auto group = materializer.resolveGroup(
               arguments, owner, declaration.getVpiKind(),
               declaration.getScopeId(), uint32_t(Relation::ArgumentRel), {},
@@ -3539,8 +3617,39 @@ LogicalResult materializeProceduralExpressionRelations(
                 << " of user-defined system task '" << call.getCalleeName()
                 << "' has no VPI representation";
             invalid = true;
+          } else if (*group && userTask) {
+            // Known limitation: a call whose arguments include a constant or
+            // computed expression records each argument in an expression
+            // template, which has no leaf for a scope (37.42).
+            auto isScope = [](const VPIExpressionEndpoint &target) {
+              using Set = reflection::VPIObjectSetID;
+              return reflection::vpiObjectSetContains(Set::InstanceObjects,
+                                                      target.kind) ||
+                     reflection::vpiObjectSetContains(Set::InstanceArrayObjects,
+                                                      target.kind);
+            };
+            auto isTemplated = [&](const VPIExpressionEndpoint &target) {
+              return target.reference.getKind() ==
+                         sim::VPIObjectRefKind::DefinitionMember ||
+                     (target.reference.getKind() ==
+                          sim::VPIObjectRefKind::Symbol &&
+                      isa_and_nonnull<sim::SimVPIExpressionDeclOp>(
+                          SymbolTable::lookupSymbolIn(
+                              design, target.reference.getSymbol())));
+            };
+            auto scope = llvm::find_if(**group, isScope);
+            if (scope != (*group)->end() &&
+                llvm::any_of(**group, isTemplated)) {
+              size_t ordinal = scope - (*group)->begin();
+              emitError(getSemanticLocation(arguments[ordinal]))
+                  << "argument " << ordinal + 1
+                  << " of user-defined system task '" << call.getCalleeName()
+                  << "' names a scope, which is not supported in a call that "
+                     "also has a constant or computed argument";
+              refused = invalid = true;
+            }
           }
-          if (succeeded(group) && *group)
+          if (succeeded(group) && *group && !refused)
             for (auto [ordinal, target] : llvm::enumerate(**group)) {
               auto location = getSemanticLocation(arguments[ordinal]);
               sim::SimVPIRelationDeclOp::create(

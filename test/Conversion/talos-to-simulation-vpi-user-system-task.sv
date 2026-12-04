@@ -14,21 +14,31 @@
 // system task becomes a call site with a dense slot that the runtime binds at
 // startup; the call does not evaluate its arguments (37.42 detail 7).
 
-// The call site and each argument (37.42).
+// The call site and each argument (37.42): an ordinary variable, a string
+// literal (detail 8: vpiConstant of vpiConstType vpiStringConst, "ab" =
+// 'h6162 = 24930), an omitted argument (vpiOperation, vpiOpType vpiNullOp 36),
+// and null (vpiConstant, vpiConstType vpiNullConst; a source-only constant).
+// A scope argument names the enclosing module instance (23.8).
+// CHECK: simulation.vpi_object.anchor @[[TOP:[_a-z0-9]+]] id {{[0-9]+}} type 32 {{.*}} hierarchy "top"
 // CHECK: simulation.statement.decl [[OUTER:[0-9]+]] in {{[0-9]+}} scope 1 type 33 name "outer"
 // CHECK: simulation.statement.decl [[INNER:[0-9]+]] in {{[0-9]+}} scope 1 type 33 parent [[OUTER]] name "inner"
 // CHECK: simulation.vpi_call.decl {{.*}} type 57 name "$t" {{.*}}<{user_task_slot = 0 : i32}>
 // CHECK: simulation.vpi_call.decl {{.*}} type 57 name "$display" statement {{[0-9]+}} within {{[0-9]+}}
 // CHECK-NOT: user_task_slot
 // CHECK: simulation.vpi_call.decl @[[CALL:[_a-z0-9]+]] {{.*}} type 57 name "$t" {{.*}}<{user_task_slot = 1 : i32}>
+// CHECK: simulation.vpi_call.decl @[[SCOPE:[_a-z0-9]+]] {{.*}} type 57 name "$t" {{.*}}<{user_task_slot = 2 : i32}>
 // A user-defined system task may be called wherever a void function call may
 // (36.5): also as a for-loop step (12.7.1) and as a sequence match item (16.11).
 // CHECK: simulation.vpi_call.decl {{.*}} type 57 name "$step" {{.*}}<{user_task_slot = {{[0-9]+}} : i32}>
 // CHECK: simulation.vpi_call.decl {{.*}} type 57 name "$mark" <{is_match_item, user_task_slot = {{[0-9]+}} : i32}>
 // CHECK: simulation.vpi_local.decl @[[X:[_a-z0-9]+]] {{.*}} hierarchy "top.outer.x"
 // CHECK: simulation.vpi_local.decl @[[Z:[_a-z0-9]+]] {{.*}} hierarchy "top.outer.inner.z"
+// CHECK: simulation.vpi_expression.decl {{.*}} type 7 in 1 owned_by <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 1 : {{.*}}value = [24930 : i16, 0 : i16]{{.*}} {simulation.vpi_string_constant}
+// CHECK: simulation.vpi_expression.decl {{.*}} type 39 in 1 owned_by <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 2 <{op_type = 36 : i32, source_only}>
+// CHECK: simulation.vpi_expression.decl {{.*}} type 7 in 1 owned_by <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 3 <{source_flags = 512 : i32, source_only}>
 // CHECK: simulation.vpi_relation.decl <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 0 to <kind = symbol, symbol = @[[X]]>
-// CHECK: simulation.vpi_relation.decl <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 1 to <kind = symbol, symbol = @[[Z]]>
+// CHECK: simulation.vpi_relation.decl <kind = symbol, symbol = @[[CALL]]> selector 89 iterate ordinal 4 to <kind = symbol, symbol = @[[Z]]>
+// CHECK: simulation.vpi_relation.decl <kind = symbol, symbol = @[[SCOPE]]> selector 89 iterate ordinal 0 to <kind = symbol, symbol = @[[TOP]]>
 
 // 9.2.2.2.1: "The arguments of the task calls are added to the sensitivity
 // list" of an always_comb. The call publishes no frame: nothing it names is
@@ -76,10 +86,13 @@
 
 // Known limitations: VPI cannot evaluate a source call, nor represent an
 // element or member selection, when the application reads the argument
-// (37.42 detail 7), so such an argument is refused at compile time.
+// (37.42 detail 7), so such an argument is refused at compile time; so is a
+// scope beside a constant argument, whose expression template has no scope
+// leaf.
 // REFUSED-DAG: error: argument 1 of user-defined system task '$t' has no VPI representation
 // REFUSED-DAG: error: argument 2 of user-defined system task '$t' has no VPI representation
 // REFUSED-DAG: error: argument 2 of user-defined system task '$t' contains a function call, which VPI cannot evaluate when the application reads the argument
+// REFUSED-DAG: error: argument 2 of user-defined system task '$t' names a scope, which is not supported in a call that also has a constant or computed argument
 
 // The name is a system task: it has no value (user-defined system functions
 // are not supported yet).
@@ -97,6 +110,7 @@ module top;
     $t(st.f);
     $t(st, arr[1]);
     $t(st, $time);
+    $t(1, top);
   end
 `elsif VALUE
   int value;
@@ -113,8 +127,9 @@ module top;
     $display("x=%0d", x);
     begin : inner
       automatic int z = 3;
-      $t(x, z);
+      $t(x, "ab", , null, z);
     end
+    $t(top);
   end
   logic clk;
   initial for (int i = 0; i < 2; $step(i))

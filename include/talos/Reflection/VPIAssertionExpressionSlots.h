@@ -25,6 +25,14 @@ inline constexpr uint32_t expressionLetTemplate = UINT32_C(1) << 6;
 inline constexpr uint32_t expressionZeroReplication = UINT32_C(1) << 7;
 // Operators in a written temporal bound have no elaborated result type.
 inline constexpr uint32_t expressionLexicalBound = UINT32_C(1) << 8;
+// IEEE 1800-2023 37.42 detail 8: "An argument consisting of the special value
+// null shall be represented as an expression with a vpiType of vpiConstant
+// and a vpiConstType of vpiNullConst." A source-only constant.
+inline constexpr uint32_t expressionNullConstant = UINT32_C(1) << 9;
+inline constexpr uint16_t vpiNullConstant = 11;
+// 37.42 detail 8: a string literal argument "is a vpiConstant for which the
+// vpiConstType is vpiStringConst".
+inline constexpr uint16_t vpiStringConstant = 6;
 
 inline constexpr bool validVPILexicalBoundArity(uint32_t code, uint32_t count) {
   if (code == 33 || code == 34) // Concatenation and replication.

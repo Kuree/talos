@@ -622,6 +622,9 @@ def TalosSimulationDialect : Dialect {
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,
     // Exact owning enum typespec for a constant expression occurrence.
     "::mlir::FlatSymbolRefAttr":$vpi_enum_typespec,
+    // A constant expression occurrence written as a string literal (IEEE
+    // 1800-2023 37.42 detail 8: vpiConstType vpiStringConst).
+    "::mlir::UnitAttr":$vpi_string_constant,
     // Exact procedural activation boundary retained until frame ABI lowering.
     "::mlir::UnitAttr":$vpi_frame_instrumentation,
     "::mlir::BoolAttr":$vpi_automatic,

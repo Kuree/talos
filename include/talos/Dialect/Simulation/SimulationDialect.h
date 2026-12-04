@@ -709,6 +709,7 @@ using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;
 using VpiDeclaredType = TalosSimulationDialect::VpiDeclaredTypeAttrHelper;
 using VpiEnumTypespec = TalosSimulationDialect::VpiEnumTypespecAttrHelper;
+using VpiStringConstant = TalosSimulationDialect::VpiStringConstantAttrHelper;
 using VpiFrameInstrumentation =
     TalosSimulationDialect::VpiFrameInstrumentationAttrHelper;
 using VpiAutomatic = TalosSimulationDialect::VpiAutomaticAttrHelper;
