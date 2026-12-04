@@ -3218,6 +3218,8 @@ LogicalResult materializeVPISpecify(
     auto anchor =
         add(check, Kind::Tchk, scope, owner, {integerProperty(38, type)});
     auto checkName = FlatSymbolRefAttr::get(anchor);
+    // The check's coordinator finds the check's delay cells by its anchor.
+    sim::set<sim::metadata::VpiAnchor>(check, checkName);
     auto checkRef = reference(checkName);
     auto connect = [&](Operation *source, sim::VPIObjectRefAttr from,
                        Relation selector, Mode mode, unsigned ordinal,
@@ -3372,10 +3374,6 @@ LogicalResult materializeVPISpecify(
           policy |= reflection::timingCheckWriteAllCorners;
         sim::set<sim::metadata::VpiTimingCheckWritePolicy>(
             anchor, builder.getI32IntegerAttr(policy));
-        check->setAttr(
-            "talos.vpi_timing_write_identity",
-            builder.getI64IntegerAttr(
-                reflection::vpiTimingCheckObjectID(anchor.getInventoryId())));
       }
     }
 

@@ -11144,30 +11144,27 @@ void TalosSimPreparePass::runOnOperation() {
     return abort();
   // IEEE 1800-2023 38.32: a timing check whose limits VPI may rewrite reads
   // its active limits from cells as well; its coordinator finds them by the
-  // check's object ID. The cells start at the anchor's limits, which, like
+  // check's anchor. The cells start at the anchor's limits, which, like
   // the coordinator's frozen ticks, are the check's limit arguments in
   // design-precision ticks (a writable check is never negative-adjusted).
-  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> timingCheckDelayCells;
+  llvm::DenseMap<StringAttr, DenseI64ArrayAttr> timingCheckDelayCells;
   if (enableVPITimingWrites) {
-    llvm::DenseMap<uint64_t, sim::SimVPIObjectAnchorOp> writableChecks;
-    for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
-      if (auto owner = sim::getVPIDelayCellOwner(anchor);
-          owner && owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK)
-        writableChecks[owner->identity] = anchor;
+    SymbolTableCollection checkSymbols;
     for (const PreparedUnit &unit : preparedUnits->units) {
-      auto identity =
-          isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)
-              ? unit.source->getAttrOfType<IntegerAttr>(
-                    "talos.vpi_timing_write_identity")
-              : IntegerAttr{};
-      auto anchor = identity ? writableChecks.lookup(identity.getUInt())
-                             : sim::SimVPIObjectAnchorOp{};
-      if (!anchor)
+      auto name = isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)
+                      ? sim::get<sim::metadata::VpiAnchor>(unit.source)
+                      : FlatSymbolRefAttr{};
+      auto anchor =
+          name ? checkSymbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(design,
+                                                                        name)
+               : sim::SimVPIObjectAnchorOp{};
+      auto owner = anchor ? sim::getVPIDelayCellOwner(anchor) : std::nullopt;
+      if (!owner || owner->kind != TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK)
         continue;
       auto cells = allocateDelayCells(anchor, unit.source);
       if (failed(cells))
         return abort();
-      timingCheckDelayCells[identity.getUInt()] = *cells;
+      timingCheckDelayCells[anchor.getSymNameAttr()] = *cells;
     }
   }
   auto &unitCaptures = preparedCaptures->descriptors;
@@ -12361,18 +12358,11 @@ void TalosSimPreparePass::runOnOperation() {
     if (auto cells = primitiveDelayCells.lookup(unit.id))
       functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
-      if (auto identity = unit.source->getAttrOfType<IntegerAttr>(
-              "talos.vpi_timing_write_identity")) {
-        auto cells = timingCheckDelayCells.find(identity.getUInt());
-        if (cells == timingCheckDelayCells.end()) {
-          emitError(getSemanticLocation(unit.source))
-              << "VPI-writable timing check has no delay cells";
-          invalid = true;
-          continue;
-        }
-        functionAttrs.push_back(
-            sim::named<sim::metadata::VpiDelayCells>(cells->second));
-      }
+      // Only a check whose anchor VPI may write has cells.
+      if (auto anchor = sim::get<sim::metadata::VpiAnchor>(unit.source))
+        if (auto cells = timingCheckDelayCells.lookup(anchor.getAttr()))
+          functionAttrs.push_back(
+              sim::named<sim::metadata::VpiDelayCells>(cells));
       auto times = unit.source->getAttrOfType<DenseI64ArrayAttr>(
           "timing_check_arg_time_fs");
       auto isTime = unit.source->getAttrOfType<DenseI64ArrayAttr>(
