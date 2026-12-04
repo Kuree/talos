@@ -228,6 +228,48 @@ module {
 
 // -----
 
+// Redirect both the capture and the cell metadata to the other timing check.
+module {
+  simulation.design @crossed_timing_checks {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 1 function hierarchy "top.left"
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "left_limit"
+        {simulation.initial_value = 4 : i64}
+    simulation.storage.decl 1 in 1 : i64 design hierarchy "right_limit"
+        {simulation.initial_value = 5 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @left id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {
+        simulation.vpi_delay_cells = array<i64: 0>,
+        simulation.vpi_timing_check_limits = array<i64: 4>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>}
+    simulation.vpi_object.anchor @right id 2 type 61 in 1 parent @module
+        ordinal 1 hierarchy "" debug "" {
+        simulation.vpi_delay_cells = array<i64: 1>,
+        simulation.vpi_timing_check_limits = array<i64: 5>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>}
+    // expected-error @+1 {{reads the delay cells of another timing check}}
+    simulation.func private @left_coordinator(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %limit: !simulation.ref<i64> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.timing_check_coordinator,
+                    simulation.vpi_anchor = @left,
+                    simulation.vpi_delay_cells = array<i64: 1>} {
+      %ticks = simulation.ref.load %limit : !simulation.ref<i64> -> i64
+      simulation.return
+    }
+  }
+}
+
+// -----
+
 // A coordinator reads all of one object's cells.
 module {
   simulation.design @partial_read {

@@ -614,10 +614,15 @@ mlir::LogicalResult verifyVPIDelayCells(SimDesignOp design) {
         function.getCodeUnitId() != owner->identity)
       return function.emitOpError(
           "reads the delay cells of another primitive's actor");
-    if (owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK &&
-        !sim::has<metadata::TimingCheckCoordinator>(function))
-      return function.emitOpError(
-          "reads a timing check's delay cells outside its coordinator");
+    if (owner->kind == TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK) {
+      if (!sim::has<metadata::TimingCheckCoordinator>(function))
+        return function.emitOpError(
+            "reads a timing check's delay cells outside its coordinator");
+      if (sim::get<metadata::VpiAnchor>(function) !=
+          mlir::FlatSymbolRefAttr::get(anchor))
+        return function.emitOpError(
+            "reads the delay cells of another timing check");
+    }
   }
   return mlir::success();
 }

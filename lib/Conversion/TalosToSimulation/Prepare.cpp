@@ -12360,9 +12360,11 @@ void TalosSimPreparePass::runOnOperation() {
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
       // Only a check whose anchor VPI may write has cells.
       if (auto anchor = sim::get<sim::metadata::VpiAnchor>(unit.source))
-        if (auto cells = timingCheckDelayCells.lookup(anchor.getAttr()))
+        if (auto cells = timingCheckDelayCells.lookup(anchor.getAttr())) {
+          functionAttrs.push_back(sim::named<sim::metadata::VpiAnchor>(anchor));
           functionAttrs.push_back(
               sim::named<sim::metadata::VpiDelayCells>(cells));
+        }
       auto times = unit.source->getAttrOfType<DenseI64ArrayAttr>(
           "timing_check_arg_time_fs");
       auto isTime = unit.source->getAttrOfType<DenseI64ArrayAttr>(
