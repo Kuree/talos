@@ -2881,7 +2881,7 @@ LogicalResult UnitLowering::emitRuntimeFatal(Location location,
   Value item =
       sim::SimBytesConstantOp::create(builder, location, message).getResult();
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-  StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr scope = getUnitDisplayScope();
   sim::SimDisplayOp::create(builder, location, context, descriptor,
                             ValueRange{item}, true, sim::Radix::Decimal,
                             builder.getDenseI32ArrayAttr({0}), scope,
@@ -2941,7 +2941,7 @@ void UnitLowering::emitRuntimeMessage(Location location, StringRef severity,
   Value item =
       sim::SimBytesConstantOp::create(builder, location, message).getResult();
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-  StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr scope = getUnitDisplayScope();
   sim::SimDisplayOp::create(builder, location, context, descriptor,
                             ValueRange{item}, true, sim::Radix::Decimal,
                             builder.getDenseI32ArrayAttr({0}), scope,

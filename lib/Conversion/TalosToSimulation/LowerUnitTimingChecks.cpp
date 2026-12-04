@@ -1442,7 +1442,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     sim::SimDisplayOp::create(
         builder, location, context, descriptor, ValueRange{message}, true,
         sim::Radix::Decimal, builder.getDenseI32ArrayAttr({0}),
-        sim::get<sim::metadata::HierarchicalName>(function), StringAttr{},
+        getUnitDisplayScope(), StringAttr{},
         sim::get<sim::metadata::DelayScale>(function), IntegerAttr{});
   }
   Value nextReports =

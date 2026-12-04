@@ -9,7 +9,6 @@
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
-#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
@@ -22,6 +21,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -147,6 +147,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
     const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
     const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets) {
   SymbolTableCollection classMemberSymbols;
+  // Design images name objects by the authored spelling of their compiler
+  // paths, which the frontend records where the two differ (ClassPath.h).
+  auto displayPath = [&](StringRef path) {
+    return sim::getDisplayPath(design, path);
+  };
   struct Source {
     std::string file;
     uint64_t lineColumn = 0;
@@ -189,6 +194,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     Source source;
     bool indexName = true;
     Operation *identity = nullptr;
+    // The compiler path has private components (ClassPath.h).
+    bool privatePath = false;
   };
   struct StaticObjectRecord {
     uint64_t id = 0;
@@ -1151,9 +1158,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto id = staticInventoryID(enumConstant, enumConstant.getId(), 2);
       if (!id)
         return {};
-      std::string name =
-          (owner->second.getHierarchicalName() + "::" + enumConstant.getName())
-              .str();
+      std::string name = (displayPath(owner->second.getHierarchicalName()) +
+                          "::" + enumConstant.getName())
+                             .str();
       objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
                          static_cast<uint16_t>(VPIObjectKind::EnumConst), 0,
                          *id, owner->second.getScopeId(), std::move(name),
@@ -1242,9 +1249,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
         continue;
       objects.push_back({4, 0, profile & kDatabaseProfileWrite ? 3u : 1u,
                          driver.getId(), driver.getScopeId(),
-                         (driver.getHierarchicalName().value_or(
+                         (displayPath(driver.getHierarchicalName().value_or(
                               driver.getDebugName().value_or(
-                                  fallbackName("driver", driver.getId()))) +
+                                  fallbackName("driver", driver.getId())))) +
                           ".$driver." + Twine(driver.getId()))
                              .str(),
                          driver.getType(), driverOffsets.lookup(driver.getId()),
@@ -1384,13 +1391,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-  auto restoreClassPath = [](std::string &name) {
-    name.erase(0, name.size() - authoredClassPath(name).size());
-  };
-  for (Record &object : objects)
-    restoreClassPath(object.name);
+  // A record whose compiler path has private components that shares its
+  // display name with another is a compilation-unit member, qualified and left
+  // out of the name index below, or an item of an unnamed block, which yields
+  // its display name to any other index entry.
+  for (Record &object : objects) {
+    StringRef display = displayPath(object.name);
+    object.privatePath = display != object.name;
+    object.name = display.str();
+  }
   for (StaticObjectRecord &object : staticObjects)
-    restoreClassPath(object.name);
+    object.name = displayPath(object.name).str();
   auto netInventoryOwner = [&](sim::SimVPIRelationDeclOp relation) {
     auto source = relation.getSource();
     auto target = relation.getTarget();
@@ -1466,19 +1477,6 @@ SmallVector<uint8_t> serializeDesignDatabase(
         unitNets.insert(backing.getId().getInt());
     }
     auto qualify = [](std::string &name) {
-      // The importer appends a numeric suffix to disambiguate storage and
-      // code-unit bindings. Exact unit ownership makes that suffix private.
-      constexpr StringLiteral shadow = ".$shadow.";
-      auto position = StringRef(name).rfind(shadow);
-      if (position != StringRef::npos) {
-        StringRef ordinal = StringRef(name)
-                                .drop_front(position + shadow.size())
-                                .split('[')
-                                .first;
-        uint64_t ignored;
-        if (!ordinal.getAsInteger(10, ignored))
-          name.erase(position, shadow.size() + ordinal.size());
-      }
       if (StringRef(name).starts_with("$unit."))
         name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
       else if (!name.empty() && !isVPICompilationUnitName(name))
@@ -8423,7 +8421,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                      scopeOffsets.lookup(scope.getId()), name.str()});
   }
   for (auto [index, object] : llvm::enumerate(objects))
-    if (object.indexName)
+    if (object.indexName && !object.privatePath)
       names.push_back({stableHash(object.name),
                        stringOffset + intern(object.name),
                        objectOffset + index * ObjectLayout.size, object.name});
@@ -8432,6 +8430,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
       names.push_back(
           {stableHash(object.name), stringOffset + intern(object.name),
            staticObjectOffset + index * StaticObjectLayout.size, object.name});
+  // IEEE 1800-2023 9.3.4: the items of an unnamed block cannot be referenced
+  // hierarchically. A record with a private compiler path keeps an index
+  // entry only while no other declaration has its display name.
+  llvm::StringSet<> indexedTexts;
+  for (const Index &entry : names)
+    indexedTexts.insert(entry.text);
+  for (auto [index, object] : llvm::enumerate(objects))
+    if (object.indexName && object.privatePath &&
+        indexedTexts.insert(object.name).second)
+      names.push_back({stableHash(object.name),
+                       stringOffset + intern(object.name),
+                       objectOffset + index * ObjectLayout.size, object.name});
   llvm::sort(names, [](const Index &left, const Index &right) {
     return std::tie(left.hash, left.text) < std::tie(right.hash, right.text);
   });

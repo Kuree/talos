@@ -4,7 +4,6 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Coverage/CoverageDatabase.h"
-#include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Talos/TalosOps.h"
@@ -3231,7 +3230,7 @@ void TalosSimPrepareCoveragePass::runOnOperation() {
           return;
         }
         std::string typeHierarchy =
-            simlowering::getHierarchyName(semanticCovergroup).str();
+            simlowering::getDisplayHierarchyName(semanticCovergroup).str();
         if (typeHierarchy.empty())
           typeHierarchy = semanticCovergroup.getSymName().str();
         if (auto owner =
@@ -3241,15 +3240,13 @@ void TalosSimPrepareCoveragePass::runOnOperation() {
             if (property && property.getSemanticType() ==
                                 semanticCovergroup.getSemanticType()) {
               StringRef propertyHierarchy =
-                  simlowering::getHierarchyName(property);
+                  simlowering::getDisplayHierarchyName(property);
               if (!propertyHierarchy.empty()) {
                 typeHierarchy = propertyHierarchy.str();
                 break;
               }
             }
           }
-        typeHierarchy.erase(0, typeHierarchy.size() -
-                                   authoredClassPath(typeHierarchy).size());
         uint64_t scope = resolveScope(typeHierarchy);
         if (!scope) {
           declaration.emitError(

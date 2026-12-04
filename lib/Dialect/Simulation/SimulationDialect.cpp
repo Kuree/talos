@@ -870,7 +870,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::DescriptorIndices, metadata::DescriptorLow,
       metadata::DescriptorPackedLow, metadata::DescriptorRootType,
       metadata::FlushedPrivateSlot, metadata::GcPollFree,
-      metadata::HierarchicalName, metadata::Rematerialized, metadata::VpiAnchor,
+      metadata::HierarchicalName, metadata::DisplayPaths,
+      metadata::Rematerialized, metadata::VpiAnchor,
       metadata::VpiDefinitionMember, metadata::VpiExpressionIdentifier,
       metadata::VpiStatementId, metadata::VpiCallSite,
       metadata::VpiInventoryPruned, metadata::VpiResolutionNet,
@@ -917,6 +918,14 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   }
   if (name == InternalState::getNameStr() && !isa<SimStorageDeclOp>(operation))
     return error() << "belongs on a storage declaration";
+  if (name == DisplayPaths::getNameStr()) {
+    if (!isa<SimDesignOp>(operation))
+      return error() << "belongs on a simulation design";
+    if (!llvm::all_of(cast<DictionaryAttr>(value), [](NamedAttribute entry) {
+          return isa<StringAttr>(entry.getValue());
+        }))
+      return error() << "must map each compiler path to a string";
+  }
   if (name == VpiExpressionIdentifier::getNameStr() &&
       !isa<SimVPIRelationDeclOp>(operation)) {
     auto expression = dyn_cast<SimVPIExpressionDeclOp>(operation);
@@ -1190,5 +1199,23 @@ TALOS_NULL_FOLD(SimManagedWatchNullOp)
 TALOS_NULL_FOLD(SimProcessNullOp)
 
 #undef TALOS_NULL_FOLD
+
+StringRef getDisplayPath(Operation *design, StringRef path) {
+  if (DictionaryAttr paths = get<metadata::DisplayPaths>(design))
+    if (auto display = paths.getAs<StringAttr>(path))
+      return display.getValue();
+  return path;
+}
+
+void addDisplayPaths(Operation *design, ArrayRef<NamedAttribute> paths) {
+  if (paths.empty())
+    return;
+  NamedAttrList merged;
+  if (DictionaryAttr recorded = get<metadata::DisplayPaths>(design))
+    merged.append(recorded.getValue());
+  merged.append(paths);
+  set<metadata::DisplayPaths>(design,
+                              merged.getDictionary(design->getContext()));
+}
 
 } // namespace talos::sim

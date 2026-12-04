@@ -617,9 +617,13 @@ private:
   emitDefaultAssertionFailure(::mlir::Operation *source,
                               ::mlir::Location location,
                               ::llvm::StringRef description);
-  /// The hierarchical name of the innermost named scope enclosing `op`: a
-  /// named block, or the procedure, subroutine, or instance containing it.
+  /// The authored hierarchical name of the innermost named scope enclosing
+  /// `op`: a named block, or the procedure, subroutine, or instance
+  /// containing it.
   ::mlir::StringAttr getLexicalScope(::mlir::Operation *op);
+  /// The authored hierarchical name of the code unit being lowered, the
+  /// scope user output names where a call has no recorded lexical scope.
+  ::mlir::StringAttr getUnitDisplayScope();
   /// The lexical scope of an outlined branch, whose clone has no semantic
   /// ancestors in this function.
   ::mlir::StringAttr outlinedLexicalScope;

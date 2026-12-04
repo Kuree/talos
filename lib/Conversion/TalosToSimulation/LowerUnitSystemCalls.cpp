@@ -3007,7 +3007,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
     // implementation dependent. Generated code keeps no activation records, so
     // this is the calling scope and its source line, then each caller up to
     // the top-level process whose call site is unique (see Prepare).
-    StringAttr scope = op.getSystemScopePathAttr();
+    StringAttr scope = getSystemScopeDisplayPath(op);
     std::string text = scope ? scope.getValue().str() : std::string("$root");
     if (auto file = dyn_cast<FileLineColLoc>(location))
       text += (Twine(" at ") + file.getFilename().getValue() + ":" +

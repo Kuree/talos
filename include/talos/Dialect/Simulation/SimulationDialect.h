@@ -697,6 +697,7 @@ using DescriptorRootType = TalosSimulationDialect::DescriptorRootTypeAttrHelper;
 using FlushedPrivateSlot = TalosSimulationDialect::FlushedPrivateSlotAttrHelper;
 using GcPollFree = TalosSimulationDialect::GcPollFreeAttrHelper;
 using HierarchicalName = TalosSimulationDialect::HierarchicalNameAttrHelper;
+using DisplayPaths = TalosSimulationDialect::DisplayPathsAttrHelper;
 using Rematerialized = TalosSimulationDialect::RematerializedAttrHelper;
 using VpiAnchor = TalosSimulationDialect::VpiAnchorAttrHelper;
 using VpiDefinitionMember =
@@ -761,6 +762,15 @@ using discardable::mark;
 using discardable::named;
 using discardable::remove;
 using discardable::set;
+
+/// The authored spelling that `design` records for the compiler path `path`
+/// (`simulation.display_paths`), or `path` itself where the two agree.
+llvm::StringRef getDisplayPath(mlir::Operation *design, llvm::StringRef path);
+
+/// Records in `design` the authored spelling of each compiler path in `paths`,
+/// which no recorded path names yet.
+void addDisplayPaths(mlir::Operation *design,
+                     llvm::ArrayRef<mlir::NamedAttribute> paths);
 
 } // namespace talos::sim
 

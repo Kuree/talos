@@ -2890,6 +2890,18 @@ StringRef getHierarchyName(Operation *op) {
   return {};
 }
 
+StringRef getDisplayHierarchyName(Operation *op) {
+  if (auto name = op->getAttrOfType<StringAttr>("display_hierarchical_name"))
+    return name.getValue();
+  return getHierarchyName(op);
+}
+
+StringAttr getSystemScopeDisplayPath(semantic::SVCallExpressionOp op) {
+  if (StringAttr display = op.getSystemScopeDisplayPathAttr())
+    return display;
+  return op.getSystemScopePathAttr();
+}
+
 StringRef getDebugName(Operation *op) {
   if (auto name = op->getAttrOfType<StringAttr>("name"))
     return name.getValue();

@@ -292,9 +292,9 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       }
       return mask;
     };
-    StringAttr hierarchy = op.getSystemScopePathAttr();
+    StringAttr hierarchy = getSystemScopeDisplayPath(op);
     if (!hierarchy)
-      hierarchy = sim::get<sim::metadata::HierarchicalName>(function);
+      hierarchy = getUnitDisplayScope();
     IntegerAttr timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
     IntegerAttr timePrecision = designTimePrecisionExponent();
 
@@ -653,9 +653,9 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
                                          builder.getBoolAttr(true));
   Value eofSeen = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-  StringAttr hierarchy = op.getSystemScopePathAttr();
+  StringAttr hierarchy = getSystemScopeDisplayPath(op);
   if (!hierarchy)
-    hierarchy = sim::get<sim::metadata::HierarchicalName>(function);
+    hierarchy = getUnitDisplayScope();
   IntegerAttr timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
   IntegerAttr timePrecision = designTimePrecisionExponent();
   size_t destinationIndex = 0;

@@ -2865,8 +2865,11 @@ private:
     return parent;
   }
 
-  void qualifyClassAndProgramPath(const slang::ast::Symbol &symbol,
-                                  std::string &path) {
+  /// Gives `path`, the authored spelling of `symbol`'s path, the separators of
+  /// any unnamed program it passes through, and returns the private class
+  /// discriminator segment of its compiler path, or an empty string.
+  std::string qualifyClassAndProgramPath(const slang::ast::Symbol &symbol,
+                                         std::string &path) {
     using slang::ast::SymbolKind;
     std::string discriminator;
     llvm::raw_string_ostream stream(discriminator);
@@ -2907,18 +2910,32 @@ private:
       }
       current = &parent->asSymbol();
     }
-    if (!discriminator.empty())
-      path.insert(0,
-                  (privateClassPathPrefix + Twine(discriminator) + ".").str());
+    if (discriminator.empty())
+      return {};
+    return (privateClassPathPrefix + Twine(discriminator) + ".").str();
   }
 
+  /// A symbol's compiler path, which identifies it in IR maps, and the
+  /// authored spelling that user-visible output prints. They differ only by
+  /// the private components of ClassPath.h.
+  struct SymbolPath {
+    std::string compiler;
+    std::string authored;
+  };
+
   std::string getSymbolPath(const slang::ast::Symbol &symbol) {
+    return getSymbolPaths(symbol).compiler;
+  }
+
+  SymbolPath getSymbolPaths(const slang::ast::Symbol &symbol) {
     if (auto found = resolvedSymbolPaths.find(&symbol);
         found != resolvedSymbolPaths.end())
       return found->second;
 
-    if (std::string path = symbol.getHierarchicalPath(); !path.empty()) {
-      qualifyClassAndProgramPath(symbol, path);
+    if (std::string authored = symbol.getHierarchicalPath();
+        !authored.empty()) {
+      std::string path = qualifyClassAndProgramPath(symbol, authored);
+      path += authored;
       // Slang's display paths can omit lexical block and compilation-unit
       // identity. Bind references to an exact symbol and disambiguate the
       // corresponding compiler paths when two declarations share a spelling.
@@ -2938,31 +2955,66 @@ private:
               scope->asSymbol().kind == slang::ast::SymbolKind::Subroutine &&
               isInCompilationUnit(scope->asSymbol());
       if (needsExactPath) {
-        auto [claimed, inserted] =
-            claimedDeclarationPaths.try_emplace(path, &symbol);
-        if (!inserted && claimed->second != &symbol)
-          path += ".$shadow." + std::to_string(nextShadowedSymbolId++);
+        // IEEE 1800-2023 9.3.4: the items of an unnamed block cannot be
+        // referenced hierarchically, and the display path omits the block.
+        // Such an item never takes the path of a member of the nearest
+        // named scope, whichever declaration is visited first.
+        const slang::ast::Scope *named = symbol.getParentScope();
+        while (named &&
+               named->asSymbol().kind ==
+                   slang::ast::SymbolKind::StatementBlock &&
+               named->asSymbol().name.empty())
+          named = named->asSymbol().getParentScope();
+        bool shadowed = false;
+        if (const slang::ast::Symbol *member =
+                named && named != symbol.getParentScope()
+                    ? named->find(symbol.name)
+                    : nullptr;
+            member && member != &symbol) {
+          shadowed = true;
+        } else {
+          auto [claimed, inserted] =
+              claimedDeclarationPaths.try_emplace(path, &symbol);
+          shadowed = !inserted && claimed->second != &symbol;
+        }
+        if (shadowed)
+          path += (privateShadowPathComponent + Twine(nextShadowedSymbolId++))
+                      .str();
       }
-      resolvedSymbolPaths.try_emplace(&symbol, path);
-      return path;
+      return resolvedSymbolPaths
+          .try_emplace(&symbol,
+                       SymbolPath{std::move(path), std::move(authored)})
+          .first->second;
     }
 
-    if (auto found = anonymousSymbolPaths.find(&symbol);
-        found != anonymousSymbolPaths.end())
-      return found->second;
-
-    std::string path;
+    SymbolPath path;
     if (const auto *parent = symbol.getHierarchicalParent()) {
       const auto &parentSymbol = parent->asSymbol();
       if (&parentSymbol != &symbol)
-        path = getSymbolPath(parentSymbol);
+        path = getSymbolPaths(parentSymbol);
     }
-    if (!path.empty())
-      path += '.';
-    path += "$anon." + std::to_string(nextAnonymousSymbolId++);
-    anonymousSymbolPaths.try_emplace(&symbol, path);
-    resolvedSymbolPaths.try_emplace(&symbol, path);
-    return path;
+    std::string anonymous = "$anon." + std::to_string(nextAnonymousSymbolId++);
+    for (std::string *spelling : {&path.compiler, &path.authored}) {
+      if (!spelling->empty())
+        *spelling += '.';
+      *spelling += anonymous;
+    }
+    return resolvedSymbolPaths.try_emplace(&symbol, std::move(path))
+        .first->second;
+  }
+
+  /// Sets `pathName` to a compiler path and, where its authored spelling
+  /// differs, `displayPathName` to that spelling.
+  void setSymbolPath(NamedAttrList &attrs, const SymbolPath &path,
+                     StringAttr pathName, StringAttr displayPathName) {
+    attrs.set(pathName, builder.getStringAttr(path.compiler));
+    if (path.authored != path.compiler)
+      attrs.set(displayPathName, builder.getStringAttr(path.authored));
+  }
+
+  void setHierarchicalName(NamedAttrList &attrs, const SymbolPath &path) {
+    setSymbolPath(attrs, path, builder.getStringAttr("hierarchical_name"),
+                  builder.getStringAttr("display_hierarchical_name"));
   }
 
   void addClassSpecializationName(NamedAttrList &attrs,
@@ -3547,6 +3599,16 @@ private:
                           const slang::ast::Symbol &symbol,
                           StringAttr referenceName, StringAttr pathName) {
     attrs.set(pathName, builder.getStringAttr(getSymbolPath(symbol)));
+    currentPendingReferences.push_back({&symbol, referenceName});
+  }
+
+  /// A symbol reference whose path reaches user-visible output, such as the
+  /// scope that %m prints. `displayPathName` carries the authored spelling.
+  void setSymbolReference(NamedAttrList &attrs,
+                          const slang::ast::Symbol &symbol,
+                          StringAttr referenceName, StringAttr pathName,
+                          StringAttr displayPathName) {
+    setSymbolPath(attrs, getSymbolPaths(symbol), pathName, displayPathName);
     currentPendingReferences.push_back({&symbol, referenceName});
   }
 
@@ -6672,9 +6734,10 @@ private:
               std::get_if<slang::ast::CallExpression::SystemCallInfo>(
                   &node.subroutine)) {
         const slang::ast::Symbol &scope = system->scope->asSymbol();
-        setSymbolReference(attrs, scope,
-                           Op::getSystemScopeSymbolAttrName(operationName),
-                           Op::getSystemScopePathAttrName(operationName));
+        setSymbolReference(
+            attrs, scope, Op::getSystemScopeSymbolAttrName(operationName),
+            Op::getSystemScopePathAttrName(operationName),
+            Op::getSystemScopeDisplayPathAttrName(operationName));
         StringRef systemName = node.getSubroutineName();
         if (systemName == "$printtimescale" || systemName == "$timeunit" ||
             systemName == "$timeprecision") {
@@ -6995,11 +7058,14 @@ private:
         }
         setSymbolReference(attrs, *node.blockSymbol,
                            Op::getBlockSymbolAttrName(operationName),
-                           Op::getBlockPathAttrName(operationName));
+                           Op::getBlockPathAttrName(operationName),
+                           Op::getBlockDisplayPathAttrName(operationName));
         // Unnamed declaration scopes still have exact symbol identity. They
         // do not acquire the named control target carried by block_path.
-        if (node.blockSymbol->name.empty())
+        if (node.blockSymbol->name.empty()) {
           attrs.erase(Op::getBlockPathAttrName(operationName));
+          attrs.erase(Op::getBlockDisplayPathAttrName(operationName));
+        }
       }
     } else if constexpr (std::same_as<T, slang::ast::DisableStatement>) {
       const slang::ast::Symbol *targetSymbol = node.target.getSymbolReference();
@@ -9591,7 +9657,7 @@ private:
       std::pair<const slang::ast::Symbol *, const slang::syntax::SyntaxNode *>,
       const slang::ast::Symbol *>
       nestedSourceClasses;
-  llvm::DenseMap<const slang::ast::Symbol *, std::string> sourceClassPaths;
+  llvm::DenseMap<const slang::ast::Symbol *, SymbolPath> sourceClassPaths;
   llvm::DenseMap<const slang::ast::Symbol *, const slang::ast::ClassType *>
       sourceClassSyntaxOwners;
 
@@ -9613,10 +9679,19 @@ private:
     return symbol;
   }
 
-  std::string sourceClassPath(const slang::ast::Symbol &symbol) {
+  SymbolPath sourceClassPath(const slang::ast::Symbol &symbol) {
     auto found = sourceClassPaths.find(&symbol);
-    return found == sourceClassPaths.end() ? getSymbolPath(symbol)
+    return found == sourceClassPaths.end() ? getSymbolPaths(symbol)
                                            : found->second;
+  }
+
+  /// The path of a member of a source class definition.
+  SymbolPath sourceClassMemberPath(const slang::ast::Symbol &definition,
+                                   std::string_view member) {
+    SymbolPath path = sourceClassPath(definition);
+    for (std::string *spelling : {&path.compiler, &path.authored})
+      *spelling += "::" + std::string(member);
+    return path;
   }
 
   void importSourceNestedClass(const slang::ast::Symbol &definition,
@@ -9638,9 +9713,8 @@ private:
     auto attrs = originalSourceAttributes(getSourceRange(member));
     attrs.set("sym_name", getInternalSymbolName(member));
     attrs.set("name", builder.getStringAttr(member.name));
-    std::string hierarchy =
-        sourceClassPath(definition) + "::" + std::string(member.name);
-    attrs.set("hierarchical_name", builder.getStringAttr(hierarchy));
+    SymbolPath hierarchy = sourceClassMemberPath(definition, member.name);
+    setHierarchicalName(attrs, hierarchy);
     attrs.set("is_abstract", builder.getBoolAttr(source->isAbstract));
     attrs.set("is_interface", builder.getBoolAttr(source->isInterface));
     attrs.set("is_final", builder.getBoolAttr(source->isFinal));
@@ -9670,9 +9744,7 @@ private:
     auto attrs = originalSourceAttributes(getSourceRange(member));
     attrs.set("sym_name", getInternalSymbolName(member));
     attrs.set("name", builder.getStringAttr(member.name));
-    attrs.set("hierarchical_name",
-              builder.getStringAttr(sourceClassPath(definition) +
-                                    "::" + std::string(member.name)));
+    setHierarchicalName(attrs, sourceClassMemberPath(definition, member.name));
     const slang::ast::DeclaredType *declared = nullptr;
     Operation *operation = nullptr;
     if (member.kind == slang::ast::SymbolKind::ClassProperty) {
@@ -10067,9 +10139,8 @@ private:
     auto attrs = originalSourceAttributes(getSourceRange(constraint));
     attrs.set("sym_name", getInternalSymbolName(constraint));
     attrs.set("name", builder.getStringAttr(constraint.name));
-    attrs.set("hierarchical_name",
-              builder.getStringAttr(sourceClassPath(definition) +
-                                    "::" + std::string(constraint.name)));
+    setHierarchicalName(attrs,
+                        sourceClassMemberPath(definition, constraint.name));
     attrs.set("has_external_definition", builder.getBoolAttr(external));
     if (constraint.flags.has(CF::Static))
       attrs.set("is_static", builder.getUnitAttr());
@@ -10098,9 +10169,7 @@ private:
     auto attrs = originalSourceAttributes(getSourceRange(method));
     attrs.set("sym_name", getInternalSymbolName(method));
     attrs.set("name", builder.getStringAttr(method.name));
-    attrs.set("hierarchical_name",
-              builder.getStringAttr(sourceClassPath(definition) +
-                                    "::" + std::string(method.name)));
+    setHierarchicalName(attrs, sourceClassMemberPath(definition, method.name));
     attrs.set("subroutine_kind",
               slangir::SubroutineKindAttr::get(
                   builder.getContext(), convertEnum(method.subroutineKind)));
@@ -10223,9 +10292,8 @@ private:
       auto attrs = originalSourceAttributes(getSourceRange(member));
       attrs.set("sym_name", getInternalSymbolName(member));
       attrs.set("name", builder.getStringAttr(member.name));
-      attrs.set("hierarchical_name",
-                builder.getStringAttr(sourceClassPath(definition) +
-                                      "::" + std::string(member.name)));
+      setHierarchicalName(attrs,
+                          sourceClassMemberPath(definition, member.name));
       if (parameter.isLocalParam())
         attrs.set("is_local_param", builder.getUnitAttr());
       Operation *declaration;
@@ -10444,7 +10512,11 @@ private:
       SET_OP_ATTR(SymName, symbolName);
       if (!node.name.empty())
         SET_OP_ATTR(Name, builder.getStringAttr(node.name));
-      SET_OP_ATTR(HierarchicalName, builder.getStringAttr(getSymbolPath(node)));
+      SymbolPath path = getSymbolPaths(node);
+      SET_OP_ATTR(HierarchicalName, builder.getStringAttr(path.compiler));
+      if (path.authored != path.compiler)
+        SET_OP_ATTR(DisplayHierarchicalName,
+                    builder.getStringAttr(path.authored));
     }
     if constexpr (std::derived_from<Node, slang::ast::Symbol> ||
                   std::derived_from<Node, slang::ast::Statement>) {
@@ -11588,8 +11660,7 @@ private:
   llvm::DenseMap<const slang::ast::SystemSubroutine *, bool> builtinMethodCache;
   llvm::DenseMap<const slang::ast::Type *, ArrayAttr> arrayQueryDimensionCache;
   llvm::DenseMap<const slang::ast::Type *, ArrayAttr> vpiTypedefLayerCache;
-  llvm::DenseMap<const slang::ast::Symbol *, std::string> anonymousSymbolPaths;
-  llvm::DenseMap<const slang::ast::Symbol *, std::string> resolvedSymbolPaths;
+  llvm::DenseMap<const slang::ast::Symbol *, SymbolPath> resolvedSymbolPaths;
   llvm::DenseMap<const slang::ast::CompilationUnitSymbol *, uint32_t>
       compilationUnitOrdinals;
   llvm::StringSet<> ambiguousUnitClassNames;

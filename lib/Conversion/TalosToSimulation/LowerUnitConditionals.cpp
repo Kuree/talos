@@ -31,16 +31,30 @@ StringAttr UnitLowering::getLexicalScope(Operation *op) {
   for (Operation *ancestor = op->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
     if (auto block = dyn_cast<semantic::SVBlockStatementOp>(ancestor)) {
+      if (StringAttr path = block.getBlockDisplayPathAttr())
+        return path;
       if (StringAttr path = block.getBlockPathAttr())
         return path;
       continue;
     }
-    if (auto path = ancestor->getAttrOfType<StringAttr>("hierarchical_name"))
-      return path;
+    if (ancestor->hasAttrOfType<StringAttr>("hierarchical_name"))
+      return StringAttr::get(ancestor->getContext(),
+                             getDisplayHierarchyName(ancestor));
   }
   if (outlinedLexicalScope)
     return outlinedLexicalScope;
-  return sim::get<sim::metadata::HierarchicalName>(function);
+  return getUnitDisplayScope();
+}
+
+StringAttr UnitLowering::getUnitDisplayScope() {
+  StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
+  if (!scope)
+    return scope;
+  StringRef display = sim::getDisplayPath(
+      function->getParentOfType<sim::SimDesignOp>(), scope.getValue());
+  return display == scope.getValue()
+             ? scope
+             : StringAttr::get(scope.getContext(), display);
 }
 
 LogicalResult UnitLowering::emitDefaultAssertionFailure(Operation *source,
@@ -1101,7 +1115,7 @@ void UnitLowering::emitQualifierWarning(
                          ": warning: " + qualifierName + " " + statementKind +
                          " violation: " + reason)
                             .str();
-  StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr scope = getUnitDisplayScope();
   IntegerAttr multiplier = sim::get<sim::metadata::DelayScale>(function);
   auto emitReport = [&](OpBuilder &reportBuilder, Value context) {
     Value text =

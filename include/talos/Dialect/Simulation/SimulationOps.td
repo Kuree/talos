@@ -4114,9 +4114,10 @@ def SimDisplayOp : SimOp<"display", [
     | 13 | Direct `$realtime` result, retaining call-site precision. |
 
     `scope` and `library_cell` carry the elaborated call-site information used
-    by `%m` and `%l`. `time_multiplier` converts a numeric
-    `%t` argument from the invoking scope's time unit to the design precision
-    used by the runtime clock.
+    by `%m` and `%l`. `scope` is the authored spelling of the scope path,
+    without private compiler path components (ClassPath.h).
+    `time_multiplier` converts a numeric `%t` argument from the invoking
+    scope's time unit to the design precision used by the runtime clock.
   }];
   let arguments = (ins SimContextType:$execution_context, I32:$descriptor,
                        Variadic<AnyType>:$items, BoolAttr:$append_newline,

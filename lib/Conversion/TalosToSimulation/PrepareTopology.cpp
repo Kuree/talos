@@ -2921,6 +2921,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         }
       });
   uint64_t nextSyntheticInventoryId = anchorSources.size();
+  // The elements of a named-event array whose path has private components
+  // (ClassPath.h) print the authored spelling of the array.
+  SmallVector<NamedAttribute> elementDisplayPaths;
   for (Operation *source : anchorSources) {
     auto eventArray = namedEventArrayRanges.find(source);
     if (eventArray == namedEventArrayRanges.end())
@@ -2958,8 +2961,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                                  : left + static_cast<int64_t>(coordinate);
       }
       std::string hierarchy = getHierarchyName(source).str();
-      for (int64_t index : indices)
+      std::string display = getDisplayHierarchyName(source).str();
+      for (int64_t index : indices) {
         hierarchy += "[" + std::to_string(index) + "]";
+        display += "[" + std::to_string(index) + "]";
+      }
+      if (display != hierarchy)
+        elementDisplayPaths.emplace_back(builder.getStringAttr(hierarchy),
+                                         builder.getStringAttr(display));
       std::string symbolName =
           "__talos_vpi_anchor_" + std::to_string(nextSyntheticInventoryId);
       sim::SimVPIObjectAnchorOp member = sim::SimVPIObjectAnchorOp::create(
@@ -2979,6 +2988,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         member->setAttr("vpi_properties", properties);
     }
   }
+  sim::addDisplayPaths(design, elementDisplayPaths);
   auto ownerAnchorFor = [&](Operation *member) -> FlatSymbolRefAttr {
     for (Operation *cursor = member; cursor; cursor = cursor->getParentOp()) {
       if (FlatSymbolRefAttr anchor = anchorSymbols.lookup(cursor))

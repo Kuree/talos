@@ -13079,9 +13079,16 @@ bool validateDatabaseImpl(const Database &database) {
           talos::reflection::isVPICompilationUnitName(name))
         continue;
     }
-    if (recordKind(port) != TALOS_RT_DESIGN_RECORD_PORT)
-      return false;
     auto canonicalName = indexedNames.find(read64(port + 40));
+    // An item of an unnamed block cannot be referenced hierarchically (IEEE
+    // 1800-2023 9.3.4). When it shares its display name with another
+    // declaration, the index keeps that name for the other one.
+    if (recordKind(port) != TALOS_RT_DESIGN_RECORD_PORT) {
+      if (canonicalName != indexedNames.end() &&
+          canonicalName->second != offset)
+        continue;
+      return false;
+    }
     if (canonicalName == indexedNames.end() ||
         !isObjectOffset(database, canonicalName->second))
       return false;

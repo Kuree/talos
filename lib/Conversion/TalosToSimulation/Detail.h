@@ -501,6 +501,15 @@ getSimulationCovergroupSymbol(::mlir::SymbolRefAttr semanticCovergroup);
 /// Elaborated hierarchical path of a semantic symbol, or its plain name.
 ::mlir::StringRef getHierarchyName(::mlir::Operation *op);
 
+/// The authored spelling of getHierarchyName(op), which user-visible output
+/// prints. The frontend records it where private compiler path components
+/// (ClassPath.h) make the two differ.
+::mlir::StringRef getDisplayHierarchyName(::mlir::Operation *op);
+
+/// The authored spelling of a system call's elaborated scope, which %m and
+/// the other scope-naming system tasks print; null if the call has none.
+::mlir::StringAttr getSystemScopeDisplayPath(semantic::SVCallExpressionOp op);
+
 /// Declared name of a semantic symbol, for diagnostics and debug info.
 ::mlir::StringRef getDebugName(::mlir::Operation *op);
 

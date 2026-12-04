@@ -1316,8 +1316,8 @@ void TalosSimPreparePass::runOnOperation() {
     };
     auto scopeName = [](Operation *op) -> StringRef {
       for (; op; op = op->getParentOp())
-        if (auto name = op->getAttrOfType<StringAttr>("hierarchical_name"))
-          return name.getValue();
+        if (op->hasAttrOfType<StringAttr>("hierarchical_name"))
+          return getDisplayHierarchyName(op);
       return "$root";
     };
     auto describe = [&](Operation *op) {
@@ -2932,6 +2932,40 @@ void TalosSimPreparePass::runOnOperation() {
   design.getBody().push_back(new Block());
   OpBuilder builder(context);
   builder.setInsertionPointToStart(&design.getBody().front());
+
+  // Design images name reflected objects by their authored spelling. The
+  // frontend records it on each declaration whose compiler path has private
+  // components (ClassPath.h).
+  {
+    DenseMap<StringAttr, StringAttr> recorded;
+    SmallVector<NamedAttribute> displayPaths;
+    semanticRoot->walk([&](SymbolOpInterface symbol) {
+      auto display =
+          symbol->getAttrOfType<StringAttr>("display_hierarchical_name");
+      if (!display)
+        return;
+      auto path = symbol->getAttrOfType<StringAttr>("hierarchical_name");
+      if (!path) {
+        symbol->emitError("authored hierarchical name without a compiler path");
+        invalid = true;
+        return;
+      }
+      auto [entry, inserted] = recorded.try_emplace(path, display);
+      if (inserted)
+        displayPaths.emplace_back(path, display);
+      else if (entry->second != display) {
+        symbol->emitError("compiler path '")
+            << path.getValue() << "' has two authored spellings";
+        invalid = true;
+      }
+    });
+    if (invalid) {
+      design.erase();
+      signalPassFailure();
+      return;
+    }
+    sim::addDisplayPaths(design, displayPaths);
+  }
 
   // Any failure from here on leaves a partially built design behind, so every
   // exit erases it rather than emitting half-lowered IR.

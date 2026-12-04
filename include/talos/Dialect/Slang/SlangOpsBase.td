@@ -117,6 +117,10 @@ class SlangSymbolASTNodeOp<string mnemonic, list<Trait> traits = [],
           SymbolNameAttr:$sym_name,
           OptionalAttr<StrAttr>:$name,
           OptionalAttr<StrAttr>:$hierarchical_name,
+          // The authored spelling of hierarchical_name, present only where
+          // private compiler path components make the two differ
+          // (ClassPath.h). User-visible output prints this spelling.
+          OptionalAttr<StrAttr>:$display_hierarchical_name,
           OptionalAttr<TypeAttr>:$semantic_type,
           OptionalAttr<TypeArrayAttr>:$declared_selection_types,
           OptionalAttr<DenseBoolArrayAttr>:$declared_selection_signedness
@@ -498,6 +502,10 @@ class SlangTypeASTNodeOp<string mnemonic, list<Trait> traits = [],
           SymbolNameAttr:$sym_name,
           OptionalAttr<StrAttr>:$name,
           OptionalAttr<StrAttr>:$hierarchical_name,
+          // The authored spelling of hierarchical_name, present only where
+          // private compiler path components make the two differ
+          // (ClassPath.h). User-visible output prints this spelling.
+          OptionalAttr<StrAttr>:$display_hierarchical_name,
           TypeAttr:$semantic_type
         ), typeArgs)> {
   let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
@@ -682,6 +690,8 @@ class SlangCallExpressionASTNodeOp<string mnemonic>
         OptionalAttr<StrAttr>:$referenced_path,
         OptionalAttr<SymbolRefAttr>:$system_scope_symbol,
         OptionalAttr<StrAttr>:$system_scope_path,
+        // The authored spelling of system_scope_path where it differs.
+        OptionalAttr<StrAttr>:$system_scope_display_path,
         OptionalAttr<StrAttr>:$system_library_cell,
         OptionalAttr<SymbolRefAttr>:$iterator_variable_symbol,
         OptionalAttr<StrAttr>:$iterator_variable_path,
@@ -771,6 +781,8 @@ class SlangBlockStatementASTNodeOp<string mnemonic>
           "::talos::slangir::StatementBlockKind::Sequential">:$block_kind,
         OptionalAttr<SymbolRefAttr>:$block_symbol,
         OptionalAttr<StrAttr>:$block_path,
+        // The authored spelling of block_path where it differs.
+        OptionalAttr<StrAttr>:$block_display_path,
         OptionalAttr<UnitAttr>:$is_implicit_loop_scope
       )> {
   let hasVerifier = 1;

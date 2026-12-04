@@ -141,9 +141,9 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
     }
 
     auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-    StringAttr lexicalScope = op.getSystemScopePathAttr();
+    StringAttr lexicalScope = getSystemScopeDisplayPath(op);
     if (!lexicalScope)
-      lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+      lexicalScope = getUnitDisplayScope();
     if (!timeMultiplier || !lexicalScope) {
       op.emitError("memory write has no elaborated lexical timing scope");
       return failure();
@@ -911,7 +911,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           builder, location,
           (Twine(severity) + ": " + name + ": " + detail).str());
       auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-      StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
+      StringAttr scope = getUnitDisplayScope();
       sim::SimDisplayOp::create(builder, location, context, standardError,
                                 ValueRange{item}, true, sim::Radix::Decimal,
                                 builder.getDenseI32ArrayAttr({0}), scope,

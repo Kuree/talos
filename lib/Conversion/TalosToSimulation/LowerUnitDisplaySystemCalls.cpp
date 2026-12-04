@@ -123,7 +123,7 @@ LogicalResult UnitLowering::emitTerminationDiagnostic(StringRef name,
   if (isConstant && folded.isZero())
     return success();
 
-  StringAttr lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr lexicalScope = getUnitDisplayScope();
   if (!lexicalScope) {
     function.emitError("code unit has no lexical scope");
     return failure();
@@ -191,7 +191,7 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
                                                        ArrayAttr enumFormats,
                                                        Location location) {
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-  StringAttr lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr lexicalScope = getUnitDisplayScope();
   if (!timeMultiplier || !lexicalScope)
     return failure();
 
@@ -561,7 +561,7 @@ UnitLowering::formatUnpackedAggregateRaw(Value value, Location location,
   if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(rootType))
     return failure();
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
-  StringAttr lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+  StringAttr lexicalScope = getUnitDisplayScope();
   if (!timeMultiplier || !lexicalScope)
     return failure();
 
@@ -1065,9 +1065,9 @@ UnitLowering::lowerStringFormatSystemCall(semantic::SVCallExpressionOp op) {
     function.emitError("code unit has no frozen time scale");
     return failure();
   }
-  StringAttr lexicalScope = op.getSystemScopePathAttr();
+  StringAttr lexicalScope = getSystemScopeDisplayPath(op);
   if (!lexicalScope)
-    lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+    lexicalScope = getUnitDisplayScope();
   if (!lexicalScope) {
     op.emitError("string formatting call has no elaborated lexical scope");
     return failure();
@@ -1529,9 +1529,9 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     }
     SmallVector<Value> items;
     SmallVector<int32_t> flags;
-    StringAttr lexicalScope = op.getSystemScopePathAttr();
+    StringAttr lexicalScope = getSystemScopeDisplayPath(op);
     if (!lexicalScope)
-      lexicalScope = sim::get<sim::metadata::HierarchicalName>(function);
+      lexicalScope = getUnitDisplayScope();
     if (!lexicalScope) {
       op.emitError("display call has no elaborated lexical scope");
       return failure();

@@ -609,6 +609,10 @@ def TalosSimulationDialect : Dialect {
     // Marks a call into compiled code that cannot reach a GC poll.
     "::mlir::UnitAttr":$gc_poll_free,
     "::mlir::StringAttr":$hierarchical_name,
+    // Design: the authored spelling of each compiler path with private
+    // components (ClassPath.h), keyed by that path, as the frontend recorded
+    // it. Design images name reflected objects by this spelling.
+    "::mlir::DictionaryAttr":$display_paths,
     "::mlir::UnitAttr":$rematerialized,
     "::mlir::FlatSymbolRefAttr":$vpi_anchor,
     // Exact immutable statement occurrence retained across fork outlining.
