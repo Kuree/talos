@@ -418,6 +418,9 @@ public:
         return failure();
       function = getNativeRuntimeSymbol(NativeRuntimeEntry::VpiCallFinish);
       arguments.push_back(adaptor.getTicket().front());
+    } else if constexpr (std::is_same_v<Op, sim::SimVPIUserSystemTaskOp>) {
+      function = getNativeRuntimeSymbol(NativeRuntimeEntry::VpiUserSystemTask);
+      arguments.push_back(integer(operation.getSlot(), true));
     }
     Value output;
     if (operation->getNumResults()) {
@@ -911,6 +914,7 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                VPIFrameConversion<sim::SimVPIFrameCheckpointOp>,
                VPIFrameConversion<sim::SimVPIFrameLeaveOp>,
                VPIFrameConversion<sim::SimVPICallFinishOp>,
+               VPIFrameConversion<sim::SimVPIUserSystemTaskOp>,
                DisableChildrenConversion, ControlEnterConversion,
                ControlLeaveConversion, ControlDisableConversion,
                ControlDisableSelectedConversion, ControlMatchConversion,

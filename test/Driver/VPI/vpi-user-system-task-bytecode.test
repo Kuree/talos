@@ -1,0 +1,7 @@
+// REQUIRES: native-elf
+// The bytecode tier runs the design and startup library of
+// vpi-user-system-task.sv.
+// RUN: %split-file %S/vpi-user-system-task.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-user-system-task.sv

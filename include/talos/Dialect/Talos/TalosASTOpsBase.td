@@ -675,7 +675,10 @@ class TalosCallExpressionASTNodeOp<string mnemonic>
         // keeps its function semantics there, which 6.24.2 makes observable
         // for $cast: the function form reports a failed cast through its 0
         // result instead of raising the task form's run-time error.
-        UnitAttr:$is_void_casted
+        UnitAttr:$is_void_casted,
+        // IEEE 1800-2023 36.9.1: a user-defined system task that a VPI
+        // startup routine registers when the simulator starts.
+        UnitAttr:$is_user_system_task
       ), [PredOpTrait<"builtin methods are system calls",
             CPred<"!getIsBuiltinMethod() || getIsSystemCall()">>]>;
 

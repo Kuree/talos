@@ -911,8 +911,13 @@ materializeProceduralCalls(sim::SimDesignOp design, const PreparedUnits &units,
                            const llvm::StringMap<Operation *> &semanticSymbols,
                            OpBuilder &builder) {
   uint64_t nextID = 1;
-  for (auto existing : design.getBody().front().getOps<sim::SimVPICallDeclOp>())
+  uint32_t nextUserTaskSlot = 0;
+  for (auto existing :
+       design.getBody().front().getOps<sim::SimVPICallDeclOp>()) {
     nextID = std::max(nextID, static_cast<uint64_t>(existing.getId()) + 1);
+    if (auto slot = existing.getUserTaskSlot())
+      nextUserTaskSlot = std::max(nextUserTaskSlot, *slot + 1);
+  }
   SymbolTable symbols(design);
   llvm::DenseSet<uint64_t> initializerUnits;
   for (auto binding : design.getOps<sim::SimVPIInitializerBindingOp>())
@@ -1005,11 +1010,20 @@ materializeProceduralCalls(sim::SimDesignOp design, const PreparedUnits &units,
                          !(call.getIsSuperClass() && !call.getHasThisClass());
           }
         }
+      // IEEE 1800-2023 36.9.1: the runtime binds each user-defined system
+      // task call to its VPI registration through this dense slot.
+      IntegerAttr userTaskSlot;
+      if (call.getIsUserSystemTask()) {
+        if (kind != Kind::SysTaskCall || nextUserTaskSlot == UINT32_MAX)
+          return call.emitOpError("invalid user system task call site");
+        userTaskSlot = builder.getI32IntegerAttr(nextUserTaskSlot++);
+      }
       auto declaration = sim::SimVPICallDeclOp::create(
           builder, getSemanticLocation(call),
           ("__talos_vpi_call_" + Twine(nextID)).str(), nextID, unit.id,
           owner.getScopeId(), static_cast<uint32_t>(kind), call.getCalleeName(),
-          statementID, enclosingID, calleeID, isVirtual, matchItem);
+          statementID, enclosingID, calleeID, isVirtual, matchItem,
+          userTaskSlot);
       symbols.insert(declaration);
       sim::set<sim::metadata::VpiCallSite>(
           call, FlatSymbolRefAttr::get(declaration.getSymNameAttr()));

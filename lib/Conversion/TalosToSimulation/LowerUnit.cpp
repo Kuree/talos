@@ -302,6 +302,8 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
             sim::RefType::get(function.getContext(), value.getType()), value);
         values[path] = local;
         lvalues[path] = local;
+        if (argument.getVpiLocal())
+          vpiLocalDeclarations[path] = argument.getVpiLocal();
         bindVPILocal(argument.getVpiLocal(), local, function.getLoc());
         if (argument.getCopyOut())
           copyOutPaths.push_back(path.str());

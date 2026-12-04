@@ -80,6 +80,10 @@ struct FrontendOptions {
   bool collectCoverageSourceFiles = false;
   /// Retain source facts only needed for VPI reflection.
   bool collectVPIReflection = true;
+  /// Bind each unknown system task call to a user-defined system task that a
+  /// VPI startup routine registers when the simulator starts (IEEE 1800-2023
+  /// 36.9.1).
+  bool deferUserSystemTasks = false;
   SDFResourceLimits sdfLimits;
 };
 

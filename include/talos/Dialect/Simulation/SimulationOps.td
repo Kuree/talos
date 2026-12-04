@@ -443,6 +443,8 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
     they never acquire a fabricated statement-containment edge. The enclosing
     statement provides lexical context only. The optional callee code-unit ID
     identifies a statically resolved source declaration, not a dynamic override.
+    A user-defined system task call (IEEE 1800-2023 36.9.1) carries its dense
+    slot, which the runtime binds to a VPI registration at startup.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$code_unit_id, I64Attr:$scope_id,
@@ -450,7 +452,8 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
                        OptionalAttr<I64Attr>:$statement_id,
                        OptionalAttr<I64Attr>:$enclosing_statement_id,
                        OptionalAttr<I64Attr>:$callee_code_unit_id,
-                       UnitAttr:$is_indirect, UnitAttr:$is_match_item);
+                       UnitAttr:$is_indirect, UnitAttr:$is_match_item,
+                       OptionalAttr<I32Attr>:$user_task_slot);
   let assemblyFormat = [{$sym_name `id` $id `in` $code_unit_id `scope`
     $scope_id `type` $vpi_kind `name` $name
     (`statement` $statement_id^)? (`within` $enclosing_statement_id^)?
@@ -4760,6 +4763,30 @@ def SimVPIFrameLeaveOp
     $runtime_context `,` $activation
     (`observing` `(` $observed^ `:` type($observed) `)`)? attr-dict
   }];
+}
+
+def SimVPIUserSystemTaskOp : SimOp<"vpi.user_system_task", [MemoryEffects<[
+    MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
+    MemRead<SimNetResource>, MemWrite<SimNetResource>,
+    MemRead<SimSchedulerResource>, MemWrite<SimSchedulerResource>,
+    MemRead<SimProcessResource>, MemWrite<SimProcessResource>,
+    MemRead<SimHeapResource>, MemWrite<SimHeapResource>,
+    MemRead<SimIOResource>, MemWrite<SimIOResource>,
+    MemRead<SimRNGResource>, MemWrite<SimRNGResource>,
+    MemRead<SimStochasticQueueResource>, MemWrite<SimStochasticQueueResource>,
+    MemRead<SimCoverageResource>, MemWrite<SimCoverageResource>,
+    MemRead<SimExternalResource>, MemWrite<SimExternalResource>
+]>]> {
+  let summary = "run the calltf of a user-defined system task call";
+  let description = [{
+    IEEE 1800-2023 36.8.3: calltf runs each time the call executes. The slot
+    names the call site, bound to its VPI registration at startup (36.9.1).
+    The source arguments are not evaluated here (36.4, 37.42 detail 7); the
+    application reads them through VPI while calltf runs, and may write any
+    design object (38.34).
+  }];
+  let arguments = (ins SimContextType:$runtime_context, I32Attr:$slot);
+  let assemblyFormat = "$runtime_context `slot` $slot attr-dict";
 }
 
 def SimVPICallFinishOp

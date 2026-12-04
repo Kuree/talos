@@ -281,7 +281,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
   llvm::StringMap<sim::SimVPICallDeclOp> callRefsBySymbol;
   struct CallSiteBindingRecord {
     uint64_t id;
-    uint32_t object, owner, flags;
+    uint32_t object, owner, flags, userTaskSlot;
   };
   SmallVector<CallSiteBindingRecord> callSiteBindings;
   struct CodeUnitScopeBindingRecord {
@@ -1984,7 +1984,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
          static_cast<uint32_t>(call.getIsIndirect()) |
              (classDispatchCalls.contains(call.getSymName()) ? 2u : 0u) |
              (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u) |
-             (call.getIsMatchItem() ? callSiteSequenceMatchItem : 0u)});
+             (call.getIsMatchItem() ? callSiteSequenceMatchItem : 0u) |
+             (call.getUserTaskSlotAttr() ? callSiteUserSystemTask : 0u),
+         call.getUserTaskSlot().value_or(0)});
   }
 
   for (sim::SimVPILocalDeclOp local : localDeclarations) {
@@ -4580,7 +4582,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     auto found = callRefsBySymbol.find(name);
     return found != callRefsBySymbol.end() &&
            (found->second.getVpiKind() == uint32_t(VPIObjectKind::FuncCall) ||
-            found->second.getVpiKind() == uint32_t(VPIObjectKind::TaskCall));
+            found->second.getVpiKind() == uint32_t(VPIObjectKind::TaskCall) ||
+            found->second.getUserTaskSlotAttr());
   };
   auto expressionUseSource = [&](sim::SimVPIRelationDeclOp relation) {
     if (!isCaseLabel(relation))
@@ -7911,7 +7914,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     writer.setObjectIndexAndTable(binding.object);
     writer.setOwnerCodeUnitIndex(binding.owner);
     writer.setFlags(binding.flags);
-    writer.setReserved(0);
+    writer.setReserved(binding.userTaskSlot);
   }
   for (auto [index, binding] : llvm::enumerate(callDispatchBindings)) {
     CallDispatchBindingWriter writer(output.data() + callDispatchBindingOffset +

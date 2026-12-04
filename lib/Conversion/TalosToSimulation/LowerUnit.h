@@ -505,6 +505,8 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerSystemCall(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
+  lowerUserSystemTask(semantic::SVCallExpressionOp op);
+  ::mlir::FailureOr<::mlir::Value>
   lowerSampledValue(::mlir::Operation *expression, ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerAlternateClockSample(::mlir::Operation *expression,

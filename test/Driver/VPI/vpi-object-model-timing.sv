@@ -73,7 +73,7 @@ endmodule
 // CHECK-NEXT: vpiPort objects=8 properties=12/14 relations=5/7 answers=136
 // CHECK-NEXT: vpiReg objects=11 properties=21/24 relations=9/24 answers=305
 // CHECK-NEXT: vpiSpecParam objects=1 properties=13/13 relations=1/6 answers=14
-// CHECK-NEXT: vpiSysTaskCall objects=1 properties=7/9 relations=1/6 answers=8
+// CHECK-NEXT: vpiSysTaskCall objects=1 properties=8/9 relations=1/6 answers=9
 // CHECK-NEXT: vpiTchk objects=4 properties=6/6 relations=6/7 answers=43
 // CHECK-NEXT: vpiTchkTerm objects=6 properties=6/6 relations=3/3 answers=49
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6

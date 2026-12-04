@@ -1357,6 +1357,8 @@ TALOS_NATIVE_RUNTIME(VpiStartSimulation, talos_rt_v1_vpi_start_simulation,
                      SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(VpiStartup, talos_rt_v1_vpi_startup,
                      SIG(I32, Ptr, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(VpiUserSystemTask, talos_rt_v1_vpi_user_system_task,
+                     SIG(I32, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(WeakClear, talos_rt_v1_weak_clear, SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(WeakCreate, talos_rt_v1_weak_create,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)

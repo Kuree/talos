@@ -493,6 +493,118 @@ FailureOr<Value> UnitLowering::lowerSampledValue(Operation *expression,
 }
 
 FailureOr<Value>
+UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
+  Location location = getSemanticLocation(op);
+  Value context = function.getBody().front().getArgument(0);
+  auto site = sim::get<sim::metadata::VpiCallSite>(op);
+  auto call =
+      site ? loweringInputs.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
+                 function, site)
+           : sim::SimVPICallDeclOp{};
+  if (!call || !call.getUserTaskSlotAttr())
+    return emitError(location)
+               << "user-defined system task '" << op.getCalleeName()
+               << "' has no VPI call site",
+           failure();
+
+  // The call does not evaluate its arguments (IEEE 1800-2023 36.4, 37.42
+  // detail 7), yet they are what it reads: 9.2.2.2.1 adds the arguments of a
+  // task call to an always_comb's sensitivity, and 9.4.2.2 adds the
+  // variables "in subroutine calls" to @*.
+  SmallVector<std::pair<Operation *, StringRef>> names;
+  for (Operation *argument : getChildren(op))
+    argument->walk([&](Operation *named) {
+      if (auto value = dyn_cast<semantic::SVNamedValueExpressionOp>(named))
+        names.push_back({named, value.getReferencedPath()});
+      else if (auto value =
+                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(named))
+        names.push_back({named, value.getReferencedPath()});
+    });
+  for (auto [named, path] : names) {
+    Value reference = lvalues.lookup(path);
+    if (!reference)
+      reference = values.lookup(path);
+    if (reference)
+      recordSensitivity(reference);
+  }
+
+  // The application reads automatic variables named by the arguments while
+  // calltf runs (37.43). Unless the whole code unit publishes its frames,
+  // publish exactly those variables for this call: the unit's root frame,
+  // then each enclosing statement scope that declares one, outermost first
+  // (a statement scope has a larger ID than the scopes enclosing it).
+  struct ScopeFrame {
+    std::optional<uint64_t> statement;
+    SmallVector<std::pair<FlatSymbolRefAttr, Value>> locals;
+  };
+  SmallVector<ScopeFrame> frames;
+  if (!hasVPIFrameInstrumentation()) {
+    llvm::SmallPtrSet<Operation *, 4> seen;
+    for (auto [named, path] : names) {
+      FlatSymbolRefAttr symbol = vpiLocalDeclarations.lookup(path);
+      if (!symbol)
+        continue;
+      Value reference = lvalues.lookup(path);
+      auto local =
+          loweringInputs.lookupNearestSymbolFrom<sim::SimVPILocalDeclOp>(
+              function, symbol);
+      if (!local || !reference || !isa<sim::RefType>(reference.getType()) ||
+          reference.getParentRegion() != &function.getBody())
+        return emitError(getSemanticLocation(named))
+                   << "automatic variable '" << path
+                   << "' in an argument of user-defined system task '"
+                   << op.getCalleeName() << "' cannot be published to VPI",
+               failure();
+      if (!seen.insert(local).second)
+        continue;
+      std::optional<uint64_t> statement = local.getStatementScopeId();
+      auto frame = llvm::find_if(frames, [&](const ScopeFrame &frame) {
+        return frame.statement == statement;
+      });
+      if (frame == frames.end()) {
+        frames.push_back({statement, {}});
+        frame = std::prev(frames.end());
+      }
+      frame->locals.push_back({symbol, reference});
+    }
+    if (!frames.empty()) {
+      if (llvm::none_of(
+              frames, [](const ScopeFrame &frame) { return !frame.statement; }))
+        frames.push_back(ScopeFrame{std::nullopt, {}});
+      llvm::sort(frames, [](const ScopeFrame &lhs, const ScopeFrame &rhs) {
+        return std::pair(lhs.statement.has_value(), lhs.statement.value_or(0)) <
+               std::pair(rhs.statement.has_value(), rhs.statement.value_or(0));
+      });
+    }
+  }
+  auto unit = builder.getI64IntegerAttr(*function.getCodeUnitId());
+  SmallVector<std::pair<Value, SmallVector<Value>>> activations;
+  for (const ScopeFrame &frame : frames) {
+    Value activation = sim::SimVPIFrameEnterOp::create(
+        builder, location, context, unit,
+        frame.statement ? builder.getI64IntegerAttr(*frame.statement)
+                        : IntegerAttr{});
+    SmallVector<Value> observed;
+    for (auto [symbol, reference] : frame.locals) {
+      sim::SimVPIFrameBindOp::create(builder, location, context, reference,
+                                     symbol);
+      observed.push_back(reference);
+    }
+    activations.push_back({activation, std::move(observed)});
+  }
+  sim::SimVPIUserSystemTaskOp::create(builder, location, context,
+                                      call.getUserTaskSlotAttr());
+  for (auto &[activation, observed] : llvm::reverse(activations))
+    sim::SimVPIFrameLeaveOp::create(builder, location, context, activation,
+                                    observed);
+  if (failed(emitTerminationPoll(location)))
+    return failure();
+  return arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                   builder.getBoolAttr(false))
+      .getResult();
+}
+
+FailureOr<Value>
 UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
@@ -521,6 +633,9 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
   auto dummyTaskResult = [&]() -> Value {
     return constant(builder.getI1Type(), 0);
   };
+
+  if (op.getIsUserSystemTask())
+    return lowerUserSystemTask(op);
 
   if (name == "$talos_upf_supply_control") {
     // A compiler-registered nonconstant system function underlies package UPF

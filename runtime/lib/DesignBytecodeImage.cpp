@@ -453,6 +453,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_CONTAINER_EXPORT_BITSTREAM &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME &&
       signature.id != TALOS_RT_INTRINSIC_V1_VPI_TIMING_LIMITS &&
+      signature.id != TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING &&
@@ -1846,6 +1847,9 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_VPI_CALL_FINISH:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 0 && vpiIdentity(input(0));
+  case TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK:
+    // The flags carry the call's dense slot.
+    return site.inputCount == 0 && site.outputCount == 0;
   case TALOS_RT_INTRINSIC_V1_VPI_ROOT:
     return site.inputCount == 0 && site.outputCount == 2 && cursor(output(0)) &&
            status(output(1));

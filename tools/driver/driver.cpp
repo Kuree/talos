@@ -1398,9 +1398,9 @@ static int executeCompilation(const InputArgList &args,
   inputs.append(svLibraries);
 
   talos::driver::ClassifiedInputs classifiedInputs;
-  if (failed(talos::driver::classifyDirectInputs(
-          inputs, action == nullptr && targetName == "native", vpiMode,
-          classifiedInputs)))
+  const bool linkingExecutable = action == nullptr && targetName == "native";
+  if (failed(talos::driver::classifyDirectInputs(inputs, linkingExecutable,
+                                                 vpiMode, classifiedInputs)))
     return 1;
   if (classifiedInputs.systemVerilog.empty()) {
     emitDriverError(
@@ -1497,6 +1497,15 @@ static int executeCompilation(const InputArgList &args,
   // Source IR can be lowered later with a different VPI profile.
   frontendOptions.collectVPIReflection =
       vpiMode != "off" || emitSlang || args.hasArg(OPT_emit_talos);
+  // IEEE 1800-2023 36.9.1: VPI startup routines register user-defined system
+  // tasks when the simulator starts. An executable link names every startup
+  // library the simulator will run, so without one no call could ever bind;
+  // any other VPI output may still be linked with one.
+  frontendOptions.deferUserSystemTasks =
+      vpiMode != "off" &&
+      (!linkingExecutable ||
+       llvm::any_of(classifiedInputs.sharedLibraries,
+                    [](const auto &library) { return library.hasVPIStartup; }));
   const bool specializeRead = vpiMode == "read" && !action &&
                               targetName == "native" && optLevel &&
                               executionTier == "native" && !irDump.enabled() &&

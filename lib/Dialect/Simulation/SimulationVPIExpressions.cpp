@@ -702,7 +702,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool callArgument =
         call &&
         (call.getVpiKind() == uint32_t(Kind::FuncCall) ||
-         call.getVpiKind() == uint32_t(Kind::TaskCall)) &&
+         call.getVpiKind() == uint32_t(Kind::TaskCall) ||
+         call.getUserTaskSlotAttr()) &&
         relation.getSelector() == uint32_t(Relation::ArgumentRel);
     auto anchor =
         source.getKind() == VPIObjectRefKind::Symbol
@@ -1335,10 +1336,12 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     bool ownerStatement = isa<SimStatementDeclOp>(owner->second.operation);
     bool ownerPort = owner->second.kind == uint32_t(Kind::Port);
     bool ownerTerminal = owner->second.kind == uint32_t(Kind::PrimTerm);
+    auto callOwner = dyn_cast<SimVPICallDeclOp>(owner->second.operation);
     bool callArgument =
-        isa<SimVPICallDeclOp>(owner->second.operation) &&
+        callOwner &&
         (owner->second.kind == uint32_t(Kind::FuncCall) ||
-         owner->second.kind == uint32_t(Kind::TaskCall)) &&
+         owner->second.kind == uint32_t(Kind::TaskCall) ||
+         callOwner.getUserTaskSlotAttr()) &&
         expression.getSelector() == uint32_t(Relation::ArgumentRel);
     bool propertyArgument =
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&

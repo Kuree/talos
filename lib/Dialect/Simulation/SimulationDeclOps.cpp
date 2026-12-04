@@ -898,6 +898,10 @@ LogicalResult SimVPICallDeclOp::verify() {
   if (getIsMatchItem() &&
       (getStatementId() || !reflection::isVPIMatchCall(getVpiKind())))
     return emitOpError("sequence match call requires an exact expression call");
+  if (getUserTaskSlotAttr() &&
+      (getVpiKind() != static_cast<uint32_t>(Kind::SysTaskCall) ||
+       !getName().starts_with('$')))
+    return emitOpError("user system task slot requires a system task call");
   return success();
 }
 
@@ -5861,7 +5865,11 @@ LogicalResult SimDesignOp::verifyRegions() {
   }
 
   llvm::DenseSet<uint64_t> callStatementAliases;
+  llvm::DenseSet<uint32_t> userTaskSlots;
   for (SimVPICallDeclOp call : vpiCalls) {
+    if (auto slot = call.getUserTaskSlot();
+        slot && !userTaskSlots.insert(*slot).second)
+      return call.emitOpError("duplicates a user system task slot");
     auto owner = codeUnits.lookup(call.getCodeUnitId());
     if (!owner || owner.getScopeId() != call.getScopeId())
       return call.emitOpError(
@@ -5901,6 +5909,18 @@ LogicalResult SimDesignOp::verifyRegions() {
             "callee must name the corresponding task/function declaration");
     }
   }
+
+  // The runtime binds slots densely, in call-site order (36.9.1).
+  for (uint32_t slot : userTaskSlots)
+    if (slot >= userTaskSlots.size())
+      return emitOpError("user system task slots must be dense");
+  if (walk([&](SimVPIUserSystemTaskOp task) {
+        if (userTaskSlots.contains(task.getSlot()))
+          return WalkResult::advance();
+        task.emitOpError("requires a user system task call site");
+        return WalkResult::interrupt();
+      }).wasInterrupted())
+    return failure();
 
   for (SimVPIThreadOriginBindingOp binding : threadOrigins) {
     auto codeUnit = codeUnits.find(binding.getCodeUnitId());

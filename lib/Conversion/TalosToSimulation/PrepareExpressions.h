@@ -78,11 +78,13 @@ public:
           mlir::Operation *sequenceClock = nullptr);
 
   /// Validate every expression before emitting an iterated relation group.
-  /// Unsupported labels leave the entire group unavailable, without gaps.
+  /// Unsupported labels leave the entire group unavailable, without gaps;
+  /// `unavailable` then receives the ordinal of the first one.
   mlir::FailureOr<std::optional<mlir::SmallVector<VPIExpressionEndpoint>>>
   resolveGroup(mlir::ArrayRef<mlir::Operation *> expressions,
                sim::VPIObjectRefAttr owner, uint32_t ownerKind, uint64_t scope,
-               uint32_t selector, mlir::ArrayRef<bool> sequenceOnly = {});
+               uint32_t selector, mlir::ArrayRef<bool> sequenceOnly = {},
+               size_t *unavailable = nullptr);
 
   /// Keep authored delays or limits as one expression or a vpiListOp.
   mlir::FailureOr<std::optional<VPIExpressionEndpoint>>

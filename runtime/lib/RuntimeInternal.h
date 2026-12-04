@@ -5006,6 +5006,16 @@ talos_rt_cached_vpi_initializer(const talos_rt_context *context,
                                 uint64_t codeUnitID,
                                 talos_rt_design_cursor_v1 *outSource) noexcept;
 
+// A system task or function call site. userTaskSlot is the dense slot of a
+// user-defined system task call (IEEE 1800-2023 36.9.1), else UINT32_MAX.
+struct VPISystemCallSite {
+  talos_rt_design_cursor_v1 cursor;
+  bool isStatement;
+  uint32_t userTaskSlot;
+};
+talos_rt_status talos_rt_cached_vpi_system_call_sites(
+    const talos_rt_context *context,
+    std::vector<VPISystemCallSite> &sites) noexcept;
 talos_rt_status talos_rt_cached_vpi_call(const talos_rt_context *context,
                                          uint64_t callID,
                                          talos_rt_design_cursor_v1 *outCursor,

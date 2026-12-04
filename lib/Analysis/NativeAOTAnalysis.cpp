@@ -636,7 +636,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // runtime-owned. A VPI write does not reenter: with VPI on, an eval
   // activation stops at every DPI call as a kernel checkpoint, and the runtime
   // publishes a write made inside a generated activation to its readers in
-  // the same time slot (38.34, 9.4.2).
+  // the same time slot (38.34, 9.4.2). The calltf of a user-defined system
+  // task (36.8.3) is such VPI code: whether it may call an export is
+  // simulator defined (35.5.3), and the runtime refuses an export call
+  // outside an import call chain, so a simulation.vpi.user_system_task never
+  // reenters and its caller stays native too.
   auto dpiCallMayReenter = [&](sim::SimDPICallOp call) {
     return dpiEffects.mayReachDesignThroughExports(call);
   };

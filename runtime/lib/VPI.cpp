@@ -373,6 +373,8 @@ namespace {
 enum class VPIPhase : uint8_t {
   StartupRestricted,
   BeforeEndCompile,
+  // compiletf routines run (IEEE 1800-2023 36.8.2), before cbEndOfCompile.
+  CompilingSystemTasks,
   EndCompile,
   BeforeStartSimulation,
   StartSimulation,
@@ -489,6 +491,16 @@ struct VPISystemTf {
   PLI_INT32 (*compiletf)(PLI_BYTE8 *) = nullptr;
   PLI_INT32 (*sizetf)(PLI_BYTE8 *) = nullptr;
   PLI_BYTE8 *userData = nullptr;
+};
+
+// IEEE 1800-2023 36.9.1: a user-defined system task call site, bound to its
+// registration at the end of compile.
+struct VPIUserTaskSite {
+  const VPISystemTf *registration = nullptr;
+  talos_rt_design_cursor_v1 cursor{};
+  bool isStatement = false;
+  // 38.14, 38.33: user data belongs to the call, across its executions.
+  void *userData = nullptr;
 };
 
 struct VPIFrameReference {
@@ -751,6 +763,12 @@ struct VPIState {
   std::set<std::tuple<uint64_t, uint32_t, uint64_t>> syncCallbacks;
   std::unordered_map<uint64_t, VPISystemTf> systemTfs;
   std::vector<uint64_t> systemTfOrder;
+  // User-defined system task call sites indexed by their dense slot, and the
+  // slots ordered by call-site cursor.
+  std::vector<VPIUserTaskSite> userTasks;
+  std::vector<uint32_t> userTasksByCursor;
+  // The slot whose compiletf or calltf is running (37.42 detail 3).
+  uint32_t activeUserTask = UINT32_MAX;
   // IEEE temporary results are invalidated by the next routine call of the
   // same family, irrespective of which object handle was used.
   std::string propertyStringScratch;
@@ -1764,9 +1782,10 @@ bool isErrorActionReason(PLI_INT32 reason) {
 /// executable runs again: cbStartOfReset before, cbEndOfReset in the new run);
 /// interactive callbacks bracket $stop, which ends a batch simulation, and a
 /// $reset with a zero stop_value; cbInteractiveScopeChange follows $scope and
-/// vpi_control(vpiSetInteractiveScope). Without $save/$restart or runtime
-/// calls of user system tasks, the save, restart and cbUnresolvedSystf
-/// callbacks are accepted and never occur. Deviation: since $reset runs the
+/// vpi_control(vpiSetInteractiveScope). Without $save/$restart, the save and
+/// restart callbacks are accepted and never occur; cbUnresolvedSystf occurs
+/// at the end of compile for each user-defined system task the source calls
+/// and no startup routine registered. Deviation: since $reset runs the
 /// executable again, the new run has only the callbacks its startup routines
 /// register, and application state starts over too.
 bool isFeatureReason(PLI_INT32 reason) {
@@ -12086,6 +12105,245 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
   return TALOS_RT_OK;
 }
 
+// A callback may make further VPI calls, including nested callbacks. Keep the
+// running call scoped independently of any handle the application holds.
+class ActiveUserTask {
+public:
+  ActiveUserTask(VPIState &state, uint32_t slot)
+      : state(state), previous(std::exchange(state.activeUserTask, slot)) {}
+  ~ActiveUserTask() { state.activeUserTask = previous; }
+  ActiveUserTask(const ActiveUserTask &) = delete;
+  ActiveUserTask &operator=(const ActiveUserTask &) = delete;
+
+private:
+  VPIState &state;
+  uint32_t previous;
+};
+
+// The bound site of a user-defined system task call handle.
+VPIUserTaskSite *userTaskForHandle(__vpiHandle *handle) {
+  if (!handle || handle->form != VPIObjectForm::Design)
+    return nullptr;
+  VPIState &state = *handle->owner;
+  if (state.userTasksByCursor.empty())
+    return nullptr;
+  uint64_t offset = handle->cursor.offset;
+  auto found = std::lower_bound(
+      state.userTasksByCursor.begin(), state.userTasksByCursor.end(), offset,
+      [&](uint32_t slot, uint64_t value) {
+        return state.userTasks[slot].cursor.offset < value;
+      });
+  if (found == state.userTasksByCursor.end())
+    return nullptr;
+  VPIUserTaskSite &site = state.userTasks[*found];
+  return site.cursor.offset == offset ? &site : nullptr;
+}
+
+talos_rt_status invokeUserSystemTask(VPIState &state, uint32_t slot,
+                                     bool compiling) {
+  const VPISystemTf &registration = *state.userTasks[slot].registration;
+  auto routine = compiling ? registration.compiletf : registration.calltf;
+  if (!routine)
+    return TALOS_RT_OK;
+  ActiveUserTask active(state, slot);
+  talos_rt_status status = TALOS_RT_OK;
+  ++state.callbackDepth;
+  {
+    ManagedRunHoldPause pause;
+    ApplicationCallback running(&state);
+    // IEEE 1800-2023 36.8.4: user_data is the routine's only argument. The
+    // routine's C return value carries nothing for a task.
+    TALOS_RT_TRY { (void)routine(registration.userData); }
+    TALOS_RT_CATCH_ALL {
+      const char *message = compiling ? "VPI compiletf raised an exception"
+                                      : "VPI calltf raised an exception";
+      setError(&state, message, vpiInternal);
+      setLastError(state.context, message);
+      status = TALOS_RT_FATAL;
+    }
+  }
+  runPendingReset(&state);
+  --state.callbackDepth;
+  if (compiling || status != TALOS_RT_OK)
+    return status;
+  // Value changes the routine made are delivered once it returns, as after
+  // an imported DPI call.
+  return talos_rt_vpi_after_client_return(state.context, status);
+}
+
+// IEEE 1800-2023 38.36.3: "For cbUnresolvedSystf, user_data shall point to
+// the name of the unresolved task or system function."
+talos_rt_status dispatchUnresolvedSystf(VPIState &state, std::string &name) {
+  std::vector<uint64_t> scheduled;
+  TALOS_RT_TRY { scheduled = state.callbackOrder; }
+  TALOS_RT_CATCH_ALL {
+    setError(&state, "could not snapshot VPI callbacks", vpiSystem);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  talos_rt_status status = TALOS_RT_OK;
+  ++state.callbackDepth;
+  for (uint64_t id : scheduled) {
+    auto found = state.callbacks.find(id);
+    if (found == state.callbacks.end() ||
+        found->second.reason != cbUnresolvedSystf)
+      continue;
+    s_cb_data invocation{};
+    invocation.reason = cbUnresolvedSystf;
+    invocation.cb_rtn = found->second.routine;
+    invocation.user_data = name.data();
+    ManagedRunHoldPause pause;
+    {
+      ApplicationCallback running(&state);
+      TALOS_RT_TRY { (void)invocation.cb_rtn(&invocation); }
+      TALOS_RT_CATCH_ALL {
+        setError(&state, "VPI callback raised an exception", vpiInternal);
+        status = TALOS_RT_FATAL;
+      }
+    }
+    runPendingReset(&state);
+  }
+  --state.callbackDepth;
+  return status;
+}
+
+// IEEE 1800-2023 36.9.1: startup routines register the user-defined system
+// tasks; bind each source call to its registration, then run every compiletf
+// once per call site (36.8.2) before cbEndOfCompile (36.10.2).
+talos_rt_status compileUserSystemTasks(VPIState &state) {
+  std::vector<VPISystemCallSite> sites;
+  talos_rt_status status =
+      talos_rt_cached_vpi_system_call_sites(state.context, sites);
+  if (status != TALOS_RT_OK)
+    return status;
+  auto fail = [&](std::string message, talos_rt_status failure) {
+    setError(&state, message.c_str(), vpiError);
+    setLastError(state.context, std::move(message));
+    return failure;
+  };
+  TALOS_RT_TRY {
+    std::vector<std::string_view> names(sites.size());
+    for (size_t index = 0; index != sites.size(); ++index) {
+      VPIFixedPropertyValue name{};
+      if (talos_rt_cached_vpi_fixed_property(state.context, sites[index].cursor,
+                                             vpiName, &name) != TALOS_RT_OK ||
+          !name.stringData || !name.stringSize)
+        return TALOS_RT_INVALID_DESIGN;
+      names[index] = {reinterpret_cast<const char *>(name.stringData),
+                      name.stringSize};
+    }
+    // The registrations of a name, at most two: a second one makes the name
+    // ambiguous.
+    auto lookup = [&](std::string_view name) {
+      std::array<const VPISystemTf *, 2> matches{};
+      size_t count = 0;
+      for (uint64_t id : state.systemTfOrder)
+        if (auto found = state.systemTfs.find(id);
+            found != state.systemTfs.end() && found->second.name == name &&
+            count != matches.size())
+          matches[count++] = &found->second;
+      return matches;
+    };
+    // 36.3.2: a registration under a built-in name shall override the
+    // built-in. Slang keeps the built-in bound (tmp/slang-upstream/ISSUES.md
+    // row 2), so say so for each one this design calls.
+    std::vector<std::string_view> overridden;
+    size_t userTaskCount = 0;
+    for (size_t index = 0; index != sites.size(); ++index) {
+      if (sites[index].userTaskSlot != UINT32_MAX) {
+        ++userTaskCount;
+        continue;
+      }
+      if (lookup(names[index])[0] &&
+          std::find(overridden.begin(), overridden.end(), names[index]) ==
+              overridden.end())
+        overridden.push_back(names[index]);
+    }
+    for (std::string_view name : overridden)
+      std::fprintf(stderr,
+                   "warning: VPI registration of %.*s does not override the "
+                   "built-in system task or function of that name; the "
+                   "built-in runs\n",
+                   static_cast<int>(name.size()), name.data());
+    if (!userTaskCount)
+      return TALOS_RT_OK;
+
+    // 38.36.3: a cbUnresolvedSystf callback may register a name the source
+    // uses but no startup routine registered.
+    std::vector<std::string> unresolved;
+    for (size_t index = 0; index != sites.size(); ++index)
+      if (sites[index].userTaskSlot != UINT32_MAX && !lookup(names[index])[0] &&
+          std::find(unresolved.begin(), unresolved.end(), names[index]) ==
+              unresolved.end())
+        unresolved.emplace_back(names[index]);
+    for (std::string &name : unresolved) {
+      status = dispatchUnresolvedSystf(state, name);
+      if (status != TALOS_RT_OK)
+        return status;
+    }
+
+    std::vector<VPIUserTaskSite> bound(userTaskCount);
+    std::string failures;
+    for (size_t index = 0; index != sites.size(); ++index) {
+      const VPISystemCallSite &site = sites[index];
+      if (site.userTaskSlot == UINT32_MAX)
+        continue;
+      if (site.userTaskSlot >= bound.size())
+        return TALOS_RT_INVALID_DESIGN;
+      auto [registration, another] = lookup(names[index]);
+      const char *problem = nullptr;
+      if (!registration)
+        problem = "has no VPI registration";
+      else if (another)
+        problem = "has more than one VPI registration";
+      else if (registration->type != vpiSysTask)
+        problem = "is registered as a system function; calling one as a "
+                  "task is not supported";
+      if (problem) {
+        std::string line = "user-defined system task ";
+        line.append(names[index]);
+        line += ' ';
+        line += problem;
+        if (failures.find(line) == std::string::npos) {
+          if (!failures.empty())
+            failures += '\n';
+          failures += line;
+        }
+        continue;
+      }
+      bound[site.userTaskSlot] = {registration, site.cursor, site.isStatement,
+                                  nullptr};
+    }
+    if (!failures.empty())
+      return fail(std::move(failures), TALOS_RT_ARGUMENT_MISMATCH);
+    std::vector<uint32_t> byCursor(bound.size());
+    for (uint32_t slot = 0; slot != byCursor.size(); ++slot)
+      byCursor[slot] = slot;
+    std::sort(byCursor.begin(), byCursor.end(),
+              [&](uint32_t lhs, uint32_t rhs) {
+                return bound[lhs].cursor.offset < bound[rhs].cursor.offset;
+              });
+    state.userTasks = std::move(bound);
+    state.userTasksByCursor = std::move(byCursor);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    setError(&state, "could not bind user-defined system tasks", vpiSystem);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(&state, "could not bind user-defined system tasks", vpiInternal);
+    return TALOS_RT_FATAL;
+  }
+
+  state.phase = VPIPhase::CompilingSystemTasks;
+  for (uint32_t slot = 0; slot != state.userTasks.size(); ++slot) {
+    status = invokeUserSystemTask(state, slot, /*compiling=*/true);
+    if (status != TALOS_RT_OK)
+      return status;
+  }
+  state.phase = VPIPhase::BeforeEndCompile;
+  return TALOS_RT_OK;
+}
+
 extern "C" TALOS_VPI_EXPORT talos_rt_status
 talos_rt_v1_vpi_end_compile(talos_rt_context *context) {
   if (!context || context->vpiState != currentState())
@@ -12094,10 +12352,27 @@ talos_rt_v1_vpi_end_compile(talos_rt_context *context) {
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (state->phase != VPIPhase::BeforeEndCompile)
     return TALOS_RT_INVALID_ARGUMENT;
+  talos_rt_status status = compileUserSystemTasks(*state);
+  if (status != TALOS_RT_OK) {
+    state->phase = VPIPhase::Ended;
+    return status;
+  }
   state->phase = VPIPhase::EndCompile;
-  talos_rt_status status = dispatchLifecycle(state, cbEndOfCompile);
+  status = dispatchLifecycle(state, cbEndOfCompile);
   state->phase = VPIPhase::BeforeStartSimulation;
   return status;
+}
+
+extern "C" TALOS_VPI_EXPORT talos_rt_status
+talos_rt_v1_vpi_user_system_task(talos_rt_context *context, uint32_t slot) {
+  VPIState *state = currentState();
+  if (!context || !state || context->vpiState != state ||
+      slot >= state->userTasks.size())
+    return TALOS_RT_INVALID_DESIGN;
+  ContextTransaction transaction(context);
+  if (state->phase != VPIPhase::Running)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  return invokeUserSystemTask(*state, slot, /*compiling=*/false);
 }
 
 extern "C" TALOS_VPI_EXPORT talos_rt_status
@@ -12361,6 +12636,21 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
                                                  vpiHandle reference) {
   VPICallScope vpiCallScope;
+  // IEEE 1800-2023 37.42 detail 3: the call that invoked the application.
+  if (!reference && type == vpiSysTfCall) {
+    auto *state = requireState();
+    if (!state || state->activeUserTask >= state->userTasks.size())
+      return nullptr;
+    const VPIUserTaskSite &site = state->userTasks[state->activeUserTask];
+    vpiHandle result =
+        makeHandle(state, site.cursor, vpiSysTaskCall, site.isStatement);
+    if (auto *handle = findHandle(result)) {
+      ContextMutexLock lock(state->context);
+      handle->expressionFrameActivation =
+          topFrame(state, state->context->activeLogicalProcessToken);
+    }
+    return result;
+  }
   // IEEE 1800-2023 37.43 detail 4: the innermost executing activation.
   if (!reference && type == vpiFrame) {
     auto *state = requireState();
@@ -12393,6 +12683,10 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       talos_rt_cached_vpi_type(handle->owner->context, handle->cursor,
                                &sourceType) != TALOS_RT_OK)
     return nullptr;
+  // IEEE 1800-2023 37.42 detail 5: a user-defined call's registration.
+  if (type == vpiUserSystf && sourceType == vpiSysTaskCall)
+    if (const auto *site = userTaskForHandle(handle))
+      return makeSystemTfHandle(handle->owner, site->registration->id);
   if (handle->form == VPIObjectForm::ContAssignBit) {
     if (type == vpiParent)
       return makeRelatedHandle(handle, handle->cursor, vpiContAssign, true);
@@ -14432,6 +14726,12 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
       return vpiUndefined;
     }
   }
+  // IEEE 1800-2023 37.42: vpiUserDefn is true for a user-defined system
+  // task or function call, false for a built-in one.
+  if (property == vpiUserDefn && handle->form == VPIObjectForm::Design &&
+      (vpiTypeForHandle(handle) == vpiSysTaskCall ||
+       (handle->statement && vpiTypeForHandle(handle) == vpiSysFuncCall)))
+    return userTaskForHandle(handle) ? 1 : 0;
   if (property == vpiUserDefn && handle->form == VPIObjectForm::Design &&
       !handle->statement && vpiTypeForHandle(handle) == vpiSysFuncCall) {
     VPIExpressionInfo expression{};
@@ -17428,6 +17728,14 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
   __vpiHandle *handle = validate(opaque);
   if (!handle)
     return nullptr;
+  // IEEE 1800-2023 36.10.2: all functionality is available only from the
+  // cbEndOfCompile callbacks on, which run after every compiletf.
+  if (handle->owner->phase == VPIPhase::CompilingSystemTasks) {
+    setError(handle->owner,
+             "vpi_put_value is not available while compiletf runs, before "
+             "cbEndOfCompile");
+    return nullptr;
+  }
   const bool delayed = flags == vpiInertialDelay ||
                        flags == vpiTransportDelay ||
                        flags == vpiPureTransportDelay;
@@ -17831,7 +18139,8 @@ vpi_chk_error(p_vpi_error_info destination) {
   int level = state->errorLevel;
   if (destination) {
     *destination = {};
-    destination->state = vpiRun;
+    destination->state =
+        state->phase == VPIPhase::CompilingSystemTasks ? vpiCompile : vpiRun;
     destination->level = level;
     destination->message = state->errorMessage.data();
     destination->product = const_cast<char *>("talos");
@@ -18174,6 +18483,10 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_flush(void) {
 extern "C" TALOS_VPI_EXPORT void *vpi_get_userdata(vpiHandle opaque) {
   VPICallScope vpiCallScope;
   __vpiHandle *handle = validate(opaque);
+  // IEEE 1800-2023 38.14: the data stored on a system task call, whichever
+  // handle to that call the application holds.
+  if (auto *site = userTaskForHandle(handle))
+    return site->userData;
   return handle ? handle->userData : nullptr;
 }
 
@@ -18183,7 +18496,10 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_put_userdata(vpiHandle opaque,
   __vpiHandle *handle = validate(opaque);
   if (!handle)
     return 0;
-  handle->userData = data;
+  if (auto *site = userTaskForHandle(handle))
+    site->userData = data;
+  else
+    handle->userData = data;
   return 1;
 }
 

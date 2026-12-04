@@ -1549,7 +1549,8 @@ enum {
   TALOS_RT_INTRINSIC_V1_VPI_FRAME_CHECKPOINT = UINT32_C(0x00011013),
   TALOS_RT_INTRINSIC_V1_VPI_FRAME_LEAVE = UINT32_C(0x00011014),
   TALOS_RT_INTRINSIC_V1_VPI_CALL_FINISH = UINT32_C(0x00011015),
-  TALOS_RT_INTRINSIC_V1_VPI_RESOLUTION_PREPARE = UINT32_C(0x00011017)
+  TALOS_RT_INTRINSIC_V1_VPI_RESOLUTION_PREPARE = UINT32_C(0x00011017),
+  TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK = UINT32_C(0x00011018)
 };
 
 // Versioned, target-independent plan consumed by fixed aggregate bit-stream
@@ -3583,6 +3584,10 @@ talos_rt_status talos_rt_v1_vpi_startup(talos_rt_context *context,
 // Complete elaboration, enter time zero, and finish simulation respectively.
 // These are cold lifecycle boundaries; they never add scheduler polling.
 talos_rt_status talos_rt_v1_vpi_end_compile(talos_rt_context *context);
+// Run the calltf of the user-defined system task call in this dense slot
+// (IEEE 1800-2023 36.8.3). end_compile bound the slot to its registration.
+talos_rt_status talos_rt_v1_vpi_user_system_task(talos_rt_context *context,
+                                                 uint32_t slot);
 talos_rt_status talos_rt_v1_vpi_start_simulation(talos_rt_context *context);
 talos_rt_status talos_rt_v1_vpi_end_simulation(talos_rt_context *context);
 void talos_rt_v1_vpi_shutdown(talos_rt_context *context);

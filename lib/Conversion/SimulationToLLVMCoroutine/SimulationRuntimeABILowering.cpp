@@ -175,12 +175,16 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::CovergroupSetTypeIntegerOption,
        Entry::CovergroupSetTypeStringOption, Entry::CovergroupSampleEnabled,
        Entry::CovergroupClockEventRegister});
-  bool eventSnapshots = false;
+  bool eventSnapshots = false, userSystemTasks = false;
   module.walk([&](Operation *op) {
     eventSnapshots |=
         isa<sim::SimEventSnapshotRegisterOp, sim::SimEventSnapshotMaskOp,
             sim::SimEventSnapshotFlushOp>(op);
+    userSystemTasks |= isa<sim::SimVPIUserSystemTaskOp>(op);
   });
+  // Only a design that calls a user-defined system task needs its entry.
+  if (userSystemTasks)
+    declareNativeRuntime(module, Entry::VpiUserSystemTask);
   if (eventSnapshots) {
     declareNativeRuntime(module, Entry::EventSnapshotRegister);
     declareNativeRuntime(module, Entry::EventSnapshotMask);

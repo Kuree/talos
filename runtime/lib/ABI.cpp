@@ -1392,6 +1392,8 @@ ABI_FUNCTION(talos_rt_v1_vpi_startup,
                                  uint64_t));
 ABI_FUNCTION(talos_rt_v1_vpi_end_compile,
              talos_rt_status (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_vpi_user_system_task,
+             talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_vpi_start_simulation,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_end_simulation,

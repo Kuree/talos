@@ -18,6 +18,7 @@
 #include "mlir/IR/Verifier.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -1517,6 +1518,95 @@ static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
   return text;
 }
 
+// IEEE 1800-2023 36.9.1: a VPI startup routine registers a user-defined system
+// task when the simulator starts, so the compiler cannot know its
+// registration. The call keeps its source arguments unevaluated (36.4, 37.42
+// detail 7: applications read them on demand).
+class UserSystemTask final : public slang::ast::SystemSubroutine {
+public:
+  explicit UserSystemTask(std::string_view name)
+      : SystemSubroutine(std::string(name), slang::ast::SubroutineKind::Task) {}
+
+  bool isArgUnevaluated(size_t) const override { return true; }
+
+  const slang::ast::Type &
+  checkArguments(const slang::ast::ASTContext &context, const Args &,
+                 slang::SourceRange,
+                 const slang::ast::Expression *) const override {
+    return context.getCompilation().getVoidType();
+  }
+
+  slang::ConstantValue
+  eval(slang::ast::EvalContext &context, const Args &, slang::SourceRange range,
+       const slang::ast::CallExpression::SystemCallInfo &) const override {
+    notConst(context, range);
+    return {};
+  }
+};
+
+// Slang resolves a system name only against subroutines registered before
+// elaboration (tmp/slang-upstream/ISSUES.md row 3). Collect each unknown name
+// written where a user-defined system task may be called: wherever a void
+// function call may appear (IEEE 1800-2023 36.5, 13.4), that is, a statement,
+// a for-loop step (12.7.1), or a sequence match item (16.11). Timing checks
+// are not system tasks (36.3.2, 31.2).
+class UserSystemTaskScan
+    : public slang::syntax::SyntaxVisitor<UserSystemTaskScan> {
+public:
+  UserSystemTaskScan(const slang::ast::Compilation &compilation,
+                     llvm::SetVector<StringRef> &names)
+      : compilation(compilation), names(names) {}
+
+  void handle(const slang::syntax::ExpressionStatementSyntax &statement) {
+    note(*statement.expr);
+    visitDefault(statement);
+  }
+  void handle(const slang::syntax::ForLoopStatementSyntax &loop) {
+    for (const auto *step : loop.steps)
+      note(*step);
+    visitDefault(loop);
+  }
+  void handle(const slang::syntax::SequenceMatchListSyntax &list) {
+    using namespace slang::syntax;
+    for (const auto *item : list.items) {
+      if (item->kind != SyntaxKind::SimplePropertyExpr)
+        continue;
+      const auto *sequence = item->as<SimplePropertyExprSyntax>().expr.get();
+      if (sequence->kind != SyntaxKind::SimpleSequenceExpr ||
+          sequence->as<SimpleSequenceExprSyntax>().repetition)
+        continue;
+      note(*sequence->as<SimpleSequenceExprSyntax>().expr);
+    }
+    visitDefault(list);
+  }
+
+private:
+  void note(const slang::syntax::ExpressionSyntax &expression) {
+    using namespace slang::syntax;
+    const SyntaxNode *callee = &expression;
+    if (expression.kind == SyntaxKind::InvocationExpression)
+      callee = expression.as<InvocationExpressionSyntax>().left.get();
+    if (callee->kind != SyntaxKind::SystemName)
+      return;
+    slang::parsing::Token name =
+        callee->as<SystemNameSyntax>().systemIdentifier;
+    StringRef text(name.valueText().data(), name.valueText().size());
+    // IEEE 1800-2023 31.2 lists the system timing checks.
+    static constexpr StringRef timingChecks[] = {
+        "$setup",    "$hold",   "$setuphold", "$recovery",
+        "$removal",  "$recrem", "$skew",      "$timeskew",
+        "$fullskew", "$period", "$width",     "$nochange"};
+    if (name.systemName() != slang::parsing::KnownSystemName::Unknown ||
+        compilation.getSystemSubroutine(name.valueText()) ||
+        llvm::is_contained(timingChecks, text))
+      return;
+    names.insert(text);
+  }
+
+  const slang::ast::Compilation &compilation;
+  llvm::SetVector<StringRef> &names;
+};
+
 /// Exhaustive concrete visitor for the selected semantic AST. The macro expands
 /// to 220 ordinary overload declarations; ASTVisitor has no generic handler to
 /// fall back to in this class.
@@ -1525,18 +1615,21 @@ class SlangASTImporter
                                     slang::ast::VisitFlags::AllGood |
                                         slang::ast::VisitFlags::Bad> {
 public:
-  SlangASTImporter(ModuleOp module, const slang::SourceManager &sourceManager,
-                   const slang::ast::Compilation &compilation,
-                   const slang::analysis::AnalysisManager &analysisManager,
-                   const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
-                   ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
-                   bool collectVPIReflection)
+  SlangASTImporter(
+      ModuleOp module, const slang::SourceManager &sourceManager,
+      const slang::ast::Compilation &compilation,
+      const slang::analysis::AnalysisManager &analysisManager,
+      const SDFAnnotationDatabase &sdfAnnotations, bool twoState,
+      ArrayRef<slang::BufferID> compilerBuffers, bool enableUPF,
+      bool collectVPIReflection,
+      const llvm::SmallPtrSetImpl<const slang::ast::SystemSubroutine *>
+          &userSystemTasks)
       : builder(module.getContext()), moduleBody(*module.getBody()),
         sourceManager(sourceManager), compilation(compilation),
-        analysisManager(analysisManager),
-        sdfAnnotations(sdfAnnotations), twoState(twoState),
-        compilerBuffers(compilerBuffers), enableUPF(enableUPF),
-        collectVPIReflection(collectVPIReflection),
+        analysisManager(analysisManager), sdfAnnotations(sdfAnnotations),
+        twoState(twoState), compilerBuffers(compilerBuffers),
+        enableUPF(enableUPF), collectVPIReflection(collectVPIReflection),
+        userSystemTasks(userSystemTasks),
         typeConverter(
             module.getContext(),
             [this](const slang::ast::Symbol &symbol) {
@@ -6296,6 +6389,8 @@ private:
               std::get_if<slang::ast::CallExpression::SystemCallInfo>(
                   &node.subroutine)) {
         const auto *bound = system->subroutine.get();
+        if (userSystemTasks.contains(bound))
+          SET_OP_ATTR(IsUserSystemTask, builder.getUnitAttr());
         auto [entry, inserted] = builtinMethodCache.try_emplace(bound, false);
         if (inserted) {
           // Slang represents builtin methods as system calls and places the
@@ -11428,6 +11523,8 @@ private:
   ArrayRef<slang::BufferID> compilerBuffers;
   bool enableUPF;
   bool collectVPIReflection;
+  const llvm::SmallPtrSetImpl<const slang::ast::SystemSubroutine *>
+      &userSystemTasks;
   SlangTypeConverter typeConverter;
   // Type conversion caches source type pointers; keep projected types alive
   // throughout import, including repeated references to one declared type.
@@ -11980,6 +12077,19 @@ endpackage
             "$talos_upf_partial_on_is_on", compilation->getBitType(), 0,
             std::vector<const slang::ast::Type *>{}));
   }
+  llvm::SmallPtrSet<const slang::ast::SystemSubroutine *, 4> userSystemTasks;
+  if (options.deferUserSystemTasks) {
+    llvm::SetVector<StringRef> names;
+    UserSystemTaskScan scan(*compilation, names);
+    for (const auto &tree : compilation->getSyntaxTrees())
+      tree->root().visit(scan);
+    for (StringRef name : names) {
+      auto task = std::make_shared<UserSystemTask>(
+          std::string_view(name.data(), name.size()));
+      userSystemTasks.insert(task.get());
+      compilation->addSystemSubroutine(task);
+    }
+  }
   driver.reportCompilation(*compilation, /*quiet=*/true);
 
   // Slang's value-driver checks are part of semantic analysis rather than
@@ -12034,7 +12144,7 @@ endpackage
   SlangASTImporter importer(*module, driver.sourceManager, *compilation,
                             *analysisManager, *sdfAnnotations, options.twoState,
                             compilerBuffers, options.enableUPF,
-                            options.collectVPIReflection);
+                            options.collectVPIReflection, userSystemTasks);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they

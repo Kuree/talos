@@ -6370,6 +6370,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return ticket ? talos_rt_v1_vpi_call_finish(context, *ticket)
                   : TALOS_RT_INVALID_BYTECODE;
   }
+  case TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK:
+    return talos_rt_v1_vpi_user_system_task(context, signature.flags);
   case TALOS_RT_INTRINSIC_V1_VPI_ROOT: {
     if (!context || !context->execution)
       return TALOS_RT_INVALID_ARGUMENT;

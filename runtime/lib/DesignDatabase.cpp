@@ -5266,6 +5266,7 @@ bool validateExpressions(
     bool orderedArgument = timingCheckArgument ||
                            ((ownerKind == uint32_t(Kind::FuncCall) ||
                              ownerKind == uint32_t(Kind::TaskCall) ||
+                             ownerKind == uint32_t(Kind::SysTaskCall) ||
                              ownerKind == uint32_t(Kind::PropertyInst)) &&
                             read16(root + 12) == uint16_t(Rel::ArgumentRel));
     if (timingCheckArgument &&
@@ -9135,6 +9136,7 @@ bool validateDatabaseImpl(const Database &database) {
       previous = codeUnitID;
     }
     previous = 0;
+    uint32_t nextUserTaskSlot = 0;
     for (uint64_t index = 0; index != database.callSiteBindingCount; ++index) {
       talos::reflection::CallSiteBindingView binding(
           database.data + database.callSiteBindings +
@@ -9142,12 +9144,16 @@ bool validateDatabaseImpl(const Database &database) {
       uint64_t id = binding.getID();
       uint32_t packed = binding.getObjectIndexAndTable();
       uint32_t owner = binding.getOwnerCodeUnitIndex();
+      bool userTask =
+          binding.getFlags() & talos::reflection::callSiteUserSystemTask;
       if (!id || id > INT64_MAX || (index && id <= previous) ||
           owner >= database.objectCount || !callObjects.insert(packed).second ||
           (binding.getFlags() &
-           ~(UINT32_C(7) | talos::reflection::callSiteSequenceMatchItem)) ||
+           ~(UINT32_C(7) | talos::reflection::callSiteSequenceMatchItem |
+             talos::reflection::callSiteUserSystemTask)) ||
           ((binding.getFlags() & 6) && !(binding.getFlags() & 1)) ||
-          ((binding.getFlags() & 6) == 6) || binding.getReserved())
+          ((binding.getFlags() & 6) == 6) ||
+          binding.getReserved() != (userTask ? nextUserTaskSlot++ : 0))
         return false;
       const uint64_t ownerOffset =
           database.objects + uint64_t{owner} * kObjectSize;
@@ -9196,6 +9202,8 @@ bool validateDatabaseImpl(const Database &database) {
       default:
         return false;
       }
+      if (userTask && kind != static_cast<uint32_t>(Kind::SysTaskCall))
+        return false;
       if ((binding.getFlags() & 1) &&
           kind != static_cast<uint32_t>(Kind::MethodFuncCall) &&
           kind != static_cast<uint32_t>(Kind::MethodTaskCall) &&
@@ -15952,6 +15960,40 @@ talos_rt_cached_vpi_initializer(const talos_rt_context *context,
   return packedObjectReferenceOffset(*database, source, outSource->offset)
              ? TALOS_RT_OK
              : TALOS_RT_INVALID_DESIGN;
+}
+
+talos_rt_status talos_rt_cached_vpi_system_call_sites(
+    const talos_rt_context *context,
+    std::vector<VPISystemCallSite> &sites) noexcept {
+  sites.clear();
+  // A context without a design database has no source calls.
+  const Database *database = cachedDatabase(context);
+  if (!database)
+    return TALOS_RT_OK;
+  TALOS_RT_TRY {
+    using namespace talos::reflection;
+    for (uint64_t index = 0; index != database->callSiteBindingCount; ++index) {
+      CallSiteBindingView binding(database->data + database->callSiteBindings +
+                                  index * kCallSiteBindingSize);
+      uint32_t packed = binding.getObjectIndexAndTable();
+      uint64_t target = unpackTableIndex(packed);
+      bool statement = unpackTableIndexKind(packed) == TableKind::Statement;
+      uint64_t offset = statement
+                            ? database->statements + target * kStatementSize
+                            : database->objects + target * kObjectSize;
+      uint32_t kind = statement ? read16(database->data + offset + 36)
+                                : recordVPIKind(database->data + offset);
+      if (kind != uint32_t(VPIObjectKind::SysTaskCall) &&
+          kind != uint32_t(VPIObjectKind::SysFuncCall))
+        continue;
+      bool user = binding.getFlags() & callSiteUserSystemTask;
+      sites.push_back({talos_rt_design_cursor_v1{offset}, statement,
+                       user ? binding.getReserved() : UINT32_MAX});
+    }
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
 talos_rt_status talos_rt_cached_vpi_call(const talos_rt_context *context,

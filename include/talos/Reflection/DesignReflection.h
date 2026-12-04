@@ -37,6 +37,9 @@ inline constexpr uint16_t definitionUnconnectedDrive(uint16_t flags) {
 // CallSiteBinding.Flags. The call was written in a sequence_match_item slot
 // (IEEE 1800-2023 16.11) and may be borrowed by its operand projection.
 inline constexpr uint32_t callSiteSequenceMatchItem = UINT32_C(1) << 3;
+// The call is a user-defined system task (IEEE 1800-2023 36.9.1); Reserved
+// carries its dense slot.
+inline constexpr uint32_t callSiteUserSystemTask = UINT32_C(1) << 4;
 
 // Statement.Flags has no separate property rows for immediate-assertion
 // timing modes (IEEE 1800-2023 16.4 and 37.55).

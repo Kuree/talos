@@ -328,7 +328,8 @@ VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
                                         sim::VPIObjectRefAttr owner,
                                         uint32_t ownerKind, uint64_t scope,
                                         uint32_t selector,
-                                        ArrayRef<bool> sequenceOnly) {
+                                        ArrayRef<bool> sequenceOnly,
+                                        size_t *unavailable) {
   assert(sequenceOnly.empty() || sequenceOnly.size() == expressions.size());
   auto inSequence = [&](size_t ordinal) {
     return !sequenceOnly.empty() && sequenceOnly[ordinal];
@@ -339,8 +340,11 @@ VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
                               inSequence(ordinal));
     if (failed(result))
       return failure();
-    if (!*result)
+    if (!*result) {
+      if (unavailable)
+        *unavailable = ordinal;
       return std::optional<SmallVector<VPIExpressionEndpoint>>{};
+    }
   }
   SmallVector<VPIExpressionEndpoint> targets;
   for (auto [ordinal, expression] : llvm::enumerate(expressions)) {
@@ -3473,6 +3477,9 @@ LogicalResult materializeProceduralExpressionRelations(
         using Kind = reflection::VPIObjectKind;
         auto defaulted = call.getDefaultedArguments();
         auto arguments = getChildren(call);
+        // IEEE 1800-2023 37.42: vpiArgument iterates every argument of a
+        // user-defined system task call, in source order.
+        bool userTask = declaration && declaration.getUserTaskSlotAttr();
         bool supported =
             declaration &&
             (declaration.getVpiKind() == uint32_t(Kind::FuncCall) ||
@@ -3495,14 +3502,45 @@ LogicalResult materializeProceduralExpressionRelations(
                   formal.getDirection() == semantic::SVArgumentDirection::In;
             }
         supported &= callee && formalCount == arguments.size();
-        if (supported) {
+        // 37.42 detail 7: an argument, and any operand or argument within
+        // it, is evaluated only when an application asks for its value. VPI
+        // cannot evaluate a source call then, so such an argument is refused
+        // here rather than read as nothing at run time.
+        auto containsCall = [](Operation *argument) {
+          return argument
+              ->walk([](semantic::SVCallExpressionOp) {
+                return WalkResult::interrupt();
+              })
+              .wasInterrupted();
+        };
+        auto withCall =
+            userTask ? llvm::find_if(arguments, containsCall) : arguments.end();
+        if (withCall != arguments.end()) {
+          emitError(getSemanticLocation(*withCall))
+              << "argument " << withCall - arguments.begin() + 1
+              << " of user-defined system task '" << call.getCalleeName()
+              << "' contains a function call, which VPI cannot evaluate when "
+                 "the application reads the argument";
+          invalid = true;
+        } else if (supported || userTask) {
           auto owner = sim::VPIObjectRefAttr::get(builder.getContext(), site);
+          size_t unavailable = 0;
           auto group = materializer.resolveGroup(
               arguments, owner, declaration.getVpiKind(),
-              declaration.getScopeId(), uint32_t(Relation::ArgumentRel));
-          if (failed(group))
+              declaration.getScopeId(), uint32_t(Relation::ArgumentRel), {},
+              &unavailable);
+          if (failed(group)) {
             invalid = true;
-          else if (*group)
+          } else if (!*group && userTask) {
+            // The application reads every argument on demand (detail 7), so
+            // one that VPI cannot represent is refused here too.
+            emitError(getSemanticLocation(arguments[unavailable]))
+                << "argument " << unavailable + 1
+                << " of user-defined system task '" << call.getCalleeName()
+                << "' has no VPI representation";
+            invalid = true;
+          }
+          if (succeeded(group) && *group)
             for (auto [ordinal, target] : llvm::enumerate(**group)) {
               auto location = getSemanticLocation(arguments[ordinal]);
               sim::SimVPIRelationDeclOp::create(

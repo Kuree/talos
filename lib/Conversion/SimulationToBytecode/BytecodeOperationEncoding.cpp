@@ -1126,6 +1126,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimVPICallFinishOp>(operation))
     return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_VPI_CALL_FINISH,
                          {op.getTicket()}, {});
+  if (auto op = dyn_cast<sim::SimVPIUserSystemTaskOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK, {},
+                         {}, op.getSlot());
   if (isa<sim::SimDisableChildrenOp>(operation))
     return emitIntrinsic(plan, kIntrinsicDisableChildren, {}, {});
   if (auto op = dyn_cast<sim::SimControlEnterOp>(operation)) {

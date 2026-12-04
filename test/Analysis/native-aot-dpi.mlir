@@ -104,3 +104,33 @@ module {
     }
   }
 }
+
+// -----
+
+// The calltf of a user-defined system task (IEEE 1800-2023 36.8.3) is VPI
+// code like a context import's: its VPI writes are published from inside the
+// generated activation (38.34), and the runtime refuses an export call
+// outside an import call chain, so the calling process stays native.
+
+// NATIVE: native-aot eligible=true fully=true
+// NATIVE-NEXT: actor 0 @root
+// NATIVE-NEXT: actor 1 @host
+// NATIVE-NOT: bytecode
+// NATIVE-NOT: reason
+module {
+  simulation.design @user_system_task {
+    simulation.scope.decl 0
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 1 initial hierarchy "host"
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 57 name "$t" <{user_task_slot = 0 : i32}>
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+      %p = simulation.spawn @host(%ctx) : !simulation.context -> !simulation.process
+      simulation.return
+    }
+    simulation.func private @host(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
+      simulation.vpi.user_system_task %ctx slot 0
+      simulation.return
+    }
+  }
+}

@@ -1,6 +1,5 @@
 // CLAUSE: compiletf runs once per call site, before simulation starts
-// XFAIL: *
-// vpi_register_systf from a startup table is unimplemented (docs/vpi.md), and the compiler rejects user system names as unknown.
+// SINCE: 0.3.0
 // RUN: %clang -shared -fPIC %S/Inputs/36.8.2/probe.c -I%resource_dir/include -o %t.vpi.so
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.vpi.so -o %t.exe
 // RUN: %t.exe
