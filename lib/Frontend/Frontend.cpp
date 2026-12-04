@@ -4661,12 +4661,8 @@ private:
     if (auto existing =
             llvm::dyn_cast_if_present<DenseI64ArrayAttr>(attrs.get("delay_fs"))) {
       ArrayRef<int64_t> values = existing.asArrayRef();
-      if (values.size() == 1)
-        current = {values[0], values[0], values[0]};
-      else if (values.size() == 2)
-        current = {values[0], values[1], std::min(values[0], values[1])};
-      else if (values.size() == 3)
-        current = {values[0], values[1], values[2]};
+      if (!values.empty() && values.size() <= 3)
+        current = timing::expandGateDelays(values.data(), values.size());
     }
     for (const DelayAnnotation &annotation : annotations) {
       for (auto [index, update] : llvm::enumerate(annotation.delays)) {

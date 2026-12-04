@@ -6,6 +6,7 @@
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -485,17 +486,13 @@ getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor) {
       !anchor->hasAttr("vpi_primitive_delay_write_policy") ||
       delays.empty() || delays.size() > 3)
     return std::nullopt;
-  // IEEE 1800-2023 28.16: one delay serves every transition; with two, the
-  // turn-off delay is the lesser. The cells hold the expanded rise, fall
-  // and turn-off delays the inertial driver takes.
-  int64_t rise = delays[0];
-  int64_t fall = delays.size() == 1 ? rise : delays[1];
-  int64_t turnoff = delays.size() == 1   ? rise
-                    : delays.size() == 2 ? std::min(rise, fall)
-                                         : delays[2];
+  // The cells hold the rise, fall and turn-off delays (28.16) the inertial
+  // driver takes.
+  auto transitions =
+      timing::expandGateDelays(delays.asArrayRef().data(), delays.size());
   owner.kind = TALOS_RT_VPI_DELAY_CELL_PRIMITIVE;
   owner.identity = actor.getValue().getZExtValue();
-  owner.delays = {rise, fall, turnoff};
+  owner.delays.assign(transitions.begin(), transitions.end());
   return owner;
 }
 

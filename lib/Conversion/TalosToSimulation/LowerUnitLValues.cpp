@@ -5,6 +5,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -1879,12 +1880,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           std::tie(riseDelay, fallDelay, turnoffDelay) =
               std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
         } else {
-          ArrayRef<int64_t> values = delays.asArrayRef();
-          int64_t rise = values[0];
-          int64_t fall = values.size() == 1 ? rise : values[1];
-          int64_t turnoff = values.size() == 1   ? rise
-                            : values.size() == 2 ? std::min(rise, fall)
-                                                 : values[2];
+          auto [rise, fall, turnoff] = timing::expandGateDelays(
+              delays.asArrayRef().data(), delays.size());
           riseDelay = timeConstant(rise);
           fallDelay = timeConstant(fall);
           turnoffDelay = timeConstant(turnoff);

@@ -1,4 +1,4 @@
-//===- TimingPathDelays.h - Canonical specify-path transitions -*- C++ -*-===//
+//===- TimingPathDelays.h - Canonical delay transitions --------*- C++ -*-===//
 
 #ifndef TALOS_RUNTIME_TIMINGPATHDELAYS_H
 #define TALOS_RUNTIME_TIMINGPATHDELAYS_H
@@ -11,6 +11,18 @@ namespace talos::timing {
 
 constexpr bool isPathDelayCount(size_t count) {
   return count == 1 || count == 2 || count == 3 || count == 6 || count == 12;
+}
+
+/// IEEE 1800-2023 28.16: the rise, fall and turn-off delays of a gate or net
+/// given one to three delay values. "When one delay value is given, then this
+/// value shall be used for all propagation delays"; with two, the turn-off
+/// delay "shall be the lesser of the two delay values". The caller has checked
+/// the arity.
+template <typename T>
+std::array<T, 3> expandGateDelays(const T *values, size_t count) {
+  const T rise = values[0];
+  const T fall = count == 1 ? rise : values[1];
+  return {rise, fall, count == 3 ? values[2] : std::min(rise, fall)};
 }
 
 /// IEEE 1800-2023 Tables 30-2 and 30-3. The caller has checked the arity.

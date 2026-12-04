@@ -3578,12 +3578,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       if (delays.empty() || delays.size() > 3)
         return function.emitError(
             "MOS/CMOS propagation delay must contain one to three values");
-      ArrayRef<int64_t> values = delays.asArrayRef();
-      int64_t rise = values[0];
-      int64_t fall = values.size() == 1 ? rise : values[1];
-      int64_t turnoff = values.size() == 1   ? rise
-                        : values.size() == 2 ? std::min(rise, fall)
-                                             : values[2];
+      auto [rise, fall, turnoff] =
+          timing::expandGateDelays(delays.asArrayRef().data(), delays.size());
       auto timeConstant = [&](int64_t ticks) {
         return sim::SimTimeConstantOp::create(
             builder, location, sim::TimeType::get(function.getContext()),
@@ -4668,12 +4664,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         std::tie(riseDelay, fallDelay, turnoffDelay) =
             std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
       } else {
-        ArrayRef<int64_t> values = delays.asArrayRef();
-        int64_t rise = values[0];
-        int64_t fall = values.size() == 1 ? rise : values[1];
-        int64_t turnoff = values.size() == 1   ? rise
-                          : values.size() == 2 ? std::min(rise, fall)
-                                               : values[2];
+        auto [rise, fall, turnoff] = timing::expandGateDelays(
+            delays.asArrayRef().data(), delays.size());
         riseDelay = timeConstant(rise);
         fallDelay = timeConstant(fall);
         turnoffDelay = timeConstant(turnoff);

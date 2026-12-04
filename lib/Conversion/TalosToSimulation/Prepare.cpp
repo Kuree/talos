@@ -5618,13 +5618,9 @@ void TalosSimPreparePass::runOnOperation() {
       // IEEE 1800-2023 30.6: of a path's delay and the distributed delay on
       // that path, the larger is used. The driver's delay is the distributed
       // delay here, for each of the rise, fall and turn-off transitions
-      // (28.16 gives the turn-off delay of two values as the smaller).
+      // (28.16).
       auto transitions = [](ArrayRef<int64_t> delays) {
-        return std::array<int64_t, 3>{
-            delays[0], delays.size() > 1 ? delays[1] : delays[0],
-            delays.size() > 2   ? delays[2]
-            : delays.size() > 1 ? std::min(delays[0], delays[1])
-                                : delays[0]};
+        return timing::expandGateDelays(delays.data(), delays.size());
       };
       SmallVector<int64_t, 3> effective(path.delays.begin(), path.delays.end());
       if (auto distributed = spans.front().unit->getAttrOfType<DenseI64ArrayAttr>(

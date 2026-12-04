@@ -18,6 +18,7 @@
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/SymbolTable.h"
@@ -5524,20 +5525,14 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         ticks.push_back(static_cast<int64_t>(
             static_cast<uint64_t>(femtoseconds) / designPrecisionFs));
       }
-      int64_t rise = ticks[0];
-      int64_t fall = ticks.size() == 1 ? rise : ticks[1];
+      auto [rise, fall, turnoff] =
+          timing::expandGateDelays(ticks.data(), ticks.size());
       // IEEE 1800-2017 28.16.2: a trireg's third delay is charge
       // decay, not turn-off.  One- and two-value declarations therefore
       // retain charge indefinitely; -1 is the internal no-decay sentinel.
-      int64_t turnoffOrDecay;
+      int64_t turnoffOrDecay = turnoff;
       if (resolution == sim::NetResolutionKind::TriReg)
         turnoffOrDecay = ticks.size() == 3 ? ticks[2] : -1;
-      else if (ticks.size() == 1)
-        turnoffOrDecay = rise;
-      else if (ticks.size() == 2)
-        turnoffOrDecay = std::min(rise, fall);
-      else
-        turnoffOrDecay = ticks[2];
       propagationDelays =
           builder.getDenseI64ArrayAttr({rise, fall, turnoffOrDecay});
     }
