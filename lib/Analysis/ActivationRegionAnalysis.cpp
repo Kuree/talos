@@ -1144,6 +1144,11 @@ private:
     }
     if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
       return referencePredicate(load.getReference(), bit, truth);
+    // A net read is an input bit of the net's root, as a load is of its
+    // variable's. With writable VPI, a put can override a net's resolved value
+    // (IEEE 1800-2023 38.34), so even a net with one driver keeps its read.
+    if (auto read = dyn_cast<sim::SimNetReadOp>(op))
+      return referencePredicate(read.getNet(), bit, truth);
     if (isa<sim::SimLogicIsTrueOp>(op))
       return truthPredicate(op->getOperand(0), truth);
     if (isa<sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
