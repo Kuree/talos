@@ -3668,7 +3668,6 @@ LogicalResult materializeProceduralExpressionRelations(
         } else if (supported || userTask) {
           auto owner = sim::VPIObjectRefAttr::get(builder.getContext(), site);
           size_t unavailable = 0;
-          bool refused = false;
           auto group = materializer.resolveGroup(
               arguments, owner, declaration.getVpiKind(),
               declaration.getScopeId(), uint32_t(Relation::ArgumentRel), {},
@@ -3683,39 +3682,8 @@ LogicalResult materializeProceduralExpressionRelations(
                 << " of user-defined system task '" << call.getCalleeName()
                 << "' has no VPI representation";
             invalid = true;
-          } else if (*group && userTask) {
-            // Known limitation: a call whose arguments include a constant or
-            // computed expression records each argument in an expression
-            // template, which has no leaf for a scope (37.42).
-            auto isScope = [](const VPIExpressionEndpoint &target) {
-              using Set = reflection::VPIObjectSetID;
-              return reflection::vpiObjectSetContains(Set::InstanceObjects,
-                                                      target.kind) ||
-                     reflection::vpiObjectSetContains(Set::InstanceArrayObjects,
-                                                      target.kind);
-            };
-            auto isTemplated = [&](const VPIExpressionEndpoint &target) {
-              return target.reference.getKind() ==
-                         sim::VPIObjectRefKind::DefinitionMember ||
-                     (target.reference.getKind() ==
-                          sim::VPIObjectRefKind::Symbol &&
-                      isa_and_nonnull<sim::SimVPIExpressionDeclOp>(
-                          SymbolTable::lookupSymbolIn(
-                              design, target.reference.getSymbol())));
-            };
-            auto scope = llvm::find_if(**group, isScope);
-            if (scope != (*group)->end() &&
-                llvm::any_of(**group, isTemplated)) {
-              size_t ordinal = scope - (*group)->begin();
-              emitError(getSemanticLocation(arguments[ordinal]))
-                  << "argument " << ordinal + 1
-                  << " of user-defined system task '" << call.getCalleeName()
-                  << "' names a scope, which is not supported in a call that "
-                     "also has a constant or computed argument";
-              refused = invalid = true;
-            }
           }
-          if (succeeded(group) && *group && !refused)
+          if (succeeded(group) && *group)
             for (auto [ordinal, target] : llvm::enumerate(**group)) {
               auto location = getSemanticLocation(arguments[ordinal]);
               sim::SimVPIRelationDeclOp::create(

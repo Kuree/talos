@@ -6032,6 +6032,25 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return (uint32_t{2} << 30) | entry->second;
       }
       auto object = resolvePhysicalReference(use, reference, "expression leaf");
+      if (object && object->table == TableKind::Scope &&
+          vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
+                               object->vpiKind)) {
+        // IEEE 1800-2023 37.42: a whole instance is a system-task argument
+        // next to any other argument. Reuse the exact instance binding.
+        auto instance =
+            expressionScopeBindings.find(scopes[object->index].getId());
+        if (instance == expressionScopeBindings.end())
+          return std::nullopt;
+        auto pair = std::make_pair(instance->second, expressionWholeInstance);
+        auto [entry, inserted] =
+            boundMemberIndices.try_emplace(pair, expressionBoundMembers.size());
+        if (inserted)
+          expressionBoundMembers.push_back(pair);
+        if (entry->second >= (uint32_t{1} << 30))
+          return std::nullopt;
+        shape = {UINT32_MAX, uint16_t(object->vpiKind)};
+        return (uint32_t{2} << 30) | entry->second;
+      }
       if (!object ||
           (object->table != TableKind::Object &&
            object->table != TableKind::StaticObject) ||
@@ -6050,7 +6069,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
           relation &&
           relation.getSelector() == uint32_t(VPIObjectKind::Function) &&
           object->vpiKind == uint32_t(VPIObjectKind::Function);
-      if (!matchCall && !calledFunction &&
+      bool scopeObject =
+          vpiObjectSetContains(VPIObjectSetID::InstanceObjects,
+                               object->vpiKind) ||
+          vpiObjectSetContains(VPIObjectSetID::InstanceArrayObjects,
+                               object->vpiKind);
+      if (!matchCall && !calledFunction && !scopeObject &&
           object->vpiKind != uint32_t(VPIObjectKind::SequenceDecl)) {
         auto semantic = semanticForObject(identity);
         auto index = semantic ? addSemanticType(semantic) : std::nullopt;

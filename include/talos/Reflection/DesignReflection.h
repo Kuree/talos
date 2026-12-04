@@ -229,6 +229,10 @@ inline constexpr uint16_t expressionRootDefinitionMember = UINT16_C(1) << 1;
 // when absent), and Ordinal the source line. No recipe or leaf is referenced.
 inline constexpr uint16_t expressionRootConcreteTypeDefault = UINT16_C(1) << 2;
 
+// A bound expression leaf can name a whole instance through its definition
+// binding. This sentinel is the absence of a member of that definition.
+inline constexpr uint32_t expressionWholeInstance = UINT32_MAX;
+
 // Source-only operations reuse ExpressionNode.FrozenValueIndex. The legacy
 // no-value sentinel continues to describe an ordinary source-only operation.
 inline constexpr uint32_t expressionTemporal = UINT32_C(1) << 0;

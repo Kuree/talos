@@ -84,12 +84,10 @@
 // CHECK: simulation.suspend.change %arg1
 // CHECK: simulation.vpi.user_system_task %arg0 slot
 
-// Known limitations: VPI cannot evaluate a source call when the application
-// reads the argument (37.42 detail 7). A scope beside a constant argument also
-// requires a scope leaf in the expression template.
+// VPI refuses a side-effecting call when the application would need to
+// evaluate it at read time (37.42 detail 7).
 // REFUSED-DAG: error: argument 1 of user-defined system task '$t' has no VPI representation
 // REFUSED-DAG: error: argument 2 of user-defined system task '$t' contains a function call, which VPI cannot evaluate when the application reads the argument
-// REFUSED-DAG: error: argument 2 of user-defined system task '$t' names a scope, which is not supported in a call that also has a constant or computed argument
 
 // The name is a system task: it has no value (user-defined system functions
 // are not supported yet).
@@ -110,7 +108,6 @@ module top;
   initial begin
     $t(associative[1]);
     $t(st, increment());
-    $t(1, top);
   end
 `elsif VALUE
   int value;

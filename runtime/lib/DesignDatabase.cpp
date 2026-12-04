@@ -3922,6 +3922,11 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
     out.kind = objectReferenceVPIKind(database, out.cursor);
     if (out.kind == uint32_t(talos::reflection::VPIObjectKind::SequenceDecl) ||
         out.kind == uint32_t(talos::reflection::VPIObjectKind::Function) ||
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::InstanceObjects, out.kind) ||
+        talos::reflection::vpiObjectSetContains(
+            talos::reflection::VPIObjectSetID::InstanceArrayObjects,
+            out.kind) ||
         talos::reflection::isVPIMatchCall(out.kind)) {
       out.semantic = UINT32_MAX;
       return true;
@@ -3946,6 +3951,24 @@ bool expressionLeaf(const Database &database, const uint8_t *root,
                           uint64_t{payload} * kExpressionBoundMemberSize;
     binding = read32(pair);
     memberIndex = read32(pair + 4);
+    using namespace talos::reflection;
+    if (memberIndex == expressionWholeInstance) {
+      if (expressionTemplate(database, root) ||
+          binding >= database.definitionBindingCount)
+        return false;
+      const uint8_t *instance = database.data + database.definitionBindings +
+                                uint64_t{binding} * kDefinitionBindingSize;
+      uint32_t packedScope = read32(instance);
+      if (unpackTableIndexKind(packedScope) != TableKind::Scope ||
+          unpackTableIndex(packedScope) >= database.scopeCount)
+        return false;
+      out.cursor = database.scopes +
+                   uint64_t{unpackTableIndex(packedScope)} * kScopeSize;
+      out.kind = recordVPIKind(database.data + out.cursor);
+      out.semantic = UINT32_MAX;
+      return vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
+                                  out.kind);
+    }
   }
   out.cursor = virtualToken(kVirtualMemberTag, binding, memberIndex);
   uint32_t scope = 0, checkedMember = 0, specialization = 0;
@@ -5523,6 +5546,14 @@ bool validateExpressions(
       } else if (!expressionLeaf(database, root, leafIndex, leaf)) {
         return false;
       }
+      using Set = talos::reflection::VPIObjectSetID;
+      if ((talos::reflection::vpiObjectSetContains(Set::InstanceObjects,
+                                                   leaf.kind) ||
+           talos::reflection::vpiObjectSetContains(Set::InstanceArrayObjects,
+                                                   leaf.kind)) &&
+          (recipe || ownerKind != uint32_t(Kind::SysTaskCall) ||
+           selector != uint16_t(Rel::ArgumentRel) || !iterate))
+        return false;
       if (talos::reflection::isVPIAssertionFormal(leaf.kind)) {
         uint32_t formal = 0;
         if (assertionScope) {
