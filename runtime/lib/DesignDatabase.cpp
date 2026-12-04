@@ -17277,6 +17277,34 @@ talos_rt_status talos_rt_cached_design_name(const talos_rt_context *context,
                   : TALOS_RT_INVALID_HANDLE;
 }
 
+talos_rt_status talos_rt_cached_vpi_sequence_scope(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 declaration,
+    talos_rt_design_cursor_v1 &scope, uint32_t &scopeKind) noexcept {
+  using namespace talos::reflection;
+  const Database *database = cachedDatabase(context);
+  uint32_t target = 0;
+  if (!database ||
+      !packedObjectReferenceForCursor(*database, declaration.offset, target))
+    return TALOS_RT_INVALID_HANDLE;
+  // The image retains the scope's vpiSequenceDecl iteration relation.
+  // Follow that exact membership in reverse for this decompilation query.
+  scope = {};
+  for (uint64_t index = 0; index != database->relationCount; ++index) {
+    auto relation = relationAt(*database, index);
+    auto source = relation.getSourceKindAndTable();
+    if (relation.getSelector() != uint32_t(VPIObjectKind::SequenceDecl) ||
+        relation.getTargetIndexAndTable() != target ||
+        !relationSourceIsIterate(source))
+      continue;
+    if (scope.offset)
+      return TALOS_RT_INVALID_DESIGN;
+    scopeKind = unpackRelationSourceKind(source);
+    scope.offset = tableOffset(*database, unpackRelationSourceTable(source),
+                               relation.getSourceIndex());
+  }
+  return scope.offset ? TALOS_RT_OK : TALOS_RT_EOF;
+}
+
 talos_rt_status talos_rt_cached_vpi_type(const talos_rt_context *context,
                                          talos_rt_design_cursor_v1 cursor,
                                          uint32_t *outType) noexcept {

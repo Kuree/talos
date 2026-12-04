@@ -5288,6 +5288,9 @@ talos_rt_status talos_rt_cached_design_name(const talos_rt_context *context,
                                             talos_rt_design_cursor_v1 cursor,
                                             const uint8_t **outData,
                                             uint64_t *outSize) noexcept;
+talos_rt_status talos_rt_cached_vpi_sequence_scope(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 declaration,
+    talos_rt_design_cursor_v1 &scope, uint32_t &scopeKind) noexcept;
 
 // Read a narrow bit window from one reflected storage object. This is the
 // cold VPI/debugger path and deliberately preserves direct native state

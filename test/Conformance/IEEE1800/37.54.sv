@@ -8,6 +8,7 @@
 // CHECK-NEXT: calls decompile=parameter_items ##1 pair(a , b){{$}}
 // CHECK-NEXT: package decompile=sequences::twice(a) ##1 b[*1 : 2]{{$}}
 // CHECK-NEXT: escaped decompile=\odd.pkg ::\odd.seq (a) ##1 b{{$}}
+// CHECK-NEXT: colon package decompile=\odd::pkg ::edge_once(a) ##1 b{{$}}
 // CHECK-NEXT: match decompile=(a , value = 11 , value += b , value++){{$}}
 // CHECK-NEXT: operand0=vpiSequenceInst decl=s
 // CHECK-NEXT: arg a
@@ -57,6 +58,12 @@ endpackage
 
 package \odd.pkg ;
   sequence \odd.seq (x);
+    x;
+  endsequence
+endpackage
+
+package \odd::pkg ;
+  sequence edge_once(x);
     x;
   endsequence
 endpackage
@@ -118,6 +125,7 @@ module top;
   c_package: cover sequence (@(posedge clk) sequences::twice(a) ##1 b[*1:2]);
   // An escaped identifier keeps its spelling; its '.' separates nothing.
   c_escaped: cover sequence (@(posedge clk) \odd.pkg ::\odd.seq (a) ##1 b);
+  c_colon_package: cover sequence (@(posedge clk) \odd::pkg ::edge_once(a) ##1 b);
   import "DPI-C" context function void probe();
   initial begin probe(); $finish; end
 endmodule

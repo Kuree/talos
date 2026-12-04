@@ -145,6 +145,8 @@ void probe(void) {
   printf("calls decompile=%s\n", str(vpiDecompile, expr_of("top.c_calls")));
   printf("package decompile=%s\n", str(vpiDecompile, expr_of("top.c_package")));
   printf("escaped decompile=%s\n", str(vpiDecompile, expr_of("top.c_escaped")));
+  printf("colon package decompile=%s\n",
+         str(vpiDecompile, expr_of("top.c_colon_package")));
   vpiHandle matched = vpi_handle_by_name("top.matched_decl", 0);
   printf("match decompile=%s\n",
          str(vpiDecompile, matched ? vpi_handle(vpiExpr, matched) : 0));

@@ -16565,34 +16565,38 @@ static void stripHierarchicalPrefix(std::string &name) {
     name.erase(0, separator + 1);
 }
 
-// How an instantiation names a declaration: the last component of its
-// design name, keeping the package or compilation-unit scope that qualifies
-// it, since `pkg::s(a)` does not mean `s(a)` where the package is not
-// imported (37.59 detail 2 asks for a functionally equivalent expression).
-// Design names spell each component as in source, an escaped identifier up
-// to its terminating white space (5.6.1), so the spelling needs no escaping
-// and a '.' or "::" inside an escaped identifier separates nothing.
-static std::string_view instantiationSpelling(std::string_view designName) {
-  size_t component = 0;
-  size_t scope = std::string_view::npos;
-  for (size_t index = 0; index < designName.size();) {
-    if (designName[index] == '\\') {
-      index = designName.find_first_of(" \t\r\n", index);
-      continue;
-    }
-    if (designName[index] == '.') {
-      component = ++index;
-      scope = std::string_view::npos;
-    } else if (designName.substr(index, 2) == "::") {
-      if (scope == std::string_view::npos)
-        scope = component;
-      component = index += 2;
-    } else {
-      ++index;
-    }
+static bool instantiationSpelling(__vpiHandle *declaration,
+                                  std::string &spelling) {
+  auto *state = declaration->owner;
+  __vpiHandle scope;
+  scope.owner = state;
+  if (talos_rt_cached_vpi_sequence_scope(state->context, declaration->cursor,
+                                         scope.cursor, scope.exactVpiType) !=
+      TALOS_RT_OK) {
+    setError(state, "retained sequence declaration has no exact scope",
+             vpiInternal);
+    return false;
   }
-  return designName.substr(scope == std::string_view::npos ? component
-                                                          : scope);
+  std::string prefix, fullName;
+  if (!nameFor(&scope, prefix) || !nameFor(declaration, fullName))
+    return false;
+  // A package (including a compilation unit) is serialized as its name
+  // followed by "::". Other scopes use a dot in the declaration's full name.
+  // Remove the exact owner's prefix to obtain the local spelling, preserving
+  // every character of an escaped identifier.
+  bool qualify = scope.exactVpiType == vpiPackage;
+  if (!qualify)
+    prefix += '.';
+  if (fullName.size() <= prefix.size() ||
+      fullName.compare(0, prefix.size(), prefix) != 0) {
+    setError(state, "retained sequence name disagrees with its scope",
+             vpiInternal);
+    return false;
+  }
+  if (qualify)
+    spelling = prefix;
+  spelling.append(fullName, prefix.size(), std::string::npos);
+  return true;
 }
 
 bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
@@ -17065,11 +17069,10 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         declaration.owner = handle->owner;
         declaration.cursor = children[0].cursor;
         declaration.exactVpiType = vpiSequenceDecl;
-        std::string designName;
-        if (!nameFor(&declaration, designName))
+        std::string spelling;
+        if (!instantiationSpelling(&declaration, spelling))
           return false;
-        ordered.push_back(
-            token(std::string(instantiationSpelling(designName))));
+        ordered.push_back(token(std::move(spelling)));
         if (children.size() > 1) {
           ordered.push_back(token("("));
           for (size_t index = 1; index != children.size(); ++index) {
