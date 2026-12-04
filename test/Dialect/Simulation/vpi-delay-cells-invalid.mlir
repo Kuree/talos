@@ -172,6 +172,32 @@ module {
 
 // -----
 
+module {
+  simulation.design @shared_cell {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "cell"
+        {simulation.initial_value = 4 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @first id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0>,
+        simulation.vpi_timing_check_limits = array<i64: 4>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>}
+    // expected-error @+1 {{shares a delay cell with another object}}
+    simulation.vpi_object.anchor @second id 2 type 61 in 1 parent @module
+        ordinal 1 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0>,
+        simulation.vpi_timing_check_limits = array<i64: 4>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>}
+  }
+}
+
+// -----
+
 // A timing check's limits are loaded by its own coordinator.
 module {
   simulation.design @outside_coordinator {
@@ -195,6 +221,101 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
         attributes {simulation.vpi_delay_cells = array<i64: 0>} {
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A coordinator reads all of one object's cells.
+module {
+  simulation.design @partial_read {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 1 function hierarchy "top.reader"
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "setup"
+        {simulation.initial_value = 2 : i64}
+    simulation.storage.decl 1 in 1 : i64 design hierarchy "hold"
+        {simulation.initial_value = 3 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @check id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0, 1>,
+        simulation.vpi_timing_check_limits = array<i64: 2, 3>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 8 : i32>]>}
+    // expected-error @+1 {{reads delay cells no anchor owns}}
+    simulation.func private @reader(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.timing_check_coordinator, simulation.vpi_delay_cells = array<i64: 0>} {
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
+  simulation.design @unowned {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 1 function hierarchy "top.reader"
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "cell"
+        {simulation.initial_value = 4 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @check id 1 type 61 in 1 parent @module
+        ordinal 0 hierarchy "" debug "" {simulation.vpi_delay_cells = array<i64: 0>,
+        simulation.vpi_timing_check_limits = array<i64: 4>,
+        simulation.vpi_timing_check_write_policy = 4096 : i32,
+        vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 38 : i32, value = 1 : i32>]>}
+    // expected-error @+1 {{reads delay cells no anchor owns}}
+    simulation.func private @reader(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}>
+        attributes {simulation.timing_check_coordinator, simulation.vpi_delay_cells = array<i64: 1>} {
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// Only a gate's own actor reads the gate's cells.
+module {
+  simulation.design @foreign_actor {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 1 in 1 continuous hierarchy "top.g"
+        {vpi_primitive_delay_source = @gate}
+    simulation.code_unit.decl 2 in 1 continuous hierarchy "top.other"
+    simulation.storage.decl 0 in 1 : i64 design hierarchy "rise"
+        {simulation.initial_value = 2 : i64}
+    simulation.storage.decl 1 in 1 : i64 design hierarchy "fall"
+        {simulation.initial_value = 2 : i64}
+    simulation.storage.decl 2 in 1 : i64 design hierarchy "turnoff"
+        {simulation.initial_value = 2 : i64}
+    simulation.vpi_object.anchor @module id 0 type 32 in 1 ordinal 0
+        hierarchy "top" debug "top" <{
+      backing = #simulation.vpi_backing<kind = scope, id = 1 : i64>
+    }>
+    simulation.vpi_object.anchor @gate id 1 type 21 in 1 parent @module
+        ordinal 0 hierarchy "top.g" debug "g" <{primitive_input_count = 1 : i64}>
+        {simulation.vpi_delay_cells = array<i64: 0, 1, 2>,
+        simulation.vpi_primitive_delay_code_unit = 1 : i64,
+        simulation.vpi_primitive_delay_write_policy = 4096 : i32,
+        simulation.vpi_primitive_delays = array<i64: 2>}
+    // expected-error @+1 {{reads the delay cells of another primitive's actor}}
+    simulation.func private @other(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 7 : i32}>
+        attributes {simulation.vpi_delay_cells = array<i64: 0, 1, 2>} {
       simulation.return
     }
   }

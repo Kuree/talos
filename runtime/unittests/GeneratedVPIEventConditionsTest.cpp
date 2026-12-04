@@ -2777,6 +2777,19 @@ TEST(GeneratedDesignDatabase, PutTimingCheckDelays) {
   change.no_of_delays = 1;
   change.time_type = vpiScaledRealTime;
   change.mtm_flag = true;
+  if (writable) {
+    // Without the cells its coordinator reads, a writable check cannot take
+    // new limits.
+    ASSERT_EQ(talos_rt_v1_vpi_bind_delay_cells(raw, nullptr, 0, nullptr, 0),
+              TALOS_RT_OK);
+    vpi_put_delays(width, &change);
+    s_vpi_error_info error{};
+    EXPECT_EQ(vpi_chk_error(&error), vpiInternal);
+    EXPECT_STREQ(error.message,
+                 "VPI-writable object has no executable delay cells");
+    read(width, 1, true, {2000, 2000, 2000});
+    ASSERT_EQ(delayCells.bind(raw), TALOS_RT_OK);
+  }
   vpi_put_delays(width, &change);
   if (writable) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);

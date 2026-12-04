@@ -24,6 +24,7 @@
 #include <future>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -558,6 +559,49 @@ TEST(RuntimeABI, RejectsMalformedActivationInventory) {
   EXPECT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_INVALID_DESIGN);
   EXPECT_EQ(context, nullptr);
+}
+
+// vpi_put_delays finds an object's cells by binary search and stores the
+// state words of the range it finds, so a delay-cell table must have records
+// ordered by kind and identity, each with cells, all inside the table and
+// disjoint, and cells that are disjoint 64-bit words of the design's state.
+TEST(RuntimeABI, RejectsMalformedDelayCellTables) {
+  talos_rt_context *bare = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&bare), TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      bareGuard(bare, talos_rt_v1_context_destroy);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 5 * 64 + 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      guard(context, talos_rt_v1_context_destroy);
+  uint64_t cells[5] = {1, 65, 129, 193, 257};
+  constexpr uint64_t check = TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK;
+  constexpr uint64_t gate = TALOS_RT_VPI_DELAY_CELL_PRIMITIVE;
+  auto bind = [&](std::vector<uint64_t> owners,
+                  talos_rt_context *target = nullptr) {
+    return talos_rt_v1_vpi_bind_delay_cells(
+        target ? target : context, cells, std::size(cells), owners.data(),
+        owners.size() / TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS);
+  };
+  EXPECT_EQ(bind({check, 4, 0, 2, gate, 7, 2, 3}), TALOS_RT_OK);
+  // Cells are words of a design's state.
+  EXPECT_EQ(bind({check, 4, 0, 2, gate, 7, 2, 3}, bare),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({gate, 7, 2, 3, check, 4, 0, 2}), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({check, 4, 0, 1, check, 4, 1, 1}), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({check, 4, 0, 2, gate, 7, 1, 3}), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({check, 4, 0, 0}), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({gate, 7, 3, 3}), TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(bind({gate + 1, 7, 0, 1}), TALOS_RT_INVALID_ARGUMENT);
+  cells[4] = 258;
+  EXPECT_EQ(bind({check, 4, 0, 2, gate, 7, 2, 3}), TALOS_RT_INVALID_ARGUMENT);
+  cells[4] = 256;
+  cells[3] = 200;
+  EXPECT_EQ(bind({check, 4, 0, 2, gate, 7, 2, 3}), TALOS_RT_INVALID_ARGUMENT);
 }
 
 TEST(RuntimeABI, ValidatesObserverInventoryAndDescriptorVersion) {
