@@ -11057,17 +11057,23 @@ void TalosSimPreparePass::runOnOperation() {
       const auto *gate = subtype ? reflection::findVPIBuiltinPrimitive(
                                        std::string_view(subtype.getValue()))
                                  : nullptr;
-      // The delay cells start from the reflected delays, so the actor must
-      // schedule with exactly those (no composed path or net delay).
-      auto ownDelays = source.getDelayFsAttr();
-      bool reflectsOwnDelays =
-          ownDelays ? ownDelays == delays
-                    : delays.asArrayRef() == ArrayRef<int64_t>{0};
       if (!enableVPITimingWrites || !gate || gate->value >= 25 ||
           !source->hasAttr("vpi_primitive_enable_delay_writes") ||
           mergedPathDrivers.contains(source) ||
-          frozenTimingRules.count(source) || !reflectsOwnDelays)
+          frozenTimingRules.count(source))
         continue;
+      // The delay cells start from the reflected delays, so the actor must
+      // schedule with exactly those. The frontend gives a primitive whose
+      // delays VPI may write the same delays to schedule with and to reflect
+      // (no delay schedules with zero), and only path merging, excluded
+      // above, composes them with other delays.
+      auto ownDelays = source.getDelayFsAttr();
+      if (ownDelays ? ownDelays != delays
+                    : delays.asArrayRef() != ArrayRef<int64_t>{0}) {
+        source.emitOpError(
+            "VPI-writable primitive must schedule with its reflected delays");
+        return abort();
+      }
       auto actorDrivers = continuousDrivers.find(source);
       if (actorDrivers == continuousDrivers.end())
         continue;
