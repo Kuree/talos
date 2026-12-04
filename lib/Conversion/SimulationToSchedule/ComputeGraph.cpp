@@ -394,6 +394,13 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
                        effects);
         })
+        .Case<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
+              sim::SimReleaseOverrideOp>([&](auto op) {
+          // An override can publish a new target value, as can releasing a
+          // net to its drivers (IEEE 1800-2023 10.6.2, lines 16495–16497).
+          appendEffect(info, schedule::ComputeEffectKind::Write, op.getTarget(),
+                       effects);
+        })
         .Case<sim::SimNBAEnqueueOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::NBA,
                        op.getDestination(), effects,
