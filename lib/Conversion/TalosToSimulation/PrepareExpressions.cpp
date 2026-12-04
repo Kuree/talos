@@ -3699,11 +3699,11 @@ LogicalResult materializeProceduralExpressionRelations(
                   formal.getDirection() == semantic::SVArgumentDirection::In;
             }
         supported &= callee && formalCount == arguments.size();
-        // 37.42 detail 7: an argument, and any operand or argument within
-        // it, is evaluated only when an application asks for its value. VPI
-        // cannot evaluate a source call then, so such an argument is refused
-        // here rather than read as nothing at run time.
-        auto containsCall = [](Operation *argument) {
+        // IEEE 1800-2023 37.42 detail 7: arguments and their operands
+        // are evaluated only when an application asks for their values.
+        // VPI can read live time queries but cannot invoke arbitrary
+        // source calls on demand.
+        auto containsUnsupportedCall = [](Operation *argument) {
           return argument
               ->walk([](semantic::SVCallExpressionOp call) {
                 return call.getIsSystemCall() &&
@@ -3715,13 +3715,14 @@ LogicalResult materializeProceduralExpressionRelations(
               .wasInterrupted();
         };
         auto withCall =
-            userTask ? llvm::find_if(arguments, containsCall) : arguments.end();
+            userTask ? llvm::find_if(arguments, containsUnsupportedCall)
+                     : arguments.end();
         if (withCall != arguments.end()) {
           emitError(getSemanticLocation(*withCall))
               << "argument " << withCall - arguments.begin() + 1
               << " of user-defined system task '" << call.getCalleeName()
               << "' contains a function call, which VPI cannot evaluate when "
-                 "the application reads the argument";
+                 "the application reads the argument (known limitation)";
           invalid = true;
         } else if (supported || userTask) {
           auto owner = sim::VPIObjectRefAttr::get(builder.getContext(), site);
