@@ -3743,8 +3743,8 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // All expression observers are assertion disable predicates whose complete
 // read sets use canonical, source-ordered runtime publications.
 #define TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS UINT32_C(65536)
-// Each asynchronous assertion predicate reads only storage written by
-// single-store forwarding activations. Its inputs are current at publication.
+// HDL writers publish assertion inputs in copy or constant activations. This
+// permits shared backing until a VPI mutation or a live observation lease.
 #define TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS UINT32_C(131072)
 
 typedef struct talos_rt_aot_deopt_actor {

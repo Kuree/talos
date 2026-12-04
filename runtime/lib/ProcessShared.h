@@ -98,7 +98,7 @@ inline bool cleanCalendarOwnsFanout(const talos_rt_context *context) {
   bool forwarded =
       plan->flags & TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS;
   if constexpr (!UnobservedSharedSource) {
-    if (!forwarded ||
+    if (!forwarded || !context->stateValue.shared() ||
         !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS) ||
         context->vpiObservationDemand || context->exactEvents ||
         context->overridesActive() ||

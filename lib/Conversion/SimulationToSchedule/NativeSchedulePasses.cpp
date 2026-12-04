@@ -1438,10 +1438,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       ::talos::schedule::set<::talos::schedule::Field::EvalRuntimeCalendar>(
           module, UnitAttr::get(module.getContext()));
     if (runtimeCalendar && hasObserver) {
-      // A read-only client cannot add a writer. Read callbacks revoke plane
-      // sharing before dispatch (38.15, 38.36), so the same per-input
-      // publication proof can serve the dormant and lifecycle-only cases.
-      bool copies = !vpi.allowsWrite() && !saif::has<saif::Output>(module) &&
+      // The certificate describes HDL writers. The runtime separates the
+      // publication image before a VPI mutation (38.34, lrm-2023.txt:73552)
+      // or when a live read lease is acquired (38.36, lrm-2023.txt:73967).
+      bool copies = !saif::has<saif::Output>(module) &&
                     assertionInputsAreCopies(
                         metadataDesign, assertionStorageInputs,
                         assertionNetInputs, *stateLayout, provenanceAnalysis,

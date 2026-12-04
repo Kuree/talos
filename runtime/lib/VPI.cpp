@@ -9165,6 +9165,14 @@ void depositBits(std::vector<uint64_t> &to, uint64_t offset,
   }
 }
 
+bool prepareVPIMutationUnlocked(VPIState *state) {
+  if (talos_rt_aot_prepare_vpi_mutation_unlocked(state->context) == TALOS_RT_OK)
+    return true;
+  setError(state, "VPI mutation could not separate native publication state",
+           vpiSystem);
+  return false;
+}
+
 void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
                     uint64_t offset, const uint64_t *value,
                     const uint64_t *unknown, uint64_t width) {
@@ -9179,6 +9187,11 @@ void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
   // Keep the read and the write one transaction so no other write lands
   // between them.
   ContextTransaction transaction(context);
+  {
+    ContextMutexLock lock(context);
+    if (!prepareVPIMutationUnlocked(state))
+      return;
+  }
   if (root.kind == TALOS_RT_DESIGN_RECORD_NET) {
     uint64_t stateOffset = 0;
     auto status =
@@ -9232,6 +9245,7 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
     return nullptr;
   }
   talos_rt_context *context = handle->owner->context;
+  ContextTransaction transaction(context);
   {
     // IEEE 1800-2023 38.36.2: no value writes or events in the read-only
     // (Postponed) synchronization; refuse it as a VPI error rather than
@@ -9245,7 +9259,6 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
   }
   uint64_t eventID = UINT64_MAX;
   {
-    ContextTransaction transaction(context);
     ManagedExecutionScope managed(context);
     if (managed.getStatus() != TALOS_RT_OK || !managed.getLane()) {
       setError(handle->owner, "named event VPI write cannot enter GC scope",
@@ -9253,6 +9266,11 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
       return nullptr;
     }
     if (!namedEventID(handle, eventID))
+      return nullptr;
+  }
+  {
+    ContextMutexLock lock(context);
+    if (!prepareVPIMutationUnlocked(handle->owner))
       return nullptr;
   }
   talos_rt_v1_scheduler_event_after(context, eventID, /*nonblocking=*/0,
@@ -9272,6 +9290,12 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
     return;
   }
   talos_rt_context *context = handle->owner->context;
+  ContextTransaction transaction(context);
+  {
+    ContextMutexLock lock(context);
+    if (!prepareVPIMutationUnlocked(handle->owner))
+      return;
+  }
   talos_rt_status status =
       flags == vpiForceFlag ? talos_rt_v1_design_force(context, storage, value,
                                                        unknown, info.bit_width)
@@ -9465,6 +9489,14 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
       state->leasedScheduledPuts += leased;
       state->scheduledPutQueue.emplace(dueTime, id);
       state->scheduledPutTargets.emplace(target, dueTime, id);
+      // Keep the enqueue private under the mutex until the backing has been
+      // split. On failure, retain the older events and the existing deadline.
+      if (!prepareVPIMutationUnlocked(state)) {
+        eraseScheduledPut(state, id);
+        if (event)
+          state->handles.erase(reinterpret_cast<uintptr_t>(event));
+        return nullptr;
+      }
       // Removed once nothing can fail.
       for (uint64_t earlier : removed)
         eraseScheduledPut(state, earlier);
@@ -18563,6 +18595,12 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     return nullptr;
   }
   if (flags == vpiReleaseFlag) {
+    ContextTransaction transaction(context);
+    {
+      ContextMutexLock lock(context);
+      if (!prepareVPIMutationUnlocked(handle->owner))
+        return nullptr;
+    }
     if (talos_rt_v1_design_release(context, storage) != TALOS_RT_OK)
       setError(handle->owner, "VPI release failed");
     else if (source)
@@ -18636,6 +18674,11 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     // observers. Release our validation lease before entering them; the active
     // GC lane continues to protect the receiver.
     talos_rt_managed_object_release(&lease);
+    {
+      ContextMutexLock lock(context);
+      if (!prepareVPIMutationUnlocked(handle->owner))
+        return nullptr;
+    }
     talos_rt_status status =
         fourState
             ? talos_rt_v1_object_write_planes(handle->dynamicObject,

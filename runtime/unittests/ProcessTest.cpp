@@ -7399,6 +7399,56 @@ TEST(Scheduler, SplitPlaneRefStoreReachesGeneratedPlanesAcrossRejoin) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, FirstVPIMutationPreventsBindingAndRejoining) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 16;
+  execution.flags = TALOS_RT_EXECUTION_VPI_READ | TALOS_RT_EXECUTION_VPI_WRITE;
+  for (bool hasReadLease : {false, true}) {
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    uint64_t value = 0x1234, unknown = 0x8000;
+    auto *v = reinterpret_cast<uint8_t *>(&value);
+    auto *u = reinterpret_cast<uint8_t *>(&unknown);
+    uint32_t fast = 0;
+    talos_rt_native_schedule_plan plan{};
+    plan.state_value = v;
+    plan.state_unknown = u;
+    plan.state_bit_count = 16;
+    plan.specialization_fast = &fast;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT;
+    if (hasReadLease) {
+      ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 16),
+                TALOS_RT_OK);
+      context->nativeSchedulePlan = &plan;
+      context->nativeScheduleRunning = true;
+    }
+    {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      if (hasReadLease)
+        talos_rt_aot_observation_demand_changed_unlocked(context, true);
+      ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context),
+                TALOS_RT_OK);
+      EXPECT_EQ(context->vpiObservationDemand, hasReadLease);
+      if (hasReadLease) {
+        talos_rt_aot_observation_demand_changed_unlocked(context, false);
+        refreshNativeStaticSpecializationFastUnlocked(context);
+        EXPECT_EQ(context->stateValue[0], value);
+        EXPECT_EQ(context->stateUnknown[0], unknown);
+      }
+      EXPECT_FALSE(context->stateValue.shared());
+      EXPECT_FALSE(context->stateUnknown.shared());
+    }
+    if (!hasReadLease)
+      EXPECT_EQ(talos_rt_v1_native_state_bind_shared(context, v, u, 16),
+                TALOS_RT_INVALID_LIFECYCLE);
+    context->nativeScheduleRunning = false;
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(Scheduler, VPIObservationDemandIsAColdReversibleAOTHandoff) {
   AOTTestState state;
   uint32_t specializationFast = 1;

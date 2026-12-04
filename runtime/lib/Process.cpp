@@ -3147,6 +3147,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         plan->state_value == context->nativeStateValue &&
         plan->state_unknown == context->nativeStateUnknown &&
         !context->vpiObservationDemand && !context->saif &&
+        !context->nativeStateSharingRevokedByVPI &&
         reinterpret_cast<uintptr_t>(plan->state_value) % alignof(uint64_t) ==
             0 &&
         reinterpret_cast<uintptr_t>(plan->state_unknown) % alignof(uint64_t) ==
@@ -3868,6 +3869,7 @@ talos_rt_v1_native_state_bind_shared(talos_rt_context *context, uint8_t *value,
   ContextMutexLock lock(context);
   if (!context->execution || context->execution->observer_count ||
       context->vpiObservationDemand ||
+      context->nativeStateSharingRevokedByVPI ||
       (context->execution->flags & TALOS_RT_EXECUTION_COVERAGE_SCHEMA) ||
       context->nativeStateValue || context->nativeSchedulePlan ||
       !context->nativeStaticStates.empty() ||

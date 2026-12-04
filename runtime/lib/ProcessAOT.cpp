@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -118,7 +119,7 @@ bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
   return plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
          (plan->flags & TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS) &&
-         nativeFanoutEnvironmentClean(context);
+         context->stateValue.shared() && nativeFanoutEnvironmentClean(context);
 }
 
 static bool canUseScopedGeneratedEval(const talos_rt_context *context) {
@@ -715,15 +716,7 @@ void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
     }
 }
 
-void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
-                                                      bool active) {
-  if (!context || context->vpiObservationDemand == active)
-    return;
-  context->vpiObservationDemand = active;
-  if (!active)
-    return;
-  // IEEE 1800-2023 4.6, 38.36: a live subscriber needs the publication
-  // image, while an unused VPI capability can share the generated planes.
+static void splitNativePublicationImageUnlocked(talos_rt_context *context) {
   if (context->stateValue.shared()) {
     TALOS_RT_TRY {
       CanonicalPlane value(context->stateValue), unknown(context->stateUnknown);
@@ -735,13 +728,58 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
     }
     TALOS_RT_CATCH_ALL { context->schedulerStatus = TALOS_RT_INVALID_DESIGN; }
   }
-  // IEEE 1800-2023 38.34/38.36: read-only observation changes visibility
-  // boundaries, not the value domain. Writes from a callback go through the
-  // mutation hooks; attaching a reader alone must preserve knownness proofs.
+  // Changing the publication backing invalidates the fast path. The
+  // mutation's ordinary write hooks still handle its value-domain effects.
   invalidateNativeStaticSpecializationFastUnlocked(context);
-  context->nativeScheduleGuardedFanoutActive = false;
   context->nativeStaticEvalIslandCertified = false;
+}
+
+void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
+                                                      bool active) {
+  if (!context || context->vpiObservationDemand == active)
+    return;
+  context->vpiObservationDemand = active;
+  if (!active)
+    return;
+  splitNativePublicationImageUnlocked(context);
+  // A live lease takes over publication. Restore waits armed solely through
+  // fanout before the runtime publishes again (IEEE 1800-2023 9.4.2,
+  // lrm-2023.txt:14750-14760).
+  context->nativeScheduleGuardedFanoutActive = false;
   restoreFannedOutSubscriptionsUnlocked(context);
+}
+
+[[gnu::cold]] talos_rt_status
+talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context) {
+  if (context->nativeStateSharingRevokedByVPI ||
+      context->schedulerStatus != TALOS_RT_OK)
+    return context->schedulerStatus;
+
+  const bool wasShared = context->stateValue.shared();
+  if (context->nativeStateSharingAllowed || wasShared) {
+    splitNativePublicationImageUnlocked(context);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
+    // Clean generated fanout can still own its waits on separated planes.
+    // If the write disrupts that route, the external-write hooks or the
+    // publisher restore subscriptions before delivering the occurrence.
+    context->nativeScheduleGuardedFanoutActive &=
+        nativeAOTTransientBoundaryClean(context) &&
+        nativeStaticSpecializationEnvironmentClean(context);
+    if (!canUseStaticAOTFanout(context))
+      restoreFannedOutSubscriptionsUnlocked(context);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
+  }
+  // This also forbids binding at plan installation or rejoining after a
+  // temporary read lease ends. The mutation keeps its regular write guards.
+  context->nativeStateSharingAllowed = false;
+  context->nativeStateSharingRevokedByVPI = true;
+  if (context->signalDiagnosticsEnabled)
+    std::fprintf(
+        stderr, "talos-vpi-sharing-revoked time=%" PRIu64 " shared-before=%u\n",
+        context->schedulerTime, static_cast<unsigned>(wasShared));
+  return TALOS_RT_OK;
 }
 
 // Hand the plan's planes back to generated code after the runtime has run on

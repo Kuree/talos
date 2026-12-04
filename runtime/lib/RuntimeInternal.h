@@ -2762,6 +2762,7 @@ struct talos_rt_context {
   std::vector<talos::runtime::EvalNBAQueue *> nativeEvalNBAQueues;
   bool nativeStateInitialized = false;
   bool nativeStateSharingAllowed = false;
+  bool nativeStateSharingRevokedByVPI = false;
   uint8_t *nativeStateValue = nullptr;
   uint8_t *nativeStateUnknown = nullptr;
   uint64_t nativeStateBitCount = 0;
@@ -4430,6 +4431,8 @@ void talos_rt_release_eval_nba_queues(talos_rt_context *context) noexcept;
 void talos_rt_detach_managed_frame_roots_unlocked(
     talos_rt_context *context) noexcept;
 void talos_rt_aot_external_write_unlocked(talos_rt_context *context);
+talos_rt_status
+talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context);
 void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
                                                       bool active);
 // Physical overlap includes aliased storage. The lists belong to one watched
