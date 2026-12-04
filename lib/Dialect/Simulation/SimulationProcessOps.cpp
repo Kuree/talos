@@ -242,7 +242,7 @@ LogicalResult verifyUnitBindings(SimFuncOp function) {
     std::optional<unsigned> provider;
     std::optional<ProviderKind> providerKind;
     bool formalCopiesOut = false;
-    std::optional<unsigned> taskStaticDirect;
+    std::optional<unsigned> staticFormalStorage;
     std::optional<unsigned> lvalueOnly;
     std::optional<unsigned> copyOutDestination;
   };
@@ -269,14 +269,17 @@ LogicalResult verifyUnitBindings(SimFuncOp function) {
                            ProviderKind kind) -> LogicalResult {
     PathState &state = paths[path];
     if (state.provider) {
-      // A static task formal also has descriptor-backed storage. Preparation
-      // deliberately emits the activation-local formal first and the direct
-      // static-storage binding second; UnitLowering copies in between them.
-      if (function.getEntryKind() == EntryKind::Task &&
+      // A static formal may have descriptor-backed storage. Preparation emits
+      // the formal first and its persistent storage second for copy-in.
+      bool staticStorage =
+          (function.getEntryKind() == EntryKind::Task &&
+           (kind == ProviderKind::Direct || kind == ProviderKind::Descriptor)) ||
+          (function.getEntryKind() == EntryKind::Function &&
+           kind == ProviderKind::Descriptor);
+      if (staticStorage &&
           state.providerKind == ProviderKind::FormalLocal &&
-          (kind == ProviderKind::Direct || kind == ProviderKind::Descriptor) &&
-          !state.taskStaticDirect) {
-        state.taskStaticDirect = index;
+          !state.staticFormalStorage) {
+        state.staticFormalStorage = index;
         return success();
       }
       return function.emitOpError()

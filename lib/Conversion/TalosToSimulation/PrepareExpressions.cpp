@@ -3,6 +3,7 @@
 
 #include "PrepareExpressions.h"
 #include "PrepareStatements.h"
+#include "PrepareTopology.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/Simulation/SimulationVPIConstantValues.h"
 #include "talos/Reflection/DesignReflection.h"
@@ -235,9 +236,10 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
     return symbolic(local);
   if (auto anchor = sim::get<sim::metadata::VpiAnchor>(source))
     return symbolic(anchor);
-  // Ref formals/ports require their RefObj identity. Do not expose an aliased
-  // backing variable as the expression of the formal declaration (37.15).
-  if (!isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(source))
+  // A static task or function formal has a persistent variable descriptor
+  // (IEEE 1800-2023 13.3.1 and 13.4.2). Ref formals require a RefObj instead.
+  if (!isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(source) &&
+      !isStaticFormal(source))
     return std::nullopt;
   StringRef path = getHierarchyName(source);
   if (path.empty())

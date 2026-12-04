@@ -11930,6 +11930,14 @@ void TalosSimPreparePass::runOnOperation() {
       bool dpiExport = subroutine.getDpiExportCIdentifierAttr() != nullptr;
       bool dpiSubroutine = dpiImport || dpiExport;
       bool directTask = unit.entryKind == sim::EntryKind::Task;
+      bool reflectsFormals =
+          !directTask &&
+          subroutine
+              .walk([](semantic::SVCallExpressionOp call) {
+                return call.getIsUserSystemTask() ? WalkResult::interrupt()
+                                                  : WalkResult::advance();
+              })
+              .wasInterrupted();
       SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
       for (Operation *child : getChildren(unit.source))
         if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
@@ -12003,6 +12011,14 @@ void TalosSimPreparePass::runOnOperation() {
               copyOut, IntegerAttr{}, copyIn,
               isRef ? FlatSymbolRefAttr{}
                     : sim::get<sim::metadata::VpiLocal>(formal)));
+          if (reflectsFormals && isStaticFormal(formal)) {
+            auto storage = descriptors.find(getHierarchyName(formal));
+            if (storage != descriptors.end() &&
+                isContextResolvableStorage(storage->second))
+              formalBindings.push_back(sim::DescriptorBindingAttr::get(
+                  context, builder.getStringAttr(getHierarchyName(formal)),
+                  storage->second.id, sim::RefType::get(context, *type)));
+          }
           if (directTask && copyOut) {
             unsigned destinationArgument = reordered.size();
             reordered.push_back(sim::RefType::get(context, *type));

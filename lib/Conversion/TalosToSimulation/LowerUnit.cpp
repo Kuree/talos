@@ -271,7 +271,8 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
           builder, function.getLoc(), descriptor.getType(),
           function.getBody().front().getArgument(0),
           descriptor.getDescriptor());
-      if (function.getEntryKind() == sim::EntryKind::Task &&
+      if ((function.getEntryKind() == sim::EntryKind::Task ||
+           function.getEntryKind() == sim::EntryKind::Function) &&
           !withoutCopyIn.contains(path)) {
         Value local = values.lookup(path);
         if (local && local != storage && isa<sim::RefType>(local.getType()) &&
