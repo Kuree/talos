@@ -708,8 +708,6 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    declareNativeRuntime(op->getParentOfType<ModuleOp>(),
-                         NativeRuntimeEntry::ScanDynamicValidate);
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     (void)lane;
     Value output = entryAlloca(rewriter, op.getLoc(), i32, 1, 4);
@@ -747,17 +745,6 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Type i64 = rewriter.getI64Type();
     Type i32 = rewriter.getI32Type();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-    SmallVector<Type> argumentTypes{pointer, pointer};
-    if constexpr (IsFile)
-      argumentTypes.append({i32, i64, i32, i32});
-    else
-      argumentTypes.append({i64, i32, i64, i32, i32});
-    argumentTypes.append(
-        {i32, i64, i64, i64, pointer, pointer, pointer, pointer, pointer});
-    declareNativeRuntime(op->template getParentOfType<ModuleOp>(),
-                         IsFile ? NativeRuntimeEntry::FileScanDynamic
-                                : NativeRuntimeEntry::StringScanDynamic);
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     Value fieldOutput = entryAlloca(rewriter, op.getLoc(), i64, 1, 8);
     LLVM::StoreOp::create(rewriter, op.getLoc(),

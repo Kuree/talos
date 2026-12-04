@@ -7,6 +7,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Transforms/DialectConversion.h"
 #include "talos/Analysis/ActivationPhaseAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
@@ -23,6 +24,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/LLVMContext.h"
 #include <functional>
+#include <tuple>
 
 using namespace mlir;
 namespace talos::detail {
@@ -451,14 +453,16 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
   return count;
 }
 
+enum class PrivateQueueAction { Size, Read, Append, Pop };
+
 // These functions operate on the original queue and its backing buffer. The
 // compiler has proved an exclusive, typed receiver and a closed set of
 // queue uses. Growth, null and invalid-index semantics stay with the public
 // operation. A fast append changes neither backing identity nor capacity
 // and reaches no managed safepoint (1800-2023 7.10.2-3).
-LLVM::LLVMFuncOp getPrivateQueueAccess(ModuleOp module, Location loc,
-                                       PrivateQueueAction action,
-                                       uint64_t bytes, bool four) {
+static LLVM::LLVMFuncOp getOrCreatePrivateQueueAccess(
+    ModuleOp module, Location loc, PrivateQueueAction action, uint64_t bytes,
+    bool four) {
   using namespace ::talos::runtime_detail;
   bool sizeOnly = action == PrivateQueueAction::Size;
   bool append = action == PrivateQueueAction::Append;
@@ -626,6 +630,49 @@ LLVM::LLVMFuncOp getPrivateQueueAccess(ModuleOp module, Location loc,
   }
   LLVM::ReturnOp::create(b, loc, llvmConstant(b, loc, i32, TALOS_RT_OK));
   return fn;
+}
+
+FailureOr<PrivateQueueAccesses> materializePrivateQueueAccesses(
+    ModuleOp module, const TypeConverter &converter,
+    ArrayRef<Operation *> operations) {
+  using Signature = std::tuple<PrivateQueueAction, uint64_t, unsigned>;
+  DenseMap<Signature, FlatSymbolRefAttr> helpers;
+  PrivateQueueAccesses accesses;
+  for (Operation *op : operations) {
+    PrivateQueueAction action = PrivateQueueAction::Size;
+    Type element;
+    if (auto read = dyn_cast<sim::SimContainerReadOp>(op)) {
+      action = PrivateQueueAction::Read;
+      element = read.getResult().getType();
+    } else if (auto pop = dyn_cast<sim::SimQueuePopOp>(op)) {
+      action = PrivateQueueAction::Pop;
+      element = pop.getResult().getType();
+    } else if (auto append = dyn_cast<sim::SimQueuePushBackOp>(op)) {
+      action = PrivateQueueAction::Append;
+      element = append.getValue().getType();
+    }
+    uint64_t bytes = 0;
+    unsigned planeCount = 1;
+    if (element) {
+      SmallVector<Type, 2> planes;
+      if (failed(converter.convertType(element, planes)) || planes.empty() ||
+          planes.size() > 2 || !isa<IntegerType>(planes.front()) ||
+          planes.front() != planes.back())
+        return op->emitOpError(
+            "private queue element has no packed native ABI");
+      bytes = (cast<IntegerType>(planes.front()).getWidth() + 7) / 8;
+      planeCount = planes.size();
+    }
+    auto [helper, inserted] =
+        helpers.try_emplace(Signature{action, bytes, planeCount});
+    if (inserted) {
+      LLVM::LLVMFuncOp function = getOrCreatePrivateQueueAccess(
+          module, op->getLoc(), action, bytes, planeCount == 2);
+      helper->second = FlatSymbolRefAttr::get(function.getSymNameAttr());
+    }
+    accesses.try_emplace(op, helper->second);
+  }
+  return accesses;
 }
 
 } // namespace talos::detail

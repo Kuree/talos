@@ -38,31 +38,46 @@ Value zeroNativeValue(OpBuilder &builder, Location location, Type type) {
 
 namespace {
 
+FlatSymbolRefAttr getContainerCallee(Operation *op, Value container,
+                                     NativeRuntimeEntry ordinaryEntry,
+                                     const PrivateQueueAccesses &accesses) {
+  if (!isa<sim::QueueType>(container.getType()) ||
+      !native::has<native::PrivateQueue>(op))
+    return getNativeRuntimeCallee(op->getContext(), ordinaryEntry);
+  auto callee = accesses.lookup(op);
+  if (!callee)
+    op->emitOpError("private queue access has no materialized helper");
+  return callee;
+}
+
 class ContainerSizeConversion final
     : public OpConversionPattern<sim::SimContainerSizeOp> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  ContainerSizeConversion(const TypeConverter &converter, MLIRContext *context,
+                          const PrivateQueueAccesses &accesses)
+      : OpConversionPattern(converter, context), accesses(accesses) {}
+
   LogicalResult
   matchAndRewrite(sim::SimContainerSizeOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getContainer().size() != 1)
       return failure();
-    StringRef callee =
-        getNativeRuntimeSymbol(NativeRuntimeEntry::ContainerSize);
-    if (native::has<native::PrivateQueue>(op) &&
-        isa<sim::QueueType>(op.getContainer().getType()))
-      callee = getPrivateQueueAccess(op->getParentOfType<ModuleOp>(),
-                                     op.getLoc(), PrivateQueueAction::Size)
-                   .getSymName();
+    auto callee = getContainerCallee(op, op.getContainer(),
+                                      NativeRuntimeEntry::ContainerSize,
+                                      accesses);
+    if (!callee)
+      return failure();
     rewriter.replaceOp(
         op, LLVM::CallOp::create(
-                rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()},
-                SymbolRefAttr::get(rewriter.getContext(), callee),
+                rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()}, callee,
                 managedObjectPointer(rewriter, op.getLoc(),
                                      adaptor.getContainer().front()))
                 .getResult());
     return success();
   }
+
+private:
+  const PrivateQueueAccesses &accesses;
 };
 
 class ContainerCreateLikeConversion final
@@ -2196,7 +2211,10 @@ using RandomCycleSampleConversion =
 template <typename Op>
 class ContainerReadConversion final : public OpConversionPattern<Op> {
 public:
-  using OpConversionPattern<Op>::OpConversionPattern;
+  ContainerReadConversion(const TypeConverter &converter, MLIRContext *context,
+                          const PrivateQueueAccesses &accesses)
+      : OpConversionPattern<Op>(converter, context), accesses(accesses) {}
+
   LogicalResult
   matchAndRewrite(Op op,
                   typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
@@ -2235,24 +2253,17 @@ public:
         storage.size() == 2
             ? storage[1]
             : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-    StringRef callee =
+    constexpr NativeRuntimeEntry ordinaryEntry =
         std::is_same_v<Op, sim::SimQueuePopOp>
-            ? getNativeRuntimeSymbol(NativeRuntimeEntry::QueueReadDeleteChecked)
-            : getNativeRuntimeSymbol(NativeRuntimeEntry::ContainerReadChecked);
-    if (native::has<native::PrivateQueue>(op) &&
-        isa<sim::QueueType>(op.getContainer().getType())) {
-      auto action = std::is_same_v<Op, sim::SimQueuePopOp>
-                        ? PrivateQueueAction::Pop
-                        : PrivateQueueAction::Read;
-      callee = getPrivateQueueAccess(op->template getParentOfType<ModuleOp>(),
-                                     op.getLoc(), action, byteSizes.front(),
-                                     storage.size() == 2)
-                   .getSymName();
-    }
+            ? NativeRuntimeEntry::QueueReadDeleteChecked
+            : NativeRuntimeEntry::ContainerReadChecked;
+    auto callee = getContainerCallee(op, op.getContainer(), ordinaryEntry,
+                                      accesses);
+    if (!callee)
+      return failure();
     Value status =
         LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            SymbolRefAttr::get(rewriter.getContext(), callee),
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()}, callee,
             ValueRange{managedObjectPointer(rewriter, op.getLoc(),
                                             adaptor.getContainer().front()),
                        adaptor.getIndex().front(), storage.front(),
@@ -2273,12 +2284,18 @@ public:
     rewriter.replaceOpWithMultiple(op, std::move(replacements));
     return success();
   }
+
+private:
+  const PrivateQueueAccesses &accesses;
 };
 
 template <typename Op>
 class ContainerWriteConversion final : public OpConversionPattern<Op> {
 public:
-  using OpConversionPattern<Op>::OpConversionPattern;
+  ContainerWriteConversion(const TypeConverter &converter, MLIRContext *context,
+                           const PrivateQueueAccesses &accesses)
+      : OpConversionPattern<Op>(converter, context), accesses(accesses) {}
+
   LogicalResult
   matchAndRewrite(Op op,
                   typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
@@ -2287,14 +2304,18 @@ public:
         adaptor.getValue().size() > 2)
       return failure();
     Value position;
-    StringRef callee;
+    FlatSymbolRefAttr callee;
     if constexpr (std::is_same_v<Op, sim::SimQueuePushBackOp>) {
-      callee = getNativeRuntimeSymbol(NativeRuntimeEntry::QueuePush);
+      callee = getContainerCallee(op, op.getContainer(),
+                                  NativeRuntimeEntry::QueuePush, accesses);
+      if (!callee)
+        return failure();
       position = llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(), 0);
     } else {
       if (adaptor.getIndex().size() != 1)
         return failure();
-      callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ContainerWrite);
+      callee = getNativeRuntimeCallee(rewriter.getContext(),
+                                     NativeRuntimeEntry::ContainerWrite);
       position = adaptor.getIndex().front();
     }
     SmallVector<Value> storage;
@@ -2308,21 +2329,10 @@ public:
         storage.size() == 2
             ? storage[1]
             : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-    if constexpr (std::is_same_v<Op, sim::SimQueuePushBackOp>)
-      if (native::has<native::PrivateQueue>(op) &&
-          isa<sim::QueueType>(op.getContainer().getType()))
-        if (auto integer =
-                dyn_cast<IntegerType>(adaptor.getValue().front().getType()))
-          callee = getPrivateQueueAccess(
-                       op->template getParentOfType<ModuleOp>(), op.getLoc(),
-                       PrivateQueueAction::Append, (integer.getWidth() + 7) / 8,
-                       storage.size() == 2)
-                       .getSymName();
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     Value status =
         LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            SymbolRefAttr::get(rewriter.getContext(), callee),
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()}, callee,
             ValueRange{lane,
                        managedObjectPointer(rewriter, op.getLoc(),
                                             adaptor.getContainer().front()),
@@ -2332,6 +2342,9 @@ public:
     rewriter.eraseOp(op);
     return success();
   }
+
+private:
+  const PrivateQueueAccesses &accesses;
 };
 
 template <typename Op>
@@ -2406,11 +2419,12 @@ public:
 void populateManagedContainerToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const llvm::DataLayout &dataLayout,
-    const DenseMap<Operation *, uint64_t> &sampledOffsets) {
+    const DenseMap<Operation *, uint64_t> &sampledOffsets,
+    const PrivateQueueAccesses &privateQueueAccesses) {
   MLIRContext *context = patterns.getContext();
   patterns.add<
-      ContainerSizeConversion, ContainerCreateLikeConversion,
-      ContainerCreateConversion, ContainerCloneConversion,
+      ContainerCreateLikeConversion, ContainerCreateConversion,
+      ContainerCloneConversion,
       ContainerSwapConversion, ContainerDeleteConversion, QueueDeleteConversion,
       QueueInsertConversion, MailboxCreateConversion, MailboxNumConversion,
       MailboxTryPutConversion, SemaphoreCreateConversion,
@@ -2419,15 +2433,18 @@ void populateManagedContainerToLLVMConversionPatterns(
       MailboxTryReadConversion<sim::SimMailboxTryGetOp, true>,
       BoxCastConversion<sim::SimBoxPackOp>,
       BoxCastConversion<sim::SimBoxCastOp>, BoxIsTypeConversion,
-      BoxBindTypeConversion, ContainerReadConversion<sim::SimContainerReadOp>,
-      ContainerReadConversion<sim::SimQueuePopOp>,
-      ContainerWriteConversion<sim::SimContainerWriteOp>,
-      ContainerWriteConversion<sim::SimQueuePushBackOp>,
+      BoxBindTypeConversion,
       RandomInitializationEnterConversion, RandomInitializationLeaveConversion,
       RandomNextConversion, LegacyRandomConversion, RandomStateConversion,
       RandomSetStateConversion, RandomSeedConversion, RandomBoundedConversion,
       RandomDistributionConversion, StochasticQueueConversion,
       RandomCycleNextConversion, RandomSolveConversion>(converter, context);
+  patterns.add<ContainerSizeConversion,
+               ContainerReadConversion<sim::SimContainerReadOp>,
+               ContainerReadConversion<sim::SimQueuePopOp>,
+               ContainerWriteConversion<sim::SimContainerWriteOp>,
+               ContainerWriteConversion<sim::SimQueuePushBackOp>>(
+      converter, context, privateQueueAccesses);
   patterns.add<ContainerImportFixedConversion, ContainerExportFixedConversion>(
       converter, context, dataLayout);
   patterns.add<

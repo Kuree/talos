@@ -575,18 +575,25 @@ void populateManagedToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
     const NativeClassLowering &classes,
-    const llvm::DenseMap<mlir::Operation *, uint64_t> &sampledOffsets);
+    const llvm::DenseMap<mlir::Operation *, uint64_t> &sampledOffsets,
+    const llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+        &privateQueueAccesses,
+    const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr>
+        &covergroupSchemaTypes);
 void populateManagedStringToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
 void populateManagedContainerToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DataLayout &dataLayout,
-    const llvm::DenseMap<mlir::Operation *, uint64_t> &sampledOffsets);
+    const llvm::DenseMap<mlir::Operation *, uint64_t> &sampledOffsets,
+    const llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+        &privateQueueAccesses);
 void populateManagedAssociativeToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
 void populateManagedCoverageToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
-    const llvm::DataLayout &dataLayout, uint64_t stateBitCount);
+    const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
+    const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr> &schemaTypes);
 void populateManagedReferenceToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount);
@@ -603,8 +610,9 @@ void populateFunctionTypeConversionPatterns(
     llvm::SmallVectorImpl<mlir::Value> *zeroUnknownPlanes);
 void populateEventToLLVMConversionPatterns(mlir::RewritePatternSet &patterns,
                                            mlir::TypeConverter &converter);
-void populateSuspensionTypeConversionPatterns(mlir::RewritePatternSet &patterns,
-                                              mlir::TypeConverter &converter);
+void populateSuspensionTypeConversionPatterns(
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
+    const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr> &observerIds);
 class LocalStorageLowering;
 void populateNativeHandleConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,

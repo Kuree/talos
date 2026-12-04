@@ -8,7 +8,6 @@
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -120,7 +119,10 @@ SmallVector<int32_t> suspensionWaitWidths(Operation *operation) {
 class SimObserverBindTypeConversion final
     : public OpConversionPattern<sim::SimObserverBindOp> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  SimObserverBindTypeConversion(
+      const TypeConverter &converter, MLIRContext *context,
+      const DenseMap<Operation *, IntegerAttr> &observerIds)
+      : OpConversionPattern(converter, context), observerIds(observerIds) {}
 
   LogicalResult
   matchAndRewrite(sim::SimObserverBindOp operation, OneToNOpAdaptor adaptor,
@@ -138,11 +140,9 @@ public:
             : sim::getPackedWidth(observerType);
     if (!resultWidth)
       return operation.emitOpError("observer result must remain packed");
-    auto evaluator = SymbolTable::lookupNearestSymbolFrom<sim::SimFuncOp>(
-        operation, operation.getEvaluatorAttr());
-    if (!evaluator || !evaluator.getCodeUnitId())
-      return operation.emitOpError(
-          "observer evaluator is missing its stable code-unit ID");
+    auto observerId = observerIds.lookup(operation);
+    if (!observerId)
+      return operation.emitOpError("observer evaluator has no prepared ID");
 
     SmallVector<int32_t> dependencyKinds;
     SmallVector<int32_t> dependencyWidths;
@@ -202,8 +202,7 @@ public:
       if (auto field = schedule::symbolizeField(attribute.getName().getValue()))
         schedule::set(bridge, *field, attribute.getValue());
     ::talos::schedule::set<::talos::schedule::Field::NativeObserverId>(
-        bridge, rewriter.getI64IntegerAttr(
-                    static_cast<uint64_t>(*evaluator.getCodeUnitId())));
+        bridge, observerId);
     ::talos::schedule::set<::talos::schedule::Field::NativeObserverWidth>(
         bridge, rewriter.getI32IntegerAttr(*resultWidth));
     ::talos::schedule::set<::talos::schedule::Field::NativeObserverFourState>(
@@ -218,6 +217,9 @@ public:
     rewriter.replaceOp(operation, bridge.getResult());
     return success();
   }
+
+private:
+  const DenseMap<Operation *, IntegerAttr> &observerIds;
 };
 
 class SimSuspendObserveTypeConversion final
@@ -329,9 +331,12 @@ public:
 
 } // namespace
 
-void populateSuspensionTypeConversionPatterns(RewritePatternSet &patterns,
-                                              TypeConverter &converter) {
-  patterns.add<SimObserverBindTypeConversion, SimSuspendObserveTypeConversion,
+void populateSuspensionTypeConversionPatterns(
+    RewritePatternSet &patterns, TypeConverter &converter,
+    const DenseMap<Operation *, IntegerAttr> &observerIds) {
+  patterns.add<SimObserverBindTypeConversion>(converter, patterns.getContext(),
+                                             observerIds);
+  patterns.add<SimSuspendObserveTypeConversion,
                SimControlBoundaryTypeConversion,
                SimSuspendTypeConversion<sim::SimSuspendDelayOp,
                                         schedule::NativeSuspendDelayOp>,

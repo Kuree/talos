@@ -469,16 +469,19 @@ public:
 class CovergroupPrepareConversion final
     : public OpConversionPattern<sim::SimCovergroupPrepareOp> {
 public:
-  CovergroupPrepareConversion(TypeConverter &converter, MLIRContext *context,
-                              FunctionalValueLayout layout)
-      : OpConversionPattern(converter, context), layout(layout) {}
+  CovergroupPrepareConversion(
+      TypeConverter &converter, MLIRContext *context,
+      FunctionalValueLayout layout,
+      const DenseMap<Operation *, IntegerAttr> &schemaTypes)
+      : OpConversionPattern(converter, context), layout(layout),
+        schemaTypes(schemaTypes) {}
   LogicalResult
   matchAndRewrite(sim::SimCovergroupPrepareOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto declaration =
-        SymbolTable::lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
-            op, op.getDeclarationAttr());
-    if (!declaration || adaptor.getPayloads().size() != op.getPayloads().size())
+    auto schemaType = schemaTypes.lookup(op);
+    if (!schemaType)
+      return op.emitOpError("covergroup has no prepared schema type");
+    if (adaptor.getPayloads().size() != op.getPayloads().size())
       return failure();
     uint64_t count = op.getExpressionIds().size();
     Type i64 = rewriter.getI64Type();
@@ -507,7 +510,7 @@ public:
                                    NativeRuntimeEntry::CovergroupPrepare),
             ValueRange{context,
                        llvmConstant(rewriter, op.getLoc(), i64,
-                                    declaration.getSchemaType()),
+                                    schemaType.getValue().getZExtValue()),
                        expressions,
                        llvmConstant(rewriter, op.getLoc(), i64, count), output})
             .getResult();
@@ -519,6 +522,7 @@ public:
 
 private:
   FunctionalValueLayout layout;
+  const DenseMap<Operation *, IntegerAttr> &schemaTypes;
 };
 
 class CovergroupCandidatesConversion final
@@ -601,16 +605,19 @@ public:
 class CovergroupCreateConversion final
     : public OpConversionPattern<sim::SimCovergroupCreateOp> {
 public:
-  CovergroupCreateConversion(TypeConverter &converter, MLIRContext *context,
-                             FunctionalValueLayout layout)
-      : OpConversionPattern(converter, context), layout(layout) {}
+  CovergroupCreateConversion(
+      TypeConverter &converter, MLIRContext *context,
+      FunctionalValueLayout layout,
+      const DenseMap<Operation *, IntegerAttr> &schemaTypes)
+      : OpConversionPattern(converter, context), layout(layout),
+        schemaTypes(schemaTypes) {}
   LogicalResult
   matchAndRewrite(sim::SimCovergroupCreateOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto declaration =
-        SymbolTable::lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
-            op, op.getDeclarationAttr());
-    if (!declaration || adaptor.getPayloads().size() != op.getPayloads().size())
+    auto schemaType = schemaTypes.lookup(op);
+    if (!schemaType)
+      return op.emitOpError("covergroup has no prepared schema type");
+    if (adaptor.getPayloads().size() != op.getPayloads().size())
       return failure();
     uint64_t formalCount = op.getArgumentCount();
     uint64_t expressionCount = op.getExpressionIds().size();
@@ -653,7 +660,7 @@ public:
             ValueRange{
                 context,
                 llvmConstant(rewriter, op.getLoc(), i64,
-                             declaration.getSchemaType()),
+                             schemaType.getValue().getZExtValue()),
                 formals, llvmConstant(rewriter, op.getLoc(), i64, formalCount),
                 expressions,
                 llvmConstant(rewriter, op.getLoc(), i64, expressionCount),
@@ -667,6 +674,7 @@ public:
 
 private:
   FunctionalValueLayout layout;
+  const DenseMap<Operation *, IntegerAttr> &schemaTypes;
 };
 
 template <typename Op, bool Enabled>
@@ -1534,7 +1542,11 @@ private:
 template <typename Op, bool IsType>
 class CovergroupQueryConversion final : public OpConversionPattern<Op> {
 public:
-  using OpConversionPattern<Op>::OpConversionPattern;
+  CovergroupQueryConversion(
+      TypeConverter &converter, MLIRContext *context,
+      const DenseMap<Operation *, IntegerAttr> &schemaTypes)
+      : OpConversionPattern<Op>(converter, context), schemaTypes(schemaTypes) {}
+
   LogicalResult
   matchAndRewrite(Op op,
                   typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
@@ -1550,13 +1562,11 @@ public:
     StringRef symbol;
     SmallVector<Value> arguments{context};
     if constexpr (IsType) {
-      auto declaration =
-          SymbolTable::lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
-              op, op.getDeclarationAttr());
-      if (!declaration)
-        return failure();
+      auto schemaType = schemaTypes.lookup(op);
+      if (!schemaType)
+        return op.emitOpError("covergroup has no prepared schema type");
       key = llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(),
-                         declaration.getSchemaType());
+                         schemaType.getValue().getZExtValue());
       symbol = getNativeRuntimeSymbol(NativeRuntimeEntry::CovergroupTypeQuery);
       arguments.push_back(key);
     } else {
@@ -1583,19 +1593,28 @@ public:
                 LLVM::LoadOp::create(rewriter, op.getLoc(), i32, total, 4)});
     return success();
   }
+
+private:
+  const DenseMap<Operation *, IntegerAttr> &schemaTypes;
 };
 
 } // namespace
 
 void populateManagedCoverageToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
-    const llvm::DataLayout &dataLayout, uint64_t stateBitCount) {
+    const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
+    const DenseMap<Operation *, IntegerAttr> &schemaTypes) {
   MLIRContext *context = patterns.getContext();
   FunctionalValueLayout layout = getFunctionalValueLayout(dataLayout);
-  patterns.add<CovergroupCreateConversion, CovergroupSampleConversion,
-               CovergroupPrepareConversion>(converter, context, layout);
+  patterns.add<CovergroupCreateConversion, CovergroupPrepareConversion>(
+      converter, context, layout, schemaTypes);
+  patterns.add<CovergroupSampleConversion>(converter, context, layout);
   patterns.add<CovergroupFormalReadConversion>(converter, context,
                                                stateBitCount);
+  patterns.add<
+      CovergroupQueryConversion<sim::SimCovergroupInstanceQueryOp, false>,
+      CovergroupQueryConversion<sim::SimCovergroupTypeQueryOp, true>>(
+      converter, context, schemaTypes);
   patterns.add<
       CoveragePointHitConversion,
       CoverageControlConversion<sim::SimCoverageControlDefinitionOp>,
@@ -1623,10 +1642,8 @@ void populateManagedCoverageToLLVMConversionPatterns(
       CovergroupSetTypeIntegerOptionConversion,
       CovergroupSetTypeStringOptionConversion,
       CovergroupControlConversion<sim::SimCovergroupStartOp, true>,
-      CovergroupControlConversion<sim::SimCovergroupStopOp, false>,
-      CovergroupQueryConversion<sim::SimCovergroupInstanceQueryOp, false>,
-      CovergroupQueryConversion<sim::SimCovergroupTypeQueryOp, true>>(converter,
-                                                                      context);
+      CovergroupControlConversion<sim::SimCovergroupStopOp, false>>(converter,
+                                                                    context);
 }
 
 } // namespace talos::detail

@@ -3,6 +3,7 @@
 #include "SimulationPackedLowering.h"
 #include "NativeRuntimeCalls.h"
 #include "SimulationLocalStorageLowering.h"
+#include "SimulationPrivateQueues.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
@@ -39,6 +40,7 @@
 
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/LLVMContext.h"
 #include <chrono>
@@ -904,6 +906,13 @@ LogicalResult lowerPackedSimulationOperations(
   };
   SmallVector<ByteGlobal> byteGlobals;
   llvm::StringMap<unsigned> byteGlobalIndices;
+  SmallVector<Operation *> privateQueueOperations;
+  DenseMap<Operation *, IntegerAttr> observerIds;
+  DenseMap<Operation *, IntegerAttr> covergroupSchemaTypes;
+  SymbolTableCollection sourceSymbols;
+  bool needsDynamicFileScan = false;
+  bool needsDynamicStringScan = false;
+  bool needsDynamicScanValidation = false;
   bool needsContainerBitstreamABI = false;
   bool needsAggregateBitstreamABI = false;
   bool needsAggregateBitstreamImportABI = false;
@@ -938,6 +947,46 @@ LogicalResult lowerPackedSimulationOperations(
         return WalkResult::interrupt();
       return WalkResult::advance();
     };
+    if (isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,
+            sim::SimQueuePushBackOp, sim::SimQueuePopOp>(operation) &&
+        native::has<native::PrivateQueue>(operation))
+      privateQueueOperations.push_back(operation);
+    needsDynamicFileScan |= isa<sim::SimFileScanDynamicOp>(operation);
+    needsDynamicStringScan |= isa<sim::SimStringScanDynamicOp>(operation);
+    needsDynamicScanValidation |= isa<sim::SimScanDynamicValidateOp>(operation);
+    // A conversion rollback can restore another function's symbol
+    // properties. Record the IDs while every symbol is stable.
+    if (auto observer = dyn_cast<sim::SimObserverBindOp>(operation)) {
+      auto evaluator = sourceSymbols.lookupNearestSymbolFrom<sim::SimFuncOp>(
+          observer, observer.getEvaluatorAttr());
+      if (!evaluator || !evaluator.getCodeUnitIdAttr()) {
+        observer.emitOpError(
+            "observer evaluator is missing its stable code-unit ID");
+        return WalkResult::interrupt();
+      }
+      observerIds.try_emplace(observer, evaluator.getCodeUnitIdAttr());
+      return WalkResult::advance();
+    }
+    auto covergroup = TypeSwitch<Operation *, FlatSymbolRefAttr>(operation)
+                          .Case<sim::SimCovergroupPrepareOp,
+                                sim::SimCovergroupCreateOp,
+                                sim::SimCovergroupTypeQueryOp>(
+                              [](auto op) { return op.getDeclarationAttr(); })
+                          .Default([](Operation *) {
+                            return FlatSymbolRefAttr();
+                          });
+    if (covergroup) {
+      auto declaration =
+          sourceSymbols.lookupNearestSymbolFrom<sim::SimCovergroupDeclOp>(
+              operation, covergroup);
+      if (!declaration) {
+        operation->emitOpError("missing covergroup declaration");
+        return WalkResult::interrupt();
+      }
+      covergroupSchemaTypes.try_emplace(operation,
+                                        declaration.getSchemaTypeAttr());
+      return WalkResult::advance();
+    }
     if (auto literal = dyn_cast<sim::SimStringLiteralOp>(operation)) {
       if (literal.getValue().empty())
         return WalkResult::advance();
@@ -1203,6 +1252,16 @@ LogicalResult lowerPackedSimulationOperations(
     runtime::setFeatures(module, runtime::Features::ClassBitstream,
                          /*required=*/true);
   }
+  if ((needsDynamicFileScan &&
+       failed(declareRuntimeABI(module.getLoc(),
+                                NativeRuntimeEntry::FileScanDynamic))) ||
+      (needsDynamicStringScan &&
+       failed(declareRuntimeABI(module.getLoc(),
+                                NativeRuntimeEntry::StringScanDynamic))) ||
+      (needsDynamicScanValidation &&
+       failed(declareRuntimeABI(module.getLoc(),
+                                NativeRuntimeEntry::ScanDynamicValidate))))
+    return failure();
   markTiming("byte-global inventory and materialization");
 
   auto configurePackedConverter = [&](SimulationToStandardTypeConverter &c) {
@@ -1237,6 +1296,12 @@ LogicalResult lowerPackedSimulationOperations(
   };
   SimulationToStandardTypeConverter packedConverter;
   configurePackedConverter(packedConverter);
+  // Publish queue helpers in first-use IR order before worker conversion.
+  // Workers share the resulting callee table and never insert symbols.
+  const auto privateQueueAccesses = materializePrivateQueueAccesses(
+      module, packedConverter, privateQueueOperations);
+  if (failed(privateQueueAccesses))
+    return failure();
   llvm::DataLayout localDataLayout(dataLayout.getStringRepresentation());
   llvm::LLVMContext llvmContext;
   WalkResult virtualTaskABI =
@@ -1348,7 +1413,7 @@ LogicalResult lowerPackedSimulationOperations(
     populateAggregateToLLVMConversionPatterns(patterns, c);
     populateControlToLLVMConversionPatterns(patterns, c);
     populateEventToLLVMConversionPatterns(patterns, c);
-    populateSuspensionTypeConversionPatterns(patterns, c);
+    populateSuspensionTypeConversionPatterns(patterns, c, observerIds);
     populateReferenceLifetimeToLLVMConversionPatterns(patterns, c);
     if (locals)
       populateLocalStorageConversionPatterns(patterns, c, *locals);
@@ -1365,7 +1430,9 @@ LogicalResult lowerPackedSimulationOperations(
                                              dataLayout);
     populateManagedToLLVMConversionPatterns(patterns, c, dataLayout,
                                             stateLayout.bitCount,
-                                            *classLowering, sampledOffsets);
+                                            *classLowering, sampledOffsets,
+                                            *privateQueueAccesses,
+                                            covergroupSchemaTypes);
     populateDriverToLLVMConversionPatterns(patterns, c, selectedLayout,
                                            stateLayout, directDriverStores);
     populateNBAToLLVMConversionPatterns(

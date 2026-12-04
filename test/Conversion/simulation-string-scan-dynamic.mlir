@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
+// RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE --implicit-check-not='llvm.func @talos_rt_v1_{{(scan_dynamic_validate|string_scan_dynamic|file_scan_dynamic)}}('
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode='vpi=off' \
 // RUN:   --test-talos-print-bytecode -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=BYTECODE
@@ -39,6 +39,9 @@ module attributes {
   }
 }
 
+// NATIVE: llvm.func @talos_rt_v1_scan_dynamic_validate(
+// NATIVE-NEXT: llvm.func @talos_rt_v1_string_scan_dynamic(
+// NATIVE-NEXT: llvm.func @talos_rt_v1_file_scan_dynamic(
 // NATIVE-COUNT-1: llvm.call @talos_rt_v1_scan_dynamic_validate
 // NATIVE-COUNT-1: llvm.call @talos_rt_v1_string_scan_dynamic
 // NATIVE-COUNT-1: llvm.call @talos_rt_v1_file_scan_dynamic

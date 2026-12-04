@@ -1296,7 +1296,9 @@ void populateManagedToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
     const NativeClassLowering &classes,
-    const DenseMap<Operation *, uint64_t> &sampledOffsets) {
+    const DenseMap<Operation *, uint64_t> &sampledOffsets,
+    const DenseMap<Operation *, FlatSymbolRefAttr> &privateQueueAccesses,
+    const DenseMap<Operation *, IntegerAttr> &covergroupSchemaTypes) {
   MLIRContext *context = patterns.getContext();
   patterns.add<ClassNullConversion, ManagedNullConversion,
                ManagedIdentityEqualConversion<sim::SimSemaphoreEqualOp>,
@@ -1310,9 +1312,11 @@ void populateManagedToLLVMConversionPatterns(
                ManagedObjectOutputConversion<sim::SimWeakGetOp>,
                WeakClearConversion, GCSafepointConversion>(converter, context);
   populateManagedContainerToLLVMConversionPatterns(patterns, converter,
-                                                   dataLayout, sampledOffsets);
+                                                   dataLayout, sampledOffsets,
+                                                   privateQueueAccesses);
   populateManagedCoverageToLLVMConversionPatterns(patterns, converter,
-                                                  dataLayout, stateBitCount);
+                                                  dataLayout, stateBitCount,
+                                                  covergroupSchemaTypes);
   populateManagedReferenceToLLVMConversionPatterns(patterns, converter,
                                                    dataLayout, stateBitCount);
   populateManagedStringToLLVMConversionPatterns(patterns, converter);

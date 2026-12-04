@@ -5,11 +5,11 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Value.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
-#include <cstdint>
 
-namespace mlir::LLVM {
-class LLVMFuncOp;
+namespace mlir {
+class TypeConverter;
 }
 namespace talos::sim {
 class SimDesignOp;
@@ -29,12 +29,11 @@ PrivateQueueUses analyzePrivateQueue(llvm::ArrayRef<mlir::Value> references,
                                      bool staticSlot = false);
 unsigned specializeSingleProcessQueues(sim::SimDesignOp design);
 
-enum class PrivateQueueAction { Size, Read, Append, Pop };
-mlir::LLVM::LLVMFuncOp getPrivateQueueAccess(mlir::ModuleOp module,
-                                             mlir::Location location,
-                                             PrivateQueueAction action,
-                                             uint64_t bytes = 0,
-                                             bool four = false);
+using PrivateQueueAccesses =
+    llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>;
+mlir::FailureOr<PrivateQueueAccesses> materializePrivateQueueAccesses(
+    mlir::ModuleOp module, const mlir::TypeConverter &converter,
+    llvm::ArrayRef<mlir::Operation *> operations);
 
 } // namespace talos::detail
 
