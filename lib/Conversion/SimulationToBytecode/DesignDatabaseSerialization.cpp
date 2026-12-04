@@ -6236,6 +6236,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
           }
           if (sim::get<sim::metadata::VpiStringConstant>(node))
             code = vpiStringConstant;
+          if (auto member =
+                  sim::get<sim::metadata::VpiExpressionMemberIndex>(node))
+            code = uint16_t(member.getUInt() + 1);
           auto subject = node.getMatchedSubjectAttr();
           if (subject) {
             code = 0;

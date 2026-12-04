@@ -625,6 +625,8 @@ def TalosSimulationDialect : Dialect {
     // A constant expression occurrence written as a string literal (IEEE
     // 1800-2023 37.42 detail 8: vpiConstType vpiStringConst).
     "::mlir::UnitAttr":$vpi_string_constant,
+    // Ordinal in the source aggregate's member inventory.
+    "::mlir::IntegerAttr":$vpi_expression_member_index,
     // Exact procedural activation boundary retained until frame ABI lowering.
     "::mlir::UnitAttr":$vpi_frame_instrumentation,
     "::mlir::BoolAttr":$vpi_automatic,

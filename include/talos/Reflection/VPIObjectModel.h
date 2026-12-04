@@ -446,6 +446,13 @@ inline constexpr bool isVPIBitSelection(uint32_t kind) {
          kind == uint32_t(VPIObjectKind::RegBit) ||
          kind == uint32_t(VPIObjectKind::BitSelect);
 }
+
+/// Typed expression nodes with a nonzero code in a data variable kind are
+/// member occurrences. Their compact code is the one-based field ordinal.
+inline constexpr bool isVPIExpressionMember(uint32_t kind, uint32_t code) {
+  return code && vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                                     kind);
+}
 } // namespace talos::reflection
 
 #endif // TALOS_REFLECTION_VPIOBJECTMODEL_H

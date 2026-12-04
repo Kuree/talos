@@ -4824,6 +4824,13 @@ bool validateExpressions(
                     talos::reflection::VPIIntegralOperatorRule::Unsupported)
               return false;
           }
+        } else if (kind == Kind::VarSelect) {
+          if (code || size != 2)
+            return false;
+        } else if (talos::reflection::isVPIExpressionMember(uint32_t(kind),
+                                                            code)) {
+          if (size != 1)
+            return false;
         } else if (flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED)
           return false;
         else if (talos::reflection::isVPIBitSelection(uint32_t(kind))) {
@@ -5020,6 +5027,10 @@ bool validateExpressions(
           else if ((minTypMax || realArithmetic || delayList) &&
                    expressionFloatingKind(database, semantic))
             valid = true;
+          else if (child == 0 && (kind == Kind::VarSelect ||
+                                  talos::reflection::isVPIExpressionMember(
+                                      uint32_t(kind), code)))
+            valid = semantic < database.semanticTypeCount;
           else if (clockDeclaration)
             valid = expressionSingular(database, semantic);
           else if (sequenceArgument || (matchProjection && child == 0))
@@ -5106,7 +5117,8 @@ bool validateExpressions(
         uint32_t selector =
             kind == Kind::Operation ? uint32_t(Rel::OperandRel)
             : child == 0            ? uint32_t(Rel::ParentRel)
-            : talos::reflection::isVPIBitSelection(uint32_t(kind))
+            : (kind == Kind::VarSelect ||
+               talos::reflection::isVPIBitSelection(uint32_t(kind)))
                 ? uint32_t(Rel::IndexRel)
             : child == 1
                 ? uint32_t(kind == Kind::PartSelect ? Rel::LeftRangeRel
@@ -5985,6 +5997,40 @@ bool validateExpressions(
         }
         return expressionIntegral(database, semantic, bits, typeFlags);
       };
+      bool member =
+          talos::reflection::isVPIExpressionMember(uint32_t(kind), code);
+      if (kind == Kind::VarSelect || member) {
+        const uint8_t *parent =
+            expressionOperandShape(database, recipe, operandAt(0));
+        if (!parent || read32(parent) >= database.semanticTypeCount)
+          return false;
+        uint32_t parentKind = read16(parent + 4);
+        const uint8_t *type = database.data + database.semanticTypes +
+                              uint64_t{read32(parent)} * kSemanticTypeSize;
+        uint32_t typeKind = read32(type) & 0xff;
+        if (member ? (parentKind != uint32_t(Kind::StructVar) &&
+                      parentKind != uint32_t(Kind::UnionVar))
+                   : (parentKind != uint32_t(Kind::RegArray) ||
+                      (typeKind != TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY &&
+                       typeKind != TALOS_RT_DESIGN_SEMANTIC_DYNAMIC_ARRAY &&
+                       typeKind != TALOS_RT_DESIGN_SEMANTIC_QUEUE)))
+          return false;
+        uint32_t ordinal = member ? code - 1 : 0;
+        if (ordinal >= read32(type + 8))
+          return false;
+        const uint8_t *edge =
+            database.data + database.semanticTypeEdges +
+            uint64_t{read32(type + 4) + ordinal} * kSemanticTypeEdgeSize;
+        if (read32(edge) != semantic)
+          return false;
+        if (!member) {
+          uint64_t indexWidth = 0;
+          uint32_t indexFlags = 0;
+          if (!typeAt(1, indexWidth, indexFlags))
+            return false;
+        }
+        continue;
+      }
       bool fourState = false;
       if (kind == Kind::Operation) {
         if (code != 33 && code != 34) {
@@ -14799,12 +14845,17 @@ talos_rt_status designVPIRelationRange(const Database &database,
                kind == Kind::Operation) {
       child = 0;
       count = read32(node + 12);
-    } else if (talos::reflection::isVPIBitSelection(uint32_t(kind))) {
+    } else if (kind == Kind::VarSelect ||
+               talos::reflection::isVPIBitSelection(uint32_t(kind)) ||
+               talos::reflection::isVPIExpressionMember(uint32_t(kind),
+                                                        read16(node + 2))) {
       const auto *edge =
           talos::reflection::findVPITraversal(uint32_t(kind), selector, mode);
       if (edge && selector == uint32_t(Rel::ParentRel) && !iterate)
         child = 0;
-      else if (edge && selector == uint32_t(Rel::IndexRel))
+      else if (edge && selector == uint32_t(Rel::IndexRel) &&
+               (kind == Kind::VarSelect ||
+                talos::reflection::isVPIBitSelection(uint32_t(kind))))
         child = 1;
     } else if (!iterate &&
                (kind == Kind::PartSelect || kind == Kind::IndexedPartSelect)) {
@@ -18327,6 +18378,21 @@ talos_rt_cached_vpi_expression(const talos_rt_context *context,
       TALOS_RT_OK)
     return TALOS_RT_INVALID_DESIGN;
   outInfo->constantSelect = true;
+  if (outInfo->kind == uint32_t(talos::reflection::VPIObjectKind::VarSelect)) {
+    uint64_t first = uint64_t{read32(recipe + 12)} + read32(node + 8);
+    uint32_t parent = read32(database->data + database->expressionOperands +
+                             first * kExpressionOperandSize);
+    uint32_t index = read32(database->data + database->expressionOperands +
+                            (first + 1) * kExpressionOperandSize);
+    auto *shape = expressionOperandShape(*database, recipe, parent);
+    if (!shape || read32(shape) >= database->semanticTypeCount)
+      return TALOS_RT_INVALID_DESIGN;
+    const uint8_t *type = database->data + database->semanticTypes +
+                          uint64_t{read32(shape)} * kSemanticTypeSize;
+    outInfo->constantSelect =
+        (read32(type) & 0xff) == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY &&
+        expressionOperandIsConstant(*database, root, recipe, index);
+  }
   const uint8_t *selection = node;
   while (talos::reflection::isVPIBitSelection(read16(selection)) ||
          read16(selection) ==

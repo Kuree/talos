@@ -583,8 +583,16 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
       return failure();
   }
   auto kind = static_cast<Kind>(getVpiKind());
+  auto member = get<metadata::VpiExpressionMemberIndex>(*this);
+  if (member &&
+      (sourceOnly || getDefinitionAttr() || member.getUInt() >= UINT16_MAX ||
+       !reflection::isVPIExpressionMember(getVpiKind(), 1) ||
+       getVpiKind() != vpiKindForStorage(getVpiTypeAttr())))
+    return emitOpError(
+        "member selection requires an exact typed variable result");
   if (kind != Kind::Constant && kind != Kind::Operation &&
-      kind != Kind::PartSelect && kind != Kind::IndexedPartSelect &&
+      kind != Kind::VarSelect && !member && kind != Kind::PartSelect &&
+      kind != Kind::IndexedPartSelect &&
       !reflection::isVPIBitSelection(getVpiKind()) && !assertionStructure)
     return emitOpError("unsupported exact expression kind");
   if ((!lexicalCall && ((kind == Kind::Constant && !sourceOnly) !=
@@ -1849,9 +1857,13 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
            expression.getOpType() == reflection::vpiPathDelayListOperation ||
            isRealArithmetic(expression)) &&
           isFloating(target->second.semantic);
+      bool selectParent =
+          selector == uint32_t(Relation::ParentRel) &&
+          (expression.getVpiKind() == uint32_t(Kind::VarSelect) ||
+           get<metadata::VpiExpressionMemberIndex>(expression));
       if (target == endpoints.end() ||
           (!zeroChild && !borrowed && !virtualClockPrefix && !floatingDelay &&
-           !floatingOperand &&
+           !floatingOperand && !selectParent &&
            (!isIntegral(target->second.semantic) || !target->second.width) &&
            !(expression.getSourceOnly() && sourceOnlyChild)))
         return expression.emitOpError("expression operand requires an exact "
@@ -2328,6 +2340,20 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                                       "and exact operand state domain");
       break;
     }
+    case Kind::VarSelect: {
+      auto parent = one(Relation::ParentRel);
+      auto index = one(Relation::IndexRel);
+      if (!parent || !parent->semantic || !index || children.size() != 2 ||
+          parent->kind != uint32_t(Kind::RegArray) ||
+          (parent->semantic.getKind() != VPITypeKind::UnpackedArray &&
+           parent->semantic.getKind() != VPITypeKind::DynamicArray &&
+           parent->semantic.getKind() != VPITypeKind::Queue) ||
+          parent->semantic.getChildren().size() != 1 ||
+          parent->semantic.getChildren()[0] != expression.getVpiTypeAttr())
+        return expression.emitOpError(
+            "variable select requires an array and its exact element type");
+      break;
+    }
     case Kind::NetBit:
     case Kind::RegBit:
     case Kind::BitSelect: {
@@ -2411,6 +2437,18 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       break;
     }
     default:
+      if (auto member = get<metadata::VpiExpressionMemberIndex>(expression)) {
+        auto parent = one(Relation::ParentRel);
+        if (!parent || !parent->semantic || children.size() != 1 ||
+            (parent->kind != uint32_t(Kind::StructVar) &&
+             parent->kind != uint32_t(Kind::UnionVar)) ||
+            member.getUInt() >= parent->semantic.getChildren().size() ||
+            parent->semantic.getChildren()[member.getUInt()] !=
+                expression.getVpiTypeAttr())
+          return expression.emitOpError(
+              "member selection requires its exact aggregate field");
+        break;
+      }
       return expression.emitOpError("unsupported expression kind");
     }
   }

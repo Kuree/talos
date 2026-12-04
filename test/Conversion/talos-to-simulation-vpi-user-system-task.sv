@@ -84,13 +84,10 @@
 // CHECK: simulation.suspend.change %arg1
 // CHECK: simulation.vpi.user_system_task %arg0 slot
 
-// Known limitations: VPI cannot evaluate a source call, nor represent an
-// element or member selection, when the application reads the argument
-// (37.42 detail 7), so such an argument is refused at compile time; so is a
-// scope beside a constant argument, whose expression template has no scope
-// leaf.
+// Known limitations: VPI cannot evaluate a source call when the application
+// reads the argument (37.42 detail 7). A scope beside a constant argument also
+// requires a scope leaf in the expression template.
 // REFUSED-DAG: error: argument 1 of user-defined system task '$t' has no VPI representation
-// REFUSED-DAG: error: argument 2 of user-defined system task '$t' has no VPI representation
 // REFUSED-DAG: error: argument 2 of user-defined system task '$t' contains a function call, which VPI cannot evaluate when the application reads the argument
 // REFUSED-DAG: error: argument 2 of user-defined system task '$t' names a scope, which is not supported in a call that also has a constant or computed argument
 
@@ -105,10 +102,9 @@
 module top;
 `ifdef REFUSED
   struct packed { logic [3:0] f; } st;
-  logic [3:0] arr [2];
+  int associative[int];
   initial begin
-    $t(st.f);
-    $t(st, arr[1]);
+    $t(associative[1]);
     $t(st, $time);
     $t(1, top);
   end

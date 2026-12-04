@@ -834,6 +834,7 @@ VPIExpressionMaterializer::resolveImpl(
     bool letTemplate = false;
     DictionaryAttr lexicalBound{};
     StringAttr systemCallSpelling{};
+    IntegerAttr memberIndex{};
     LocationAttr sourceLocation{};
     FlatSymbolRefAttr enumTypespec{};
   };
@@ -1514,8 +1515,11 @@ VPIExpressionMaterializer::resolveImpl(
              parent.code == reflection::vpiPathDelayListOperation ||
              parent.code == reflection::vpiMinTypMaxOperation) &&
             type && binary64(type.getValue());
+        bool selectParent =
+            parent.children.front() == index &&
+            (parent.kind == uint32_t(Kind::VarSelect) || parent.memberIndex);
         if (!typedDeclaration && !event && !floatingOperand && !lexicalFormal &&
-            !plan[index].letTemplate)
+            !plan[index].letTemplate && !selectParent)
           return unsupported();
       }
       plan[index].endpoint = endpoint;
@@ -1906,9 +1910,48 @@ VPIExpressionMaterializer::resolveImpl(
       auto layout = parentType
                         ? getSemanticSelectionLayout(parentType.getValue())
                         : std::nullopt;
-      if (!parent || !layout || layout->elementWidth != 1 ||
-          !(kind = reflection::vpiScalarBitSelectionKind(parent->kind)))
+      if (parent && systemCallArgument && parentType &&
+          parent->kind == uint32_t(Kind::RegArray) &&
+          isa<semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType,
+              semantic::DynArrayType, semantic::QueueType>(
+              parentType.getValue())) {
+        // IEEE 1800-2023 37.19: the occurrence retains both its array and the
+        // exact source index, whose value is read when VPI asks for it.
+        kind = uint32_t(Kind::VarSelect);
+      } else if (!parent || !layout || layout->elementWidth != 1 ||
+                 !(kind =
+                       reflection::vpiScalarBitSelectionKind(parent->kind))) {
         return unsupported();
+      }
+    } else if (auto member =
+                   dyn_cast<semantic::SVMemberAccessExpressionOp>(source);
+               member && systemCallArgument) {
+      children = getChildren(source);
+      if (children.size() != 1)
+        return unsupported();
+      auto parent = declarations.resolve(children.front());
+      if (!parent || (parent->kind != uint32_t(Kind::StructVar) &&
+                      parent->kind != uint32_t(Kind::UnionVar)))
+        return unsupported();
+      auto reference =
+          source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      Operation *field = reference && module
+                             ? sourceSymbols.lookupSymbolIn(module, reference)
+                             : nullptr;
+      auto fieldIndex = field ? field->getAttrOfType<IntegerAttr>("field_index")
+                              : IntegerAttr{};
+      auto type = source->getAttrOfType<TypeAttr>("semantic_type");
+      if (!fieldIndex || fieldIndex.getUInt() >= UINT16_MAX || !type ||
+          !integral(type.getValue()))
+        return unsupported();
+      auto semantic = makeVPITypeSemantics(
+          type.getValue(), getSemanticLocation(source), {}, source);
+      if (failed(semantic))
+        return failure();
+      // IEEE 1800-2023 37.26: a member is itself a variable, with the
+      // aggregate as its parent.
+      kind = sim::vpiKindForStorage(*semantic);
+      plan[index].memberIndex = builder.getI32IntegerAttr(fieldIndex.getUInt());
     } else if (auto range =
                    dyn_cast<semantic::SVRangeSelectExpressionOp>(source)) {
       children = getChildren(source);
@@ -2095,7 +2138,8 @@ VPIExpressionMaterializer::resolveImpl(
       return uint32_t(Rel::OperandRel);
     if (child == 0)
       return uint32_t(Rel::ParentRel);
-    if (reflection::isVPIBitSelection(node.kind))
+    if (reflection::isVPIBitSelection(node.kind) ||
+        node.kind == uint32_t(Kind::VarSelect))
       return uint32_t(Rel::IndexRel);
     bool part = node.kind == uint32_t(Kind::PartSelect);
     return uint32_t(child == 1
@@ -2420,6 +2464,9 @@ VPIExpressionMaterializer::resolveImpl(
                                                  builder.getUnitAttr());
     if (node.enumTypespec)
       sim::set<sim::metadata::VpiEnumTypespec>(occurrence, node.enumTypespec);
+    if (node.memberIndex)
+      sim::set<sim::metadata::VpiExpressionMemberIndex>(occurrence,
+                                                        node.memberIndex);
     if (reflection::isVPIClockingReference(node.kind))
       occurrence->setAttr("clocking_reference_name",
                           node.source->getAttr("member_name"));

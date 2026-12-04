@@ -4087,7 +4087,7 @@ bool readManagedSelectionWord(__vpiHandle *source,
                               const std::vector<VPISelectionStep> &steps,
                               uint64_t &word);
 
-bool sequentialInterfaceElement(__vpiHandle *source,
+bool sequentialContainerElement(__vpiHandle *source,
                                 talos_rt_design_cursor_v1 semantic,
                                 uint64_t word, std::optional<uint64_t> index,
                                 VPIContainerElementSnapshot &snapshot) {
@@ -4106,15 +4106,14 @@ bool sequentialInterfaceElement(__vpiHandle *source,
       reinterpret_cast<talos_rt_object_v1 *>(static_cast<uintptr_t>(word));
   if (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(object)) != word ||
       !talos_rt_managed_object_belongs_to(source->owner->context, object)) {
-    setError(source->owner, "invalid virtual-interface array reference",
-             vpiNotice);
+    setError(source->owner, "invalid array container reference", vpiNotice);
     return false;
   }
   const auto status =
       talos_rt_container_element_snapshot(object, index, &snapshot);
   if (status != TALOS_RT_OK) {
     if (status != TALOS_RT_EOF)
-      setError(source->owner, "could not inspect virtual-interface array",
+      setError(source->owner, "could not inspect array container",
                status == TALOS_RT_OUT_OF_MEMORY ||
                        status == TALOS_RT_OUT_OF_RESOURCES
                    ? vpiSystem
@@ -4132,12 +4131,11 @@ bool sequentialInterfaceElement(__vpiHandle *source,
     match = talos_rt_vpi_element_matches(source->owner->context, layout,
                                          childSemantic, snapshot.element);
   if (snapshot.kind != expectedContainer || match != TALOS_RT_OK) {
-    setError(source->owner,
-             "virtual-interface array does not match its declared layout",
-             match == TALOS_RT_OUT_OF_MEMORY ||
-                     match == TALOS_RT_OUT_OF_RESOURCES
-                 ? vpiSystem
-                 : vpiNotice);
+    setError(
+        source->owner, "array container does not match its declared layout",
+        match == TALOS_RT_OUT_OF_MEMORY || match == TALOS_RT_OUT_OF_RESOURCES
+            ? vpiSystem
+            : vpiNotice);
     return false;
   }
   return true;
@@ -4453,7 +4451,7 @@ bool appendIndexedSelection(__vpiHandle *source,
     uint64_t word = 0;
     VPIContainerElementSnapshot selected;
     if (!readManagedSelectionWord(source, steps, word) ||
-        !sequentialInterfaceElement(source, semantic, word,
+        !sequentialContainerElement(source, semantic, word,
                                     static_cast<uint64_t>(index), selected))
       return false;
     const uint32_t resultType =
@@ -5958,7 +5956,7 @@ bool interfaceArrayExtent(__vpiHandle *source,
   uint64_t word = 0;
   VPIContainerElementSnapshot metadata;
   if (!readManagedSelectionWord(source, steps, word) ||
-      !sequentialInterfaceElement(source, semantic, word, std::nullopt,
+      !sequentialContainerElement(source, semantic, word, std::nullopt,
                                   metadata))
     return false;
   if (metadata.size > INT64_MAX) {
@@ -6803,7 +6801,7 @@ talos_rt_status readTaggedSelection(__vpiHandle *source,
             selected.value, &selected.element);
       else if (found)
         found = step.index >= 0 &&
-                sequentialInterfaceElement(source, segment.semantic, word,
+                sequentialContainerElement(source, segment.semantic, word,
                                            static_cast<uint64_t>(step.index),
                                            selected);
       if (!found) {
@@ -6878,7 +6876,7 @@ bool readManagedSelectionWord(__vpiHandle *source,
                                                   selected.value);
         else if (found)
           found = step.index >= 0 &&
-                  sequentialInterfaceElement(source, semantic, container,
+                  sequentialContainerElement(source, semantic, container,
                                              static_cast<uint64_t>(step.index),
                                              selected);
         if (!found) {
@@ -6910,6 +6908,103 @@ bool readManagedSelectionWord(__vpiHandle *source,
 
 bool readValue(__vpiHandle *, const VPIValueSource &, std::vector<uint64_t> &,
                std::vector<uint64_t> &);
+
+std::shared_ptr<VPISnapshotValue>
+snapshotMailboxValue(__vpiHandle *, talos_rt_gc_lane_v1 *,
+                     talos_rt_design_cursor_v1,
+                     const talos_rt_element_type_v1 &, const uint8_t *, bool);
+
+/// Read a variable or member selection from the current backing object. The
+/// parent may be an unpacked array or queue, which has no whole-object VPI
+/// value. Keep its declaration instead of evaluating it as an operand.
+bool readExpressionSelection(__vpiHandle *handle,
+                             talos_rt_design_cursor_v1 node,
+                             const VPIExpressionInfo &expression,
+                             std::optional<int64_t> index, bool fourState,
+                             std::vector<uint64_t> &value,
+                             std::vector<uint64_t> &unknown) {
+  __vpiHandle parent;
+  parent.owner = handle->owner;
+  auto *context = parent.owner->context;
+  if (talos_rt_cached_vpi_expression_operand(context, node, 0, &parent.cursor,
+                                             &parent.exactVpiType) !=
+      TALOS_RT_OK)
+    return false;
+  inheritExpressionContext(parent, *handle);
+  auto missingElement = [&]() {
+    // IEEE 1800-2023 7.4.5: invalid array indices read the element default.
+    if (fourState) {
+      std::fill(unknown.begin(), unknown.end(), UINT64_MAX);
+      if (unsigned tail = expression.bitWidth % 64)
+        unknown.back() = (uint64_t{1} << tail) - 1;
+    }
+    return true;
+  };
+  const auto *access =
+      talos::reflection::findVPIIndexedAccess(parent.exactVpiType);
+  if (!access)
+    return false;
+  std::vector<VPISelectionStep> steps;
+  if (expression.kind != vpiVarSelect) {
+    if (!appendAggregateMemberSelection(&parent, access->accessKind,
+                                        expression.code - 1, steps))
+      return false;
+  } else {
+    if (!index)
+      return missingElement();
+    talos_rt_design_cursor_v1 semantic{};
+    talos_rt_design_semantic_type_info_v1 type{};
+    if (!semanticCursorFor(&parent, semantic) ||
+        !semanticTypeInfo(&parent, semantic, type))
+      return false;
+    if (type.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY) {
+      uint64_t ordinal = 0, extent = 0;
+      if (!sourceIndexOrdinal(type.range_left, type.range_right, *index,
+                              ordinal, extent))
+        return missingElement();
+      if (!appendIndexedSelection(&parent, access->accessKind, *index, steps))
+        return false;
+    } else {
+      if (*index < 0)
+        return missingElement();
+      ManagedExecutionScope managed(context);
+      if (managed.getStatus() != TALOS_RT_OK || !managed.getLane())
+        return false;
+      uint64_t word = 0;
+      if (!readManagedSelectionWord(&parent, {}, word))
+        return false;
+      VPIContainerElementSnapshot selected;
+      if (!sequentialContainerElement(&parent, semantic, word, *index,
+                                      selected))
+        return parent.owner->errorLevel == 0 && missingElement();
+      if (!selected.element)
+        return false;
+      auto element = snapshotMailboxValue(
+          &parent, managed.getLane(), expression.semantic, *selected.element,
+          selected.value.data(), /*variableView=*/true);
+      if (!element || !element->integral ||
+          element->bitWidth != expression.bitWidth)
+        return false;
+      value = std::move(element->value);
+      unknown = std::move(element->unknown);
+      return true;
+    }
+  }
+  const auto &step = steps.back();
+  if (step.bitWidth != expression.bitWidth)
+    return false;
+  auto status =
+      readTaggedSelection(&parent, steps, step.bitOffset, step.bitWidth,
+                          value.data(), unknown.data());
+  if (status == TALOS_RT_EOF)
+    status = readClassMemberBits(&parent, parent.cursor, step.bitOffset,
+                                 step.bitWidth, value.data(), unknown.data());
+  if (status == TALOS_RT_EOF)
+    status =
+        talos_rt_read_design_slice(context, parent.cursor, step.bitOffset,
+                                   step.bitWidth, value.data(), unknown.data());
+  return status == TALOS_RT_OK;
+}
 
 bool knownExpressionInteger(__vpiHandle *handle,
                             talos_rt_design_cursor_v1 semanticCursor,
@@ -7022,6 +7117,9 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
       Pending &current = pending.back();
       bool frozenCall =
           talos::reflection::isVPILexicalFunctionCall(current.info.kind);
+      bool liveSelection = current.info.kind == vpiVarSelect ||
+                           talos::reflection::isVPIExpressionMember(
+                               current.info.kind, current.info.code);
       bool minTypMax = current.info.kind == vpiOperation &&
                        current.info.code == vpiMinTypMaxOp;
       uint32_t activeOperand =
@@ -7045,7 +7143,7 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
                 &kind) != TALOS_RT_OK)
           return false;
         current.children.push_back(child);
-        if (results.count(child.offset))
+        if ((liveSelection && operand == 0) || results.count(child.offset))
           continue;
         VPIExpressionInfo expression{};
         if (talos_rt_cached_vpi_expression(handle->owner->context, child,
@@ -7115,7 +7213,21 @@ bool readExpressionValue(__vpiHandle *handle, const VPIExpressionInfo &rootInfo,
         if ((source.unknown[from / 64] >> (from % 64)) & 1)
           result.unknown[to / 64] |= UINT64_C(1) << (to % 64);
       };
-      if (current.info.kind == vpiConstant || frozenCall) {
+      if (liveSelection) {
+        int64_t index = 0;
+        auto knownIndex =
+            current.info.kind == vpiVarSelect && integer(child(1), index)
+                ? std::optional<int64_t>(index)
+                : std::nullopt;
+        if (!readExpressionSelection(handle, current.cursor, current.info,
+                                     knownIndex, result.shape.fourState,
+                                     result.value, result.unknown)) {
+          if (!handle->owner->errorLevel)
+            setError(handle->owner, "VPI selection value is unavailable",
+                     vpiNotice);
+          return false;
+        }
+      } else if (current.info.kind == vpiConstant || frozenCall) {
         VPIFrozenValue frozen{};
         if (talos_rt_cached_vpi_frozen_value(
                 handle->owner->context, current.cursor, &frozen) != TALOS_RT_OK)
