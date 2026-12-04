@@ -9,6 +9,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NativeAOTAnalysis.h"
@@ -82,22 +83,61 @@ void markInlineWordImports(sim::SimFuncOp body) {
           call, UnitAttr::get(body.getContext()));
 }
 
-// A source observer can read the generated image if every input it can read
-// is published at its only store in an activation. A plain port-copy process
-// establishes this by construction. The effect graph includes writes through
-// callees and spawned processes; unresolved storage aliases retain the
-// separate canonical publication image (1800-2023 4.6(a), 9.4.2, 16.12).
+// Each storage input has a known HDL writer, and every writer publishes it
+// in the only store of a copy activation or constant port initialization.
+// For a net, the same guarantee requires one whole-wire contribution updated
+// by an immediate copy or constant drive that also publishes the resolved
+// value (IEEE 1800-2023 6.6.1, 9.4.2, 16.12; lrm-2023.txt:5342,14750,28807).
 bool assertionInputsAreCopies(
     sim::SimDesignOp design, const DenseSet<uint64_t> &storageInputs,
-    const DenseSet<uint64_t> &netInputs,
+    const DenseSet<uint64_t> &netInputs, const NativeStateLayout &layout,
     const analysis::HandleDataflowAnalysis &provenance,
     const DenseMap<Operation *, analysis::CaptureCopyProcess> &copies,
     const DenseSet<Operation *> &constantPorts) {
-  if (storageInputs.empty() || !netInputs.empty())
+  if (storageInputs.empty() && netInputs.empty())
     return false;
+  DenseMap<uint64_t, const NativeStateLayout::Driver *> inputDrivers;
+  if (!netInputs.empty()) {
+    for (uint64_t input : netInputs)
+      if (!layout.isolatedSingleDriverNets.contains(input))
+        return false;
+    DenseSet<uint64_t> drivers;
+    for (const auto &driver : layout.driverLayouts)
+      if (netInputs.contains(driver.netId)) {
+        inputDrivers.try_emplace(driver.netId, &driver);
+        drivers.insert(driver.id);
+      }
+    // The graph's immediate drives omit delayed contributions and direct
+    // resolved-net stores. Reject either if it can reach a predicate input.
+    auto complete = design.walk([&](Operation *op) {
+      if (auto write = dyn_cast<sim::SimNetWriteOp>(op)) {
+        auto owner = write->getParentOfType<sim::SimFuncOp>();
+        if (!owner)
+          return WalkResult::interrupt();
+        auto fact = provenance.derive(owner).lookup(write.getNet());
+        return fact.descriptor && !netInputs.contains(*fact.descriptor)
+                   ? WalkResult::advance()
+                   : WalkResult::interrupt();
+      }
+      if (!isa<sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
+               sim::SimDriverDriveInertialStrengthPairOp,
+               sim::SimDriverDriveInertialPathStrengthPairOp,
+               sim::SimDriverDriveDelayedNetOp>(op))
+        return WalkResult::advance();
+      for (Value operand : op->getOperands())
+        if (isa<sim::DriverType>(operand.getType())) {
+          auto id = analysis::getStaticDriverID(operand);
+          if (!id || drivers.contains(*id))
+            return WalkResult::interrupt();
+        }
+      return WalkResult::advance();
+    });
+    if (complete.wasInterrupted())
+      return false;
+  }
   SymbolTable symbols(design);
   analysis::FormalEffectResolver formals(design, provenance);
-  DenseSet<uint64_t> forwarded;
+  DenseSet<uint64_t> forwardedStorage, forwardedNets;
   for (Attribute node : design.getComputeGraphAttr().getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
     if (!fragment)
@@ -112,18 +152,38 @@ bool assertionInputsAreCopies(
         continue;
       if (effect.getResource() == Resource::Unknown)
         return false;
-      if (effect.getResource() != Resource::Storage)
+      if (effect.getResource() != Resource::Storage &&
+          (netInputs.empty() || effect.getResource() != Resource::Net))
         continue;
       bool valid = true;
       auto check = [&](uint64_t id, schedule::ComputeEffectAttr actual) {
-        if (actual.getResource() != Resource::Storage ||
-            !storageInputs.contains(id))
+        bool storage = actual.getResource() == Resource::Storage &&
+                       storageInputs.contains(id);
+        bool net =
+            actual.getResource() == Resource::Net && netInputs.contains(id);
+        if (!storage && !net)
           return;
         auto writer =
             symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
-        valid &= writer &&
-                 (copies.contains(writer) || constantPorts.contains(writer));
-        forwarded.insert(id);
+        if (storage) {
+          valid &= writer &&
+                   (copies.contains(writer) || constantPorts.contains(writer));
+          forwardedStorage.insert(id);
+        } else {
+          const auto *driver = inputDrivers.lookup(id);
+          auto drive = writer ? analysis::getNetCopyDrive(writer)
+                              : sim::SimDriverDriveOp{};
+          auto target =
+              drive ? analysis::getExactStaticDriverTarget(drive.getDriver())
+                    : std::nullopt;
+          valid &= driver && target && target->id == driver->id &&
+                   !target->lowBit && actual.getEffect() == Kind::Drive &&
+                   !actual.getDynamic() && !actual.getDeferred() &&
+                   actual.getLow() == 0 && actual.getWidth() == driver->width &&
+                   !schedule::has<schedule::Field::DeferNetResolution>(drive) &&
+                   !sim::has<sim::metadata::UserNetRawDrive>(drive);
+          forwardedNets.insert(id);
+        }
       };
       if (effect.getTarget() == Target::Descriptor)
         check(effect.getDescriptor(), effect);
@@ -135,7 +195,8 @@ bool assertionInputsAreCopies(
         return false;
     }
   }
-  return forwarded.size() == storageInputs.size();
+  return forwardedStorage.size() == storageInputs.size() &&
+         forwardedNets.size() == netInputs.size();
 }
 
 /// These waits are arbitrated after Active/Inactive/NBA by the runtime. In
@@ -1380,11 +1441,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       // A read-only client cannot add a writer. Read callbacks revoke plane
       // sharing before dispatch (38.15, 38.36), so the same per-input
       // publication proof can serve the dormant and lifecycle-only cases.
-      bool copies =
-          !vpi.allowsWrite() && !saif::has<saif::Output>(module) &&
-          assertionInputsAreCopies(metadataDesign, assertionStorageInputs,
-                                   assertionNetInputs, provenanceAnalysis,
-                                   copyActivations, constantPortInitializers);
+      bool copies = !vpi.allowsWrite() && !saif::has<saif::Output>(module) &&
+                    assertionInputsAreCopies(
+                        metadataDesign, assertionStorageInputs,
+                        assertionNetInputs, *stateLayout, provenanceAnalysis,
+                        copyActivations, constantPortInitializers);
       schedule::set<schedule::Field::EvalAssertionObservers>(
           module, BoolAttr::get(module.getContext(), copies));
       if (detailedTiming)

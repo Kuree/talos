@@ -9,26 +9,35 @@ using namespace mlir;
 
 namespace talos::analysis {
 
-std::optional<CaptureCopyProcess>
-getCaptureCopyProcess(sim::SimFuncOp function) {
+static sim::SimSuspendChangeOp getCopyProcessWait(sim::SimFuncOp function) {
   if (function.isExternal() ||
       function.getHomeRegion() != sim::EventRegion::Active ||
       (function.getEntryKind() != sim::EntryKind::PortInput &&
        function.getEntryKind() != sim::EntryKind::PortOutput &&
        function.getEntryKind() != sim::EntryKind::Continuous) ||
       function.getBody().getBlocks().size() != 2)
-    return std::nullopt;
+    return {};
   Block &entry = function.getBody().front();
   Block &body = function.getBody().back();
   auto branch = dyn_cast<cf::BranchOp>(entry.getTerminator());
   if (!llvm::hasSingleElement(entry) || !branch || branch.getDest() != &body ||
       body.getNumArguments() != 0)
-    return std::nullopt;
+    return {};
   auto wait = dyn_cast<sim::SimSuspendChangeOp>(body.getTerminator());
   if (!wait || wait.getContinuation() != &body ||
       !wait.getContinuationOperands().empty())
-    return std::nullopt;
+    return {};
 
+  return wait;
+}
+
+std::optional<CaptureCopyProcess>
+getCaptureCopyProcess(sim::SimFuncOp function) {
+  auto wait = getCopyProcessWait(function);
+  if (!wait)
+    return std::nullopt;
+  Block &entry = function.getBody().front();
+  Block &body = *wait->getBlock();
   Value source, destination;
   if (body.getOperations().size() == 3) {
     auto load = dyn_cast<sim::SimRefLoadOp>(body.front());
@@ -77,16 +86,69 @@ bool isCaptureCopyProcess(sim::SimFuncOp function) {
   return getCaptureCopyProcess(function).has_value();
 }
 
-bool isConstantPortInitializer(sim::SimFuncOp function) {
+// Capture specialization can replace a function argument with a fixed lookup.
+static SmallVector<Operation *, 4> copyOperations(Block &block,
+                                                  bool skipLookups) {
+  SmallVector<Operation *, 4> ops;
+  for (Operation &op : block)
+    if (!skipLookups || !isa<sim::SimContextStorageOp, sim::SimContextNetOp,
+                             sim::SimContextDriverOp>(op))
+      ops.push_back(&op);
+  return ops;
+}
+
+template <typename Write>
+static Write getConstantPortWrite(sim::SimFuncOp function, bool skipLookups) {
   if (function.isExternal() || !llvm::hasSingleElement(function.getBody()) ||
       function.getEntryKind() != sim::EntryKind::PortInitialize)
-    return false;
-  Block &entry = function.getBody().front();
-  if (entry.getOperations().size() != 3 ||
-      !entry.front().hasTrait<OpTrait::ConstantLike>() ||
-      !isa<sim::SimReturnOp>(entry.getTerminator()))
-    return false;
-  auto store = dyn_cast<sim::SimRefStoreOp>(*std::next(entry.begin()));
-  return store && store.getValue().getDefiningOp() == &entry.front();
+    return {};
+  auto ops = copyOperations(function.getBody().front(), skipLookups);
+  if (ops.size() != 3 || !ops.front()->hasTrait<OpTrait::ConstantLike>() ||
+      !isa<sim::SimReturnOp>(ops.back()))
+    return {};
+  auto write = dyn_cast<Write>(ops[1]);
+  return write && write.getValue().getDefiningOp() == ops.front() ? write
+                                                                  : Write{};
 }
+
+bool isConstantPortInitializer(sim::SimFuncOp function) {
+  return static_cast<bool>(getConstantPortWrite<sim::SimRefStoreOp>(
+      function, /*skipLookups=*/false));
+}
+
+sim::SimDriverDriveOp getNetCopyDrive(sim::SimFuncOp function) {
+  if (function.getHomeRegion() != sim::EventRegion::Active)
+    return {};
+  if (function.getEntryKind() == sim::EntryKind::PortInitialize)
+    return getConstantPortWrite<sim::SimDriverDriveOp>(function,
+                                                       /*skipLookups=*/true);
+  auto wait = getCopyProcessWait(function);
+  if (!wait)
+    return {};
+  auto ops = copyOperations(*wait->getBlock(), /*skipLookups=*/true);
+  if (ops.size() < 3)
+    return {};
+  auto drive = dyn_cast<sim::SimDriverDriveOp>(ops[ops.size() - 2]);
+  if (!drive)
+    return {};
+  Value value = drive.getValue();
+  // Packed views and two-to-four-state promotion preserve the loaded bits.
+  for (Operation *conversion :
+       llvm::reverse(ArrayRef(ops).drop_front().drop_back(2))) {
+    if (!isa<sim::SimLogicFromBitsOp, sim::SimPackedFlattenOp,
+             sim::SimPackedUnflattenOp>(conversion) ||
+        conversion->getResult(0) != value)
+      return {};
+    value = conversion->getOperand(0);
+  }
+  if (auto load = dyn_cast<sim::SimRefLoadOp>(ops.front()))
+    return load.getReference() == wait.getWatched() && load.getResult() == value
+               ? drive
+               : sim::SimDriverDriveOp{};
+  if (auto read = dyn_cast<sim::SimNetReadOp>(ops.front()))
+    if (read.getNet() == wait.getWatched() && read.getResult() == value)
+      return drive;
+  return {};
+}
+
 } // namespace talos::analysis

@@ -9,9 +9,8 @@
 // runtime subscription, so the net can participate in the shared calendar.
 // CALENDAR: talos eval runtime-calendar eligibility: island=1 exact=1 observers=1 {{.*}} eligible=1
 
-// The non-copy clock process writes storage descriptor 0, which shares its id
-// with the net. With VPI off, the net input itself rules out the storage-copy
-// certificate.
+// The non-copy clock process writes storage descriptor 0. The equal net
+// descriptor is undriven and cannot use that write as a publication proof.
 // COLLISION: talos eval assertion inputs: roots=1 forwarded=0
 // CERTIFICATE: schedule.eval.assertion_observers = false
 
