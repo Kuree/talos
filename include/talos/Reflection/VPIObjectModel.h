@@ -30,6 +30,14 @@ inline constexpr unsigned vpiPrimitiveDelayMaxArity(uint32_t kind,
   }
 }
 
+// IEEE 1800-2023 37.42: the call kinds that return a value. Only these can be
+// expression operands (37.59).
+inline constexpr bool isVPIFunctionCall(uint32_t kind) {
+  return kind == uint32_t(VPIObjectKind::FuncCall) ||
+         kind == uint32_t(VPIObjectKind::MethodFuncCall) ||
+         kind == uint32_t(VPIObjectKind::SysFuncCall);
+}
+
 inline constexpr bool isVPIAssertionFormal(uint32_t kind) {
   return kind == uint32_t(VPIObjectKind::PropFormalDecl) ||
          kind == uint32_t(VPIObjectKind::SeqFormalDecl);

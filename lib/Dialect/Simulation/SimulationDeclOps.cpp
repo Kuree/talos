@@ -905,10 +905,7 @@ LogicalResult SimVPICallDeclOp::verify() {
   if (bool(getTypeAttr()) != bool(getVpiTypeAttr()))
     return emitOpError("call result type requires its VPI type semantics");
   if (auto type = getType()) {
-    if (getStatementId() ||
-        (getVpiKind() != static_cast<uint32_t>(Kind::FuncCall) &&
-         getVpiKind() != static_cast<uint32_t>(Kind::MethodFuncCall) &&
-         getVpiKind() != static_cast<uint32_t>(Kind::SysFuncCall)))
+    if (getStatementId() || !reflection::isVPIFunctionCall(getVpiKind()))
       return emitOpError("only an expression function call has a result type");
     if (!type->isF64() &&
         (!getPackedScalarType(*type) || !getPackedWidth(*type).value_or(0)))

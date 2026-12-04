@@ -7050,8 +7050,7 @@ bool knownExpressionInteger(__vpiHandle *handle,
 bool unretainedCallValue(__vpiHandle *handle) {
   const auto type = vpiTypeForHandle(handle);
   if (handle->form != VPIObjectForm::Design ||
-      (type != vpiFuncCall && type != vpiMethodFuncCall &&
-       type != vpiSysFuncCall))
+      !talos::reflection::isVPIFunctionCall(type))
     return false;
   VPIExpressionInfo expression{};
   if (type == vpiSysFuncCall &&

@@ -5606,7 +5606,7 @@ bool validateExpressions(
       // A call leaf is a match item (16.11) of a projection, or a typed
       // function call operand (37.59). Either is a call in the same scope.
       if (talos::reflection::isVPIMatchCall(leaf.kind) ||
-          leaf.kind == uint32_t(Kind::SysFuncCall)) {
+          talos::reflection::isVPIFunctionCall(leaf.kind)) {
         uint32_t packed = 0;
         if (!isObjectOffset(database, leaf.cursor) ||
             !packedObjectReferenceForCursor(database, leaf.cursor, packed) ||
@@ -9361,9 +9361,7 @@ bool validateDatabaseImpl(const Database &database) {
         unclaimedMatchCalls.insert(packed);
       } else if (talos::reflection::unpackTableIndexKind(packed) ==
                      TableKind::Object &&
-                 (kind == uint32_t(Kind::FuncCall) ||
-                  kind == uint32_t(Kind::MethodFuncCall) ||
-                  kind == uint32_t(Kind::SysFuncCall))) {
+                 talos::reflection::isVPIFunctionCall(kind)) {
         operandCalls.insert(packed);
       }
       uint32_t initializer = 0;
