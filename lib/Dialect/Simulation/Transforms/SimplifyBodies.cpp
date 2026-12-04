@@ -283,10 +283,13 @@ DenseSet<Operation *> getClearTerminationEntries(
   }
   return clearEntries;
 }
-void removeDeadPrivateStores(sim::SimDesignOp design) {
+void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
   DenseSet<uint64_t> candidates;
+  // A VPI application can observe the current value of a retained variable
+  // even if no HDL instruction reads it (IEEE 1800-2023 37.3.5 and 38.15).
   for (auto storage : design.getOps<sim::SimStorageDeclOp>())
     if (sim::has<sim::metadata::SubroutineStorage>(storage) &&
+        !(vpiReadable && storage.getVpiTypeAttr()) &&
         isa<IntegerType, sim::LogicType>(storage.getType()))
       candidates.insert(storage.getId());
   if (candidates.empty())
@@ -756,7 +759,7 @@ struct TalosSimSimplifyBodiesPass
       }
     });
     if (canonicalWrites)
-      removeDeadPrivateStores(design);
+      removeDeadPrivateStores(design, vpi != "off");
   }
 };
 } // namespace
