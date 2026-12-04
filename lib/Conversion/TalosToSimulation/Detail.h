@@ -454,7 +454,7 @@ getSemanticSelectionLayout(::mlir::Type type);
 
 /// A packed integral semantic type: an integral or logic element, possibly
 /// within packed arrays.
-bool isPackedIntegralSemanticType(::mlir::Type type, bool includeTime = false);
+bool isPackedIntegralSemanticType(::mlir::Type type);
 /// A real or realtime semantic type.
 bool isRealSemanticType(::mlir::Type type);
 

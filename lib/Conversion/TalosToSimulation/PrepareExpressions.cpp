@@ -21,15 +21,17 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-bool isPackedIntegralSemanticType(Type type, bool includeTime) {
+// IEEE 1800-2023 6.11.1: integral types include every integer data type of
+// Table 6-8, among them the 64-bit unsigned time.
+bool isPackedIntegralSemanticType(Type type) {
   for (;;) {
     if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))
       type = array.getElementType();
     else if (auto array = dyn_cast<semantic::PackedArrayType>(type))
       type = array.getElementType();
     else
-      return isa<semantic::IntegralType, semantic::LogicType>(type) ||
-             (includeTime && isa<semantic::TimeType>(type));
+      return isa<semantic::IntegralType, semantic::LogicType,
+                 semantic::TimeType>(type);
   }
 }
 
@@ -820,9 +822,7 @@ VPIExpressionMaterializer::resolveImpl(
   // User-defined system functions are not lowered here.
   bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
                             ownerKind == uint32_t(Kind::SysTaskCall);
-  auto integral = [systemCallArgument](Type type) {
-    return isPackedIntegralSemanticType(type, systemCallArgument);
-  };
+  auto integral = isPackedIntegralSemanticType;
   auto binary64 = isRealSemanticType;
   bool clockingSkew = reflection::isVPIClockingSkewSlot(ownerKind, selector);
   struct Planned {
