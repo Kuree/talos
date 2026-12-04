@@ -735,13 +735,12 @@ struct VPIState {
   std::unordered_map<uint64_t, std::vector<uint64_t>> frameStacks;
   std::unordered_map<uint64_t, std::vector<VPIFrameCall>> frameCalls;
 
-  // Overrides exist only for checks changed by a VPI client. A dedicated
-  // mutex publishes an entire pair (and its alternatives) together.
+  // Overrides exist only for objects changed by a VPI client; only
+  // vpi_get_delays and vpi_put_delays read them (evaluations read the delay
+  // cells). A dedicated mutex publishes an entire pair (and its alternatives)
+  // together.
   std::mutex timingLimitsMutex;
-  std::atomic<bool> hasTimingLimitOverrides{false};
   std::unordered_map<uint64_t, VPITimingLimitBanks> timingLimitOverrides;
-
-  std::atomic<bool> hasPrimitiveDelayOverrides{false};
   std::unordered_map<uint64_t, VPITimingLimitBanks> primitiveDelayOverrides;
 
   uint64_t runtimeObserverCallbacks = 0;
@@ -19862,7 +19861,7 @@ static VPITimingLimitBanks originalTimingLimits(const VPIFrozenValue &value,
 
 static bool timingLimitOverride(VPIState *state, uint64_t identity,
                                 VPITimingLimitBanks &limits) {
-  if (!state || !state->hasTimingLimitOverrides.load(std::memory_order_acquire))
+  if (!state)
     return false;
   std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
   auto found = state->timingLimitOverrides.find(identity);
@@ -19983,8 +19982,7 @@ static void getBankedDelays(__vpiHandle *check, p_vpi_delay destination,
   VPITimingLimitBanks changed;
   bool overridden = false;
   if (value.kindAndFlags & timingCheckWritePhaseMask) {
-    if (primitive &&
-        state->hasPrimitiveDelayOverrides.load(std::memory_order_acquire)) {
+    if (primitive) {
       if (auto actor = talos_rt_cached_vpi_primitive_delay_actor(
               state->context, check->cursor)) {
         std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
@@ -19994,8 +19992,7 @@ static void getBankedDelays(__vpiHandle *check, p_vpi_delay destination,
           overridden = true;
         }
       }
-    } else if (!primitive &&
-               state->hasTimingLimitOverrides.load(std::memory_order_acquire)) {
+    } else {
       talos_rt_design_info_v1 info{};
       if (!infoFor(check, info))
         return;
@@ -20224,12 +20221,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
                 static_cast<uint64_t>(next.ticks[next.active][slot])) !=
             TALOS_RT_OK)
           error = "could not store VPI delay cell";
-      if (!error) {
+      if (!error)
         overrides.insert_or_assign(identity, next);
-        (primitive ? state->hasPrimitiveDelayOverrides
-                   : state->hasTimingLimitOverrides)
-            .store(true, std::memory_order_release);
-      }
     }
   }
   TALOS_RT_CATCH_ALL {
