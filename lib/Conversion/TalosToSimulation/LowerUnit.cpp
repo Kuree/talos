@@ -4648,9 +4648,6 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       Value fallDelay;
       Value turnoffDelay;
       auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
-      if (delayCells && timingPathDelays)
-        return function.emitError(
-            "VPI-writable primitive delays cannot follow path timing");
       if (timingPathDelays) {
         riseDelay = (*timingPathDelays)[0];
         fallDelay = (*timingPathDelays)[1];
@@ -6971,6 +6968,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   auto materializeTimingPathPlans = [&]() -> LogicalResult {
     if (allTimingPathRules.empty())
       return success();
+    // Every path plan schedules with the path's delays, so it would never
+    // read the cells of delays VPI may write (IEEE 1800-2023 38.32); such a
+    // primitive is never writable.
+    if (sim::has<sim::metadata::VpiDelayCells>(function))
+      return function.emitError(
+          "VPI-writable primitive delays cannot follow path timing");
     bool keyed = allTimingPathRules.front().driverNodeID.has_value();
     if (llvm::any_of(allTimingPathRules, [&](const TimingPathRuleState &rule) {
           return rule.driverNodeID.has_value() != keyed;

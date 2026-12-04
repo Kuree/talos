@@ -1864,9 +1864,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         Value fallDelay;
         Value turnoffDelay;
         auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
-        if (delayCells && timingPathDelays)
-          return function.emitError(
-              "VPI-writable primitive delays cannot follow path timing");
         if (timingPathDelays) {
           riseDelay = (*timingPathDelays)[0];
           fallDelay = (*timingPathDelays)[1];
