@@ -20122,18 +20122,6 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       return;
     identity = info.handle.id;
   }
-  // The executing code loads a writable primitive's active rise, fall and
-  // turn-off delays, or a timing check's active limits, from its cells (see
-  // talos_rt_v1_vpi_bind_delay_cells).
-  auto cells = boundDelayCells(context,
-                               primitive ? TALOS_RT_VPI_DELAY_CELL_PRIMITIVE
-                                         : TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK,
-                               identity);
-  if (!cells || cells->second != (primitive ? 3 : count)) {
-    setError(state, "VPI-writable object has no executable delay cells",
-             vpiInternal);
-    return;
-  }
   uint64_t unit = 1, quantum = 1;
   if (source->time_type == vpiScaledRealTime) {
     int32_t precision = 0;
@@ -20177,6 +20165,16 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
   const char *error = nullptr;
   TALOS_RT_TRY {
     ContextTransaction transaction(context);
+    auto cells = boundDelayCells(
+        context,
+        primitive ? TALOS_RT_VPI_DELAY_CELL_PRIMITIVE
+                  : TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK,
+        identity);
+    if (!cells || cells->second != (primitive ? 3 : count)) {
+      setError(state, "VPI-writable object has no executable delay cells",
+               vpiInternal);
+      return;
+    }
     std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
     auto &overrides = primitive ? state->primitiveDelayOverrides
                                 : state->timingLimitOverrides;
@@ -20207,6 +20205,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       next.available |= 1u << bank;
     }
     if (!error) {
+      // Allocate the override before changing any executable state.
+      overrides.insert_or_assign(identity, next);
       // IEEE 1800-2023 38.32 sets an object's delays but does not address
       // transitions already scheduled with the old ones. Talos (an
       // implementation choice) schedules the primitive's next output change
@@ -20215,14 +20215,12 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       // it was scheduled with. A timing check compares its next event with
       // the new limits. The context transaction serializes these stores with
       // every evaluation, so no code reads a partly published bank.
-      for (uint64_t slot = 0; slot != cells->second && !error; ++slot)
-        if (talos_rt_store_vpi_delay_cell(
-                context, context->vpiDelayCellBits[cells->first + slot],
-                static_cast<uint64_t>(next.ticks[next.active][slot])) !=
-            TALOS_RT_OK)
-          error = "could not store VPI delay cell";
-      if (!error)
-        overrides.insert_or_assign(identity, next);
+      for (uint64_t slot = 0; slot != cells->second; ++slot) {
+        [[maybe_unused]] auto status = talos_rt_store_vpi_delay_cell(
+            context, context->vpiDelayCellBits[cells->first + slot],
+            static_cast<uint64_t>(next.ticks[next.active][slot]));
+        assert(status == TALOS_RT_OK && "delay cell range validated at bind");
+      }
     }
   }
   TALOS_RT_CATCH_ALL {
