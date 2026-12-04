@@ -19715,10 +19715,13 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
   uint64_t map =
       hasMap ? detail::readU64LE(value.payload + value.payloadSize - 8) : 0;
 
-  // §38.10 requests transition groups in source order. An explicit smaller
-  // arity can select rise/fall or the first six transitions of a longer tuple.
-  // A common delay or common turn-off slot requires that the corresponding
-  // transitions actually agree.
+  // IEEE 1800-2023 38.10: "For path delay objects, the no_of_delays value
+  // shall be 1, 2, 3, 6, or 12", whatever count describes the path; only a
+  // timing check's count shall match its limits. Which transitions a count
+  // reports is not stated. Talos chooses the first `count` transitions in
+  // Table 30-2 order, the ones a description with that many values names, in
+  // its order: a path described with that count reads back exactly, and any
+  // other path reports those transitions rather than an error.
   std::array<std::array<int64_t, 12>, 12> banks;
   std::array<unsigned, 9> requested{};
   unsigned loaded = 0;
@@ -19746,15 +19749,6 @@ static void getModulePathDelays(__vpiHandle *path, p_vpi_delay destination) {
         ticks[transition] = detail::readU64LE(encoded + transition * 8);
       auto &transitions = banks[index];
       transitions = talos::timing::expandPathDelays(ticks.data(), storedCount);
-      if ((count == 1 && !std::all_of(transitions.begin(), transitions.end(),
-                                      [&](int64_t tick) {
-                                        return tick == transitions[0];
-                                      })) ||
-          (count == 3 && transitions[2] != transitions[4])) {
-        setError(state, "VPI module-path transitions have no common delay",
-                 vpiNotice);
-        return;
-      }
       loaded |= 1u << index;
     }
   }

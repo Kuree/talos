@@ -3432,8 +3432,31 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     checkDelays(parallel, 2, true, true,
                 {3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 4000,
                  4000, 4000, 4000, 4000, 4000, 4000, 4000, 4000});
-    checkDelays(parallel, 1, false, false, {});
+    // Every legal count reports the first transitions in Table 30-2 order
+    // (01, 10, 0z, z1, 1z, z0, then the x transitions of Table 30-3).
+    checkDelays(parallel, 1, false, false, {3000});
+    checkDelays(parallel, 3, false, false, {3000, 4000, 3000});
     checkDelays(parallel, 4, false, false, {});
+    checkDelays(parallel, 6, false, false,
+                {3000, 4000, 3000, 3000, 4000, 4000});
+    checkDelays(parallel, 12, false, false,
+                {3000, 4000, 3000, 3000, 4000, 4000, 3000, 3000, 4000, 4000,
+                 4000, 3000});
+    // vpi_get_delays checks the time format and the array before the path.
+    std::array<s_vpi_time, 2> untouched{};
+    untouched.fill({vpiSuppressTime, 0, UINT32_MAX, 0});
+    s_vpi_delay invalid{};
+    invalid.da = untouched.data();
+    invalid.no_of_delays = 2;
+    invalid.time_type = vpiSuppressTime + 1; // Not in Figure 38-3.
+    vpi_get_delays(parallel, &invalid);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
+    for (const auto &time : untouched)
+      EXPECT_EQ(time.low, UINT32_MAX);
+    invalid.time_type = vpiSimTime;
+    invalid.da = nullptr;
+    vpi_get_delays(parallel, &invalid);
+    EXPECT_EQ(vpi_chk_error(nullptr), vpiError);
     auto selectedInput = scan(vpiModPathIn, parallel);
     auto selectedOutput = scan(vpiModPathOut, parallel);
     ASSERT_EQ(selectedInput.size(), 1u);
@@ -3523,7 +3546,9 @@ TEST(GeneratedDesignDatabase, ModulePathRelations) {
     checkDelays(edgePath, 6, true, false,
                 {6000, 1000, 2000, 7000, 1000, 2000, 8000, 1000, 2000, 9000,
                  1000, 2000, 10000, 1000, 2000, 11000, 1000, 2000});
-    checkDelays(edgePath, 3, false, false, {});
+    checkDelays(edgePath, 1, false, false, {6000});
+    checkDelays(edgePath, 2, false, false, {6000, 7000});
+    checkDelays(edgePath, 3, false, false, {6000, 7000, 8000});
     constexpr std::array<std::array<uint32_t, 3>, 6> delayCorners{
         {{6000, 6000, 6000},
          {7000, 7000, 7000},
