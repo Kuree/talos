@@ -530,6 +530,7 @@ using DelayQuantum = TalosSimulationDialect::DelayQuantumAttrHelper;
 using DelayScale = TalosSimulationDialect::DelayScaleAttrHelper;
 using DelayedNet = TalosSimulationDialect::DelayedNetAttrHelper;
 using InitiallyUndriven = TalosSimulationDialect::InitiallyUndrivenAttrHelper;
+using InitialValue = TalosSimulationDialect::InitialValueAttrHelper;
 using InitialDriverX = TalosSimulationDialect::InitialDriverXAttrHelper;
 using InterconnectLeafPath =
     TalosSimulationDialect::InterconnectLeafPathAttrHelper;
@@ -707,6 +708,7 @@ using VpiExpressionIdentifier =
 using VpiStatementId = TalosSimulationDialect::VpiStatementIdAttrHelper;
 using VpiCallSite = TalosSimulationDialect::VpiCallSiteAttrHelper;
 using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
+using VpiDelayCells = TalosSimulationDialect::VpiDelayCellsAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;
 using VpiDeclaredType = TalosSimulationDialect::VpiDeclaredTypeAttrHelper;
 using VpiEnumTypespec = TalosSimulationDialect::VpiEnumTypespecAttrHelper;

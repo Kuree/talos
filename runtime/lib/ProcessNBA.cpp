@@ -17,7 +17,6 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
-#include "VPITimingCheckAccess.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -1467,8 +1466,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     uint64_t codeUnit, uint32_t component, uint32_t flags, uint64_t riseDelay,
     uint64_t fallDelay, uint64_t turnoffDelay, const uint8_t *value,
     const uint8_t *unknown) {
-  talos_rt_apply_vpi_primitive_delays(context, codeUnit, riseDelay, fallDelay,
-                                      turnoffDelay);
   if (context && context->saifReferenceModel)
     riseDelay = fallDelay = turnoffDelay = 0;
   if (!context || !context->execution || !valuePlane || bitWidth == 0 ||
@@ -2332,8 +2329,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     const uint8_t *lowValue, const uint8_t *lowUnknown,
     const uint8_t *highValue, const uint8_t *highUnknown,
     const uint8_t *transitionValue, const uint8_t *transitionUnknown) {
-  talos_rt_apply_vpi_primitive_delays(context, codeUnit, riseDelay, fallDelay,
-                                      turnoffDelay);
   if (context && context->saifReferenceModel)
     riseDelay = fallDelay = turnoffDelay = 0;
   if (!context || !context->execution || !valuePlane || !unknownPlane ||

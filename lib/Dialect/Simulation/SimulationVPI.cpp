@@ -4,6 +4,7 @@
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/VPIObjectModel.h"
+#include "talos/Runtime/Runtime.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -457,6 +458,156 @@ std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type) {
     return std::nullopt;
   }
   llvm_unreachable("unhandled VPI semantic typespec kind");
+}
+
+std::optional<VPIDelayCellOwner>
+getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor) {
+  VPIDelayCellOwner owner;
+  auto delays =
+      anchor->getAttrOfType<mlir::DenseI64ArrayAttr>("vpi_primitive_delays");
+  auto actor =
+      anchor->getAttrOfType<mlir::IntegerAttr>("vpi_primitive_delay_code_unit");
+  if (!delays || !actor ||
+      !anchor->hasAttr("vpi_primitive_delay_write_policy") ||
+      delays.empty() || delays.size() > 3)
+    return std::nullopt;
+  // IEEE 1800-2023 28.16: one delay serves every transition; with two, the
+  // turn-off delay is the lesser. The cells hold the expanded rise, fall
+  // and turn-off delays the inertial driver takes.
+  int64_t rise = delays[0];
+  int64_t fall = delays.size() == 1 ? rise : delays[1];
+  int64_t turnoff = delays.size() == 1   ? rise
+                    : delays.size() == 2 ? std::min(rise, fall)
+                                         : delays[2];
+  owner.kind = TALOS_RT_VPI_DELAY_CELL_PRIMITIVE;
+  owner.identity = actor.getValue().getZExtValue();
+  owner.delays = {rise, fall, turnoff};
+  return owner;
+}
+
+mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
+  struct Placed {
+    uint64_t first;
+    uint64_t count;
+    SimVPIObjectAnchorOp anchor;
+    VPIDelayCellOwner owner;
+  };
+  llvm::SmallVector<Placed> placed;
+  VPIDelayCellTable table;
+  for (auto anchor : design.getOps<SimVPIObjectAnchorOp>()) {
+    auto cells = sim::get<metadata::VpiDelayCells>(anchor);
+    if (!cells)
+      continue;
+    auto owner = getVPIDelayCellOwner(anchor);
+    if (!owner)
+      return anchor.emitOpError(
+          "delay cells require a VPI-writable primitive or timing check");
+    if (cells.size() != owner->delays.size())
+      return anchor.emitOpError("requires one delay cell per writable delay");
+    placed.push_back(
+        {table.cells.size(), owner->delays.size(), anchor, *owner});
+    for (int64_t cell : cells.asArrayRef())
+      table.cells.push_back(static_cast<uint64_t>(cell));
+  }
+  llvm::sort(placed, [](const Placed &left, const Placed &right) {
+    return std::make_pair(left.owner.kind, left.owner.identity) <
+           std::make_pair(right.owner.kind, right.owner.identity);
+  });
+  for (auto [index, entry] : llvm::enumerate(placed)) {
+    if (index && placed[index - 1].owner.kind == entry.owner.kind &&
+        placed[index - 1].owner.identity == entry.owner.identity)
+      return entry.anchor.emitOpError(
+          "delay cells require one writable object per identity");
+    static_assert(TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS == 4,
+                  "owner records are {kind, identity, first, count}");
+    llvm::append_range(table.owners,
+                       llvm::ArrayRef<uint64_t>{entry.owner.kind,
+                                                entry.owner.identity,
+                                                entry.first, entry.count});
+  }
+  return table;
+}
+
+llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design) {
+  llvm::DenseSet<uint64_t> storages;
+  for (auto anchor : design.getOps<SimVPIObjectAnchorOp>())
+    if (auto cells = get<metadata::VpiDelayCells>(anchor))
+      storages.insert(cells.asArrayRef().begin(), cells.asArrayRef().end());
+  return storages;
+}
+
+mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
+getVPIDelayCellArguments(SimFuncOp function) {
+  llvm::SmallVector<mlir::BlockArgument, 3> arguments;
+  auto cells = get<metadata::VpiDelayCells>(function);
+  if (!cells)
+    return arguments;
+  if (function.getBody().empty())
+    return mlir::failure();
+  mlir::Block &entry = function.getBody().front();
+  for (int64_t cell : cells.asArrayRef()) {
+    // Storage IDs are unique only among storages: a net or driver capture
+    // may carry the same descriptor ID.
+    auto captured = llvm::find_if(entry.getArguments(), [&](auto argument) {
+      unsigned index = argument.getArgNumber();
+      auto kind = function.getArgAttrOfType<CaptureKindAttr>(
+          index, metadata::CaptureKind::getNameStr());
+      auto id = function.getArgAttrOfType<mlir::IntegerAttr>(
+          index, metadata::DescriptorId::getNameStr());
+      return kind && kind.getValue() == CaptureKind::Storage && id &&
+             id.getValue().getZExtValue() == static_cast<uint64_t>(cell);
+    });
+    if (captured == entry.args_end())
+      return mlir::failure();
+    arguments.push_back(*captured);
+  }
+  return arguments;
+}
+
+mlir::LogicalResult verifyVPIDelayCells(SimDesignOp design) {
+  auto table = buildVPIDelayCellTable(design);
+  if (mlir::failed(table))
+    return mlir::failure();
+  if (table->cells.empty())
+    return mlir::success();
+  llvm::DenseMap<uint64_t, SimStorageDeclOp> storages;
+  for (auto storage : design.getOps<SimStorageDeclOp>())
+    storages[storage.getId()] = storage;
+  llvm::DenseMap<uint64_t, SimVPIObjectAnchorOp> cellOwners;
+  for (auto anchor : design.getOps<SimVPIObjectAnchorOp>()) {
+    auto cells = sim::get<metadata::VpiDelayCells>(anchor);
+    if (!cells)
+      continue;
+    auto owner = getVPIDelayCellOwner(anchor);
+    for (auto [cell, delay] : llvm::zip(cells.asArrayRef(), owner->delays)) {
+      if (!cellOwners.try_emplace(cell, anchor).second)
+        return anchor.emitOpError("shares a delay cell with another object");
+      // An object VPI never writes loads exactly the delays it would have
+      // compiled without VPI.
+      auto storage = storages.lookup(cell);
+      auto initial = storage ? sim::get<metadata::InitialValue>(storage)
+                             : mlir::IntegerAttr{};
+      if (!storage || storage.getLifetime() != Lifetime::Design ||
+          !storage.getType().isInteger(64) || !initial ||
+          initial.getValue().getSExtValue() != delay)
+        return anchor.emitOpError(
+            "delay cells must be design i64 storage starting at the delays");
+    }
+  }
+  for (auto function : design.getOps<SimFuncOp>()) {
+    auto cells = sim::get<metadata::VpiDelayCells>(function);
+    if (!cells)
+      continue;
+    auto anchor = cellOwners.lookup(cells[0]);
+    if (!anchor || sim::get<metadata::VpiDelayCells>(anchor) != cells)
+      return function.emitOpError("reads delay cells no anchor owns");
+    auto owner = getVPIDelayCellOwner(anchor);
+    if (owner->kind == TALOS_RT_VPI_DELAY_CELL_PRIMITIVE &&
+        function.getCodeUnitId() != owner->identity)
+      return function.emitOpError(
+          "reads the delay cells of another primitive's actor");
+  }
+  return mlir::success();
 }
 
 } // namespace talos::sim

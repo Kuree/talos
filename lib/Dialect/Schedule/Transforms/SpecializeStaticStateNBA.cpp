@@ -9,6 +9,7 @@
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -197,13 +198,19 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
     nbaRoots.push_back(static_cast<int64_t>(effect.getDescriptor()));
   }
 
+  // IEEE 1800-2023 38.32: the only writer of a delay cell, vpi_put_delays,
+  // stores the runtime and the generated planes together, and no SystemVerilog
+  // or VPI name reaches a cell, so no put, force or release (38.34, 10.6.2)
+  // leaves its generated plane stale: its loads need no publication guard.
+  llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
   SmallVector<Attribute> roots;
   for (sim::SimStorageDeclOp storage : storages) {
     bool stateSpecialized = stateEligible.contains(storage.getId());
     auto width = storageRootWidths.find(storage.getId());
     bool guarded =
-        stateSpecialized && (vpi.requiresPublicationGuards() || guardAllRoots ||
-                             overrideRoots.contains(storage.getId()));
+        stateSpecialized && !delayCells.contains(storage.getId()) &&
+        (vpi.requiresPublicationGuards() || guardAllRoots ||
+         overrideRoots.contains(storage.getId()));
     roots.push_back(schedule::StaticStateRootAttr::get(
         design.getContext(), storage.getId(),
         width == storageRootWidths.end() ? 0 : width->second,

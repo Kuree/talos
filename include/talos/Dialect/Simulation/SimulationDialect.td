@@ -419,6 +419,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$initial_driver_x,
     // Private value storage backing an input wire starts undriven (Z).
     "::mlir::UnitAttr":$initially_undriven,
+    // A 2-state integer storage's value in the initial state image, in place
+    // of zero. The image is in place before VPI starts and before any process
+    // runs; a VPI delay cell starts at its object's compiled delay.
+    "::mlir::IntegerAttr":$initial_value,
     // A fixed unpacked `interconnect` can acquire a distinct data/net type for
     // every leaf (IEEE 1800 6.6.8). Prepare represents those typeless
     // structural aggregates as independent typed descriptors and freezes the
@@ -621,6 +625,13 @@ def TalosSimulationDialect : Dialect {
     "::mlir::FlatSymbolRefAttr":$vpi_call_site,
     // Exact net whose generated call invokes its retained resolution function.
     "::mlir::IntegerAttr":$vpi_resolution_net,
+    // The storage IDs of the --vpi=full delay cells, 2-state i64 words of the
+    // design's state, that hold the active delays of a VPI-writable primitive
+    // (rise, fall, turn-off) or timing check (its limits in argument order)
+    // (IEEE 1800-2023 38.32). On the object's anchor they are the words
+    // vpi_put_delays stores; on a code unit, the words that unit loads instead
+    // of constant delays.
+    "::mlir::DenseI64ArrayAttr":$vpi_delay_cells,
     // Exact declaration and remapped source type retained until unit lowering.
     "::mlir::FlatSymbolRefAttr":$vpi_local,
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,

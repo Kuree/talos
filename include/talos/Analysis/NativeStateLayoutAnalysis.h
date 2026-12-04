@@ -9,6 +9,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 
 #include <array>
@@ -41,6 +42,8 @@ struct NativeStateLayoutAnalysis {
     // Retain the source field boundaries for native packed access units.
     mlir::Type type;
     bool initiallyUndriven = false;
+    // A 2-state storage's declared initial value (`initial_value`).
+    std::optional<llvm::APInt> initialValue;
   };
   struct Net {
     uint64_t id;

@@ -24,6 +24,7 @@
 #include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
@@ -10939,6 +10940,62 @@ void TalosSimPreparePass::runOnOperation() {
   if (invalid)
     return abort();
 
+  // IEEE 1800-2023 38.32: under --vpi=full, each gate whose delays VPI may
+  // rewrite keeps its active delays in cells: 2-state i64 storage words that
+  // start at its compiled delays in the initial state image and that
+  // vpi_put_delays stores. The gate's actor captures the cells and loads them
+  // where it would use constant delays.
+  llvm::DenseMap<Operation *,
+                 SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
+      delayCellCaptures;
+  auto allocateDelayCells =
+      [&](sim::SimVPIObjectAnchorOp anchor,
+          Operation *reader) -> FailureOr<DenseI64ArrayAttr> {
+    auto owner = sim::getVPIDelayCellOwner(anchor);
+    if (!owner) {
+      anchor.emitOpError("delay cells require a VPI-writable delay");
+      return failure();
+    }
+    auto existing = sim::get<sim::metadata::VpiDelayCells>(anchor);
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(anchor);
+    Type i64 = builder.getI64Type();
+    SmallVector<int64_t, 3> ids;
+    for (auto [slot, delay] : llvm::enumerate(owner->delays)) {
+      std::string path =
+          (anchor.getSymName() + ".$vpi_delay_cell_" + Twine(slot)).str();
+      if (existing) {
+        delayCellCaptures[reader].push_back({path, descriptors.at(path)});
+        continue;
+      }
+      if (descriptors.count(path) || nextStorageId == UINT64_MAX) {
+        anchor.emitOpError("VPI delay cell has no unique storage");
+        return failure();
+      }
+      uint64_t id = nextStorageId++;
+      DescriptorInfo cell{DescriptorInfo::Kind::Storage, id,
+                          anchor.getEnclosingScopeId(), i64,
+                          sim::NetResolutionKind::Wire};
+      cell.rootType = i64;
+      descriptors[path] = cell;
+      auto storage = sim::SimStorageDeclOp::create(
+          builder, anchor.getLoc(), id, anchor.getEnclosingScopeId(), i64,
+          sim::Lifetime::Design, builder.getStringAttr(path),
+          builder.getStringAttr("__talos_vpi_delay_cell"),
+          schedule::ComputeObservabilityKindAttr{},
+          sim::VPITypeSemanticsAttr{});
+      sim::set<sim::metadata::InitialValue>(storage,
+                                            builder.getI64IntegerAttr(delay));
+      ids.push_back(static_cast<int64_t>(id));
+      delayCellCaptures[reader].push_back({path, cell});
+    }
+    if (existing)
+      return existing;
+    auto cells = builder.getDenseI64ArrayAttr(ids);
+    sim::set<sim::metadata::VpiDelayCells>(anchor, cells);
+    return cells;
+  };
+  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
   if (preserveVPIMethodBindings) {
     SymbolTableCollection primitiveSymbols;
     llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> primitiveCodeUnits;
@@ -11000,9 +11057,16 @@ void TalosSimPreparePass::runOnOperation() {
       const auto *gate = subtype ? reflection::findVPIBuiltinPrimitive(
                                        std::string_view(subtype.getValue()))
                                  : nullptr;
+      // The delay cells start from the reflected delays, so the actor must
+      // schedule with exactly those (no composed path or net delay).
+      auto ownDelays = source.getDelayFsAttr();
+      bool reflectsOwnDelays =
+          ownDelays ? ownDelays == delays
+                    : delays.asArrayRef() == ArrayRef<int64_t>{0};
       if (!enableVPITimingWrites || !gate || gate->value >= 25 ||
           !source->hasAttr("vpi_primitive_enable_delay_writes") ||
-          mergedPathDrivers.contains(source) || frozenTimingRules.count(source))
+          mergedPathDrivers.contains(source) ||
+          frozenTimingRules.count(source) || !reflectsOwnDelays)
         continue;
       auto actorDrivers = continuousDrivers.find(source);
       if (actorDrivers == continuousDrivers.end())
@@ -11045,8 +11109,12 @@ void TalosSimPreparePass::runOnOperation() {
       }
       actor->setAttr("vpi_primitive_delay_source",
                      FlatSymbolRefAttr::get(anchor));
+      auto cells = allocateDelayCells(anchor, unit.source);
+      if (failed(cells))
+        return abort();
+      primitiveDelayCells[unit.id] = *cells;
       // The same inertial site handles initial zero delays and any later
-      // change. No runtime override storage exists until a client writes.
+      // change, reading the delays from the cells.
       if (!source.getDelayFs())
         source->setAttr("delay_fs", builder.getDenseI64ArrayAttr({0}));
     }
@@ -11073,6 +11141,10 @@ void TalosSimPreparePass::runOnOperation() {
                                        descriptors, builder))))
     return abort();
   auto &unitCaptures = preparedCaptures->descriptors;
+  // Only the image initializes a cell and only VPI writes it, so a cell read
+  // orders no unit after another.
+  for (auto &[reader, cells] : delayCellCaptures)
+    llvm::append_range(unitCaptures[reader], cells);
   auto &unitReadCaptures = preparedCaptures->readDescriptors;
   auto &unitWrittenCaptures = preparedCaptures->writtenDescriptors;
   auto &unitLocals = preparedCaptures->locals;
@@ -12256,6 +12328,8 @@ void TalosSimPreparePass::runOnOperation() {
         bindingAttr, delayScaleAttr, delayQuantumAttr,
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(unit.id))};
+    if (auto cells = primitiveDelayCells.lookup(unit.id))
+      functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
       if (auto identity = unit.source->getAttrOfType<IntegerAttr>(
               "talos.vpi_timing_write_identity"))

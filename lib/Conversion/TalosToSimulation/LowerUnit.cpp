@@ -19,6 +19,7 @@
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -3491,6 +3492,41 @@ LogicalResult UnitLowering::lowerSequence(ArrayRef<Operation *> operations) {
   return success();
 }
 
+FailureOr<SmallVector<Value, 3>>
+UnitLowering::loadVPIDelayCells(DenseI64ArrayAttr cells, Location location) {
+  auto arguments = sim::getVPIDelayCellArguments(function);
+  Type i64 = builder.getI64Type();
+  if (failed(arguments) || arguments->size() != cells.size() ||
+      llvm::any_of(*arguments, [&](BlockArgument argument) {
+        auto type = dyn_cast<sim::RefType>(argument.getType());
+        return !type || type.getElementType() != i64;
+      }))
+    return function.emitError("VPI delay cells are not captured i64 storage");
+  SmallVector<Value, 3> loaded;
+  for (BlockArgument argument : *arguments)
+    loaded.push_back(
+        sim::SimRefLoadOp::create(builder, location, i64, argument));
+  return loaded;
+}
+
+FailureOr<std::array<Value, 3>>
+UnitLowering::loadVPIGateDelays(DenseI64ArrayAttr cells, Location location) {
+  if (cells.size() != 3)
+    return function.emitError(
+        "a VPI-writable gate has rise, fall and turn-off delay cells");
+  FailureOr<SmallVector<Value, 3>> ticks = loadVPIDelayCells(cells, location);
+  if (failed(ticks))
+    return failure();
+  // The cells hold design-precision ticks, the unit of a time.
+  Type time = sim::TimeType::get(function.getContext());
+  std::array<Value, 3> delays;
+  for (auto [delay, tick] : llvm::zip(delays, *ticks))
+    delay = sim::SimTimeScaleOp::create(builder, location, time, tick,
+                                        builder.getI64IntegerAttr(1),
+                                        builder.getBoolAttr(false));
+  return delays;
+}
+
 LogicalResult UnitLowering::lowerPrimitive(StringRef name,
                                            ArrayRef<Operation *> operations,
                                            Value previousUdpInputs,
@@ -4615,10 +4651,22 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       Value riseDelay;
       Value fallDelay;
       Value turnoffDelay;
+      auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
+      if (delayCells && timingPathDelays)
+        return function.emitError(
+            "VPI-writable primitive delays cannot follow path timing");
       if (timingPathDelays) {
         riseDelay = (*timingPathDelays)[0];
         fallDelay = (*timingPathDelays)[1];
         turnoffDelay = (*timingPathDelays)[2];
+      } else if (delayCells) {
+        // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
+        // active rise, fall and turn-off delays from the gate's cells.
+        auto loaded = loadVPIGateDelays(delayCells, location);
+        if (failed(loaded))
+          return failure();
+        std::tie(riseDelay, fallDelay, turnoffDelay) =
+            std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
       } else {
         ArrayRef<int64_t> values = delays.asArrayRef();
         int64_t rise = values[0];

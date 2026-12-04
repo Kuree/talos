@@ -4,8 +4,10 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Parser/Parser.h"
+#include "talos/Analysis/NativeStateLayoutAnalysis.h"
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPITimingCheck.h"
 #include "talos/Runtime/StableHash.h"
@@ -227,11 +229,73 @@ TEST(GeneratedDesignDatabase, CompoundEventConditions) {
   checkEventConditions(1);
 }
 
+// The --vpi=full delay cells the generated main would bind: the state bit
+// offset of each cell and the owner records (see
+// talos_rt_v1_vpi_bind_delay_cells), with the compiled delays the state image
+// starts the cells at.
+struct DelayCellFixture {
+  std::vector<uint64_t> cellBits;
+  std::vector<uint64_t> initial;
+  std::vector<uint64_t> owners;
+  talos_rt_context *context = nullptr;
+
+  talos_rt_status bind(talos_rt_context *target) {
+    context = target;
+    return talos_rt_v1_vpi_bind_delay_cells(
+        target, cellBits.data(), cellBits.size(), owners.data(),
+        owners.size() / TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS);
+  }
+  // Starts the cells at their compiled delays, as the state image does
+  // before VPI starts, and binds them.
+  talos_rt_status start(talos_rt_context *target) {
+    for (auto [bit, ticks] : llvm::zip(cellBits, initial))
+      if (talos_rt_status status =
+              talos_rt_store_vpi_delay_cell(target, bit, ticks);
+          status != TALOS_RT_OK)
+        return status;
+    return bind(target);
+  }
+  // The state word at bit `bit` of the bound context's state.
+  uint64_t word(uint64_t bit) const {
+    uint64_t value = 0;
+    for (unsigned index = 0; index != 64; ++index) {
+      uint64_t absolute = bit + index;
+      value |= ((context->stateValue[absolute / 64] >> (absolute % 64)) & 1)
+               << index;
+    }
+    return value;
+  }
+  // Every cell's state word, in cell order.
+  std::vector<uint64_t> words() const {
+    std::vector<uint64_t> result;
+    for (uint64_t bit : cellBits)
+      result.push_back(word(bit));
+    return result;
+  }
+  // Whether some owner's cells hold exactly `expected`.
+  bool holds(llvm::ArrayRef<uint64_t> expected) const {
+    if (!context)
+      return false;
+    for (size_t index = 0; index != owners.size();
+         index += TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS) {
+      if (owners[index + 3] != expected.size())
+        continue;
+      bool equal = true;
+      for (auto [slot, ticks] : llvm::enumerate(expected))
+        equal &= word(cellBits[owners[index + 2] + slot]) == ticks;
+      if (equal)
+        return true;
+    }
+    return false;
+  }
+};
+
 static void
 encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
                           talos_rt_execution_descriptor_v1 &execution,
                           const char *profile = "full",
-                          std::string_view protectedStatement = {}) {
+                          std::string_view protectedStatement = {},
+                          DelayCellFixture *delayCells = nullptr) {
   using namespace talos;
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
@@ -255,6 +319,23 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
       }
     });
     ASSERT_EQ(marked, 1u);
+  }
+  if (delayCells) {
+    auto table = sim::buildVPIDelayCellTable(design);
+    ASSERT_TRUE(mlir::succeeded(table));
+    auto layout = analysis::NativeStateLayoutAnalysis::compute(*module);
+    ASSERT_TRUE(mlir::succeeded(layout));
+    llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
+    for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+      storages[storage.getId()] = storage;
+    for (uint64_t cell : table->cells) {
+      auto offset = layout->storageOffsets.find(cell);
+      auto initial = sim::get<sim::metadata::InitialValue>(storages[cell]);
+      ASSERT_TRUE(offset != layout->storageOffsets.end() && initial);
+      delayCells->cellBits.push_back(offset->second);
+      delayCells->initial.push_back(initial.getValue().getZExtValue());
+    }
+    delayCells->owners.assign(table->owners.begin(), table->owners.end());
   }
   SimulationBytecodeOptions options;
   options.vpi = profile;
@@ -2695,8 +2776,9 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
   const char *profile = std::getenv("TALOS_TEST_VPI");
   ASSERT_NE(profile, nullptr);
   bool writable = std::string_view(profile) == "full";
+  DelayCellFixture delayCells;
   ASSERT_NO_FATAL_FAILURE(
-      encodeSourceTimingFixture(encoded, execution, profile));
+      encodeSourceTimingFixture(encoded, execution, profile, {}, &delayCells));
   if (writable) {
     auto invalidActor = encoded.designDatabase;
     HeaderView header(invalidActor.data());
@@ -2737,6 +2819,7 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
             TALOS_RT_OK);
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(delayCells.start(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
@@ -2805,6 +2888,8 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
   if (writable) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(gate, 3, false, {13, 16, 19});
+    // The executing actor reads the active bank from its cells.
+    EXPECT_TRUE(delayCells.holds({13, 16, 19}));
     write.mtm_flag = false;
     write.no_of_delays = 2;
     times[0].low = 4;
@@ -2812,6 +2897,8 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     vpi_put_delays(gate, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(gate, 3, true, {11, 12, 4, 14, 15, 9, 17, 18, 4});
+    EXPECT_FALSE(delayCells.holds({13, 16, 19}));
+    EXPECT_TRUE(delayCells.holds({4, 9, 4}));
     vpi_put_delays(composed, &write);
     EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
     check(composed, 3, false, {2, 3, 2});
@@ -2829,9 +2916,11 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     times[0].low = 31;
     times[2].high = UINT32_MAX;
     times[2].low = UINT32_MAX;
+    std::vector<uint64_t> published = delayCells.words();
     vpi_put_delays(gate, &write);
     EXPECT_NE(vpi_chk_error(nullptr), 0);
     check(gate, 3, false, {4, 9, 4});
+    EXPECT_EQ(delayCells.words(), published);
   } else {
     EXPECT_NE(vpi_chk_error(nullptr), 0);
     check(gate, 3, false, {3, 6, 9});
@@ -2851,14 +2940,16 @@ TEST(GeneratedDesignDatabase, PrimitiveAuthoredDelays) {
   const char *profile = std::getenv("TALOS_TEST_VPI");
   ASSERT_NE(profile, nullptr);
   bool writable = std::string_view(profile) == "full";
+  DelayCellFixture delayCells;
   ASSERT_NO_FATAL_FAILURE(
-      encodeSourceTimingFixture(encoded, execution, profile));
+      encodeSourceTimingFixture(encoded, execution, profile, {}, &delayCells));
 
   talos_rt_context *raw = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &raw),
             TALOS_RT_OK);
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       guard(raw, talos_rt_v1_context_destroy);
+  ASSERT_EQ(delayCells.start(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_startup(raw, nullptr, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_end_compile(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
@@ -3073,6 +3164,7 @@ TEST(GeneratedDesignDatabase, PrimitiveAuthoredDelays) {
     vpi_put_delays(first, &write);
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     checkTicks(first, {11, 19, 11});
+    EXPECT_TRUE(delayCells.holds({11, 19, 11}));
     checkTicks(other, {3000, fall, 7000});
     compare(vpi_handle(vpiDelay, first), gateDelay);
     EXPECT_EQ(integerValue(gateItems[0]), 3);

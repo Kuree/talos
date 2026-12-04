@@ -840,6 +840,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
     return found->second + offset;
   };
 
+  // IEEE 1800-2023 38.32: a VPI-writable object's delay cells hold its
+  // delays, not a variable of the design, so neither VPI (37.17) nor a
+  // waveform dump (21.7.1.2) names, reads or writes them.
+  llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
   for (Operation &operation : design.getBody().front()) {
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
       scopes.push_back(scope);
@@ -1182,7 +1186,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                          !owner->second.getStatementScopeIdAttr(),
                          enumConstant});
     } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
-      if (sim::has<sim::metadata::InternalState>(storage))
+      if (sim::has<sim::metadata::InternalState>(storage) ||
+          delayCells.contains(storage.getId()))
         continue;
       if (!isReflectableType(storage.getType()) &&
           !classStaticStorage.contains(storage.getId())) {

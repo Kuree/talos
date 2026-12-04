@@ -8,6 +8,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/LLVM/ClockedGuardLayout.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
@@ -189,6 +190,22 @@ void materializeNativeStatePlanes(ModuleOp module,
       roots[bound.offset] = {bound.width, bound.fourState, bound.fourState};
       continue;
     }
+    // A declared initial value replaces a 2-state storage's zero: its set
+    // bits become one-valued runs.
+    if (bound.initialValue) {
+      const llvm::APInt &bits = *bound.initialValue;
+      roots.erase(bound.offset);
+      for (unsigned position = 0; position != bits.getBitWidth();) {
+        bool value = bits[position];
+        unsigned end = position + 1;
+        while (end != bits.getBitWidth() && bits[end] == value)
+          ++end;
+        roots.emplace(bound.offset + position,
+                      Initial{end - position, value, 0});
+        position = end;
+      }
+      continue;
+    }
     // IEEE 1800-2023 7.2.2: struct member defaults are part of the type's
     // default value, so such storage starts from its exact default planes.
     if (analysis::hasMemberDefaults(bound.type)) {
@@ -322,6 +339,44 @@ void materializeNativeStatePlanes(ModuleOp module,
       LLVM::LLVMArrayType::get(builder.getI64Type(), fills.size()), true,
       LLVM::Linkage::Internal, "__talos_state_initializers_v1",
       DenseIntElementsAttr::get(tensor, ArrayRef<uint64_t>(fills)), 8);
+}
+
+LogicalResult materializeVPIDelayCells(ModuleOp module,
+                                       const NativeStateLayout &stateLayout) {
+  if (module.lookupSymbol(vpiDelayCellsGlobalName))
+    return success();
+  sim::SimDesignOp design;
+  for (auto candidate : module.getOps<sim::SimDesignOp>())
+    design = candidate;
+  if (!design)
+    return success();
+  FailureOr<sim::VPIDelayCellTable> table = sim::buildVPIDelayCellTable(design);
+  if (failed(table))
+    return failure();
+  if (table->cells.empty())
+    return success();
+  SmallVector<uint64_t> cellBits;
+  for (uint64_t cell : table->cells) {
+    auto offset = stateLayout.storageOffsets.find(cell);
+    if (offset == stateLayout.storageOffsets.end())
+      return design.emitOpError("VPI delay cell ")
+             << cell << " has no state layout";
+    cellBits.push_back(offset->second);
+  }
+  OpBuilder builder(module.getContext());
+  builder.setInsertionPointToStart(module.getBody());
+  Location location = design.getLoc();
+  Type i64 = builder.getI64Type();
+  auto global = [&](StringRef name, ArrayRef<uint64_t> values) {
+    auto tensor = RankedTensorType::get({int64_t(values.size())}, i64);
+    LLVM::GlobalOp::create(builder, location,
+                           LLVM::LLVMArrayType::get(i64, values.size()),
+                           /*constant=*/true, LLVM::Linkage::Internal, name,
+                           DenseIntElementsAttr::get(tensor, values), 8);
+  };
+  global(vpiDelayCellsGlobalName, cellBits);
+  global(vpiDelayCellOwnersGlobalName, table->owners);
+  return success();
 }
 
 void assignUnknownSummary(ModuleOp module, NativeStateLayout &layout) {

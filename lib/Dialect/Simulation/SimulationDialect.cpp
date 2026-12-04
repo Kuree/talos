@@ -812,7 +812,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::ContributionMirrorsNet, metadata::ContinuousStore,
       metadata::PowerMonitor, metadata::ComputedPortInput,
       metadata::DelayQuantum, metadata::DelayScale, metadata::DelayedNet,
-      metadata::InitiallyUndriven, metadata::InitialDriverX,
+      metadata::InitiallyUndriven, metadata::InitialValue,
+      metadata::InitialDriverX,
       metadata::InterconnectLeafPath, metadata::InterconnectLeaves,
       metadata::InterconnectNettype, metadata::InterconnectVpiType,
       metadata::MosTopologyIds, metadata::NegativeTimingAdjusted,
@@ -875,6 +876,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiDefinitionMember, metadata::VpiExpressionIdentifier,
       metadata::VpiStatementId, metadata::VpiCallSite,
       metadata::VpiInventoryPruned, metadata::VpiResolutionNet,
+      metadata::VpiDelayCells,
       metadata::VpiLocal, metadata::VpiDeclaredType, metadata::VpiEnumTypespec,
       metadata::VpiStringConstant, metadata::VpiExpressionMemberIndex,
       metadata::VpiFrameInstrumentation, metadata::VpiAutomatic,
@@ -935,6 +937,25 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   auto allOf = [&](auto pred) {
     return llvm::all_of(cast<ArrayAttr>(value), pred);
   };
+  if (name == VpiDelayCells::getNameStr()) {
+    // IEEE 1800-2023 28.16, 31.2: a gate's rise, fall and turn-off delays, or
+    // a timing check's one or two limits, one distinct storage each.
+    auto cells = cast<DenseI64ArrayAttr>(value).asArrayRef();
+    bool distinct = true;
+    for (auto [index, id] : llvm::enumerate(cells))
+      distinct &= id >= 0 && !llvm::is_contained(cells.take_front(index), id);
+    if (!isa<SimVPIObjectAnchorOp, SimFuncOp>(operation) || cells.empty() ||
+        cells.size() > 3 || !distinct)
+      return error() << "requires one to three distinct storage IDs on a VPI "
+                        "anchor or function";
+  }
+  if (name == InitialValue::getNameStr()) {
+    auto storage = dyn_cast<SimStorageDeclOp>(operation);
+    auto type = storage ? dyn_cast<IntegerType>(storage.getType()) : nullptr;
+    if (!type || !type.isSignless() ||
+        cast<IntegerAttr>(value).getType() != type)
+      return error() << "requires a value of its 2-state integer storage's type";
+  }
   if (name == VpiResolutionNet::getNameStr() &&
       (!isa<SimCallOp>(operation) ||
        !cast<IntegerAttr>(value).getType().isInteger(64) ||

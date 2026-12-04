@@ -3581,6 +3581,27 @@ const talos_rt_vpi_object_model_v1 *talos_rt_v1_vpi_object_model(void);
 talos_rt_status talos_rt_v1_vpi_startup(talos_rt_context *context,
                                         const char *const *modules,
                                         uint64_t module_count);
+// IEEE 1800-2023 38.32: under --vpi=full, generated code and bytecode load
+// the active delays of each VPI-writable primitive or timing check from delay
+// cells, 2-state 64-bit words of the design's state that start at the
+// compiled delays (design-precision ticks), and vpi_put_delays stores a
+// replacement there. The generated main binds the cells before VPI startup:
+// `cell_bits` holds each cell's state bit offset, and each owner record is
+// {kind, identity, first cell, cell count}, ordered by kind and then
+// identity: a primitive is identified by its actor's code unit, a timing
+// check by the static object ID its VPI handle carries. Both arrays belong to
+// the caller and must outlive the context.
+enum {
+  TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK = 0,
+  TALOS_RT_VPI_DELAY_CELL_PRIMITIVE = 1,
+  TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS = 4
+};
+talos_rt_status talos_rt_v1_vpi_bind_delay_cells(talos_rt_context *context,
+                                                 const uint64_t *cell_bits,
+                                                 uint64_t cell_count,
+                                                 const uint64_t *owners,
+                                                 uint64_t owner_count);
+
 // Complete elaboration, enter time zero, and finish simulation respectively.
 // These are cold lifecycle boundaries; they never add scheduler polling.
 talos_rt_status talos_rt_v1_vpi_end_compile(talos_rt_context *context);

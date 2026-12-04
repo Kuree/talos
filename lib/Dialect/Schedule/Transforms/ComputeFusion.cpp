@@ -420,7 +420,10 @@ bool isComputeBodyFusionEligibleImpl(
       return;
     }
 
-    if (primitiveDriverOps && isa<sim::SimTimeConstantOp>(operation)) {
+    // IEEE 1800-2023 38.32: a VPI-writable gate loads its active delays
+    // from cells (ordinary loads, above) and scales the ticks to times.
+    if (primitiveDriverOps &&
+        isa<sim::SimTimeConstantOp, sim::SimTimeScaleOp>(operation)) {
       eligible = hasOnlyStaticDigitalOrTimeValues(operation);
       return;
     }

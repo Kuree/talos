@@ -10,6 +10,7 @@
 #include "talos/Analysis/ActivationControlFlow.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 
@@ -97,6 +98,15 @@ public:
         auto argument = dyn_cast<BlockArgument>(handle);
         return argument && argument.getOwner() == &entry;
       };
+      // IEEE 1800-2023 28.16: a gate's delays time the propagation from its
+      // inputs to its output, so the delay cells a VPI-writable gate loads
+      // them from (38.32) are not inputs: a change to them does not evaluate
+      // the gate.
+      auto delayCells = sim::getVPIDelayCellArguments(function);
+      if (failed(delayCells)) {
+        function.emitError("VPI delay cells are not captured storage");
+        return signalPassFailure();
+      }
 
       for (Block &block : function.getBody()) {
         Operation *terminator = block.getTerminator();
@@ -117,7 +127,7 @@ public:
             handle = load.getReference();
           else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
             handle = read.getNet();
-          if (!handle)
+          if (!handle || llvm::is_contained(*delayCells, handle))
             continue;
           if (!isStableDesignHandle(handle)) {
             safe = false;

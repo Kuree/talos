@@ -1862,10 +1862,22 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         Value riseDelay;
         Value fallDelay;
         Value turnoffDelay;
+        auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
+        if (delayCells && timingPathDelays)
+          return function.emitError(
+              "VPI-writable primitive delays cannot follow path timing");
         if (timingPathDelays) {
           riseDelay = (*timingPathDelays)[0];
           fallDelay = (*timingPathDelays)[1];
           turnoffDelay = (*timingPathDelays)[2];
+        } else if (delayCells) {
+          // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
+          // active rise, fall and turn-off delays from the gate's cells.
+          auto loaded = loadVPIGateDelays(delayCells, location);
+          if (failed(loaded))
+            return failure();
+          std::tie(riseDelay, fallDelay, turnoffDelay) =
+              std::tuple((*loaded)[0], (*loaded)[1], (*loaded)[2]);
         } else {
           ArrayRef<int64_t> values = delays.asArrayRef();
           int64_t rise = values[0];

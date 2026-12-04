@@ -18113,6 +18113,25 @@ static talos_rt_status accessState(talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
+talos_rt_status talos_rt_store_vpi_delay_cell(talos_rt_context *context,
+                                              uint64_t stateBit,
+                                              uint64_t ticks) {
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  uint64_t stateBits = context->execution->state_bit_count;
+  if (stateBit > stateBits || stateBits - stateBit < 64)
+    return TALOS_RT_INVALID_HANDLE;
+  // Only this store writes a cell, so the runtime's planes and the generated
+  // ones, which compiled code loads the cell from without a publication
+  // guard, always agree: store both.
+  storePackedState(context->stateValue, stateBit, 64, ticks);
+  storePackedState(context->stateUnknown, stateBit, 64, 0);
+  talos_rt_sync_native_state_range_unlocked(context, stateBit, 64);
+  return TALOS_RT_OK;
+}
+
 talos_rt_status talos_rt_design_state_offset(
     const talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     uint64_t bitOffset, uint64_t *outStateOffset) noexcept {

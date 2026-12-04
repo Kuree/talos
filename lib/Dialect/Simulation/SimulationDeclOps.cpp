@@ -7594,6 +7594,8 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (unit->hasAttr("vpi_primitive_delay_source") &&
         !writablePrimitiveActors.contains(id))
       return unit.emitOpError("primitive delay source has no matching gate");
+  if (failed(verifyVPIDelayCells(*this)))
+    return failure();
   for (auto terminal : vpiAnchors) {
     if (terminal.getVpiKind() !=
         static_cast<uint32_t>(reflection::VPIObjectKind::PrimTerm))

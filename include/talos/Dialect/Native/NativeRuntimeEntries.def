@@ -1331,6 +1331,8 @@ TALOS_NATIVE_RUNTIME(TimeFormat, talos_rt_v1_time_format,
                      SIG(I32, Ptr, I32, I32, Ptr, I64, I32), None)
 TALOS_NATIVE_RUNTIME(TimeScanScale, talos_rt_v1_time_scan_scale,
                      SIG(F64, Ptr, F64, I64, I32), None)
+TALOS_NATIVE_RUNTIME(VpiBindDelayCells, talos_rt_v1_vpi_bind_delay_cells,
+                     SIG(I32, Ptr, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(VpiCallFinish, talos_rt_v1_vpi_call_finish,
                      SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(VpiCallPrepare, talos_rt_v1_vpi_call_prepare,

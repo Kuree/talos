@@ -394,6 +394,37 @@ LogicalResult makeSchedulerMain(ModuleOp module,
       runtimeContext);
   LLVM::ReturnOp::create(builder, location, initialized.getResult());
   builder.setInsertionPointToStart(initializedReady);
+  auto delayCells =
+      module.lookupSymbol<LLVM::GlobalOp>(vpiDelayCellsGlobalName);
+  if (delayCells) {
+    // Bind the delay-cell table before VPI startup, so vpi_put_delays finds
+    // the state words the generated code and bytecode load.
+    auto owners =
+        module.lookupSymbol<LLVM::GlobalOp>(vpiDelayCellOwnersGlobalName);
+    if (!owners)
+      return module.emitError("VPI delay cells have no owner records");
+    auto count = [](LLVM::GlobalOp global) {
+      return cast<LLVM::LLVMArrayType>(global.getGlobalType()).getNumElements();
+    };
+    Value status =
+        LLVM::CallOp::create(
+            builder, location, TypeRange{i32},
+            getNativeRuntimeCallee(context,
+                                   NativeRuntimeEntry::VpiBindDelayCells),
+            ValueRange{
+                runtimeContext,
+                LLVM::AddressOfOp::create(builder, location, delayCells),
+                llvmConstant(builder, location, i64, count(delayCells)),
+                LLVM::AddressOfOp::create(builder, location, owners),
+                llvmConstant(builder, location, i64,
+                             count(owners) /
+                                 TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS)})
+            .getResult();
+    LLVM::CallOp::create(
+        builder, location, TypeRange{},
+        getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+        ValueRange{runtimeContext, status});
+  }
   if (sharedNativeState) {
     Value value = detail::createStatePlaneAddress(builder, location,
                                                   schedule::StatePlane::Value);
@@ -1227,6 +1258,8 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     declareNativeRuntime(module, NativeRuntimeEntry::NativeStateSync);
   if (sharedNativeState)
     declareNativeRuntime(module, NativeRuntimeEntry::NativeStateBindShared);
+  if (module.lookupSymbol(vpiDelayCellsGlobalName))
+    declareNativeRuntime(module, NativeRuntimeEntry::VpiBindDelayCells);
   if (bindStateSpecialization)
     declareNativeRuntime(module,
                          NativeRuntimeEntry::NativeStateBindSpecialization);

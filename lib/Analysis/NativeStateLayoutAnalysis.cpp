@@ -186,6 +186,8 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
     }
     layout.bounds.back().initiallyUndriven =
         sim::has<sim::metadata::InitiallyUndriven>(declaration);
+    if (auto initial = sim::get<sim::metadata::InitialValue>(declaration))
+      layout.bounds.back().initialValue = initial.getValue();
     layout.storage[declaration.getId()] = handle;
     layout.storageOffsets[declaration.getId()] = offset;
     return success();

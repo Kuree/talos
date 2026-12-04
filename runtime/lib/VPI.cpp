@@ -19460,21 +19460,78 @@ extern "C" void talos_rt_v1_vpi_timing_limits(talos_rt_context *context,
   }
 }
 
-void talos_rt_apply_vpi_primitive_delays(talos_rt_context *context,
-                                         uint64_t codeUnit, uint64_t &rise,
-                                         uint64_t &fall, uint64_t &turnoff) {
-  auto *state = context ? static_cast<VPIState *>(context->vpiState) : nullptr;
-  if (!state ||
-      !state->hasPrimitiveDelayOverrides.load(std::memory_order_acquire))
-    return;
-  std::lock_guard<std::mutex> lock(state->timingLimitsMutex);
-  auto found = state->primitiveDelayOverrides.find(codeUnit);
-  if (found == state->primitiveDelayOverrides.end())
-    return;
-  const auto &bank = found->second.ticks[found->second.active];
-  rise = bank[0];
-  fall = bank[1];
-  turnoff = bank[2];
+extern "C" TALOS_VPI_EXPORT talos_rt_status talos_rt_v1_vpi_bind_delay_cells(
+    talos_rt_context *context, const uint64_t *cellBits, uint64_t cellCount,
+    const uint64_t *owners, uint64_t ownerCount) {
+  if (!context || !context->execution || (cellCount && !cellBits) ||
+      (ownerCount && !owners) ||
+      ownerCount > UINT64_MAX / TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS)
+    return TALOS_RT_INVALID_ARGUMENT;
+  // Reject cells that leave the state or share a bit, and a table whose
+  // records are unordered, overlap, or leave the cells, so vpi_put_delays
+  // can trust a binary search and the cell range it finds.
+  std::vector<uint64_t> words;
+  std::vector<std::pair<uint64_t, uint64_t>> ranges;
+  TALOS_RT_TRY {
+    words.assign(cellBits, cellBits + cellCount);
+    ranges.reserve(ownerCount);
+  }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+  uint64_t stateBits = context->execution->state_bit_count;
+  std::sort(words.begin(), words.end());
+  for (size_t index = 0; index != words.size(); ++index)
+    if (words[index] > stateBits || stateBits - words[index] < 64 ||
+        (index && words[index] - words[index - 1] < 64))
+      return TALOS_RT_INVALID_ARGUMENT;
+  for (uint64_t index = 0; index != ownerCount; ++index) {
+    const uint64_t *owner = owners + index * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS;
+    if ((owner[0] != TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK &&
+         owner[0] != TALOS_RT_VPI_DELAY_CELL_PRIMITIVE) ||
+        owner[3] == 0 || owner[2] > cellCount ||
+        owner[3] > cellCount - owner[2])
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (index != 0) {
+      const uint64_t *previous = owner - TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS;
+      if (std::make_pair(previous[0], previous[1]) >=
+          std::make_pair(owner[0], owner[1]))
+        return TALOS_RT_INVALID_ARGUMENT;
+    }
+    ranges.emplace_back(owner[2], owner[3]);
+  }
+  std::sort(ranges.begin(), ranges.end());
+  for (size_t index = 1; index < ranges.size(); ++index)
+    if (ranges[index - 1].first + ranges[index - 1].second >
+        ranges[index].first)
+      return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  context->vpiDelayCellBits = cellBits;
+  context->vpiDelayCellCount = cellCount;
+  context->vpiDelayCellOwners = owners;
+  context->vpiDelayCellOwnerCount = ownerCount;
+  return TALOS_RT_OK;
+}
+
+// The delay cells the generated code reads for one writable object, as
+// {first cell, cell count}.
+static std::optional<std::pair<uint64_t, uint64_t>>
+boundDelayCells(const talos_rt_context *context, uint64_t kind,
+                uint64_t identity) {
+  const uint64_t *begin = context->vpiDelayCellOwners;
+  uint64_t low = 0, high = context->vpiDelayCellOwnerCount;
+  while (low < high) {
+    uint64_t middle = low + (high - low) / 2;
+    const uint64_t *owner = begin + middle * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS;
+    if (std::make_pair(owner[0], owner[1]) < std::make_pair(kind, identity))
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  if (low == context->vpiDelayCellOwnerCount)
+    return std::nullopt;
+  const uint64_t *owner = begin + low * TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS;
+  if (owner[0] != kind || owner[1] != identity)
+    return std::nullopt;
+  return std::make_pair(owner[2], owner[3]);
 }
 
 static void getBankedDelays(__vpiHandle *check, p_vpi_delay destination,
@@ -19656,6 +19713,18 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       return;
     identity = info.handle.id;
   }
+  // The executing code loads a writable primitive's active rise, fall and
+  // turn-off delays from its cells (see talos_rt_v1_vpi_bind_delay_cells).
+  std::optional<std::pair<uint64_t, uint64_t>> cells;
+  if (primitive) {
+    cells = boundDelayCells(context, TALOS_RT_VPI_DELAY_CELL_PRIMITIVE,
+                            identity);
+    if (!cells || cells->second != 3) {
+      setError(state, "VPI-writable primitive has no executable delay cells",
+               vpiInternal);
+      return;
+    }
+  }
   uint64_t unit = 1, quantum = 1;
   if (source->time_type == vpiScaledRealTime) {
     int32_t precision = 0;
@@ -19729,10 +19798,26 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       next.available |= 1u << bank;
     }
     if (!error) {
-      overrides.insert_or_assign(identity, next);
-      (primitive ? state->hasPrimitiveDelayOverrides
-                 : state->hasTimingLimitOverrides)
-          .store(true, std::memory_order_release);
+      // IEEE 1800-2023 38.32 sets an object's delays but does not address
+      // transitions already scheduled with the old ones. Talos (an
+      // implementation choice) schedules the primitive's next output change
+      // with the new active bank, choosing among rise, fall and turn-off as
+      // 28.16 describes, and a transition already scheduled keeps the delay
+      // it was scheduled with. A timing check compares its next event with
+      // the new limits. The context transaction serializes these stores with
+      // every evaluation, so no code reads a partly published bank.
+      for (uint64_t slot = 0; cells && slot != cells->second && !error; ++slot)
+        if (talos_rt_store_vpi_delay_cell(
+                context, context->vpiDelayCellBits[cells->first + slot],
+                static_cast<uint64_t>(next.ticks[next.active][slot])) !=
+            TALOS_RT_OK)
+          error = "could not store VPI delay cell";
+      if (!error) {
+        overrides.insert_or_assign(identity, next);
+        (primitive ? state->hasPrimitiveDelayOverrides
+                   : state->hasTimingLimitOverrides)
+            .store(true, std::memory_order_release);
+      }
     }
   }
   TALOS_RT_CATCH_ALL {

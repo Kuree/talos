@@ -785,6 +785,19 @@ buildNativeStateLayout(mlir::ModuleOp module,
                        const llvm::DataLayout &dataLayout);
 void materializeNativeStatePlanes(mlir::ModuleOp module,
                                   const NativeStateLayout &layout);
+/// The generated --vpi=full delay-cell table (IEEE 1800-2023 38.32): the
+/// state bit offset of each delay cell, the 2-state i64 state word holding one
+/// active delay of a VPI-writable primitive or timing check, and the owner
+/// records the generated main binds with talos_rt_v1_vpi_bind_delay_cells.
+/// Neither exists without such an object, so a design without them lowers
+/// exactly as before.
+inline constexpr llvm::StringLiteral vpiDelayCellsGlobalName =
+    "__talos_vpi_delay_cells";
+inline constexpr llvm::StringLiteral vpiDelayCellOwnersGlobalName =
+    "__talos_vpi_delay_cell_owners";
+mlir::LogicalResult
+materializeVPIDelayCells(mlir::ModuleOp module,
+                         const NativeStateLayout &stateLayout);
 void eliminateTwoStateUnknownPlane(mlir::ModuleOp module);
 using NBAField = schedule::NBAAccumulatorField;
 /// The byte offset of a generated NBA accumulator field in the record

@@ -9,10 +9,13 @@
 #define TALOS_DIALECT_SIMULATION_SIMULATIONVPI_H
 
 #include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include <cstdint>
 #include <optional>
 
 namespace mlir {
+class BlockArgument;
 class Operation;
 class SymbolTableCollection;
 } // namespace mlir
@@ -22,6 +25,7 @@ namespace talos::sim {
 enum class EntryKind : uint32_t;
 class SimCodeUnitDeclOp;
 class SimDesignOp;
+class SimFuncOp;
 class SimScopeDeclOp;
 class SimVPIObjectAnchorOp;
 class VPITypeSemanticsAttr;
@@ -63,6 +67,49 @@ bool areEquivalentVPIRefTypes(VPITypeSemanticsAttr left,
 /// Remove typedef spelling layers recursively while preserving semantic type
 /// identity. Canonical class types use this key; declarations retain aliases.
 VPITypeSemanticsAttr stripVPITypedefAliases(VPITypeSemanticsAttr type);
+
+/// A VPI-writable primitive or timing check whose code reads its active
+/// delays from --vpi=full delay cells (IEEE 1800-2023 38.32): 2-state i64
+/// words of the design's state that the anchor's `vpi_delay_cells` names.
+struct VPIDelayCellOwner {
+  /// TALOS_RT_VPI_DELAY_CELL_PRIMITIVE or _TIMING_CHECK.
+  uint32_t kind = 0;
+  /// The key vpi_put_delays resolves for the object: a primitive's actor
+  /// code unit, or a timing check's static object record ID.
+  uint64_t identity = 0;
+  /// The compile-time active delays in design-precision ticks, one per cell.
+  llvm::SmallVector<int64_t, 3> delays;
+};
+
+/// The delay-cell owner a writable anchor describes, or nullopt when VPI
+/// cannot rewrite the anchor's delays.
+std::optional<VPIDelayCellOwner>
+getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor);
+
+/// The design's delay-cell table: the storage ID of each cell, owner by owner
+/// in anchor order, and owner records {kind, identity, first cell, cell
+/// count} sorted by kind and identity. talos_rt_v1_vpi_bind_delay_cells takes
+/// the records with each cell resolved to its state bit offset. Fails, with
+/// a diagnostic, when an anchor's cells do not match its writable delays.
+struct VPIDelayCellTable {
+  llvm::SmallVector<uint64_t> cells;
+  llvm::SmallVector<uint64_t> owners;
+};
+mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design);
+
+/// The storage IDs of the design's delay cells.
+llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design);
+
+/// The entry arguments through which a code unit reading delay cells
+/// (`vpi_delay_cells`) captures them, in cell order: none for a unit without
+/// cells, and failure when a cell is not a captured storage.
+mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
+getVPIDelayCellArguments(SimFuncOp function);
+
+/// Check the delay table, that each cell is its own design-lifetime i64
+/// storage starting at its owner's compiled delay, and that each code unit
+/// reading cells is the actor of the primitive that owns them.
+mlir::LogicalResult verifyVPIDelayCells(SimDesignOp design);
 
 } // namespace talos::sim
 

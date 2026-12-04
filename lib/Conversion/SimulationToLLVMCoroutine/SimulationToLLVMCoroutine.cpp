@@ -196,6 +196,7 @@ using detail::materializeNativeObserverThunks;
 using detail::materializeNativePeriodicClockPlan;
 using detail::materializeNativeSchedulerGlobals;
 using detail::materializeNativeStatePlanes;
+using detail::materializeVPIDelayCells;
 using detail::NativeDirectFragment;
 using detail::NativeEvalFanoutOwner;
 using detail::NativeEvalFanoutOwnerKind;
@@ -1817,6 +1818,8 @@ LogicalResult NativePipelineAnalysis::initialize() {
                                   runtime::ExecutionFlags::RequireBytecode);
   if (bytecodeOnly) {
     materializeNativeStatePlanes(module, *stateLayout);
+    if (failed(materializeVPIDelayCells(module, *stateLayout)))
+      return failure();
     materializeNativeSchedulerGlobals(module);
     declareNativeRuntimeABI(module);
     if (failed(materializeDPIThunks(module)))
@@ -1928,6 +1931,8 @@ LogicalResult NativePipelineAnalysis::prepareFrameInputs() {
   activationInputs =
       collectNativeActivationInputs(metadataDesign, detailedTiming);
   materializeNativeStatePlanes(module, *stateLayout);
+  if (failed(materializeVPIDelayCells(module, *stateLayout)))
+    return failure();
   materializeNativeSchedulerGlobals(module);
   declareNativeRuntimeABI(module);
   declareProcessSpawnRuntimeABI(module);
