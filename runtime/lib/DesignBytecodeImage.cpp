@@ -224,6 +224,16 @@ bool parseImage(const talos_rt_design_bytecode_entry_v1 &entry, Image &image,
                       kConnectivitySize) ||
       cursor != image.size)
     return rejectImage(__LINE__, "noncanonical bytecode table layout");
+  std::optional<uint32_t> userTaskSlots;
+  for (uint64_t index = 0; index != image.intrinsicCount; ++index) {
+    auto signature = intrinsicAt(image, index);
+    if (signature.id != TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK)
+      continue;
+    if (!userTaskSlots)
+      userTaskSlots = talos_rt_vpi_user_task_slot_count(*execution);
+    if (!userTaskSlots || signature.flags >= *userTaskSlots)
+      return rejectImage(__LINE__, "VPI user system task slot is out of range");
+  }
   return true;
 }
 

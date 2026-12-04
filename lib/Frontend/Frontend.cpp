@@ -1518,10 +1518,11 @@ static std::string spellWrittenSyntax(const slang::syntax::SyntaxNode &root) {
   return text;
 }
 
-// IEEE 1800-2023 36.9.1: a VPI startup routine registers a user-defined system
-// task when the simulator starts, so the compiler cannot know its
-// registration. The call keeps its source arguments unevaluated (36.4, 37.42
-// detail 7: applications read them on demand), and an argument may be empty
+// IEEE 1800-2023 36.9.1 requires system-task registration to occur prior to
+// elaboration or reference resolution. Talos deliberately binds these calls
+// late because it loads the registering VPI library when the simulator starts.
+// The call keeps its source arguments unevaluated (36.4, 37.42 detail 7), and
+// an argument may be empty
 // (37.42 detail 8) or name a scope such as an instance (37.42 vpiArgument).
 class UserSystemTask final : public slang::ast::SystemSubroutine {
 public:

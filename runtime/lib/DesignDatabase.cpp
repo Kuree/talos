@@ -4632,11 +4632,11 @@ bool validateExpressions(
                        code == talos::reflection::vpiPathDelayListOperation;
       // IEEE 1800-2023 37.42 detail 8: null and an omitted argument are whole
       // system call arguments.
-      if (sourceOnly && ordinal != 0 &&
-          ((kind == Kind::Constant &&
-            code == talos::reflection::vpiNullConstant) ||
-           (kind == Kind::Operation &&
-            code == talos::reflection::vpiNullOperation)))
+      bool nullArgument =
+          kind == Kind::Constant && code == talos::reflection::vpiNullConstant;
+      bool omittedArgument = kind == Kind::Operation &&
+                             code == talos::reflection::vpiNullOperation;
+      if ((nullArgument || omittedArgument) && (!sourceOnly || ordinal != 0))
         return false;
       if (delayList && (!sourceOnly || ordinal != 0 || definitionDefault))
         return false;
@@ -5703,6 +5703,15 @@ bool validateExpressions(
     }
     const uint8_t *rootNode = expressionNode(database, recipe, 0);
     Kind rootKind = static_cast<Kind>(read16(rootNode));
+    uint16_t rootCode = read16(rootNode + 2);
+    if (((rootKind == Kind::Constant &&
+          rootCode == talos::reflection::vpiNullConstant) ||
+         (rootKind == Kind::Operation &&
+          rootCode == talos::reflection::vpiNullOperation)) &&
+        ((ownerKind != uint32_t(Kind::SysTaskCall) &&
+          ownerKind != uint32_t(Kind::SysFuncCall)) ||
+         selector != uint16_t(Rel::ArgumentRel) || !iterate))
+      return false;
     bool delayList =
         rootKind == Kind::Operation &&
         read16(rootNode + 2) == talos::reflection::vpiPathDelayListOperation;
@@ -16079,6 +16088,25 @@ talos_rt_cached_vpi_initializer(const talos_rt_context *context,
   return packedObjectReferenceOffset(*database, source, outSource->offset)
              ? TALOS_RT_OK
              : TALOS_RT_INVALID_DESIGN;
+}
+
+std::optional<uint32_t> talos_rt_vpi_user_task_slot_count(
+    const talos_rt_execution_descriptor_v1 &execution) noexcept {
+  if (!(execution.flags & TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE))
+    return 0;
+  Database database;
+  if (!parseHeader(&execution, database))
+    return std::nullopt;
+  using namespace talos::reflection;
+  uint32_t count = 0;
+  for (uint64_t index = 0; index != database.callSiteBindingCount; ++index) {
+    CallSiteBindingView binding(database.data + database.callSiteBindings +
+                                index * kCallSiteBindingSize);
+    if ((binding.getFlags() & callSiteUserSystemTask) &&
+        binding.getReserved() != count++)
+      return std::nullopt;
+  }
+  return count;
 }
 
 talos_rt_status talos_rt_cached_vpi_system_call_sites(

@@ -113,3 +113,33 @@ module {
     simulation.vpi_expression.decl @text id 0 type 7 in 1 owned_by <kind = symbol, symbol = @call> selector 89 iterate ordinal 0 <{source_only}> {simulation.vpi_string_constant}
   }
 }
+
+// -----
+
+module {
+  simulation.design @user_call_cannot_own_null_argument {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    simulation.code_unit.decl 3 in 1 function hierarchy "top.f"
+    simulation.vpi_call.decl @call id 1 in 2 scope 1 type 19 name "f" callee 3
+    // expected-error@+1 {{null and an omitted argument require a source-only system call argument slot}}
+    simulation.vpi_expression.decl @null id 0 type 7 in 1 owned_by <kind = symbol, symbol = @call> selector 89 iterate ordinal 0 <{source_flags = 512 : i32, source_only}>
+    simulation.vpi_relation.decl <kind = symbol, symbol = @call> selector 89 iterate ordinal 0 to <kind = symbol, symbol = @null>
+  }
+}
+
+// -----
+
+module {
+  simulation.design @statement_parent_order {
+    simulation.scope.decl 0 hierarchy "$root"
+    simulation.scope.decl 1 parent 0 hierarchy "top" vpi_kind 32
+    simulation.code_unit.decl 2 in 1 initial hierarchy "top.initial"
+    simulation.statement.decl 11 in 2 scope 1 type 33 name "outer" <{is_scope}>
+    // expected-error@+1 {{parent statement ID must be smaller than its child ID}}
+    simulation.statement.decl 10 in 2 scope 1 type 33 parent 11 name "inner" <{is_scope}>
+    simulation.statement_site.decl 1 on 11 phase 0
+    simulation.statement_site.decl 2 on 10 phase 0
+  }
+}

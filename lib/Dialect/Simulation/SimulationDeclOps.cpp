@@ -674,6 +674,9 @@ LogicalResult SimStatementDeclOp::verify() {
     return emitOpError("code-unit ID must be nonzero");
   if (getParentIdAttr() && *getParentId() == getId())
     return emitOpError("cannot be its own parent");
+  // Per-call VPI frame entry sorts enclosing lexical scopes by statement ID.
+  if (getParentIdAttr() && *getParentId() > getId())
+    return emitOpError("parent statement ID must be smaller than its child ID");
   const auto *kind = reflection::findVPIObjectKind(getVpiKind());
   if (getVpiKind() > UINT16_MAX || !kind ||
       kind->role != reflection::VPIObjectRole::Concrete ||

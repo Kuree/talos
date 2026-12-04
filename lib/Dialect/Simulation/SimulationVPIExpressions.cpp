@@ -528,10 +528,17 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
   bool systemArgument = getSelector() == uint32_t(Relation::ArgumentRel) &&
                         getMode() == VPIRelationMode::Iterate &&
                         !getDefinitionAttr();
-  if ((nullConstant || getOpType() == reflection::vpiNullOperation) &&
-      (!sourceOnly || !systemArgument))
-    return emitOpError("null and an omitted argument require a source-only "
-                       "system call argument slot");
+  if (nullConstant || getOpType() == reflection::vpiNullOperation) {
+    auto call = getOwner().getKind() == VPIObjectRefKind::Symbol
+                    ? SymbolTable::lookupNearestSymbolFrom<SimVPICallDeclOp>(
+                          *this, getOwner().getSymbol())
+                    : SimVPICallDeclOp{};
+    if (!sourceOnly || !systemArgument || !call ||
+        (call.getVpiKind() != uint32_t(Kind::SysTaskCall) &&
+         call.getVpiKind() != uint32_t(Kind::SysFuncCall)))
+      return emitOpError("null and an omitted argument require a source-only "
+                         "system call argument slot");
+  }
   bool minTypMax = getOpType() == reflection::vpiMinTypMaxOperation;
   if (getOpType() == reflection::vpiPathDelayListOperation &&
       (getVpiKind() != uint32_t(Kind::Operation) || !sourceOnly ||

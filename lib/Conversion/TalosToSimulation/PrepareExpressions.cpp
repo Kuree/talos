@@ -795,10 +795,9 @@ VPIExpressionMaterializer::resolveImpl(
       selector == uint32_t(Kind::NamedEvent) &&
       isa<semantic::SVElementSelectExpressionOp>(expression))
     return declarations.resolveNamedEventElement(expression);
-  // An argument of a system task or function call (37.42).
+  // User-defined system functions are not lowered here.
   bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
-                            (ownerKind == uint32_t(Kind::SysTaskCall) ||
-                             ownerKind == uint32_t(Kind::SysFuncCall));
+                            ownerKind == uint32_t(Kind::SysTaskCall);
   auto integral = [systemCallArgument](Type type) {
     for (;;) {
       if (auto array = dyn_cast<semantic::RangedPackedArrayType>(type))

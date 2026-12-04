@@ -5013,6 +5013,8 @@ struct VPISystemCallSite {
   bool isStatement;
   uint32_t userTaskSlot;
 };
+std::optional<uint32_t> talos_rt_vpi_user_task_slot_count(
+    const talos_rt_execution_descriptor_v1 &execution) noexcept;
 talos_rt_status talos_rt_cached_vpi_system_call_sites(
     const talos_rt_context *context,
     std::vector<VPISystemCallSite> &sites) noexcept;

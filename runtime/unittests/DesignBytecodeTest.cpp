@@ -18619,6 +18619,33 @@ TEST(DesignBytecode, ValidatesComparisonResultDomains) {
             TALOS_RT_INVALID_BYTECODE);
 }
 
+TEST(DesignBytecode, RejectsUserTaskSlotOutsideReflectionInventory) {
+  Fixture fixture;
+  fixture.bytecode = makeDynamicScanIntrinsicBytecode(
+      TALOS_RT_INTRINSIC_V1_SCAN_DYNAMIC_VALIDATE);
+  constexpr size_t layouts = 3;
+  constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
+  constexpr size_t intrinsicOffset =
+      functionOffset + 96 + layoutTableSize(layouts) + 2 * 32 + 14 * 8 + 24;
+  constexpr size_t siteOffset = intrinsicOffset + 16;
+  // Keep the well-formed function and replace its intrinsic with the
+  // zero-operand user-task ABI. This fixture's database has no user tasks.
+  put32(fixture.bytecode, intrinsicOffset,
+        TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK);
+  put32(fixture.bytecode, intrinsicOffset + 4, 0);
+  put32(fixture.bytecode, intrinsicOffset + 8, 0);
+  put32(fixture.bytecode, intrinsicOffset + 12, 0);
+  put32(fixture.bytecode, siteOffset + 8, 0);
+  put32(fixture.bytecode, siteOffset + 12, 0);
+  put64(fixture.bytecode, 32, imageChecksum(fixture.bytecode));
+  fixture.execution.bytecode = fixture.bytecode.data();
+  fixture.execution.bytecode_size = fixture.bytecode.size();
+  fixture.execution.checksum = imageChecksum(fixture.bytecode);
+  EXPECT_EQ(talos_rt_validate_design_bytecode(fixture.entry, nullptr, nullptr,
+                                              nullptr),
+            TALOS_RT_INVALID_BYTECODE);
+}
+
 TEST(DesignBytecode, RejectsCorruptDynamicScanIntrinsicSignatures) {
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 96;

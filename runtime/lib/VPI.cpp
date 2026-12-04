@@ -1178,6 +1178,16 @@ VPIState *requireState() {
   return state;
 }
 
+// IEEE 1800-2023 38.37.1 places compiletf while the simulation structure is
+// built. We read 36.10.2's availability at cbEndOfCompile as permitting
+// compiletf to inspect the source without mutating the simulation.
+bool rejectCompiletfMutation(VPIState *state, const char *message) {
+  if (!state || state->phase != VPIPhase::CompilingSystemTasks)
+    return false;
+  setError(state, message);
+  return true;
+}
+
 __vpiHandle *findHandle(vpiHandle opaque) {
   VPIState *state = requireState();
   const uintptr_t token = reinterpret_cast<uintptr_t>(opaque);
@@ -12295,12 +12305,14 @@ talos_rt_status invokeUserSystemTask(VPIState &state, uint32_t slot,
   auto routine = compiling ? registration.compiletf : registration.calltf;
   if (!routine)
     return TALOS_RT_OK;
-  ActiveUserTask active(state, slot);
   talos_rt_status status = TALOS_RT_OK;
   ++state.callbackDepth;
   {
     ManagedRunHoldPause pause;
     ApplicationCallback running(&state);
+    // IEEE 1800-2023 37.42 detail 3: the task invoked this routine. A
+    // value-change callback dispatched after it returns has no such call.
+    ActiveUserTask active(state, slot);
     // IEEE 1800-2023 36.8.4: user_data is the routine's only argument. The
     // routine's C return value carries nothing for a task.
     TALOS_RT_TRY { (void)routine(registration.userData); }
@@ -17868,6 +17880,11 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
                                                     p_vpi_time time,
                                                     PLI_INT32 flags) {
   VPICallScope vpiCallScope;
+  if (rejectCompiletfMutation(
+          currentState(),
+          "vpi_put_value is not available while compiletf runs, before "
+          "cbEndOfCompile"))
+    return nullptr;
   // IEEE 1800-2023 38.34: vpiReturnEvent asks for the event a delay mode
   // schedules; "If the bit mask is not used, or if no delay is used, or if an
   // event is not scheduled, the return value shall be NULL."
@@ -17880,14 +17897,6 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
   __vpiHandle *handle = validate(opaque);
   if (!handle)
     return nullptr;
-  // IEEE 1800-2023 36.10.2: all functionality is available only from the
-  // cbEndOfCompile callbacks on, which run after every compiletf.
-  if (handle->owner->phase == VPIPhase::CompilingSystemTasks) {
-    setError(handle->owner,
-             "vpi_put_value is not available while compiletf runs, before "
-             "cbEndOfCompile");
-    return nullptr;
-  }
   const bool delayed = flags == vpiInertialDelay ||
                        flags == vpiTransportDelay ||
                        flags == vpiPureTransportDelay;
@@ -19563,6 +19572,11 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
                                                 p_vpi_delay source) {
   using namespace talos::reflection;
   VPICallScope vpiCallScope;
+  if (rejectCompiletfMutation(
+          currentState(),
+          "vpi_put_delays is not available while compiletf runs, before "
+          "cbEndOfCompile"))
+    return;
   __vpiHandle *check = validate(opaque);
   if (!check || !allowProtectedSource(check, "vpi_put_delays"))
     return;
@@ -20710,6 +20724,10 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
   switch (operation) {
   case vpiStop:
   case vpiFinish: {
+    if (rejectCompiletfMutation(
+            state, "stop and finish are not available while compiletf runs, "
+                   "before cbEndOfCompile"))
+      break;
     // IEEE 1800-2023 38.4: the diagnostic level is the $stop or $finish
     // argument.
     PLI_INT32 diagnostic = va_arg(arguments, PLI_INT32);
