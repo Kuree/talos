@@ -2113,6 +2113,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   DenseMap<std::pair<Operation *, uint32_t>, uint32_t> netInventoryOrdinals;
   DenseSet<uint64_t> anchoredVariableStorageIDs;
   DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
+  // The vpiScope target of each statement, by statement index.
+  SmallVector<ImageObjectRef> statementScopeRefs;
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects))
       if (auto storage =
@@ -2814,6 +2816,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
               sim::vpiKindForScope(owner), VPIAutomaticRelation::ParentScope)))
         return {};
     }
+    statementScopeRefs.resize(statements.size());
     for (auto [sourceIndex, entry] : llvm::enumerate(statements)) {
       sim::SimStatementDeclOp statement = entry.declaration;
       TableKind targetTable = TableKind::Scope;
@@ -2866,6 +2869,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
             }
           }
       }
+      statementScopeRefs[sourceIndex] = {targetTable, targetIndex, targetKind};
       if (failed(addAutomaticRelation(
               TableKind::Statement, static_cast<uint32_t>(sourceIndex),
               statementKind, targetTable, targetIndex, targetKind,
@@ -4329,22 +4333,24 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint32_t sourceIndex = unpackTableIndex(binding.object);
     const uint32_t callKind = call.getVpiKind();
     // The nearest retained scope owns the occurrence; enclosing expressions
-    // and composite statements do not become false lexical scopes.
+    // and composite statements do not become false lexical scopes. A call in
+    // a statement has that statement's lexical owner, which is the gen scope
+    // of a generated process (IEEE 1800-2023 37.85). A call statement is its
+    // own statement record, so the two vpiScope relations must agree.
     TableKind scopeTable = TableKind::Scope;
     uint32_t scopeIndex = scopeIndices.lookup(call.getScopeId());
     uint32_t scopeKind = sim::vpiKindForScope(scopes[scopeIndex]);
-    for (auto enclosing = call.getEnclosingStatementId(); enclosing;) {
+    if (auto enclosing = call.getEnclosingStatementId()) {
       uint32_t index = statementIndices.lookup(*enclosing);
       auto statement = statements[index].declaration;
-      if (statement.getIsScope()) {
-        scopeTable = TableKind::Statement;
-        scopeIndex = index;
-        scopeKind = statement.getVpiKind();
-        break;
-      }
-      enclosing = statement.getParentId();
-    }
-    if (scopeTable == TableKind::Scope) {
+      ImageObjectRef owner = statement.getIsScope()
+                                 ? ImageObjectRef{TableKind::Statement, index,
+                                                  statement.getVpiKind()}
+                                 : statementScopeRefs[index];
+      scopeTable = owner.table;
+      scopeIndex = owner.index;
+      scopeKind = owner.vpiKind;
+    } else {
       auto source = codeUnitSourceRefs.find(call.getCodeUnitId());
       ImageObjectRef ownerRef =
           source != codeUnitSourceRefs.end()
@@ -4364,13 +4370,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       scopeIndex = initializer->second.index;
       scopeKind = initializer->second.vpiKind;
     }
-    // Statement containment already published this user task's generate
-    // scope. Its physical instance cannot also own its vpiScope relation.
-    bool userTaskHasGenerateScope =
-        call.getUserTaskSlotAttr() && sourceTable == TableKind::Statement &&
-        statements[sourceIndex].hasGeneratedScope;
-    if (!userTaskHasGenerateScope &&
-        findVPITraversal(callKind,
+    if (findVPITraversal(callKind,
                          static_cast<uint32_t>(VPIRelationKind::ScopeRel),
                          VPITraversalMode::Handle) &&
         failed(addRelation(call, sourceTable, sourceIndex, callKind,

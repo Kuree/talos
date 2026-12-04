@@ -3775,6 +3775,32 @@ uint64_t recordedScopeOffset(const Database &database,
   return 0;
 }
 
+// IEEE 1800-2023 37.85: a gen scope contains the processes it generates. The
+// process keeps its instance as physical scope and the gen scope in its
+// retained hierarchy name.
+bool generatedProcessScope(const Database &database, const uint8_t *process,
+                           uint32_t packedScope, uint64_t scopeOffset) {
+  using namespace talos::reflection;
+  TableKind table = unpackTableIndexKind(packedScope);
+  uint64_t offset = 0;
+  if (recordKind(process) != TALOS_RT_DESIGN_RECORD_PROCESS ||
+      (table != TableKind::Object && table != TableKind::StaticObject) ||
+      !packedObjectReferenceOffset(database, packedScope, offset) ||
+      objectReferenceVPIKind(database, offset) !=
+          uint32_t(VPIObjectKind::GenScope) ||
+      recordedScopeOffset(database, table, database.data + offset) !=
+          scopeOffset)
+    return false;
+  const uint8_t *generate = database.data + offset;
+  uint64_t generateName = table == TableKind::StaticObject
+                              ? database.strings + read32(generate + 16)
+                              : read64(generate + 40);
+  std::string_view parentName, processName;
+  return getString(database, generateName, parentName) &&
+         getString(database, read64(process + 40), processName) &&
+         processMatchesGenerateScope(processName, parentName);
+}
+
 bool effectiveStatementScope(const Database &database, uint32_t sourceIndex,
                              talos::reflection::TableKind &targetTable,
                              uint32_t &targetIndex) {
@@ -3825,10 +3851,6 @@ bool effectiveStatementScope(const Database &database, uint32_t sourceIndex,
   }
   if (owner == UINT32_MAX)
     return false;
-  const uint8_t *process =
-      database.data + database.objects + uint64_t{owner} * kObjectSize;
-  if (recordKind(process) != TALOS_RT_DESIGN_RECORD_PROCESS)
-    return false;
   constexpr uint16_t scopeSelector = uint16_t(VPIRelationKind::ScopeRel);
   uint64_t row = lowerBoundRelation(database, TableKind::Statement, sourceIndex,
                                     scopeSelector, false);
@@ -3841,25 +3863,12 @@ bool effectiveStatementScope(const Database &database, uint32_t sourceIndex,
   uint32_t target = edge.getTargetIndexAndTable();
   targetTable = unpackTableIndexKind(target);
   targetIndex = unpackTableIndex(target);
-  uint64_t offset = 0;
-  if ((targetTable != TableKind::Object &&
-       targetTable != TableKind::StaticObject) ||
-      !packedObjectReferenceOffset(database, target, offset) ||
-      objectReferenceVPIKind(database, offset) !=
-          uint32_t(VPIObjectKind::GenScope) ||
-      recordedScopeOffset(database, targetTable, database.data + offset) !=
-          database.scopes + uint64_t{scope} * kScopeSize)
-    return false;
   // Check the independently retained process hierarchy against the selected
   // lexical scope. The relation is produced from the source anchor.
-  const uint8_t *generate = database.data + offset;
-  uint64_t generateName = targetTable == TableKind::StaticObject
-                              ? database.strings + read32(generate + 16)
-                              : read64(generate + 40);
-  std::string_view parentName, processName;
-  return getString(database, generateName, parentName) &&
-         getString(database, read64(process + 40), processName) &&
-         processMatchesGenerateScope(processName, parentName);
+  return generatedProcessScope(
+      database,
+      database.data + database.objects + uint64_t{owner} * kObjectSize, target,
+      database.scopes + uint64_t{scope} * kScopeSize);
 }
 
 // Assertion directives keep the physical instance even when a generate or
@@ -11249,6 +11258,9 @@ bool validateDatabaseImpl(const Database &database) {
           case talos::reflection::TableKind::StaticObject: {
             uint32_t source = 0;
             uint64_t sourceOffset = 0;
+            if (generatedProcessScope(database, owner, packedTarget,
+                                      read64(owner + 16)))
+              break;
             if (!findCallableSource(database, callOwner->second, source,
                                     sourceOffset) ||
                 source != packedTarget)
