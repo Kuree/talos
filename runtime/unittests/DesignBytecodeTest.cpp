@@ -18620,24 +18620,31 @@ TEST(DesignBytecode, ValidatesComparisonResultDomains) {
 }
 
 TEST(DesignBytecode, RejectsUserTaskSlotOutsideReflectionInventory) {
+  using BytecodeHeader = talos_rt_design_bytecode_header_v1;
+  using talos::designbytecode::IntrinsicSignature;
+  using talos::designbytecode::IntrinsicSite;
+  using talos::designbytecode::read64;
   Fixture fixture;
   fixture.bytecode = makeDynamicScanIntrinsicBytecode(
       TALOS_RT_INTRINSIC_V1_SCAN_DYNAMIC_VALIDATE);
-  constexpr size_t layouts = 3;
-  constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
-  constexpr size_t intrinsicOffset =
-      functionOffset + 96 + layoutTableSize(layouts) + 2 * 32 + 14 * 8 + 24;
-  constexpr size_t siteOffset = intrinsicOffset + 16;
+  size_t intrinsicOffset = read64(fixture.bytecode.data() +
+                                  offsetof(BytecodeHeader, intrinsic_offset));
+  size_t siteOffset = read64(fixture.bytecode.data() +
+                             offsetof(BytecodeHeader, site_offset));
   // Keep the well-formed function and replace its intrinsic with the
   // zero-operand user-task ABI. This fixture's database has no user tasks.
-  put32(fixture.bytecode, intrinsicOffset,
+  put32(fixture.bytecode, intrinsicOffset + offsetof(IntrinsicSignature, id),
         TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK);
-  put32(fixture.bytecode, intrinsicOffset + 4, 0);
-  put32(fixture.bytecode, intrinsicOffset + 8, 0);
-  put32(fixture.bytecode, intrinsicOffset + 12, 0);
-  put32(fixture.bytecode, siteOffset + 8, 0);
-  put32(fixture.bytecode, siteOffset + 12, 0);
-  put64(fixture.bytecode, 32, imageChecksum(fixture.bytecode));
+  put32(fixture.bytecode,
+        intrinsicOffset + offsetof(IntrinsicSignature, inputCount), 0);
+  put32(fixture.bytecode,
+        intrinsicOffset + offsetof(IntrinsicSignature, outputCount), 0);
+  put32(fixture.bytecode, intrinsicOffset + offsetof(IntrinsicSignature, flags),
+        0);
+  put32(fixture.bytecode, siteOffset + offsetof(IntrinsicSite, inputCount), 0);
+  put32(fixture.bytecode, siteOffset + offsetof(IntrinsicSite, outputCount), 0);
+  put64(fixture.bytecode, offsetof(BytecodeHeader, checksum),
+        imageChecksum(fixture.bytecode));
   fixture.execution.bytecode = fixture.bytecode.data();
   fixture.execution.bytecode_size = fixture.bytecode.size();
   fixture.execution.checksum = imageChecksum(fixture.bytecode);

@@ -674,9 +674,6 @@ LogicalResult SimStatementDeclOp::verify() {
     return emitOpError("code-unit ID must be nonzero");
   if (getParentIdAttr() && *getParentId() == getId())
     return emitOpError("cannot be its own parent");
-  // Per-call VPI frame entry sorts enclosing lexical scopes by statement ID.
-  if (getParentIdAttr() && *getParentId() > getId())
-    return emitOpError("parent statement ID must be smaller than its child ID");
   const auto *kind = reflection::findVPIObjectKind(getVpiKind());
   if (getVpiKind() > UINT16_MAX || !kind ||
       kind->role != reflection::VPIObjectRole::Concrete ||
@@ -6033,6 +6030,12 @@ LogicalResult SimDesignOp::verifyRegions() {
       }
     }
   }
+  // Per-call VPI frame entry sorts enclosing lexical scopes by statement ID.
+  for (SimStatementDeclOp statement : statementInventory)
+    if (auto parent = statement.getParentId();
+        parent && *parent > statement.getId())
+      return statement.emitOpError(
+          "parent statement ID must be smaller than its child ID");
 
   // Statement relations are an optional, all-or-nothing inventory while the
   // lowering that produces them is introduced. Once present, every statement
