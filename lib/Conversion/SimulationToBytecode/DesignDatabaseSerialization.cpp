@@ -4366,7 +4366,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
       scopeIndex = initializer->second.index;
       scopeKind = initializer->second.vpiKind;
     }
-    if (findVPITraversal(callKind,
+    // Statement containment already published the actual generate scope.
+    // Its physical instance cannot also own the same vpiScope relation.
+    bool statementHasGenerateScope =
+        sourceTable == TableKind::Statement &&
+        statements[sourceIndex].hasGeneratedScope;
+    if (!statementHasGenerateScope &&
+        findVPITraversal(callKind,
                          static_cast<uint32_t>(VPIRelationKind::ScopeRel),
                          VPITraversalMode::Handle) &&
         failed(addRelation(call, sourceTable, sourceIndex, callKind,

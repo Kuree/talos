@@ -11225,7 +11225,17 @@ bool validateDatabaseImpl(const Database &database) {
         const uint8_t *owner = database.data + database.objects +
                                uint64_t{callOwner->second} * kObjectSize;
         uint32_t initializer = 0;
-        if (findInitializerSource(database, read64(owner + 8), initializer)) {
+        if (sourceTable == talos::reflection::TableKind::Statement &&
+            (read16(sourceRecord + 38) &
+             talos::reflection::statementGeneratedScope)) {
+          talos::reflection::TableKind scopeTable;
+          uint32_t scopeIndex = 0;
+          if (!effectiveStatementScope(database, sourceIndex, scopeTable,
+                                       scopeIndex) ||
+              scopeTable != targetTable || scopeIndex != targetIndex)
+            return false;
+        } else if (findInitializerSource(database, read64(owner + 8),
+                                         initializer)) {
           if (initializerSourceScope(database, initializer) != packedTarget)
             return false;
         } else
