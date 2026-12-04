@@ -1,0 +1,2 @@
+// RUN: talos --vpi=full --execution-tier=bytecode %S/vpi-full-gate-designs-start.sv -o %t.bytecode
+// RUN: %t.bytecode | FileCheck %S/vpi-full-gate-designs-start.sv

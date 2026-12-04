@@ -1,7 +1,5 @@
 // RUN: talos --vpi=full --execution-tier=native %s -o %t.native
 // RUN: %t.native | FileCheck %s
-// RUN: talos --vpi=full --execution-tier=bytecode %s -o %t.bytecode
-// RUN: %t.bytecode | FileCheck %s
 
 // IEEE 1800-2023 38.32: under --vpi=full every gate below may have its delays
 // written, so each reads them from delay cells: zero-delay gates in a chain,
