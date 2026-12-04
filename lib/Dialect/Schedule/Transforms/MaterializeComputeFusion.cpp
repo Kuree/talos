@@ -42,6 +42,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -4923,7 +4924,12 @@ FailureOr<sim::SimFuncOp> materializeFusion(
   for (auto [candidateIndex, pair] :
        llvm::enumerate(llvm::zip_equal(candidates, mappings))) {
     auto &[candidate, mapping] = pair;
-    for (Block *source : candidate.bodyBlocks) {
+    // The fused layout keeps the source block order, in which a dominating
+    // definition can follow its use. Clone in depth-first order from the
+    // activation entry so every definition is mapped before its uses.
+    for (Block *source : llvm::depth_first(candidate.body)) {
+      if (source == candidate.wait)
+        continue;
       Block *destination = mapping->lookup(source);
       builder.setInsertionPointToEnd(destination);
       for (Operation &operation : *source) {
