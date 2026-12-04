@@ -7045,8 +7045,10 @@ bool knownExpressionInteger(__vpiHandle *handle,
   return true;
 }
 
-// IEEE 1800-2023 37.3.5: only executing a function call produces its value. A
-// source call has one only when elaboration retained its result.
+// Known limitation: IEEE 1800-2023 37.3.5 requires vpi_get_value to fully
+// evaluate an expression with side effects, but Talos cannot evaluate a source
+// call on demand. A call has a value only when elaboration retained its
+// result; otherwise reading it reports a notice instead of a value.
 bool unretainedCallValue(__vpiHandle *handle) {
   const auto type = vpiTypeForHandle(handle);
   if (handle->form != VPIObjectForm::Design ||

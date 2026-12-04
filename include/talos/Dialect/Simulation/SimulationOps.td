@@ -447,8 +447,9 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
     slot, which the runtime binds to a VPI registration at startup.
     An expression function call with a packed integral or real result keeps
     its elaborated result `type` and `vpi_type`, so an operation can use the
-    call as an operand. Only executing the call produces its value (IEEE 1800-2023
-    37.3.5).
+    call as an operand. Known limitation: VPI cannot evaluate the call on
+    demand, so reading a value that contains it reports that no result was
+    retained.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$code_unit_id, I64Attr:$scope_id,

@@ -6,8 +6,8 @@
 
 // IEEE 1800-2023 37.55 gives every immediate assertion an expr; 37.59 lists
 // func call and sys func call as exprs. A call is the call occurrence itself.
-// Only executing a call produces its value (37.3.5), so a condition that
-// contains one has no value from VPI.
+// The value lines show a known gap, not required behavior: 37.3.5 requires
+// vpi_get_value to evaluate the call, which Talos cannot do on demand yet.
 
 // CHECK:      i1 vpiFuncCall f function=top.f
 // CHECK-NEXT: i1 value: source function call has no retained invocation result

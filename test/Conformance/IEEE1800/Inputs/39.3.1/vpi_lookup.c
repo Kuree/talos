@@ -38,6 +38,17 @@ int c37_find(const char *name) {
       const char *label = vpi_get_str(vpiName, item);
       if (label && strcmp(label, "immediate_site") == 0 &&
           vpi_get(vpiType, item) == vpiImmediateAssert) {
+        vpiHandle condition = vpi_handle(vpiExpr, item);
+        if (!condition || vpi_get(vpiType, condition) != vpiOperation)
+          return 0;
+        s_vpi_value value = {.format = vpiIntVal};
+        vpi_get_value(condition, &value);
+        if (value.value.integer != 1)
+          return 0;
+        ++named_immediate;
+      }
+      if (label && strcmp(label, "call_site") == 0 &&
+          vpi_get(vpiType, item) == vpiImmediateAssert) {
         // IEEE 1800-2023 37.55: the condition is the call checks::run().
         vpiHandle condition = vpi_handle(vpiExpr, item);
         vpiHandle callee =
@@ -51,8 +62,8 @@ int c37_find(const char *name) {
       }
     }
   int matches;
-  return named_immediate == 1 && count(0, 0, named, &matches) == 8 &&
-         matches == 1 && count(top, top, named, &matches) == 6 &&
+  return named_immediate == 2 && count(0, 0, named, &matches) == 9 &&
+         matches == 1 && count(top, top, named, &matches) == 7 &&
          matches == 1 && count(child, child, named, &matches) == 1 &&
          matches == 0 && count(scope, top, named, &matches) == 2 &&
          matches == 0 && count(package, package, named, &matches) == 1 &&
