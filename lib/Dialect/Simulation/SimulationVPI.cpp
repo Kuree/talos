@@ -497,7 +497,6 @@ mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
   struct Placed {
     uint64_t first;
     uint64_t count;
-    SimVPIObjectAnchorOp anchor;
     VPIDelayCellOwner owner;
   };
   llvm::SmallVector<Placed> placed;
@@ -512,8 +511,7 @@ mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
           "delay cells require a VPI-writable primitive or timing check");
     if (cells.size() != owner->delays.size())
       return anchor.emitOpError("requires one delay cell per writable delay");
-    placed.push_back(
-        {table.cells.size(), owner->delays.size(), anchor, *owner});
+    placed.push_back({table.cells.size(), owner->delays.size(), *owner});
     for (int64_t cell : cells.asArrayRef())
       table.cells.push_back(static_cast<uint64_t>(cell));
   }
@@ -522,10 +520,12 @@ mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
            std::make_pair(right.owner.kind, right.owner.identity);
   });
   for (auto [index, entry] : llvm::enumerate(placed)) {
-    if (index && placed[index - 1].owner.kind == entry.owner.kind &&
-        placed[index - 1].owner.identity == entry.owner.identity)
-      return entry.anchor.emitOpError(
-          "delay cells require one writable object per identity");
+    // The design verifier gives each anchor its own inventory ID (a timing
+    // check's identity) and each writable gate its own actor (a primitive's
+    // identity) before it builds this table.
+    assert((!index || placed[index - 1].owner.kind != entry.owner.kind ||
+            placed[index - 1].owner.identity != entry.owner.identity) &&
+           "delay cells require one writable object per identity");
     static_assert(TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS == 4,
                   "owner records are {kind, identity, first, count}");
     llvm::append_range(table.owners,
