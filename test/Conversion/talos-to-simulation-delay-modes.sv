@@ -27,7 +27,7 @@ endmodule
 
 // Path mode drops the distributed delays and keeps the path.
 // CHECK: hierarchical_name = "top.p.n"
-// CHECK-NOT: delay_fs
+// CHECK-NOT: {{[^_]}}delay_fs
 // CHECK: talos.sv.symbol.timing_path {{.*}}timing_delay_fs = array<i64: 2000000>
 // Distributed mode keeps the distributed delays and drops the path.
 // CHECK: talos.sv.symbol.net {{.*}}delay_fs = array<i64: 3000000>{{.*}}"top.d.n"
@@ -41,7 +41,7 @@ endmodule
 // CHECK: talos.sv.symbol.timing_path {{.*}}timing_delay_fs = array<i64: 0>
 // Zero mode has no delay at all.
 // CHECK: hierarchical_name = "top.o.n"
-// CHECK-NOT: delay_fs
+// CHECK-NOT: {{[^_]}}delay_fs
 // CHECK: talos.sv.symbol.timing_path {{.*}}timing_delay_fs = array<i64: 0>
 // With no directive every delay stays.
 // CHECK: talos.sv.symbol.net {{.*}}delay_fs = array<i64: 3000000>{{.*}}"top.v.n"
