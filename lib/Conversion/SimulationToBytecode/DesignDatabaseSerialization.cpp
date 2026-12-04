@@ -1963,6 +1963,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
     }
   }
 
+  // IEEE 1800-2023 16.11 and 37.54: the call-site match-item flag marks a call
+  // that a match-item projection reflects, so the validator can require every
+  // flagged call to be claimed. A match-item call whose sequence has no
+  // reflected projection is an ordinary call site.
+  DenseSet<StringRef> projectedMatchCalls;
+  for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations)
+    if (relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel) &&
+        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol)
+      projectedMatchCalls.insert(relation.getTarget().getSymbol().getValue());
   for (sim::SimVPICallDeclOp call : callDeclarations) {
     TableKind table = TableKind::Object;
     uint32_t index = objectIndices.lookup(call);
@@ -1982,7 +1991,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
          static_cast<uint32_t>(call.getIsIndirect()) |
              (classDispatchCalls.contains(call.getSymName()) ? 2u : 0u) |
              (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u) |
-             (call.getIsMatchItem() ? callSiteSequenceMatchItem : 0u) |
+             (call.getIsMatchItem() &&
+                      projectedMatchCalls.contains(call.getSymName())
+                  ? callSiteSequenceMatchItem
+                  : 0u) |
              (call.getUserTaskSlotAttr() ? callSiteUserSystemTask : 0u),
          call.getUserTaskSlot().value_or(0)});
   }

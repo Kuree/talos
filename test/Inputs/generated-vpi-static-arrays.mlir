@@ -683,6 +683,9 @@ module attributes {
         selector 741 iterate ordinal 1 to <kind = symbol, symbol = @second_match_call>
     simulation.vpi_call.decl @first_match_call id 1 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:12)
     simulation.vpi_call.decl @second_match_call id 2 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":4:25)
+    // IEEE 1800-2023 16.11: a match item whose sequence has no reflected
+    // projection.
+    simulation.vpi_call.decl @unprojected_match_call id 3 in 1 scope 1 type 57 name "$display" <{is_match_item}> loc("match.sv":5:12)
 
     simulation.vpi_object.anchor @clocking id 86 type 650 in 1
         parent @top ordinal 23 hierarchy "top.clocking" debug "clocking"

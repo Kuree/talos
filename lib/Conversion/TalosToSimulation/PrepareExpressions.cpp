@@ -738,8 +738,10 @@ struct AssertionActual {
 };
 
 // Slang retains the bound default as an actual and identifies its formal
-// independently of the call's written (possibly named) argument order.
-static std::optional<SmallVector<AssertionActual>>
+// independently of the call's written (possibly named) argument order, so an
+// elaborated instance binds each declared formal exactly once (IEEE 1800-2023
+// 16.8 and 16.12).
+static FailureOr<SmallVector<AssertionActual>>
 orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
                         ArrayAttr declarationSlots) {
   auto children = getChildren(call);
@@ -750,7 +752,7 @@ orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
   if (call.getArgumentCount() != count || formalSlots.size() != count ||
       kinds.size() != count || children.size() < first ||
       count > children.size() - first)
-    return std::nullopt;
+    return call.emitOpError("requires one actual per declared formal");
   auto actualAt = [&](size_t index) {
     return AssertionActual{children[first + index], kinds[index] == 2};
   };
@@ -764,11 +766,11 @@ orderedAssertionActuals(semantic::SVAssertionInstanceExpressionOp call,
   llvm::DenseMap<Attribute, size_t> byFormal;
   for (auto [index, formal] : llvm::enumerate(formalSlots))
     if (!byFormal.try_emplace(formal, index).second)
-      return std::nullopt;
+      return call.emitOpError("binds formal ") << formal << " twice";
   for (Attribute formal : declarationSlots) {
     auto index = byFormal.find(formal);
     if (index == byFormal.end())
-      return std::nullopt;
+      return call.emitOpError("does not bind declared formal ") << formal;
     actuals.push_back(actualAt(index->second));
   }
   return actuals;
@@ -1644,8 +1646,8 @@ VPIExpressionMaterializer::resolveImpl(
       if (!anchor)
         return unsupported();
       auto actuals = orderedAssertionActuals(call, callee.getPortSymbolsAttr());
-      if (!actuals)
-        return unsupported();
+      if (failed(actuals))
+        return failure();
       plan[index].kind = uint32_t(Kind::SequenceInst);
       plan[index].sourceOnly = true;
       if (auto strength = plan[index].sequenceStrength)
@@ -2728,11 +2730,11 @@ static LogicalResult materializeAssertionExpressions(
     auto callee = dyn_cast_or_null<semantic::SVPropertySymbolOp>(
         symbols.lookupSymbolIn(module, call.getReferencedSymbolAttr()));
     if (!callee)
-      return success();
+      return call.emitOpError("requires its property declaration");
     auto declarationSlots = callee.getPortSymbolsAttr();
     auto actuals = orderedAssertionActuals(call, declarationSlots);
-    if (!actuals)
-      return success();
+    if (failed(actuals))
+      return failure();
     SmallVector<Operation *> operands;
     for (const auto &actual : *actuals)
       operands.push_back(simplePropertyOperand(actual.expression));
@@ -3461,6 +3463,8 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
   auto emit = [&](Operation *source, sim::VPIObjectRefAttr owner,
                   uint32_t ownerKind, uint64_t scope,
                   ArrayAttr attributes) -> LogicalResult {
+    // IEEE 1800-2023 37.83 lists the objects that have attributes. Source
+    // attributes on any other object (5.12) have no VPI owner.
     if (!reflection::findVPITraversal(ownerKind, attributeKind,
                                       reflection::VPITraversalMode::Iterate))
       return success();
@@ -3531,12 +3535,13 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
           break;
         }
     if (auto identity = sim::get<sim::metadata::VpiStatementId>(source)) {
-      if (auto statement =
-              statements.lookup(identity.getValue().getZExtValue())) {
-        owner = numeric(Reference::Statement, statement.getId());
-        ownerKind = statement.getVpiKind();
-        scope = statement.getScopeId();
-      }
+      auto statement = statements.lookup(identity.getValue().getZExtValue());
+      if (!statement)
+        return source->emitError("authored VPI attribute statement identity "
+                                 "has no statement declaration");
+      owner = numeric(Reference::Statement, statement.getId());
+      ownerKind = statement.getVpiKind();
+      scope = statement.getScopeId();
     } else if (auto endpoint =
                    declarations.resolveDeclaration(declarationSource);
                endpoint &&
@@ -3550,7 +3555,12 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
         else
           scope = cast<sim::SimVPILocalDeclOp>(declaration).getScopeId();
       } else {
-        scope = descriptors.find(getHierarchyName(source))->second.scopeId;
+        auto descriptor = descriptors.find(getHierarchyName(source));
+        if (descriptor == descriptors.end())
+          return source->emitError(
+              "authored VPI attribute owner requires its declaration "
+              "descriptor");
+        scope = descriptor->second.scopeId;
       }
     } else if (auto unit = units.declarations.lookup(source)) {
       ownerKind = sim::vpiKindForCodeUnit(unit);
@@ -3559,6 +3569,9 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
         scope = unit.getScopeId();
       }
     }
+    // Known gap: IEEE 1800-2023 37.83 also gives param assigns, class
+    // definitions and clocking blocks attributes, but this lowering resolves
+    // no owner for them, so their attributes are not reflected.
     if (owner && failed(emit(source, owner, ownerKind, scope, attributes)))
       return failure();
   }

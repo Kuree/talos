@@ -2121,13 +2121,34 @@ TEST(GeneratedVPIStaticArrays, RejectsMatchCallLeafWithAnInvalidShape) {
   FAIL() << "missing system task match call fixture";
 }
 
+// IEEE 1800-2023 16.11 and 37.54: only a projected match-item call carries
+// the match-item flag, and validation requires a projection to claim every
+// flagged call.
+TEST(GeneratedVPIStaticArrays, RejectsUnclaimedMatchCallSite) {
+  using namespace talos::reflection;
+  MutableStaticArraysImage image;
+  ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
+  HeaderView header(image.bytes.data());
+  SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
+  ASSERT_EQ(directory.getCallSiteBindingCount(), 3u);
+  uint8_t *unprojected = image.bytes.data() +
+                         directory.getCallSiteBindingOffset() +
+                         2 * CallSiteBindingLayout.size;
+  ASSERT_EQ(CallSiteBindingView(unprojected).getID(), 3u);
+  EXPECT_EQ(CallSiteBindingView(unprojected).getFlags(), 0u);
+  CallSiteBindingWriter(unprojected).setFlags(callSiteSequenceMatchItem);
+  image.seal();
+  EXPECT_EQ(talos_rt_v1_design_validate(&image.execution),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST(GeneratedVPIStaticArrays, RejectsUnmarkedAndReusedMatchCallSites) {
   using namespace talos::reflection;
   MutableStaticArraysImage image;
   ASSERT_EQ(talos_rt_v1_design_validate(&image.execution), TALOS_RT_OK);
   HeaderView header(image.bytes.data());
   SemanticDirectoryView directory(image.bytes.data() + header.getReserved());
-  ASSERT_EQ(directory.getCallSiteBindingCount(), 2u);
+  ASSERT_EQ(directory.getCallSiteBindingCount(), 3u);
   uint8_t *first = image.bytes.data() + directory.getCallSiteBindingOffset();
   CallSiteBindingView a(first), b(first + CallSiteBindingLayout.size);
   ASSERT_EQ(a.getFlags(), callSiteSequenceMatchItem);

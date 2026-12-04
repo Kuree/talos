@@ -9946,6 +9946,9 @@ bool validateDatabaseImpl(const Database &database) {
                            lexicalCallScopes, letFormalProofs, attributeTargets,
                            specifyTermSignals, primitiveDelayArities))
     return false;
+  // A flagged match-item call is the item of exactly one projection.
+  if (!unclaimedMatchCalls.empty())
+    return false;
   if (nextParameterValue != database.definitionParameterValueCount ||
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
                 uint8_t{0}) != frozenValueReferenced.end())
