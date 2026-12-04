@@ -31,6 +31,14 @@
 // CHECK-NEXT: operand 1
 // CHECK-NEXT: operand 1
 // CHECK-NEXT: operands=3
+// CHECK: pu spec=vpiPropertySpec event=posedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK-NEXT: overlap_imply=0 nexttime=0 strong=0
+// CHECK-NEXT: operand a
+// CHECK-NEXT: operands=1
+// CHECK: pv spec=vpiPropertySpec event=posedge {{\\?}}clk disable=null expr=vpiOperation
+// CHECK-NEXT: overlap_imply=0 nexttime=0 strong=1
+// CHECK-NEXT: operand a
+// CHECK-NEXT: operands=1
 
 // CHECK: sequence cycle=1 strong=1 nested_cycle=1 inner_delay=1 outer_delay=2
 // CHECK-NEXT: sequence operands=1,1,1
@@ -51,6 +59,10 @@ module top;
   p0: assert property (@(negedge clk) nexttime[0] a);
   pe: assert property (@(posedge clk) s_eventually[2:$] a);
   pb: assert property (@(posedge clk) always[1:1] a);
+  // Detail 2: always and s_eventually written without a range have only
+  // their property operand.
+  pu: assert property (@(posedge clk) always a);
+  pv: assert property (@(posedge clk) s_eventually a);
   ps: assert property (@(posedge clk) strong(a ##1 b ##2 a));
   // Details 4 and 5: group the labels of an arm, and expose no default labels.
   pc: assert property (@(posedge clk) case (key)

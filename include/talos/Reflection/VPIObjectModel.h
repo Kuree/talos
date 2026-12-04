@@ -166,9 +166,12 @@ inline constexpr bool validVPITemporalArity(uint32_t operation,
   case 54: // vpiCycleDelayOp
     return operands == 3 || operands == 4;
   case 78: // vpiIfElseOp
+    return operands == 3;
   case 90: // vpiAlwaysOp
   case 91: // vpiEventuallyOp
-    return operands == 3;
+    // 37.52 detail 2: the property, then the left and right range when one
+    // is written (always p and s_eventually p have none).
+    return operands == 1 || operands == 3;
   case 89: // vpiNexttimeOp
     return operands == 1 || operands == 2;
   default:

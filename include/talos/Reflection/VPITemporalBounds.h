@@ -36,8 +36,10 @@ template <typename ReadBound, typename EqualSymbolic = std::equal_to<uint64_t>>
 bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
                             ReadBound readBound, EqualSymbolic equalSymbolic = {}) {
   uint32_t first = firstVPITemporalBound(code);
+  // IEEE 1800-2023 16.12: only the weak always and the strong s_eventually
+  // are written without a range (s_always and eventually require one).
   if (first >= count)
-    return true;
+    return !(code == 90 && strong) && !(code == 91 && !strong);
   VPITemporalBound lower = readBound(first);
   if (lower.kind != VPITemporalBound::Finite &&
       lower.kind != VPITemporalBound::Symbolic)

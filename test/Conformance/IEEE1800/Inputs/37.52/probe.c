@@ -132,6 +132,8 @@ void probe(void) {
   report("p0", "top.p0");
   report("pe", "top.pe");
   report("pb", "top.pb");
+  report("pu", "top.pu");
+  report("pv", "top.pv");
   sequence();
   case_property();
   sequence_formal();
