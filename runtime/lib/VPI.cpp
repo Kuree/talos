@@ -16216,12 +16216,26 @@ const TemporalSpelling *temporalSpelling(uint32_t code) {
   return nullptr;
 }
 
+// The vpiName of a design object: its design name past the last hierarchy
+// or package scope separator.
+static void stripHierarchicalPrefix(std::string &name) {
+  size_t separator = name.rfind('.');
+  size_t namespaceSeparator = name.rfind("::");
+  if (namespaceSeparator != std::string::npos &&
+      (separator == std::string::npos || namespaceSeparator > separator))
+    name.erase(0, namespaceSeparator + 2);
+  else if (separator != std::string::npos)
+    name.erase(0, separator + 1);
+}
+
 bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
   struct Pending {
     talos_rt_design_cursor_v1 cursor{};
     uint32_t kind = 0;
     std::string_view identifier;
     std::string token;
+    // A token that is a declaration's name rather than fixed syntax.
+    bool nameToken = false;
     uint32_t parentPrecedence = 0;
     bool parenthesizeEqual = false;
     bool temporalParent = false;
@@ -16239,6 +16253,11 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       }
       text += value;
     };
+    auto appendIdentifier = [&](std::string_view identifier) {
+      append("\\");
+      append(identifier);
+      escaped = true;
+    };
     auto token = [](std::string value) {
       Pending item;
       item.token = std::move(value);
@@ -16254,7 +16273,10 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
       Pending item = std::move(pending.back());
       pending.pop_back();
       if (!item.kind) {
-        append(item.token);
+        if (item.nameToken)
+          appendIdentifier(item.token);
+        else
+          append(item.token);
         continue;
       }
       VPIExpressionInfo expression{};
@@ -16265,9 +16287,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
                    "exact source reference spelling is unavailable", vpiNotice);
           return false;
         }
-        append("\\");
-        append(item.identifier);
-        escaped = true;
+        appendIdentifier(item.identifier);
         continue;
       }
       bool matchProjection = expression.sourceFlags ==
@@ -16652,17 +16672,58 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           ordered.push_back(std::move(children[index]));
         }
         ordered.push_back(token(repeated ? " } }" : " }"));
-      } else {
+      } else if (item.kind == vpiSequenceInst) {
+        // IEEE 1800-2023 37.54: an instance retains its sequence declaration
+        // and then its arguments in formal order, defaults included
+        // (detail 1). It is spelled as the instantiation that names them.
+        if (children.empty() || children[0].kind != vpiSequenceDecl) {
+          setError(handle->owner,
+                   "retained sequence instance has no declaration",
+                   vpiInternal);
+          return false;
+        }
+        __vpiHandle declaration;
+        declaration.owner = handle->owner;
+        declaration.cursor = children[0].cursor;
+        declaration.exactVpiType = vpiSequenceDecl;
+        Pending name;
+        name.nameToken = true;
+        if (!nameFor(&declaration, name.token))
+          return false;
+        stripHierarchicalPrefix(name.token);
+        ordered.push_back(std::move(name));
+        if (children.size() > 1) {
+          ordered.push_back(token("("));
+          for (size_t index = 1; index != children.size(); ++index) {
+            if (index != 1)
+              ordered.push_back(token(", "));
+            ordered.push_back(std::move(children[index]));
+          }
+          ordered.push_back(token(")"));
+        }
+      } else if (talos::reflection::isVPIBitSelection(item.kind) ||
+                 item.kind == vpiPartSelect ||
+                 item.kind == vpiIndexedPartSelect) {
+        bool bit = talos::reflection::isVPIBitSelection(item.kind);
+        if (children.size() != (bit ? 2u : 3u)) {
+          setError(handle->owner, "retained selection has the wrong operands",
+                   vpiInternal);
+          return false;
+        }
         ordered.push_back(std::move(children[0]));
         ordered.push_back(token(" [ "));
         ordered.push_back(std::move(children[1]));
-        if (!talos::reflection::isVPIBitSelection(item.kind)) {
+        if (!bit) {
           ordered.push_back(token(item.kind == vpiPartSelect ? " : "
                                   : expression.code == 1     ? " +: "
                                                              : " -: "));
           ordered.push_back(std::move(children[2]));
         }
         ordered.push_back(token(" ]"));
+      } else {
+        setError(handle->owner, "VPI expression has no decompiled spelling",
+                 vpiNotice);
+        return false;
       }
       if (parenthesize)
         ordered.push_back(token(")"));
@@ -17246,13 +17307,7 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
       if (handle->exactVpiType == vpiPackage && scratch.size() >= 2 &&
           scratch.compare(scratch.size() - 2, 2, "::") == 0)
         scratch.resize(scratch.size() - 2);
-      size_t separator = scratch.rfind('.');
-      size_t namespaceSeparator = scratch.rfind("::");
-      if (namespaceSeparator != std::string::npos &&
-          (separator == std::string::npos || namespaceSeparator > separator))
-        scratch.erase(0, namespaceSeparator + 2);
-      else if (separator != std::string::npos)
-        scratch.erase(0, separator + 1);
+      stripHierarchicalPrefix(scratch);
     }
     return scratch.data();
   }

@@ -141,6 +141,8 @@ static void match_calls(void) {
 void probe(void) {
   vpiHandle e = expr_of("top.c_int");
   printf("top=%s intersect=%d\n", str(vpiType, e), e && vpi_get(vpiOpType, e) == vpiIntersectOp);
+  printf("top decompile=%s\n", str(vpiDecompile, e));
+  printf("calls decompile=%s\n", str(vpiDecompile, expr_of("top.c_calls")));
   vpiHandle it = e ? vpi_iterate(vpiOperand, e) : 0;
   vpiHandle inst = it ? vpi_scan(it) : 0, delay = it ? vpi_scan(it) : 0;
   printf("operand0=%s", str(vpiType, inst));
