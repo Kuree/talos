@@ -100,9 +100,6 @@ endmodule
 // BYTECODE-NEXT: opcode=27 flags=0 dst=[[R:[0-9]+]]
 // BYTECODE-NEXT: opcode=27 flags=0 dst=[[F:[0-9]+]]
 // BYTECODE-NEXT: opcode=27 flags=0 dst=[[O:[0-9]+]]
-// BYTECODE: opcode=9 flags=0 dst=[[RT:[0-9]+]] src0=[[R]] 
-// BYTECODE: opcode=9 flags=0 dst=[[FT:[0-9]+]] src0=[[F]] 
-// BYTECODE: opcode=9 flags=0 dst=[[OT:[0-9]+]] src0=[[O]] 
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010236 inputs=8 outputs=0 flags=0
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010237 inputs=10 outputs=0 flags=0
-// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010236 inputs=[{{[0-9]+}}, {{[0-9]+}}, [[RT]], [[FT]], [[OT]], {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}]
+// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010236 inputs=[{{[0-9]+}}, {{[0-9]+}}, [[R]], [[F]], [[O]], {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}]

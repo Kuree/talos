@@ -823,6 +823,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicRealToInteger, {op.getInput()},
                          {op.getResult()}, op.getIsSigned() ? 1 : 0);
   if (auto scale = dyn_cast<sim::SimTimeScaleOp>(operation)) {
+    if (scale.getScale() == 1)
+      return success();
     uint32_t multiplier = temporary(plan, scale.getResult().getType());
     if (multiplier == kInvalidRegister)
       return failure();

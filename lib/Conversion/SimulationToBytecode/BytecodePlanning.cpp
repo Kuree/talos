@@ -487,6 +487,7 @@ LogicalResult Encoder::planFunctions() {
                << "cannot encode result type " << result;
       plan.resultRegisters.push_back(*reg);
     }
+    SmallVector<sim::SimTimeScaleOp> unitScales;
     for (Block &block : plan.function.getBody()) {
       if (&block != &entry)
         for (BlockArgument argument : block.getArguments()) {
@@ -497,7 +498,12 @@ LogicalResult Encoder::planFunctions() {
                    << argument.getType();
           plan.registers.insert({argument, *reg});
         }
-      for (Operation &operation : block)
+      for (Operation &operation : block) {
+        if (auto scale = dyn_cast<sim::SimTimeScaleOp>(operation);
+            scale && scale.getScale() == 1) {
+          unitScales.push_back(scale);
+          continue;
+        }
         for (Value result : operation.getResults()) {
           // A representation change between equal register layouts is the
           // identity on the register, so its result shares the operand's
@@ -534,7 +540,12 @@ LogicalResult Encoder::planFunctions() {
                    << "cannot encode result type " << result.getType();
           plan.registers.insert({result, *reg});
         }
+      }
     }
+    // Time and signless i64 have the same register layout. Resolve these
+    // aliases after allocation so the input may be defined in a later block.
+    for (sim::SimTimeScaleOp scale : unitScales)
+      plan.registers.insert({scale.getResult(), reg(plan, scale.getInput())});
     plan.scratchSize = llvm::alignTo(plan.scratchSize, uint64_t{8});
     if (plan.function.getEntryKind() != sim::EntryKind::Function &&
         plan.function.getEntryKind() != sim::EntryKind::Observer) {
