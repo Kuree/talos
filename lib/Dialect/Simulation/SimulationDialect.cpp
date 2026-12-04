@@ -1200,11 +1200,41 @@ TALOS_NULL_FOLD(SimProcessNullOp)
 
 #undef TALOS_NULL_FOLD
 
-StringRef getDisplayPath(Operation *design, StringRef path) {
-  if (DictionaryAttr paths = get<metadata::DisplayPaths>(design))
-    if (auto display = paths.getAs<StringAttr>(path))
-      return display.getValue();
+DisplayPathResolver::DisplayPathResolver(Operation *design) {
+  if (DictionaryAttr dictionary = get<metadata::DisplayPaths>(design))
+    paths = dictionary.getValue();
+}
+
+StringRef DisplayPathResolver::resolve(StringRef path,
+                                       SmallVectorImpl<char> &storage) const {
+  if (paths.empty())
+    return path;
+  auto lookup = [&](StringRef key) -> StringAttr {
+    auto it = llvm::lower_bound(paths, key);
+    if (it != paths.end() && it->getName().getValue() == key)
+      return dyn_cast<StringAttr>(it->getValue());
+    return {};
+  };
+  if (StringAttr display = lookup(path))
+    return display.getValue();
+  for (size_t end = path.size(); end != 0;) {
+    StringRef suffix = path.drop_front(--end);
+    if (!suffix.starts_with('.') && !suffix.starts_with('[') &&
+        !suffix.starts_with("::"))
+      continue;
+    if (StringAttr display = lookup(path.take_front(end))) {
+      StringRef prefix = display.getValue();
+      storage.assign(prefix.begin(), prefix.end());
+      storage.append(suffix.begin(), suffix.end());
+      return StringRef(storage.data(), storage.size());
+    }
+  }
   return path;
+}
+
+StringRef getDisplayPath(Operation *design, StringRef path,
+                         SmallVectorImpl<char> &storage) {
+  return DisplayPathResolver(design).resolve(path, storage);
 }
 
 void addDisplayPaths(Operation *design, ArrayRef<NamedAttribute> paths) {

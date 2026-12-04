@@ -627,6 +627,7 @@ private:
   /// The lexical scope of an outlined branch, whose clone has no semantic
   /// ancestors in this function.
   ::mlir::StringAttr outlinedLexicalScope;
+  ::mlir::StringAttr unitDisplayScope;
   ::mlir::LogicalResult emitRuntimeFatal(::mlir::Location location,
                                          ::mlir::StringRef message);
   void emitRuntimeWarning(::mlir::Location location, ::mlir::StringRef message);

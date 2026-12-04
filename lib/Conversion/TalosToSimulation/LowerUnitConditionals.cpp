@@ -15,6 +15,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -47,14 +48,18 @@ StringAttr UnitLowering::getLexicalScope(Operation *op) {
 }
 
 StringAttr UnitLowering::getUnitDisplayScope() {
+  if (unitDisplayScope)
+    return unitDisplayScope;
   StringAttr scope = sim::get<sim::metadata::HierarchicalName>(function);
   if (!scope)
     return scope;
+  llvm::SmallString<128> storage;
   StringRef display = sim::getDisplayPath(
-      function->getParentOfType<sim::SimDesignOp>(), scope.getValue());
-  return display == scope.getValue()
-             ? scope
-             : StringAttr::get(scope.getContext(), display);
+      function->getParentOfType<sim::SimDesignOp>(), scope.getValue(), storage);
+  unitDisplayScope = display == scope.getValue()
+                         ? scope
+                         : StringAttr::get(scope.getContext(), display);
+  return unitDisplayScope;
 }
 
 LogicalResult UnitLowering::emitDefaultAssertionFailure(Operation *source,

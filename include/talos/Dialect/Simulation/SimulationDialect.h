@@ -763,9 +763,25 @@ using discardable::named;
 using discardable::remove;
 using discardable::set;
 
-/// The authored spelling that `design` records for the compiler path `path`
-/// (`simulation.display_paths`), or `path` itself where the two agree.
-llvm::StringRef getDisplayPath(mlir::Operation *design, llvm::StringRef path);
+/// Resolves compiler paths using the design's sorted display-path dictionary.
+class DisplayPathResolver {
+public:
+  explicit DisplayPathResolver(mlir::Operation *design);
+
+  /// Substitute the longest recorded prefix ending at a component boundary.
+  /// The result may reference `path`, the dictionary, or `storage`, which is
+  /// used to join a display prefix with its suffix. `path` must not reference
+  /// `storage`.
+  llvm::StringRef resolve(llvm::StringRef path,
+                          llvm::SmallVectorImpl<char> &storage) const;
+
+private:
+  llvm::ArrayRef<mlir::NamedAttribute> paths;
+};
+
+/// Resolve a compiler path for a caller with a single lookup.
+llvm::StringRef getDisplayPath(mlir::Operation *design, llvm::StringRef path,
+                               llvm::SmallVectorImpl<char> &storage);
 
 /// Records in `design` the authored spelling of each compiler path in `paths`,
 /// which no recorded path names yet.

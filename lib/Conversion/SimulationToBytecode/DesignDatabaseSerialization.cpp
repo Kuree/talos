@@ -20,6 +20,7 @@
 #include "mlir/IR/BuiltinOps.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -147,11 +148,6 @@ SmallVector<uint8_t> serializeDesignDatabase(
     const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
     const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets) {
   SymbolTableCollection classMemberSymbols;
-  // Design images name objects by the authored spelling of their compiler
-  // paths, which the frontend records where the two differ (ClassPath.h).
-  auto displayPath = [&](StringRef path) {
-    return sim::getDisplayPath(design, path);
-  };
   struct Source {
     std::string file;
     uint64_t lineColumn = 0;
@@ -1176,9 +1172,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                   EnumConstantSpace);
       if (!id)
         return {};
-      std::string name = (displayPath(owner->second.getHierarchicalName()) +
-                          "::" + enumConstant.getName())
-                             .str();
+      std::string name =
+          (owner->second.getHierarchicalName() + "::" + enumConstant.getName())
+              .str();
       objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
                          static_cast<uint16_t>(VPIObjectKind::EnumConst), 0,
                          *id, owner->second.getScopeId(), std::move(name),
@@ -1267,9 +1263,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
         continue;
       objects.push_back({4, 0, profile & kDatabaseProfileWrite ? 3u : 1u,
                          driver.getId(), driver.getScopeId(),
-                         (displayPath(driver.getHierarchicalName().value_or(
+                         (driver.getHierarchicalName().value_or(
                               driver.getDebugName().value_or(
-                                  fallbackName("driver", driver.getId())))) +
+                                  fallbackName("driver", driver.getId()))) +
                           ".$driver." + Twine(driver.getId()))
                              .str(),
                          driver.getType(), driverOffsets.lookup(driver.getId()),
@@ -1412,13 +1408,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
   // Records take the authored spelling of their compiler paths. A record
   // whose path has private components can share its display name with another
   // declaration; the name index below keeps that name for the other one.
+  sim::DisplayPathResolver displayPaths(design);
+  llvm::SmallString<128> displayStorage;
   for (Record &object : objects) {
-    StringRef display = displayPath(object.name);
-    object.privatePath = display != object.name;
-    object.name = display.str();
+    StringRef display = displayPaths.resolve(object.name, displayStorage);
+    if (display != object.name) {
+      object.privatePath = true;
+      object.name = display.str();
+    }
   }
-  for (StaticObjectRecord &object : staticObjects)
-    object.name = displayPath(object.name).str();
+  for (StaticObjectRecord &object : staticObjects) {
+    StringRef display = displayPaths.resolve(object.name, displayStorage);
+    if (display != object.name)
+      object.name = display.str();
+  }
   auto netInventoryOwner = [&](sim::SimVPIRelationDeclOp relation) {
     auto source = relation.getSource();
     auto target = relation.getTarget();
