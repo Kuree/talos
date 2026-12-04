@@ -1685,7 +1685,7 @@ public:
 
   [[nodiscard]] bool succeeded() const { return !sawInvalidNode; }
 
-  LogicalResult checkDPIDeclarations(llvm::StringSet<> *dpiImports) const;
+  LogicalResult checkDPIDeclarations() const;
 
   /// IEEE 1800-2023 Annex E: slang keeps the optional directives only as
   /// trivia of the token that follows them. Replay them over every syntax
@@ -4999,9 +4999,11 @@ private:
       attrs.set("timing_input_count", builder.getI64IntegerAttr(inputs.size()));
       attrs.set("timing_output_count",
                 builder.getI64IntegerAttr(outputs.size()));
-      attrs.set("timing_source_terminals", builder.getUnitAttr());
-      attrs.set("timing_source_delay_count",
-                builder.getI64IntegerAttr(node.getDelays().size()));
+      if (collectVPIReflection) {
+        attrs.set("timing_source_terminals", builder.getUnitAttr());
+        attrs.set("timing_source_delay_count",
+                  builder.getI64IntegerAttr(node.getDelays().size()));
+      }
       SmallVector<Attribute> inputPaths;
       SmallVector<int64_t> inputWidths;
       SmallVector<Attribute> inputTerminals;
@@ -5842,7 +5844,8 @@ private:
                   std::same_as<T, slang::ast::CompilationUnitSymbol>) {
       auto scale = node.getTimeScale();
       if constexpr (std::same_as<T, slang::ast::CompilationUnitSymbol>)
-        scale = scale.value_or(slang::TimeScale{});
+        if (collectVPIReflection && !scale)
+          scale = slang::TimeScale{};
       if (scale) {
         attrs.set("time_unit_fs",
                   builder.getI64IntegerAttr(getFemtoseconds(scale->base)));
@@ -10891,16 +10894,16 @@ private:
         condition->visit(*this);
       if (const slang::ast::Expression *edgeSource = node.getEdgeSourceExpr())
         edgeSource->visit(*this);
-      // The execution prefix above is followed by the authored terminal
-      // expressions, in order, for IEEE 1800-2023 37.39 reflection.
-      for (const slang::ast::Expression *input : node.getInputs())
-        input->visit(*this);
-      for (const slang::ast::Expression *output : node.getOutputs())
-        output->visit(*this);
-      // Keep source delays independently of the effective, possibly annotated
-      // tuple in timing_delay_fs (IEEE 1800-2023 37.3.4).
-      for (const slang::ast::Expression *delay : node.getDelays())
-        delay->visit(*this);
+      if (collectVPIReflection) {
+        // The execution prefix is followed by the authored terminals and
+        // delays, independent of the effective, possibly annotated delay tuple.
+        for (const slang::ast::Expression *input : node.getInputs())
+          input->visit(*this);
+        for (const slang::ast::Expression *output : node.getOutputs())
+          output->visit(*this);
+        for (const slang::ast::Expression *delay : node.getDelays())
+          delay->visit(*this);
+      }
     } else if constexpr (std::same_as<T, slang::ast::SystemTimingCheckSymbol>) {
       // Slang stores resolved timing-check operands as ordered metadata, not
       // owned symbol children. Visit expression then &&& condition for each
@@ -11951,8 +11954,7 @@ static bool sameDPIShape(const slang::ast::Type &lhs,
   return a.isMatching(b);
 }
 
-LogicalResult
-SlangASTImporter::checkDPIDeclarations(llvm::StringSet<> *dpiImports) const {
+LogicalResult SlangASTImporter::checkDPIDeclarations() const {
   if (!hasDPIImports && compilation.getDPIExports().empty())
     return success();
   using Source = slang::ast::SubroutineSymbol;
@@ -11969,11 +11971,8 @@ SlangASTImporter::checkDPIDeclarations(llvm::StringSet<> *dpiImports) const {
     StringAttr name = sub.getDpiCIdentifierAttr();
     if (!name)
       name = sub.getDpiExportCIdentifierAttr();
-    if (name && !symbol->getParentScope()->isUninstantiated()) {
+    if (name && !symbol->getParentScope()->isUninstantiated())
       declarations.push_back({sub, &symbol->as<Source>(), name});
-      if (dpiImports && sub.getIsDpiImportAttr())
-        dpiImports->insert(name.getValue());
-    }
   }
   // Retain elaboration order in diagnostics across hash-table iteration and
   // across the multiple declarations from parameterized instances.
@@ -12007,6 +12006,21 @@ SlangASTImporter::checkDPIDeclarations(llvm::StringSet<> *dpiImports) const {
   }
   return failure(invalid);
 }
+
+struct DPIImportNames
+    : slang::ast::ASTVisitor<DPIImportNames, slang::ast::VisitFlags::Statements> {
+  llvm::StringSet<> names;
+
+  void handle(const slang::ast::SubroutineSymbol &sub) {
+    if (sub.flags.has(slang::ast::MethodFlags::DPIImport) &&
+        !sub.getParentScope()->isUninstantiated()) {
+      const auto &syntax = sub.getSyntax()->as<slang::syntax::DPIImportSyntax>();
+      StringRef name = syntax.c_identifier.valueText();
+      names.insert(name.empty() ? StringRef(sub.name) : name);
+    }
+    visitDefault(sub);
+  }
+};
 
 } // namespace
 
@@ -12049,7 +12063,8 @@ preprocessSystemVerilog(ArrayRef<std::string> inputFilenames,
 FailureOr<OwningOpRef<ModuleOp>>
 importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
                     const FrontendOptions &options, bool verifyIR,
-                    llvm::StringSet<> *dpiImports) {
+                    llvm::function_ref<bool(const llvm::StringSet<> &)>
+                        hasVPIReader) {
   slang::driver::Driver driver;
   driver.addStandardArgs();
   driver.diagEngine.setMessage(
@@ -12200,10 +12215,16 @@ endpackage
   if (!driver.reportDiagnostics(/*quiet=*/true))
     return failure();
 
+  bool collectVPIReflection = options.collectVPIReflection;
+  if (collectVPIReflection && hasVPIReader) {
+    DPIImportNames imports;
+    compilation->getRoot().visit(imports);
+    collectVPIReflection = hasVPIReader(imports.names);
+  }
+
   std::unique_ptr<SDFAnnotationDatabase> sdfAnnotations =
       buildSDFAnnotationDatabase(*compilation, driver.sourceManager,
-                                 options.sdfLimits,
-                                 options.collectVPIReflection);
+                                 options.sdfLimits, collectVPIReflection);
   if (!sdfAnnotations)
     return failure();
 
@@ -12242,7 +12263,7 @@ endpackage
   SlangASTImporter importer(*module, driver.sourceManager, *compilation,
                             *analysisManager, *sdfAnnotations, options.twoState,
                             compilerBuffers, options.enableUPF,
-                            options.collectVPIReflection, userSystemTasks);
+                            collectVPIReflection, userSystemTasks);
   // Definitions are kept in Compilation's deterministic definition map and
   // are not children of RootSymbol. Import them explicitly so modules,
   // interfaces, programs, and primitives remain represented even when they
@@ -12258,8 +12279,7 @@ endpackage
     importer.markDPIExport(*entry.subroutine, entry.cIdentifier,
                            entry.syntax->specString.valueText() == "DPI");
   importer.markSharedDPIExports(*compilation);
-  if (!importer.succeeded() ||
-      failed(importer.checkDPIDeclarations(dpiImports)))
+  if (!importer.succeeded() || failed(importer.checkDPIDeclarations()))
     return failure();
 
   // Anonymous and typedef enums need not have an imported declaration node.

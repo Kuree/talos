@@ -3607,7 +3607,8 @@ LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedConcurrentAssertions &assertions, Block &assertionMetadata,
-    OpBuilder &builder, const VPIEnumConstantMap &enumConstants) {
+    OpBuilder &builder, const VPIEnumConstantMap &enumConstants,
+    bool reflectProceduralDelays) {
   using Relation = reflection::VPIRelationKind;
   using Mode = reflection::VPITraversalMode;
   llvm::DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
@@ -3868,7 +3869,8 @@ LogicalResult materializeProceduralExpressionRelations(
       }
       using Kind = reflection::VPIObjectKind;
       uint32_t statementKind = statement.getVpiKind();
-      bool delay = statementKind == uint32_t(Kind::DelayControl);
+      bool delay = reflectProceduralDelays &&
+                   statementKind == uint32_t(Kind::DelayControl);
       if (delay || statementKind == uint32_t(Kind::EventControl) ||
           statementKind == uint32_t(Kind::RepeatControl)) {
         Operation *control = source;

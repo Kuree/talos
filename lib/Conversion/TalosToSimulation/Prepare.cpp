@@ -11132,7 +11132,7 @@ void TalosSimPreparePass::runOnOperation() {
     return abort();
   if (failed(materializeProceduralExpressionRelations(
           design, *preparedUnits, descriptors, assertions, assertionMetadata,
-          builder, scopedDeclarations.enumConstants)))
+          builder, scopedDeclarations.enumConstants, preserveVPIMethodBindings)))
     return abort();
   if (preserveVPIMethodBindings &&
       (failed(materializeVPISpecify(

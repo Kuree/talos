@@ -120,7 +120,8 @@ mlir::LogicalResult materializeProceduralExpressionRelations(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const PreparedConcurrentAssertions &assertions, mlir::Block &assertionMetadata,
-    mlir::OpBuilder &builder, const VPIEnumConstantMap &enumConstants);
+    mlir::OpBuilder &builder, const VPIEnumConstantMap &enumConstants,
+    bool reflectProceduralDelays);
 
 /// Retain authored attributes on exact physical VPI owners.
 mlir::LogicalResult materializeVPIAttributes(
