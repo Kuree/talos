@@ -911,7 +911,7 @@ annotationMTMSelection(const slang::ast::CallExpression &call,
     return std::nullopt;
   }
 
-  // IEEE 1800-2017 32.9, Table 32-5: mtm_spec selects one member of every
+  // IEEE 1800-2023 32.9, Table 32-5: mtm_spec selects one member of every
   // min:typ:max triple. Only an omitted argument defaults to TOOL_CONTROL;
   // an explicitly supplied string must be one of the four table keywords.
   if (!mtm.value)
@@ -2747,6 +2747,9 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       invalid = true;
       continue;
     }
+    // IEEE 1800-2023 32.9, Table 32-5: TOOL_CONTROL "annotates the value as
+    // selected by the simulator". That is the --timing min:typ:max selection,
+    // the same one that applies to the design's own min:typ:max expressions.
     const bool followsTool = *mtm == SDFMTMSelection::ToolControl;
     if (followsTool) {
       using slang::ast::MinTypMax;
