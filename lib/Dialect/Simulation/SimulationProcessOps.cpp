@@ -149,6 +149,40 @@ void SimFuncOp::print(OpAsmPrinter &printer) {
   }
 }
 
+static SimCodeUnitDeclOp findVPICodeUnit(SimDesignOp design, uint64_t id) {
+  for (auto unit : design.getOps<SimCodeUnitDeclOp>())
+    if (unit.getId() == id)
+      return unit;
+  return {};
+}
+
+/// The lexical code unit of `unit`. An outlined fork branch is internal and
+/// keeps its source ownership through its exact statement-origin binding.
+static uint64_t vpiLexicalCodeUnit(SimDesignOp design, SimCodeUnitDeclOp unit) {
+  uint64_t lexical = unit.getId();
+  if (unit.getInternal())
+    for (auto origin : design.getOps<SimVPIThreadOriginBindingOp>())
+      if (origin.getCodeUnitId() == unit.getId())
+        for (auto statement : design.getOps<SimStatementDeclOp>())
+          if (statement.getId() == origin.getStatementId() &&
+              statement.getCodeUnitId())
+            lexical = *statement.getCodeUnitId();
+  return lexical;
+}
+
+/// Native outlining and eval specialization create internal execution helpers
+/// without thread-origin bindings. A frame describes a source activation
+/// (IEEE 1800-2023 37.43 detail 1). The runtime uses its retained unit to
+/// resolve the lexical scope and its statement and automatic declarations.
+/// Copying the instructions to a helper leaves all those identities intact.
+static bool isVPIExecutionHelper(SimDesignOp design, SimCodeUnitDeclOp unit) {
+  return unit.getInternal() &&
+         llvm::none_of(design.getOps<SimVPIThreadOriginBindingOp>(),
+                       [&](SimVPIThreadOriginBindingOp origin) {
+                         return origin.getCodeUnitId() == unit.getId();
+                       });
+}
+
 static LogicalResult verifyVPILocalBinding(Operation *operation,
                                            SimFuncOp function,
                                            FlatSymbolRefAttr reference,
@@ -169,18 +203,29 @@ static LogicalResult verifyVPILocalBinding(Operation *operation,
   if (*function.getCodeUnitId() == local.getCodeUnitId())
     return success();
   // Outlined forks retain original source ownership through their exact
-  // statement-origin binding. No execution helper invents a lexical scope.
-  SimCodeUnitDeclOp executable;
-  for (auto unit : design.getOps<SimCodeUnitDeclOp>())
-    if (unit.getId() == *function.getCodeUnitId())
-      executable = unit;
-  if (executable && executable.getInternal())
-    for (auto origin : design.getOps<SimVPIThreadOriginBindingOp>())
-      if (origin.getCodeUnitId() == *function.getCodeUnitId())
-        for (auto statement : design.getOps<SimStatementDeclOp>())
-          if (statement.getId() == origin.getStatementId() &&
-              statement.getCodeUnitId() == local.getCodeUnitId())
-            return success();
+  // statement-origin binding. No execution helper invents a lexical scope:
+  // the binding belongs to a source frame the helper carries.
+  SimCodeUnitDeclOp executable =
+      findVPICodeUnit(design, *function.getCodeUnitId());
+  if (executable) {
+    if (!isVPIExecutionHelper(design, executable)) {
+      if (vpiLexicalCodeUnit(design, executable) == local.getCodeUnitId())
+        return success();
+    } else if (function
+                   .walk([&](SimVPIFrameEnterOp enter) {
+                     if (enter.getStatementId() != local.getStatementScopeId())
+                       return WalkResult::advance();
+                     SimCodeUnitDeclOp source =
+                         findVPICodeUnit(design, enter.getCodeUnitId());
+                     return source && vpiLexicalCodeUnit(design, source) ==
+                                          local.getCodeUnitId()
+                                ? WalkResult::interrupt()
+                                : WalkResult::advance();
+                   })
+                   .wasInterrupted()) {
+      return success();
+    }
+  }
   return operation->emitOpError(
       "local declaration belongs to a different lexical code unit");
 }
@@ -570,35 +615,21 @@ FailureOr<VPIProbeOwner> vpiProbeOwner(Operation *operation) {
     operation->emitOpError("requires an exact executable code-unit owner");
     return failure();
   }
-  const uint64_t id = *function.getCodeUnitId();
-  SimCodeUnitDeclOp unit;
-  for (auto declaration : design.getOps<SimCodeUnitDeclOp>())
-    if (declaration.getId() == id)
-      unit = declaration;
+  SimCodeUnitDeclOp unit = findVPICodeUnit(design, *function.getCodeUnitId());
   if (!unit) {
     operation->emitOpError("executable owner has no code-unit declaration");
     return failure();
   }
-  uint64_t lexicalID = id;
-  if (unit.getInternal())
-    for (auto origin : design.getOps<SimVPIThreadOriginBindingOp>())
-      if (origin.getCodeUnitId() == id)
-        for (auto statement : design.getOps<SimStatementDeclOp>())
-          if (statement.getId() == origin.getStatementId() &&
-              statement.getCodeUnitId())
-            lexicalID = *statement.getCodeUnitId();
-  return VPIProbeOwner{function, design, unit, lexicalID};
+  return VPIProbeOwner{function, design, unit, vpiLexicalCodeUnit(design, unit)};
 }
 
-LogicalResult verifyVPIProbeStatement(Operation *operation, uint64_t id,
-                                      bool requireScope) {
-  auto owner = vpiProbeOwner(operation);
-  if (failed(owner))
-    return failure();
-  for (auto statement : owner->design.getOps<SimStatementDeclOp>()) {
+LogicalResult verifyVPIProbeStatement(Operation *operation, SimDesignOp design,
+                                     uint64_t lexicalID, uint64_t id,
+                                     bool requireScope) {
+  for (auto statement : design.getOps<SimStatementDeclOp>()) {
     if (statement.getId() != id)
       continue;
-    if (statement.getCodeUnitId() != owner->lexicalID)
+    if (statement.getCodeUnitId() != lexicalID)
       return operation->emitOpError(
           "statement belongs to a different lexical code unit");
     if (requireScope && !statement.getIsScope().value_or(false))
@@ -606,6 +637,15 @@ LogicalResult verifyVPIProbeStatement(Operation *operation, uint64_t id,
     return success();
   }
   return operation->emitOpError("references an unknown statement ID");
+}
+
+LogicalResult verifyVPIProbeStatement(Operation *operation, uint64_t id,
+                                     bool requireScope) {
+  auto owner = vpiProbeOwner(operation);
+  if (failed(owner))
+    return failure();
+  return verifyVPIProbeStatement(operation, owner->design, owner->lexicalID, id,
+                                 requireScope);
 }
 } // namespace
 
@@ -746,12 +786,22 @@ LogicalResult SimVPIFrameEnterOp::verify() {
   auto owner = vpiProbeOwner(*this);
   if (failed(owner))
     return failure();
-  if (owner->unit.getId() != getCodeUnitId())
-    return emitOpError("entry must name its exact executable code unit");
+  // The entry retains its source activation when its body is copied. In
+  // particular, a fork retains the thread-origin binding of the original unit.
+  uint64_t lexicalID = owner->lexicalID;
+  if (owner->unit.getId() != getCodeUnitId()) {
+    SimCodeUnitDeclOp source = findVPICodeUnit(owner->design, getCodeUnitId());
+    if (!source || !isVPIExecutionHelper(owner->design, owner->unit) ||
+        isVPIExecutionHelper(owner->design, source))
+      return emitOpError("entry must name its exact executable code unit or "
+                         "the source unit copied into its execution helper");
+    lexicalID = vpiLexicalCodeUnit(owner->design, source);
+  }
   if (getStatementIdAttr()) {
     if (failed(verifyPositive(*this, getStatementIdAttr(), "statement ID")))
       return failure();
-    return verifyVPIProbeStatement(*this, *getStatementId(), true);
+    return verifyVPIProbeStatement(*this, owner->design, lexicalID,
+                                   *getStatementId(), true);
   }
   return success();
 }
