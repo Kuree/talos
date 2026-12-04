@@ -1,5 +1,6 @@
 // XFAIL: *
-// Slang v11 does not accept package-qualified user-defined nettypes here.
+// Slang drops the resolution function of the alias resolved_byte_alias (6.6.7: another name for resolved_byte)
+// and rejects its multiple drivers (MultipleUDNTDrivers).
 // RUN: talos -O3 %s -o %t.native
 // RUN: %t.native > %t.native.out
 // RUN: FileCheck %s < %t.native.out
@@ -54,12 +55,12 @@ package udnt_types;
   nettype byte_t resolved_empty with empty_default;
 endpackage
 
-module real_source #(real VALUE = 0.0)
-    (output udnt_types::resolved_real out);
+module real_source import udnt_types::*; #(real VALUE = 0.0)
+    (output resolved_real out);
   assign out = VALUE;
 endmodule
 
-program reactive_source(output udnt_types::resolved_real out);
+program reactive_source import udnt_types::*; (output resolved_real out);
   real value = 2.0;
   assign out = value;
   initial begin

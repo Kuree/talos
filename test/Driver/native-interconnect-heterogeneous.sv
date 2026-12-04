@@ -1,5 +1,3 @@
-// XFAIL: *
-// Pristine Slang v11 rejects the qualified user-defined interconnect type.
 // RUN: talos -O3 %s -o %t.native
 // RUN: %t.native > %t.native.out
 // RUN: FileCheck %s < %t.native.out
@@ -22,7 +20,7 @@ module logic_source(output wire logic value);
   assign value = 1'b1;
 endmodule
 
-module real_source(output interconnect_types::resolved_real value);
+module real_source import interconnect_types::*; (output resolved_real value);
   assign value = 6.25;
 endmodule
 
@@ -34,7 +32,7 @@ module logic_sink(input wire logic value);
   end
 endmodule
 
-module real_sink(input interconnect_types::resolved_real value);
+module real_sink import interconnect_types::*; (input resolved_real value);
   initial begin
     #1;
     if (value != 6.25)

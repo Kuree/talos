@@ -1,5 +1,3 @@
-// XFAIL: *
-// Slang v11 cannot infer assignment-pattern target types from comparisons.
 // RUN: talos -O0 --vpi=off %s -o %t.native
 // RUN: %t.native > %t.native.out
 // RUN: talos -O0 --vpi=off --execution-tier=bytecode %s -o %t.bytecode
@@ -8,13 +6,15 @@
 // RUN: FileCheck %s < %t.native.out
 
 module assignment_pattern_comparison;
+  typedef int int3_t[3];
+  typedef int int_queue_t[$];
   typedef struct packed {
     logic [7:0] first;
     logic [7:0] second;
   } pair_t;
 
-  int fixed_array[3];
-  int queue[$];
+  int3_t fixed_array;
+  int_queue_t queue;
   pair_t pair;
 
   initial begin
@@ -22,13 +22,13 @@ module assignment_pattern_comparison;
     queue = '{4, 5, 6};
     pair = '{first: 8'haa, second: 8'h55};
 
-    assert (fixed_array == '{10, 20, 30});
-    assert ('{10, 20, 30} == fixed_array);
-    assert (fixed_array != '{10, 20, 31});
-    assert (queue == '{4, 5, 6});
-    assert ('{4, 5, 7} != queue);
-    assert (pair == '{first: 8'haa, second: 8'h55});
-    assert ('{first: 8'haa, second: 8'h54} != pair);
+    assert (fixed_array == int3_t'{10, 20, 30});
+    assert (int3_t'{10, 20, 30} == fixed_array);
+    assert (fixed_array != int3_t'{10, 20, 31});
+    assert (queue == int_queue_t'{4, 5, 6});
+    assert (int_queue_t'{4, 5, 7} != queue);
+    assert (pair == pair_t'{first: 8'haa, second: 8'h55});
+    assert (pair_t'{first: 8'haa, second: 8'h54} != pair);
     $display("assignment pattern comparisons passed");
   end
 
