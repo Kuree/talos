@@ -40,7 +40,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         talos.sv.symbol.system_timing_check @runtime_timeskew <{
           hierarchical_name = "top", node_id = 8 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64, time_precision_fs = 1000 : i64,
           timing_check_kind = 8 : i32, timing_check_arg_count = 6 : i64,
           timing_check_arg_has_expression = array<i64: 1, 1, 1, 0, 1, 1>,
@@ -76,7 +76,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         talos.sv.symbol.system_timing_check @runtime_fullskew <{
           hierarchical_name = "top", node_id = 14 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64, time_precision_fs = 1000 : i64,
           timing_check_kind = 9 : i32, timing_check_arg_count = 7 : i64,
           timing_check_arg_has_expression = array<i64: 1, 1, 1, 1, 0, 1, 1>,

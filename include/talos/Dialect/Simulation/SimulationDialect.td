@@ -636,10 +636,20 @@ def TalosSimulationDialect : Dialect {
     "::mlir::DenseI64ArrayAttr":$vpi_primitive_delays,
     // The continuous code unit that drives a VPI-writable gate's outputs.
     "::mlir::IntegerAttr":$vpi_primitive_delay_code_unit,
+    // The gate anchor whose delays a continuous code unit reads.
+    "::mlir::FlatSymbolRefAttr":$vpi_primitive_delay_source,
+    // A gate's active corner index followed by its min, typ, and max delays.
+    "::mlir::DenseI64ArrayAttr":$vpi_primitive_delay_corners,
     // The active phase and corner policy of a VPI-writable gate's delays.
     "::mlir::IntegerAttr":$vpi_primitive_delay_write_policy,
+    // A source timing check whose operands and limits can be lowered.
+    "::mlir::UnitAttr":$basic_timing_check,
     // A timing check's effective limits in design-precision ticks.
     "::mlir::DenseI64ArrayAttr":$vpi_timing_check_limits,
+    // A timing check's active corner index followed by its min, typ, and max limits.
+    "::mlir::DenseI64ArrayAttr":$vpi_timing_check_limit_corners,
+    // The final retained timing-check argument is the notifier.
+    "::mlir::UnitAttr":$vpi_timing_check_has_notifier,
     // The active phase and corner policy of a VPI-writable timing check.
     "::mlir::IntegerAttr":$vpi_timing_check_write_policy,
     // Exact declaration and remapped source type retained until unit lowering.

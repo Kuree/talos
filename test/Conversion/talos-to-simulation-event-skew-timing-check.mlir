@@ -34,7 +34,7 @@ module {
         talos.sv.symbol.system_timing_check @timeskew <{
           hierarchical_name = "top", node_id = 7 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64, time_precision_fs = 1000 : i64,
           timing_check_event_based = true,
           timing_check_remain_active = false,
@@ -74,7 +74,7 @@ module {
         talos.sv.symbol.system_timing_check @fullskew <{
           hierarchical_name = "top", node_id = 14 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64, time_precision_fs = 1000 : i64,
           timing_check_event_based = true,
           timing_check_remain_active = true,
@@ -117,7 +117,7 @@ module {
         talos.sv.symbol.system_timing_check @timer_timeskew <{
           hierarchical_name = "top", node_id = 22 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64, time_precision_fs = 1000 : i64,
           timing_check_event_based = false,
           timing_check_remain_active = false,

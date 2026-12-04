@@ -3347,14 +3347,14 @@ LogicalResult materializeVPISpecify(
         if (validCorners &&
             ArrayRef(corners).slice(1 + fields[0] * limitCount, limitCount) ==
                 ArrayRef(active))
-          anchor->setAttr("vpi_timing_check_limit_corners",
-                          builder.getDenseI64ArrayAttr(corners));
+          sim::set<sim::metadata::VpiTimingCheckLimitCorners>(
+              anchor, builder.getDenseI64ArrayAttr(corners));
       }
     }
 
     if (enableVPITimingWrites &&
         reflection::vpiTimingCheckSupportsWrite(type) &&
-        check->hasAttr("talos.basic_timing_check") &&
+        sim::has<sim::metadata::BasicTimingCheck>(check) &&
         !sim::has<sim::metadata::NegativeTimingAdjusted>(check) && times &&
         anchor.getInventoryId() <= reflection::maxVPITimingCheckInventoryID) {
       auto phase =
@@ -3363,8 +3363,8 @@ LogicalResult materializeVPISpecify(
           phase.getUInt() < 3) {
         uint32_t policy = (phase.getUInt() + 1)
                           << reflection::timingCheckWritePhaseShift;
-        auto corners = anchor->getAttrOfType<DenseI64ArrayAttr>(
-            "vpi_timing_check_limit_corners");
+        auto corners = sim::get<sim::metadata::VpiTimingCheckLimitCorners>(
+            anchor);
         bool combined = type == 8 || type == 10;
         // An inactive signed window can depend on other checks, including
         // a window whose original negative value was repaired to zero.
@@ -3415,7 +3415,8 @@ LogicalResult materializeVPISpecify(
                   0, declaration->reference);
     } else if (!(**others).empty()) {
       if (notifier)
-        anchor->setAttr("vpi_timing_check_has_notifier", builder.getUnitAttr());
+        sim::set<sim::metadata::VpiTimingCheckHasNotifier>(
+            anchor, builder.getUnitAttr());
       for (auto [index, endpoint] : llvm::enumerate(**others))
         connect(otherArgs[index], checkRef, Relation::ExprRel, Mode::Iterate,
                 index, endpoint.reference);

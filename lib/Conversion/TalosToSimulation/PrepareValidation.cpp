@@ -826,7 +826,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
       return;
     }
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(op)) {
-      if (op->hasAttr("talos.basic_timing_check"))
+      if (sim::has<sim::metadata::BasicTimingCheck>(op))
         return;
       if (op->hasAttr("talos.invalid_negative_timing_window")) {
         emitError(getSemanticLocation(op))

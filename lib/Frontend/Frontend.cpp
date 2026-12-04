@@ -5766,7 +5766,8 @@ private:
                          static_cast<int32_t>(slangir::EdgeKind::BothEdges)) &&
           (!(timeSkew || fullSkew) || (eventBased && remainActive)) &&
           !unsupportedCombinedOption) {
-        attrs.set("talos.basic_timing_check", builder.getUnitAttr());
+        attrs.set(sim::metadata::BasicTimingCheck::getNameStr(),
+                  builder.getUnitAttr());
         if (timeSkew || fullSkew) {
           // IEEE 1800-2017 31.4.2/.3 default to timer mode when the optional
           // event_based_flag is absent or zero. Freeze both mode flags here:

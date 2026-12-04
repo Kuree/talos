@@ -52,7 +52,7 @@ static bool isAddressableTimingExpression(Operation *op) {
 
 static FailureOr<sim::EntryKind> getEntryKind(Operation *op) {
   if (isa<semantic::SVSystemTimingCheckSymbolOp>(op) &&
-      op->hasAttr("talos.basic_timing_check"))
+      sim::has<sim::metadata::BasicTimingCheck>(op))
     return sim::EntryKind::Always;
   if (sim::has<sim::metadata::SequenceEndpointEvent>(op))
     return sim::EntryKind::Always;
@@ -1276,7 +1276,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
   // owners. Outline only a computed Clause 31.7 operand; direct handles keep
   // the compact clock-wait predicate path and its ordinary AOT fanout.
   semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
-    if (!check->hasAttr("talos.basic_timing_check"))
+    if (!sim::has<sim::metadata::BasicTimingCheck>(check))
       return;
     auto conditionChildren = check->getAttrOfType<DenseI64ArrayAttr>(
         "timing_check_arg_condition_children");

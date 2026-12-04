@@ -713,10 +713,19 @@ using VpiPrimitiveDelays =
     TalosSimulationDialect::VpiPrimitiveDelaysAttrHelper;
 using VpiPrimitiveDelayCodeUnit =
     TalosSimulationDialect::VpiPrimitiveDelayCodeUnitAttrHelper;
+using VpiPrimitiveDelaySource =
+    TalosSimulationDialect::VpiPrimitiveDelaySourceAttrHelper;
+using VpiPrimitiveDelayCorners =
+    TalosSimulationDialect::VpiPrimitiveDelayCornersAttrHelper;
 using VpiPrimitiveDelayWritePolicy =
     TalosSimulationDialect::VpiPrimitiveDelayWritePolicyAttrHelper;
+using BasicTimingCheck = TalosSimulationDialect::BasicTimingCheckAttrHelper;
 using VpiTimingCheckLimits =
     TalosSimulationDialect::VpiTimingCheckLimitsAttrHelper;
+using VpiTimingCheckLimitCorners =
+    TalosSimulationDialect::VpiTimingCheckLimitCornersAttrHelper;
+using VpiTimingCheckHasNotifier =
+    TalosSimulationDialect::VpiTimingCheckHasNotifierAttrHelper;
 using VpiTimingCheckWritePolicy =
     TalosSimulationDialect::VpiTimingCheckWritePolicyAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;

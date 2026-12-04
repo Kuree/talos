@@ -27,18 +27,18 @@ endmodule
 // CHECK: simulation.storage.decl [[RISE:[0-9]+]] in 1 : i64 design hierarchy "[[PLAIN_ANCHOR:[_a-z0-9]+]].$vpi_delay_cell_0" {{.*}}{simulation.initial_value = 2 : i64}
 // CHECK-NEXT: simulation.storage.decl [[FALL:[0-9]+]] in 1 : i64 design hierarchy "[[PLAIN_ANCHOR]].$vpi_delay_cell_1" {{.*}}{simulation.initial_value = 3 : i64}
 // CHECK-NEXT: simulation.storage.decl [[TURNOFF:[0-9]+]] in 1 : i64 design hierarchy "[[PLAIN_ANCHOR]].$vpi_delay_cell_2" {{.*}}{simulation.initial_value = 2 : i64}
-// CHECK-NEXT: simulation.vpi_object.anchor @[[PLAIN_ANCHOR]] {{.*}}hierarchy "top.plain" {{.*}}{simulation.vpi_delay_cells = array<i64: [[RISE]], [[FALL]], [[TURNOFF]]>, simulation.vpi_primitive_delay_code_unit = [[PLAIN:[0-9]+]] : i64,{{.*}} simulation.vpi_primitive_delays = array<i64: 2, 3>,
+// CHECK-NEXT: simulation.vpi_object.anchor @[[PLAIN_ANCHOR]] {{.*}}hierarchy "top.plain" {{.*}}{simulation.vpi_delay_cells = array<i64: [[RISE]], [[FALL]], [[TURNOFF]]>, simulation.vpi_primitive_delay_code_unit = [[PLAIN:[0-9]+]] : i64,{{.*}} simulation.vpi_primitive_delays = array<i64: 2, 3>}
 // CHECK: {simulation.initial_value = 1 : i64}
 // CHECK-NEXT: {simulation.initial_value = 2 : i64}
 // CHECK-NEXT: {simulation.initial_value = 3 : i64}
-// CHECK-NEXT: hierarchy "top.tri_gate" {{.*}}{simulation.vpi_delay_cells = array<i64: {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}>,{{.*}} simulation.vpi_primitive_delays = array<i64: 1, 2, 3>,
+// CHECK-NEXT: hierarchy "top.tri_gate" {{.*}}{simulation.vpi_delay_cells = array<i64: {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}>,{{.*}} simulation.vpi_primitive_delays = array<i64: 1, 2, 3>}
 // CHECK: {simulation.initial_value = 0 : i64}
 // CHECK-NEXT: {simulation.initial_value = 0 : i64}
 // CHECK-NEXT: {simulation.initial_value = 0 : i64}
-// CHECK-NEXT: hierarchy "top.undelayed" {{.*}}{simulation.vpi_delay_cells = array<i64: {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}>,{{.*}} simulation.vpi_primitive_delays = array<i64: 0>,
+// CHECK-NEXT: hierarchy "top.undelayed" {{.*}}{simulation.vpi_delay_cells = array<i64: {{[0-9]+}}, {{[0-9]+}}, {{[0-9]+}}>,{{.*}} simulation.vpi_primitive_delays = array<i64: 0>}
 // CHECK: hierarchy "top.inner.ignored"
 // CHECK-NOT: vpi_delay_cells
-// CHECK-SAME: {simulation.vpi_primitive_delays = array<i64: 0>,
+// CHECK-SAME: {simulation.vpi_primitive_delay_corners = array<i64: 1, 0, 0, 0>, simulation.vpi_primitive_delays = array<i64: 0>}
 
 // The actor captures its cells as storage and loads them for each drive.
 // CHECK-LABEL: simulation.func private @unit_0(

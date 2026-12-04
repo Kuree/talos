@@ -36,7 +36,7 @@ module {
         talos.sv.symbol.system_timing_check @check <{
           hierarchical_name = "top", node_id = 7 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           time_unit_fs = 1000000 : i64,
           time_precision_fs = 1000 : i64,
           timing_check_kind = 1 : i32,

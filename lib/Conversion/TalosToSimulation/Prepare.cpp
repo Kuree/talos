@@ -1732,7 +1732,7 @@ void TalosSimPreparePass::runOnOperation() {
     bool netInitializer = net && !getNetInitializerExpressions(net).empty();
     if (isCodeUnit(op) ||
         (isa<semantic::SVSystemTimingCheckSymbolOp>(op) &&
-         op->hasAttr("talos.basic_timing_check")) ||
+         sim::has<sim::metadata::BasicTimingCheck>(op)) ||
         staticInitializer || initializedStaticLocal || designInitializer ||
         netInitializer || sim::has<sim::metadata::SequenceEndpointEvent>(op) ||
         (isa<semantic::SVClockingBlockSymbolOp>(op) &&
@@ -4644,7 +4644,7 @@ void TalosSimPreparePass::runOnOperation() {
     if (!check->hasAttr("talos.negative_timing_check") ||
         check->hasAttr("talos.invalid_negative_timing_window"))
       return;
-    if (!check->hasAttr("talos.basic_timing_check"))
+    if (!sim::has<sim::metadata::BasicTimingCheck>(check))
       return; // PrepareValidation owns the optional-argument diagnostic.
     if (negativeChecks.size() == maxNegativeTimingChecks) {
       emitError(getSemanticLocation(check))
@@ -5002,7 +5002,7 @@ void TalosSimPreparePass::runOnOperation() {
               check->getAttrOfType<IntegerAttr>("time_precision_fs"));
           auto reference = timingEventPath(check, 0);
           auto data = timingEventPath(check, 1);
-          if (!check->hasAttr("talos.basic_timing_check") || !precision ||
+          if (!sim::has<sim::metadata::BasicTimingCheck>(check) || !precision ||
               *precision == 0 ||
               static_cast<__int128>(limits[0]) + limits[1] <= *precision ||
               limits[0] % quantum || limits[1] % quantum || !reference ||
@@ -11046,8 +11046,8 @@ void TalosSimPreparePass::runOnOperation() {
           ArrayRef(corners).slice(1 + phase.getUInt() * ticks.size(),
                                   ticks.size()) == ArrayRef(ticks);
       if (exactBanks)
-        anchor->setAttr("vpi_primitive_delay_corners",
-                        builder.getDenseI64ArrayAttr(corners));
+        sim::set<sim::metadata::VpiPrimitiveDelayCorners>(
+            anchor, builder.getDenseI64ArrayAttr(corners));
 
       auto subtype = source->getAttrOfType<StringAttr>("primitive_name");
       const auto *gate = subtype ? reflection::findVPIBuiltinPrimitive(
@@ -11109,8 +11109,8 @@ void TalosSimPreparePass::runOnOperation() {
         source.emitOpError("primitive delay writer requires an exact actor");
         return abort();
       }
-      actor->setAttr("vpi_primitive_delay_source",
-                     FlatSymbolRefAttr::get(anchor));
+      sim::set<sim::metadata::VpiPrimitiveDelaySource>(
+          actor, FlatSymbolRefAttr::get(anchor));
       auto cells = allocateDelayCells(anchor, unit.source);
       if (failed(cells))
         return abort();

@@ -45,7 +45,7 @@ module attributes {
         talos.sv.symbol.system_timing_check @left <{
           hierarchical_name = "top", node_id = 10 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           talos.negative_timing_check, time_unit_fs = 1000 : i64,
           time_precision_fs = 1000 : i64, timing_check_kind = 3 : i32,
           timing_check_arg_count = 4 : i64,
@@ -69,7 +69,7 @@ module attributes {
         talos.sv.symbol.system_timing_check @right <{
           hierarchical_name = "top", node_id = 20 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           talos.negative_timing_check, time_unit_fs = 1000 : i64,
           time_precision_fs = 1000 : i64, timing_check_kind = 3 : i32,
           timing_check_arg_count = 4 : i64,
@@ -93,7 +93,7 @@ module attributes {
         talos.sv.symbol.system_timing_check @independent <{
           hierarchical_name = "top", node_id = 30 : i64
         }> attributes {
-          talos.basic_timing_check,
+          simulation.basic_timing_check,
           talos.negative_timing_check, time_unit_fs = 1000 : i64,
           time_precision_fs = 1000 : i64, timing_check_kind = 3 : i32,
           timing_check_arg_count = 4 : i64,

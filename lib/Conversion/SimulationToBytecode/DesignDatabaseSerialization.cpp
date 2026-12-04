@@ -1043,7 +1043,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 .getAsRange<sim::VPIPropertyAttr>();
         staticFlags =
             cast<IntegerAttr>((*property.begin()).getValue()).getInt();
-        if (anchor->hasAttr("vpi_timing_check_has_notifier"))
+        if (sim::has<sim::metadata::VpiTimingCheckHasNotifier>(anchor))
           staticFlags |= timingCheckHasNotifier;
         if (anchor->hasAttr("vpi_timing_check_arguments_unavailable"))
           staticFlags |= timingCheckArgumentsUnavailable;
@@ -5960,9 +5960,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
                           anchor))
           flags |= policy.getUInt();
       auto ticks = limits.asArrayRef();
-      if (auto retained = anchor->getAttrOfType<DenseI64ArrayAttr>(
-              primitive ? "vpi_primitive_delay_corners"
-                        : "vpi_timing_check_limit_corners")) {
+      auto retained = primitive
+                          ? sim::get<sim::metadata::VpiPrimitiveDelayCorners>(
+                                anchor)
+                          : sim::get<sim::metadata::VpiTimingCheckLimitCorners>(
+                                anchor);
+      if (retained) {
         auto banks = retained.asArrayRef().drop_front();
         if (banks.take_front(ticks.size()) == ticks &&
             banks.slice(ticks.size(), ticks.size()) == ticks &&
@@ -7569,8 +7572,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     }
     if ((profile & kDatabaseProfileWrite) &&
         isa_and_nonnull<sim::SimCodeUnitDeclOp>(object.identity))
-      if (auto source = object.identity->getAttrOfType<FlatSymbolRefAttr>(
-              "vpi_primitive_delay_source")) {
+      if (auto source =
+              sim::get<sim::metadata::VpiPrimitiveDelaySource>(object.identity)) {
         auto gate = anchorsBySymbol.lookup(source.getValue());
         auto reference = anchorRefs.lookup(gate);
         if (!gate || reference.table != TableKind::Object ||

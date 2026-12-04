@@ -1118,16 +1118,17 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   // The dialect has checked each declared attribute's payload kind.
   auto limits = get<metadata::VpiTimingCheckLimits>(*this);
   auto timingPolicy = get<metadata::VpiTimingCheckWritePolicy>(*this);
+  auto limitCorners = get<metadata::VpiTimingCheckLimitCorners>(*this);
+  bool hasNotifier = has<metadata::VpiTimingCheckHasNotifier>(*this);
   if (anchorKind != Kind::Tchk &&
-      (limits || (*this)->hasAttr("vpi_timing_check_limit_corners") ||
-       (*this)->hasAttr("vpi_timing_check_has_notifier") || timingPolicy ||
+      (limits || limitCorners || hasNotifier || timingPolicy ||
        (*this)->hasAttr("vpi_timing_check_arguments_unavailable")))
     return emitOpError("timing-check limits and flags require a timing check");
   auto delays = get<metadata::VpiPrimitiveDelays>(*this);
   auto policy = get<metadata::VpiPrimitiveDelayWritePolicy>(*this);
   auto unit = get<metadata::VpiPrimitiveDelayCodeUnit>(*this);
-  if (delays || policy || unit ||
-      (*this)->hasAttr("vpi_primitive_delay_corners")) {
+  auto delayCorners = get<metadata::VpiPrimitiveDelayCorners>(*this);
+  if (delays || policy || unit || delayCorners) {
     using namespace talos::reflection;
     if (anchorKind != Kind::Gate || !delays || delays.empty() ||
         delays.size() > 3 ||
@@ -1144,9 +1145,8 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
           ~(timingCheckWritePhaseMask | timingCheckWriteAllCorners)) ||
          !unit.getType().isSignlessInteger(64) || unit.getValue().isNegative()))
       return emitOpError("invalid primitive delay write policy");
-    if (auto attribute = (*this)->getAttr("vpi_primitive_delay_corners")) {
-      auto banks = dyn_cast<DenseI64ArrayAttr>(attribute);
-      if (!banks || banks.size() != 1 + 3 * delays.size() || banks[0] < 0 ||
+    if (auto banks = delayCorners) {
+      if (banks.size() != 1 + 3 * delays.size() || banks[0] < 0 ||
           banks[0] > 2 ||
           llvm::any_of(banks.asArrayRef().drop_front(),
                        [](int64_t x) { return x < 0; }) ||
@@ -1217,13 +1217,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       auto layout = reflection::vpiTimingCheckLayout(value.getUInt());
       if (property.getSelector().getInt() != 38 || !layout)
         return emitOpError("invalid timing-check type");
-      if ((*this)->hasAttr("vpi_timing_check_has_notifier") &&
-          !(*this)->hasAttrOfType<UnitAttr>("vpi_timing_check_has_notifier"))
-        return emitOpError("notifier presence must be a unit attribute");
       if ((*this)->hasAttr("vpi_timing_check_arguments_unavailable") &&
           (!(*this)->hasAttrOfType<UnitAttr>(
                "vpi_timing_check_arguments_unavailable") ||
-           (*this)->hasAttr("vpi_timing_check_has_notifier")))
+           hasNotifier))
         return emitOpError("invalid unavailable timing-check arguments");
       size_t count = layout->limits;
       if (limits && limits.size() != count)
@@ -1240,16 +1237,12 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
             llvm::any_of(limits.asArrayRef(),
                          [](int64_t limit) { return limit < 0; }))
           return emitOpError("invalid executable timing-check write policy");
-        if ((bits.getUInt() & timingCheckWriteAllCorners) &&
-            !(*this)->hasAttrOfType<DenseI64ArrayAttr>(
-                "vpi_timing_check_limit_corners"))
+        if ((bits.getUInt() & timingCheckWriteAllCorners) && !limitCorners)
           return emitOpError(
               "alternate timing writes require retained corners");
       }
-      if (auto cornerAttr =
-              (*this)->getAttr("vpi_timing_check_limit_corners")) {
-        auto corners = dyn_cast<DenseI64ArrayAttr>(cornerAttr);
-        if (!limits || !corners || corners.size() != 1 + 3 * count)
+      if (auto corners = limitCorners) {
+        if (!limits || corners.size() != 1 + 3 * count)
           return emitOpError(
               "retained timing-check corners have the wrong arity");
         auto values = corners.asArrayRef();
@@ -7436,8 +7429,8 @@ LogicalResult SimDesignOp::verifyRegions() {
           !writablePrimitiveActors.insert(id.getUInt()).second)
         return anchor.emitOpError(
             "primitive delay requires one exact continuous actor");
-      if (unit->getAttrOfType<FlatSymbolRefAttr>(
-              "vpi_primitive_delay_source") != FlatSymbolRefAttr::get(anchor))
+      if (get<metadata::VpiPrimitiveDelaySource>(unit) !=
+          FlatSymbolRefAttr::get(anchor))
         return anchor.emitOpError(
             "primitive delay actor must refer back to its gate");
     }
@@ -7579,7 +7572,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   }
   llvm::DenseMap<Operation *, uint64_t> terminalInputCounts;
   for (auto [id, unit] : codeUnits)
-    if (unit->hasAttr("vpi_primitive_delay_source") &&
+    if (has<metadata::VpiPrimitiveDelaySource>(unit) &&
         !writablePrimitiveActors.contains(id))
       return unit.emitOpError("primitive delay source has no matching gate");
   if (failed(verifyVPIDelayCells(*this)))
