@@ -675,13 +675,10 @@ static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
   return canUseStaticAOTFanout(context);
 }
 
-// The last observer left (IEEE 1800-2023 38.36) and the acquire below gave
-// every suspended actor a runtime subscription. At a time slot's entry, every
-// region of the slot before has drained (4.4-4.5), so no such wait holds a
-// wake. Once static fanout wakes waits again, drop the subscription of each
-// wait it owns, as the actor drops its own when it suspends there (see
-// executeAOTNode); left, each would be published to on every later change of
-// its signals. A wait with any other runtime registration keeps it.
+// At slot entry the preceding slot's regions have drained (IEEE 1800-2023
+// 4.4-4.5, build/lrm-2023.txt:3771-3799). When fanout can own waits again,
+// remove their fallback subscriptions. Keep any latched wake or independent
+// runtime registration.
 void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
   // Without static or guarded fanout, no wait is ever owned by it.
   const auto *plan = context->nativeSchedulePlan;
@@ -723,8 +720,6 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   if (!context || context->vpiObservationDemand == active)
     return;
   context->vpiObservationDemand = active;
-  context->nativeFannedOutSubscriptionsStale =
-      !active && context->nativeSchedulePlan != nullptr;
   if (!active)
     return;
   // IEEE 1800-2023 4.6, 38.36: a live subscriber needs the publication
@@ -746,14 +741,7 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   invalidateNativeStaticSpecializationFastUnlocked(context);
   context->nativeScheduleGuardedFanoutActive = false;
   context->nativeStaticEvalIslandCertified = false;
-  // A live observer also turns static fanout off (canUseStaticAOTFanout), so
-  // a wait armed only through it would miss its event (IEEE 1800-2023 9.4.2,
-  // 38.36.2). Give every such wait its runtime subscription, as for an
-  // intervening write. After the release, the next time slot drops those
-  // that static fanout owns again (dropFannedOutSubscriptionsUnlocked).
-  if (context->nativeSchedulePlan && !context->nativeScheduleDeoptimized)
-    for (ScheduledProcess &scheduled : context->scheduledProcesses)
-      restoreNativeSubscriptionUnlocked(context, scheduled);
+  restoreFannedOutSubscriptionsUnlocked(context);
 }
 
 // Hand the plan's planes back to generated code after the runtime has run on
@@ -962,7 +950,8 @@ talos_rt_status armStartedNativeAOTActorsUnlocked(talos_rt_context *context) {
     // Arm the wait exactly as the first activation's suspension would have:
     // static fanout when it owns this continuation, otherwise an ordinary
     // runtime subscription (executeAOTNode's suspend path).
-    bool ownsStaticWait = canUseStaticAOTFanout(context);
+    bool ownsStaticWait = !context->nativeFannedOutSubscriptionsStale &&
+                          canUseStaticAOTFanout(context);
     if (ownsStaticWait &&
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL)) {
       uint32_t node = findNativeAOTNodeUnlocked(context, slot,
@@ -1481,7 +1470,8 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                               &action);
   talos_rt_status status = TALOS_RT_OK;
   auto ownsStaticSignalWait = [&](uint32_t continuation) {
-    return staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
+    return !context->nativeFannedOutSubscriptionsStale &&
+           staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
   };
   generatedActions &= tier == TALOS_RT_TIER_NATIVE;
   if (tier == TALOS_RT_TIER_BYTECODE) {
@@ -4397,9 +4387,45 @@ static void restoreNativeSubscriptionUnlocked(talos_rt_context *context,
       (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
        scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
     return;
-  talos_rt_register_signal_wait_unlocked(
-      context, currentWait(scheduled), scheduled.signalSubscriptions,
-      scheduled.signalLatch, scheduled.token, false);
+  if (!talos_rt_register_signal_wait_unlocked(
+          context, currentWait(scheduled), scheduled.signalSubscriptions,
+          scheduled.signalLatch, scheduled.token, false) &&
+      context->schedulerStatus == TALOS_RT_OK)
+    context->schedulerStatus = TALOS_RT_INVALID_FRAME;
+}
+
+void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || context->nativeScheduleDeoptimized ||
+      context->nativeFannedOutSubscriptionsStale ||
+      !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                       TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT)))
+    return;
+  for (ScheduledProcess &scheduled : context->scheduledProcesses) {
+    if (!scheduled.instance || !scheduled.started ||
+        scheduled.aotActorSlot == UINT32_MAX ||
+        scheduled.instance == context->activeNativeProcess ||
+        scheduled.signalTriggered || !scheduled.signalSubscriptions.empty() ||
+        scheduled.computedObserverWaitRegistered ||
+        !scheduled.waitGenerations.empty() ||
+        (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+         scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
+        talos_rt_conditional_waiter_registered(context, scheduled.token, false))
+      continue;
+    // A started owner only acquires its wait after the root initializer.
+    if (std::any_of(context->nativeScheduleStartedPending.begin(),
+                    context->nativeScheduleStartedPending.end(),
+                    [&](const auto &pending) {
+                      return pending.first == scheduled.aotActorSlot;
+                    }))
+      continue;
+    restoreNativeSubscriptionUnlocked(context, scheduled);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return;
+  }
+  // Retain these subscriptions, including on rearm, until slot entry can
+  // safely hand ownership back to static fanout.
+  context->nativeFannedOutSubscriptionsStale = true;
 }
 
 static void restoreNativeActorSubscriptionUnlocked(talos_rt_context *context,
@@ -4441,8 +4467,7 @@ static void disturbNativeScheduleUnlocked(talos_rt_context *context,
   // runtime subscriptions before the intervening write is published, so both
   // that transition and subsequent clocks are visible during fine execution.
   if (!alreadyPending || restoreAll || context->nativeScopedWrite)
-    for (ScheduledProcess &scheduled : context->scheduledProcesses)
-      restoreNativeSubscriptionUnlocked(context, scheduled);
+    restoreFannedOutSubscriptionsUnlocked(context);
 }
 
 talos_rt_status

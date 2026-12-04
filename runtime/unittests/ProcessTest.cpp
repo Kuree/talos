@@ -17725,6 +17725,59 @@ TEST(Scheduler, RuntimeRoutedEntryStillWakesItsNode) {
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 }
 
+TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {
+  for (bool computed : {false, true}) {
+    SCOPED_TRACE(computed ? "computed observer" : "conditional waiter");
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {
+        {0, 0, UINT32_MAX}, {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    auto &owner = context->scheduledProcesses.front();
+    ASSERT_TRUE(canUseStaticAOTFanout(context));
+    ASSERT_TRUE(owner.signalSubscriptions.empty());
+    const uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+    auto latch = [&] {
+      if (computed) {
+        uint8_t changed = 1, noEdge = 0;
+        return talos_rt_publish_signal_transition_batch_unlocked(
+            context, handle, 1, &changed, &changed, &noEdge);
+      }
+      return talos_rt_publish_signal_occurrence_unlocked(
+          context, handle, 1, TALOS_RT_SIGNAL_CHANGE);
+    };
+
+    if (computed)
+      context->activeComputedObserverWaiterCount = 1;
+    else
+      context->nativeConditionalSignalWaiters.insert(2);
+    ASSERT_FALSE(canUseStaticAOTFanout(context));
+    ASSERT_TRUE(latch());
+    ASSERT_TRUE(owner.signalLatch);
+    EXPECT_TRUE(owner.signalLatch->triggered);
+    EXPECT_FALSE(owner.signalSubscriptions.empty());
+    EXPECT_EQ(design.ingress, 0u);
+    EXPECT_TRUE(context->nativeScheduleReadyNodes.test(1));
+
+    ASSERT_EQ(runScheduler(context, {true, true}), TALOS_RT_OK);
+    EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
+    EXPECT_FALSE(owner.signalSubscriptions.empty());
+    context->activeComputedObserverWaiterCount = 0;
+    context->nativeConditionalSignalWaiters.clear();
+    dropFannedOutSubscriptionsUnlocked(context);
+    EXPECT_TRUE(owner.signalSubscriptions.empty());
+    uint8_t changed = 1, noEdge = 0;
+    EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
+        context, handle, 1, &changed, &noEdge, &changed));
+    EXPECT_EQ(design.ingress, 1u);
+  }
+}
+
 TEST(Scheduler, RankedWaitWakesItsFrameWithMetadataOnlyIngressPending) {
   YieldTestDesign design(/*timeZero=*/false, /*rankedMetadata=*/true);
   ASSERT_EQ(design.status, TALOS_RT_OK);

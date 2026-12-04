@@ -1241,13 +1241,27 @@ void wakeMonitorProcessUnlocked(talos_rt_context *context,
   }
 }
 
-template <typename Matches, typename ClockMatches>
+template <bool StaticFanoutPublished, typename Matches, typename ClockMatches>
 static bool
 publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                                 uint64_t bitWidth, Matches &&matches,
                                 ClockMatches &&clockMatches,
                                 const ClockConditionPublicationView *sample,
                                 uint64_t *outSequence = nullptr) {
+  // A change or edge must wake every process suspended on it (IEEE 1800-2023
+  // 9.4.2, build/lrm-2023.txt:14750-14760,14778-14784). Before the runtime
+  // walks its subscribers, restore waits whose static fanout became
+  // unavailable. The current update must schedule its evaluations in this
+  // slot (4.4-4.5, lines 3771-3799), even if the loss and the update occurred
+  // in the same activation.
+  if constexpr (!StaticFanoutPublished)
+    if (context->nativeSchedulePlan &&
+        !context->nativeFannedOutSubscriptionsStale &&
+        !canUseStaticAOTFanout(context)) {
+      restoreFannedOutSubscriptionsUnlocked(context);
+      if (context->schedulerStatus != TALOS_RT_OK)
+        return false;
+    }
   if (context->nextSchedulerSequence == 0) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
     return false;
@@ -2269,6 +2283,7 @@ bool publishStaticAOTSignalTransitionUnlocked(
                                negedge, outSequence, indexedExternalDeposit);
 }
 
+template <bool StaticFanoutPublished>
 static bool publishSignalTransitionBatchImpl(
     talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
     const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
@@ -2282,7 +2297,7 @@ static bool publishSignalTransitionBatchImpl(
   uint64_t sequence = 0;
   ClockConditionPublicationView sample{stableID, bitWidth, edgeBitOffset,
                                        newValue, newUnknown};
-  return publishSignalOccurrenceUnlocked(
+  return publishSignalOccurrenceUnlocked<StaticFanoutPublished>(
       context, stableID, bitWidth,
       [&](const SignalSubscription &subscription) {
         bool direct =
@@ -2345,7 +2360,7 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
             (context->observedWriters &&
              context->observedWriters->rootUsers.count(staticID)))) ||
           (feature && !feature->waits.empty()) || context->exactEvents)
-        return publishSignalTransitionBatchImpl(
+        return publishSignalTransitionBatchImpl<true>(
             context, stableID, bitWidth, changed, posedge, negedge,
             edgeBitOffset, outSequence, oldValue, oldUnknown, newValue,
             newUnknown);
@@ -2358,7 +2373,7 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
       return context->schedulerStatus == TALOS_RT_OK;
     }
   }
-  return publishSignalTransitionBatchImpl(
+  return publishSignalTransitionBatchImpl<false>(
       context, stableID, bitWidth, changed, posedge, negedge, edgeBitOffset,
       outSequence, oldValue, oldUnknown, newValue, newUnknown);
 }
@@ -2372,7 +2387,7 @@ bool talos_rt_publish_signal_occurrence_unlocked(talos_rt_context *context,
     return context != nullptr;
   uint64_t sequence = 0;
   ClockConditionPublicationView sample{stableID, bitWidth, 0, nullptr, nullptr};
-  return publishSignalOccurrenceUnlocked(
+  return publishSignalOccurrenceUnlocked<false>(
       context, stableID, bitWidth,
       [&](const SignalSubscription &subscription) {
         bool direct =
