@@ -4,6 +4,7 @@
 #define TALOS_REFLECTION_DESIGNREFLECTION_H
 
 #include "talos/Reflection/DesignReflectionLayout.h.inc"
+#include "talos/Reflection/VPIObjectModel.h"
 
 #include <cstdint>
 #include <string_view>
@@ -16,6 +17,18 @@ inline constexpr std::string_view compilationUnitPrefix = "$unit::";
 constexpr bool isVPICompilationUnitName(std::string_view name) {
   return name == compilationUnitName ||
          name.substr(0, compilationUnitPrefix.size()) == compilationUnitPrefix;
+}
+
+// IEEE 1800-2023 9.3.4: the items declared in an unnamed block cannot be
+// hierarchically referenced (6.21). A record is such an item when its vpiScope
+// relation targets a begin or fork statement without a block name (a named
+// block has its own kind, vpiNamedBegin or vpiNamedFork). The serializer
+// leaves such a record out of the name index, and the validator requires that.
+inline constexpr bool isUnnamedBlockItemScope(TableKind scopeTable,
+                                              uint32_t scopeKind) {
+  return scopeTable == TableKind::Statement &&
+         (scopeKind == uint32_t(VPIObjectKind::Begin) ||
+          scopeKind == uint32_t(VPIObjectKind::Fork));
 }
 
 // Definition.Flags stores these directives for modules, interfaces and

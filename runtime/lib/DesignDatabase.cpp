@@ -13044,6 +13044,31 @@ bool validateDatabaseImpl(const Database &database) {
         talos::reflection::unpackTableIndex(relation.getTargetIndexAndTable());
     return true;
   };
+  // talos::reflection::isUnnamedBlockItemScope, read from the record's
+  // vpiScope relation.
+  auto unnamedBlockItem = [&](uint32_t index) {
+    constexpr uint16_t scopeSelector =
+        static_cast<uint16_t>(talos::reflection::VPIRelationKind::ScopeRel);
+    uint64_t row =
+        lowerBoundRelation(database, talos::reflection::TableKind::Object,
+                           index, scopeSelector, false);
+    if (row == database.relationCount)
+      return false;
+    auto relation = relationAt(database, row);
+    if (!relationMatches(relation, talos::reflection::TableKind::Object, index,
+                         scopeSelector, false))
+      return false;
+    uint32_t target = relation.getTargetIndexAndTable();
+    auto scopeTable = talos::reflection::unpackTableIndexKind(target);
+    uint32_t scopeIndex = talos::reflection::unpackTableIndex(target);
+    return scopeTable == talos::reflection::TableKind::Statement &&
+           scopeIndex < database.statementCount &&
+           talos::reflection::isUnnamedBlockItemScope(
+               scopeTable, talos::reflection::StatementView(
+                               database.data + database.statements +
+                               uint64_t{scopeIndex} * kStatementSize)
+                               .getVPIKind());
+  };
   for (uint64_t target : statementTypedefObjects)
     if (multipleTypedefOwners.count(target))
       return false;
@@ -13078,6 +13103,8 @@ bool validateDatabaseImpl(const Database &database) {
          (isRefPort && (caps & TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE) != 0)))
       return false;
     if (indexed) {
+      if (unnamedBlockItem(static_cast<uint32_t>(index)))
+        return false;
       if (recordKind(port) == TALOS_RT_DESIGN_RECORD_PORT &&
           (read32(port + 4) & TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE) != 0 &&
           !hasRefLowConnection) {
@@ -13110,12 +13137,11 @@ bool validateDatabaseImpl(const Database &database) {
         continue;
     }
     auto canonicalName = indexedNames.find(read64(port + 40));
-    // An item of an unnamed block cannot be referenced hierarchically (IEEE
-    // 1800-2023 9.3.4). When it shares its display name with another
-    // declaration, the index keeps that name for the other one.
+    // Any other record without an index entry shares its display name with
+    // the record that has the entry (a private compiler path, ClassPath.h).
     if (recordKind(port) != TALOS_RT_DESIGN_RECORD_PORT) {
-      if (canonicalName != indexedNames.end() &&
-          canonicalName->second != offset)
+      if (unnamedBlockItem(static_cast<uint32_t>(index)) ||
+          canonicalName != indexedNames.end())
         continue;
       return false;
     }

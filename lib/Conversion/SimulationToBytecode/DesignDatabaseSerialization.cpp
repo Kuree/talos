@@ -1409,10 +1409,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
             dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
         storage && staticLocalBindings.contains(storage.getId()))
       object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-  // A record whose compiler path has private components that shares its
-  // display name with another is a compilation-unit member, qualified and left
-  // out of the name index below, or an item of an unnamed block, which yields
-  // its display name to any other index entry.
+  // Records take the authored spelling of their compiler paths. A record
+  // whose path has private components can share its display name with another
+  // declaration; the name index below keeps that name for the other one.
   for (Record &object : objects) {
     StringRef display = displayPath(object.name);
     object.privatePath = display != object.name;
@@ -4752,6 +4751,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
            std::tie(right.sourceTable, right.sourceIndex, right.selector,
                     right.iterate, right.ordinal, right.targetIndexAndTable);
   });
+  // An item of an unnamed block is reached through its block, never by name.
+  // The validator applies the same rule to the same vpiScope relations.
+  for (const RelationRecord &relation : relations) {
+    TableKind scopeTable = unpackTableIndexKind(relation.targetIndexAndTable);
+    uint32_t scopeIndex = unpackTableIndex(relation.targetIndexAndTable);
+    if (relation.sourceTable == TableKind::Object && !relation.iterate &&
+        relation.selector == uint16_t(VPIRelationKind::ScopeRel) &&
+        scopeTable == TableKind::Statement &&
+        isUnnamedBlockItemScope(
+            scopeTable, statements[scopeIndex].declaration.getVpiKind()))
+      objects[relation.sourceIndex].indexName = false;
+  }
 
   struct RelationIndexRecord {
     uint32_t objectIndex = 0;
@@ -8463,9 +8474,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       names.push_back(
           {stableHash(object.name), stringOffset + intern(object.name),
            staticObjectOffset + index * StaticObjectLayout.size, object.name});
-  // IEEE 1800-2023 9.3.4: the items of an unnamed block cannot be referenced
-  // hierarchically. A record with a private compiler path keeps an index
-  // entry only while no other declaration has its display name.
+  // A record with a private compiler path keeps an index entry only while no
+  // other declaration has its display name. Such a record is a
+  // compilation-unit member not already left out above, or an unnamed-block
+  // item of an image without statements, which has no vpiScope relation.
   llvm::StringSet<> indexedTexts;
   for (const Index &entry : names)
     indexedTexts.insert(entry.text);
