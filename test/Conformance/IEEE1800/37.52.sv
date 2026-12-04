@@ -59,8 +59,8 @@ module top;
   p0: assert property (@(negedge clk) nexttime[0] a);
   pe: assert property (@(posedge clk) s_eventually[2:$] a);
   pb: assert property (@(posedge clk) always[1:1] a);
-  // Detail 2: always and s_eventually written without a range have only
-  // their property operand.
+  // Detail 2 gives no rule for always and s_eventually written without a
+  // range; our reading is that they have only their property operand.
   pu: assert property (@(posedge clk) always a);
   pv: assert property (@(posedge clk) s_eventually a);
   ps: assert property (@(posedge clk) strong(a ##1 b ##2 a));

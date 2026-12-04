@@ -2,8 +2,9 @@
 // RUN:   '--lower-talos-to-sim=vpi=full opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 37.52 detail 2: vpiAlwaysOp and vpiEventuallyOp operands are
-// the property, then the left and right range. The 16.12 forms always p and
-// s_eventually p write no range, so they have only the property operand.
+// the property, then the left and right range. It gives no rule for the 16.12
+// forms always p and s_eventually p, which write no range; our reading is that
+// they have only the property operand.
 module top;
   bit clk, a;
   p1: assert property (@(posedge clk) always a);

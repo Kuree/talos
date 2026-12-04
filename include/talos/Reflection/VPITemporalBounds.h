@@ -3,6 +3,8 @@
 #ifndef TALOS_REFLECTION_VPITEMPORALBOUNDS_H
 #define TALOS_REFLECTION_VPITEMPORALBOUNDS_H
 
+#include "talos/Reflection/VPIObjectModel.h"
+
 #include <cstdint>
 #include <functional>
 
@@ -22,12 +24,20 @@ inline constexpr uint32_t firstVPITemporalBound(uint32_t code) {
   case 60: // vpiConsecutiveRepeatOp
   case 61: // vpiGotoRepeatOp
   case 89: // vpiNexttimeOp
-  case 90: // vpiAlwaysOp
-  case 91: // vpiEventuallyOp
+  case vpiAlwaysOperation:
+  case vpiEventuallyOperation:
     return 1;
   default:
     return UINT32_MAX;
   }
+}
+
+// IEEE 1800-2023 16.12: the weak always and the strong s_eventually take an
+// optional cycle_delay_const_range_expression, which may end in $. s_always
+// and the weak eventually require a bounded constant_range.
+inline constexpr bool vpiTemporalRangeMayBeOpen(uint32_t code, bool strong) {
+  return !(code == vpiAlwaysOperation && strong) &&
+         !(code == vpiEventuallyOperation && !strong);
 }
 
 // The caller has already verified operator arity. IEEE 1800-2023 37.52
@@ -36,10 +46,8 @@ template <typename ReadBound, typename EqualSymbolic = std::equal_to<uint64_t>>
 bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
                             ReadBound readBound, EqualSymbolic equalSymbolic = {}) {
   uint32_t first = firstVPITemporalBound(code);
-  // IEEE 1800-2023 16.12: only the weak always and the strong s_eventually
-  // are written without a range (s_always and eventually require one).
   if (first >= count)
-    return !(code == 90 && strong) && !(code == 91 && !strong);
+    return vpiTemporalRangeMayBeOpen(code, strong);
   VPITemporalBound lower = readBound(first);
   if (lower.kind != VPITemporalBound::Finite &&
       lower.kind != VPITemporalBound::Symbolic)
@@ -50,19 +58,21 @@ bool validVPITemporalBounds(uint32_t code, uint32_t count, bool strong,
     return true;
   VPITemporalBound upper = readBound(first + 1);
   if (upper.kind == VPITemporalBound::Unbounded)
-    return !(code == 90 && strong) && !(code == 91 && !strong);
+    return vpiTemporalRangeMayBeOpen(code, strong);
   if (upper.kind == VPITemporalBound::Invalid)
     return false;
   // A declaration has no numeric value for a formal. Its actual value and
   // order are checked at binding. The symbolic value identifies the formal.
   if (lower.kind == VPITemporalBound::Symbolic ||
       upper.kind == VPITemporalBound::Symbolic)
-    return lower.kind != upper.kind || code == 90 || code == 91 ||
+    return lower.kind != upper.kind || code == vpiAlwaysOperation ||
+           code == vpiEventuallyOperation ||
            !equalSymbolic(lower.value, upper.value);
   if (upper.kind != VPITemporalBound::Finite)
     return false;
   return upper.value > lower.value ||
-         ((code == 90 || code == 91) && upper.value == lower.value);
+         ((code == vpiAlwaysOperation || code == vpiEventuallyOperation) &&
+          upper.value == lower.value);
 }
 
 } // namespace talos::reflection

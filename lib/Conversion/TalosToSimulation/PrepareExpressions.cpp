@@ -454,11 +454,14 @@ temporalOperands(Operation *source, unsigned sequenceCount) {
     case Operator::Eventually:
     case Operator::SEventually: {
       auto op = unary.getOperatorKind();
-      result.code = op == Operator::Always || op == Operator::SAlways ? 90 : 91;
+      result.code = op == Operator::Always || op == Operator::SAlways
+                        ? reflection::vpiAlwaysOperation
+                        : reflection::vpiEventuallyOperation;
       result.strength = op == Operator::SAlways || op == Operator::SEventually;
       // IEEE 1800-2023 37.52 detail 2: the range operands follow the
-      // property. An operator written without a range has none. The op
-      // verifier requires a lower bound on every range.
+      // property. It gives no rule for an operator written without a range;
+      // our reading is that such an operator has none. The op verifier
+      // requires a lower bound on every range.
       if (!result.lexicalBounds && unary.getHasRange()) {
         result.bounds.push_back(*unary.getRangeMin());
         result.bounds.push_back(unary.getRangeMax());
@@ -1042,7 +1045,8 @@ VPIExpressionMaterializer::resolveImpl(
                                  ArrayAttr bounds) -> LogicalResult {
     if (!lexicalAssertion)
       return source->emitError("symbolic bound requires a lexical assertion");
-    bool propertyRange = plan[index].code == 90 || plan[index].code == 91;
+    bool propertyRange = plan[index].code == reflection::vpiAlwaysOperation ||
+                         plan[index].code == reflection::vpiEventuallyOperation;
     SmallVector<Attribute, 2> values(bounds.begin(), bounds.end());
     auto knownBound = [&](Attribute value) -> std::optional<int64_t> {
       if (auto number = dyn_cast<IntegerAttr>(value))

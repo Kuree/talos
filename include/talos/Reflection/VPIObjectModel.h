@@ -137,6 +137,12 @@ inline constexpr bool validVPISourceOnlyArity(uint32_t operation,
 inline constexpr bool vpiTemporalOperatorHasStrength(uint32_t operation) {
   return operation >= 89 && operation <= 93; // nexttime through until_with
 }
+
+// IEEE 1800-2023 37.52: the always and eventually property operations. Their
+// strength distinguishes s_always and s_eventually.
+inline constexpr uint32_t vpiAlwaysOperation = 90;
+inline constexpr uint32_t vpiEventuallyOperation = 91;
+
 inline constexpr bool vpiTemporalSequenceOperator(uint32_t operation) {
   return (operation >= 53 && operation <= 61) || // delay/match/repetition
          operation == 79 || operation == 80;   // composite and/or
@@ -175,10 +181,11 @@ inline constexpr bool validVPITemporalArity(uint32_t operation,
     return operands == 3 || operands == 4;
   case 78: // vpiIfElseOp
     return operands == 3;
-  case 90: // vpiAlwaysOp
-  case 91: // vpiEventuallyOp
-    // 37.52 detail 2: the property, then the left and right range when one
-    // is written (always p and s_eventually p have none).
+  case vpiAlwaysOperation:
+  case vpiEventuallyOperation:
+    // 37.52 detail 2 lists the property, then the left and right range. It
+    // gives no rule for always p and s_eventually p, which have no range; our
+    // reading is that their range operands are omitted.
     return operands == 1 || operands == 3;
   case 89: // vpiNexttimeOp
     return operands == 1 || operands == 2;

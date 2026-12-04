@@ -1,8 +1,9 @@
 // RUN: talos-opt %s --split-input-file --verify-diagnostics -o /dev/null
 
 // IEEE 1800-2023 37.52 detail 2: vpiAlwaysOp and vpiEventuallyOp operands are
-// the property, then the left and right range. An operator written without a
-// range (always p, s_eventually p) has only the property operand.
+// the property, then the left and right range. It gives no rule for an
+// operator written without a range (always p, s_eventually p); our reading is
+// that it has only the property operand.
 
 // An always without a range.
 #bit = #simulation.vpi_type<kind = bit, isSigned = false, isFourState = false, range = [0, 0], children = [], childNames = []>
