@@ -538,12 +538,40 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
     SmallVector<std::pair<FlatSymbolRefAttr, Value>> locals;
   };
   SmallVector<ScopeFrame> frames;
+  struct AutomaticName {
+    Operation *source;
+    StringRef path;
+    FlatSymbolRefAttr declaration;
+  };
+  SmallVector<AutomaticName> automaticNames;
+  auto module = function->getParentOfType<ModuleOp>();
+  for (auto [named, path] : names) {
+    if (auto local = vpiLocalDeclarations.lookup(path)) {
+      automaticNames.push_back({named, path, local});
+      continue;
+    }
+    auto reference = named->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    Operation *declaration =
+        reference ? loweringInputs.lookupNearestSymbolFrom(module, reference)
+                  : nullptr;
+    if (!declaration)
+      return emitError(getSemanticLocation(named))
+                 << "cannot resolve variable '" << path
+                 << "' in an argument of user-defined system task '"
+                 << op.getCalleeName() << "'",
+             failure();
+    // The VPI local identity lives on the source declaration. A fork capture
+    // has a reference but does not own the activation of that declaration.
+    if (sim::get<sim::metadata::VpiLocal>(declaration))
+      return emitError(getSemanticLocation(named))
+                 << "automatic variable '" << path
+                 << "' in an argument of user-defined system task '"
+                 << op.getCalleeName() << "' is outside the calling activation",
+             failure();
+  }
   if (!hasVPIFrameInstrumentation()) {
     llvm::SmallPtrSet<Operation *, 4> seen;
-    for (auto [named, path] : names) {
-      FlatSymbolRefAttr symbol = vpiLocalDeclarations.lookup(path);
-      if (!symbol)
-        continue;
+    for (auto [named, path, symbol] : automaticNames) {
       Value reference = lvalues.lookup(path);
       auto local =
           loweringInputs.lookupNearestSymbolFrom<sim::SimVPILocalDeclOp>(

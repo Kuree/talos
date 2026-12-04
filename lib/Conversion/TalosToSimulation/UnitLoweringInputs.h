@@ -75,6 +75,11 @@ public:
   getCoverageInstanceID(sim::SimDesignOp design,
                         llvm::StringRef hierarchy) const;
 
+  mlir::Operation *lookupNearestSymbolFrom(mlir::Operation *from,
+                                           mlir::SymbolRefAttr symbol) const {
+    return lockedSymbols.lookupNearestSymbolFrom(from, symbol);
+  }
+
   template <typename T>
   T lookupNearestSymbolFrom(mlir::Operation *from,
                             mlir::SymbolRefAttr symbol) const {
