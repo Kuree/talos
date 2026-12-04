@@ -88,11 +88,12 @@ void markInlineWordImports(sim::SimFuncOp body) {
 // callees and spawned processes; unresolved storage aliases retain the
 // separate canonical publication image (1800-2023 4.6(a), 9.4.2, 16.12).
 bool assertionInputsAreCopies(
-    sim::SimDesignOp design, const DenseSet<uint64_t> &inputs,
+    sim::SimDesignOp design, const DenseSet<uint64_t> &storageInputs,
+    const DenseSet<uint64_t> &netInputs,
     const analysis::HandleDataflowAnalysis &provenance,
     const DenseMap<Operation *, analysis::CaptureCopyProcess> &copies,
     const DenseSet<Operation *> &constantPorts) {
-  if (inputs.empty())
+  if (storageInputs.empty() || !netInputs.empty())
     return false;
   SymbolTable symbols(design);
   analysis::FormalEffectResolver formals(design, provenance);
@@ -115,7 +116,8 @@ bool assertionInputsAreCopies(
         continue;
       bool valid = true;
       auto check = [&](uint64_t id, schedule::ComputeEffectAttr actual) {
-        if (actual.getResource() != Resource::Storage || !inputs.contains(id))
+        if (actual.getResource() != Resource::Storage ||
+            !storageInputs.contains(id))
           return;
         auto writer =
             symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
@@ -133,7 +135,7 @@ bool assertionInputsAreCopies(
         return false;
     }
   }
-  return forwarded.size() == inputs.size();
+  return forwarded.size() == storageInputs.size();
 }
 
 /// These waits are arbitrated after Active/Inactive/NBA by the runtime. In
@@ -827,14 +829,15 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     }
     bool hasObserver = false;
     bool assertionObservers = true;
-    DenseSet<uint64_t> assertionInputs;
+    DenseSet<uint64_t> assertionStorageInputs, assertionNetInputs;
     bool hasInactiveDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
     metadataDesign.walk([&](sim::SimFuncOp function) {
       if (function.getEntryKind() == sim::EntryKind::Observer) {
         hasObserver = true;
         // A disable iff predicate reads the current publication image on
-        // every transition of its inputs (1800-2023 16.12). Only admit
+        // every transition of its inputs (IEEE 1800-2023 16.12,
+        // lrm-2023.txt:28807-28829). Only admit
         // predicates whose complete read set uses the runtime publication
         // bridge. The planes remain separate for these readers.
         ArrayAttr effects = function.getEffectSummaryAttr();
@@ -845,19 +848,30 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             llvm::all_of(
                 effects.getAsRange<schedule::ComputeEffectAttr>(),
                 [&](schedule::ComputeEffectAttr effect) {
+                  using Resource = schedule::ComputeResourceKind;
+                  auto resource = effect.getResource();
+                  bool net = resource == Resource::Net;
+                  bool supportedResource =
+                      resource == Resource::Storage || net;
                   if (effect.getEffect() != schedule::ComputeEffectKind::Read ||
-                      effect.getResource() !=
-                          schedule::ComputeResourceKind::Storage ||
+                      !supportedResource ||
                       effect.getTarget() !=
                           schedule::ComputeTargetKind::Descriptor ||
                       effect.getDynamic() || effect.getDeferred() ||
                       !effect.getWidth())
                     return false;
-                  auto handle =
-                      stateLayout->storage.find(effect.getDescriptor());
-                  assertionInputs.insert(effect.getDescriptor());
+                  // NativeStateLayoutAnalysis.cpp allocates storage and net
+                  // handles from one static ID space. NativePlanning.cpp
+                  // records those decoded IDs in runtimeTransitionStates so
+                  // transitions still reach runtime subscriptions.
+                  const auto &handles =
+                      net ? stateLayout->nets : stateLayout->storage;
+                  auto handle = handles.find(effect.getDescriptor());
+                  auto &inputs =
+                      net ? assertionNetInputs : assertionStorageInputs;
+                  inputs.insert(effect.getDescriptor());
                   talos_rt_stable_handle_v1 decoded{};
-                  return handle != stateLayout->storage.end() &&
+                  return handle != handles.end() &&
                          talos_rt_stable_handle_decode(handle->second,
                                                        &decoded) &&
                          decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
@@ -1364,17 +1378,18 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       // A read-only client cannot add a writer. Read callbacks revoke plane
       // sharing before dispatch (38.15, 38.36), so the same per-input
       // publication proof can serve the dormant and lifecycle-only cases.
-      bool copies = !vpi.allowsWrite() &&
-                    !saif::has<saif::Output>(module) &&
-                    assertionInputsAreCopies(
-                        metadataDesign, assertionInputs, provenanceAnalysis,
-                        copyActivations, constantPortInitializers);
+      bool copies =
+          !vpi.allowsWrite() && !saif::has<saif::Output>(module) &&
+          assertionInputsAreCopies(metadataDesign, assertionStorageInputs,
+                                   assertionNetInputs, provenanceAnalysis,
+                                   copyActivations, constantPortInitializers);
       schedule::set<schedule::Field::EvalAssertionObservers>(
           module, BoolAttr::get(module.getContext(), copies));
       if (detailedTiming)
         llvm::errs() << "talos eval assertion inputs: roots="
-                     << assertionInputs.size() << " forwarded=" << copies
-                     << '\n';
+                     << assertionStorageInputs.size() +
+                            assertionNetInputs.size()
+                     << " forwarded=" << copies << '\n';
     }
   }
   if (schedule::has<schedule::Field::ForceGenericNBA>(module) &&
