@@ -135,6 +135,26 @@ uint32_t vpiKindForScope(SimScopeDeclOp scope) {
                  : static_cast<uint16_t>(reflection::VPIObjectKind::Module)));
 }
 
+std::optional<uint64_t> vpiSourceInventoryID(mlir::Operation *op) {
+  if (auto anchor = mlir::dyn_cast<SimVPIObjectAnchorOp>(op))
+    return anchor.getInventoryId();
+  if (auto member = mlir::dyn_cast<SimVPIClassMemberDeclOp>(op))
+    return member.getId();
+  if (auto clause = mlir::dyn_cast<SimVPIClassExtendsDeclOp>(op))
+    return clause.getId();
+  if (auto assignment = mlir::dyn_cast<SimVPIClassParameterAssignDeclOp>(op))
+    return assignment.getId();
+  return std::nullopt;
+}
+
+uint64_t nextVPISourceInventoryID(SimDesignOp design) {
+  uint64_t next = 0;
+  for (mlir::Operation &op : design.getBody().front())
+    if (std::optional<uint64_t> id = vpiSourceInventoryID(&op))
+      next = std::max(next, *id + 1);
+  return next;
+}
+
 uint32_t vpiKindForClassMember(VPITypeSemanticsAttr type) {
   VPITypeSemanticsAttr element = type;
   bool array = false;

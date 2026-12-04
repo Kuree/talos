@@ -764,14 +764,31 @@ SmallVector<uint8_t> serializeDesignDatabase(
     directPorts.try_emplace(port.getSourceId(), port);
   }
 
-  constexpr uint64_t maxStaticInventoryID = (UINT64_MAX - 3) / 4;
-  auto staticInventoryID = [&](Operation *operation, uint64_t id,
-                               uint64_t tag) -> std::optional<uint64_t> {
+  // Static records come from four ID spaces; a static ID keeps the space in
+  // its low bits so that records of different spaces never share one.
+  enum StaticInventorySpace : uint64_t {
+    // sim::vpiSourceInventoryID.
+    SourceInventorySpace,
+    TypespecSpace,
+    EnumConstantSpace,
+    NettypeSpace,
+    StaticInventorySpaceCount,
+  };
+  constexpr uint64_t maxStaticInventoryID =
+      (UINT64_MAX - (StaticInventorySpaceCount - 1)) /
+      StaticInventorySpaceCount;
+  auto staticInventoryID =
+      [&](Operation *operation, uint64_t id,
+          StaticInventorySpace space) -> std::optional<uint64_t> {
     if (id > maxStaticInventoryID) {
       operation->emitError("VPI static inventory ID cannot be encoded");
       return std::nullopt;
     }
-    return id * 4 + tag;
+    return id * StaticInventorySpaceCount + space;
+  };
+  auto sourceInventoryID = [&](Operation *operation) {
+    return staticInventoryID(operation, *sim::vpiSourceInventoryID(operation),
+                             SourceInventorySpace);
   };
 
   // IEEE 1800-2023 21.7: a net or variable whose continuous copy was
@@ -899,7 +916,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
       if (backing && backing.getKind() != sim::VPIObjectBackingKind::Class)
         continue;
-      auto id = staticInventoryID(anchor, anchor.getInventoryId(), 0);
+      auto id = sourceInventoryID(anchor);
       if (!id)
         return {};
       const bool localDirection =
@@ -1045,7 +1062,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (!includeStatements)
         continue;
       auto field = classMemberFields.lookup(member);
-      auto id = staticInventoryID(member, member.getId(), 0);
+      auto id = sourceInventoryID(member);
       if (!id || (member.getFieldAttr() && !field))
         return {};
       bool specialized = typespecsBySymbol.contains(member.getOwner());
@@ -1061,7 +1078,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     } else if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(operation)) {
       if (!includeStatements)
         continue;
-      auto id = staticInventoryID(nettype, nettype.getId(), 3);
+      auto id = staticInventoryID(nettype, nettype.getId(), NettypeSpace);
       if (!id)
         return {};
       objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
@@ -1078,8 +1095,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       auto clause = dyn_cast<sim::SimVPIClassExtendsDeclOp>(operation);
       auto assignment =
           dyn_cast<sim::SimVPIClassParameterAssignDeclOp>(operation);
-      uint64_t ordinal = cast<IntegerAttr>(operation.getAttr("id")).getInt();
-      auto id = staticInventoryID(&operation, ordinal, type ? 1 : 0);
+      auto id = type ? staticInventoryID(type, type.getId(), TypespecSpace)
+                     : sourceInventoryID(&operation);
       if (!id)
         return {};
       uint32_t kind =
@@ -1111,7 +1128,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
                    dyn_cast<sim::SimVPIUnresolvedTypeAliasDeclOp>(operation)) {
       if (!includeStatements)
         continue;
-      auto id = staticInventoryID(alias, alias.getId(), 1);
+      auto id = staticInventoryID(alias, alias.getId(), TypespecSpace);
       if (!id)
         return {};
       objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
@@ -1124,7 +1141,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     } else if (auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(operation)) {
       if (!includeStatements)
         continue;
-      auto id = staticInventoryID(typespec, typespec.getId(), 1);
+      auto id = staticInventoryID(typespec, typespec.getId(), TypespecSpace);
       if (!id)
         return {};
       auto vpiKind = sim::vpiKindForTypespec(typespec.getTargetType());
@@ -1155,7 +1172,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
             "owning VPI enum typespec was not preserved for serialization");
         return {};
       }
-      auto id = staticInventoryID(enumConstant, enumConstant.getId(), 2);
+      auto id = staticInventoryID(enumConstant, enumConstant.getId(),
+                                  EnumConstantSpace);
       if (!id)
         return {};
       std::string name = (displayPath(owner->second.getHierarchicalName()) +

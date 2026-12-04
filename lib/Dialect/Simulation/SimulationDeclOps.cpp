@@ -4563,6 +4563,13 @@ LogicalResult SimDesignOp::verifyRegions() {
         return op.emitOpError() << "duplicate " << kind << " ID " << value;
       return success();
     };
+    if (std::optional<uint64_t> id = vpiSourceInventoryID(&op);
+        id && !vpiAnchorIds.insert(*id).second)
+      return op.emitOpError()
+             << "duplicate "
+             << (isa<SimVPIObjectAnchorOp>(op) ? "VPI object anchor"
+                                               : "VPI source inventory")
+             << " ID " << *id;
     if (auto scope = dyn_cast<SimScopeDeclOp>(op)) {
       if (failed(addId(scope.getIdAttr(), scopeIds, "scope")))
         return failure();
@@ -4646,30 +4653,18 @@ LogicalResult SimDesignOp::verifyRegions() {
       vpiNetIdentities.push_back(identity);
       vpiNetIdentitiesById[identity.getId()] = identity;
     } else if (auto anchor = dyn_cast<SimVPIObjectAnchorOp>(op)) {
-      if (failed(addId(anchor.getInventoryIdAttr(), vpiAnchorIds,
-                       "VPI object anchor")))
-        return failure();
       vpiAnchors.push_back(anchor);
       vpiAnchorsById[anchor.getInventoryId()] = anchor;
     } else if (auto member = dyn_cast<SimVPIClassMemberDeclOp>(op)) {
-      if (failed(
-              addId(member.getIdAttr(), vpiAnchorIds, "VPI source inventory")))
-        return failure();
       classMembers.push_back(member);
     } else if (auto type = dyn_cast<SimVPILexicalClassTypespecDeclOp>(op)) {
       if (failed(addId(type.getIdAttr(), typespecIds, "VPI typespec")))
         return failure();
       lexicalClassTypes.push_back(type);
     } else if (auto clause = dyn_cast<SimVPIClassExtendsDeclOp>(op)) {
-      if (failed(
-              addId(clause.getIdAttr(), vpiAnchorIds, "VPI source inventory")))
-        return failure();
       lexicalExtends.push_back(clause);
     } else if (auto assignment =
                    dyn_cast<SimVPIClassParameterAssignDeclOp>(op)) {
-      if (failed(addId(assignment.getIdAttr(), vpiAnchorIds,
-                       "VPI source inventory")))
-        return failure();
       lexicalClassAssignments.push_back(assignment);
     } else if (auto alias = dyn_cast<SimVPIUnresolvedTypeAliasDeclOp>(op)) {
       if (failed(addId(alias.getIdAttr(), typespecIds, "typespec")))

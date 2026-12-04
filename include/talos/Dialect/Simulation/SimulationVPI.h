@@ -47,6 +47,12 @@ uint32_t vpiKindForScope(SimScopeDeclOp scope);
 uint32_t vpiKindForStorage(VPITypeSemanticsAttr type);
 /// An assertion local anchor describes a declaration with per-attempt values.
 bool isVPIAssertionLocal(SimVPIObjectAnchorOp anchor);
+/// Object anchors, class members, extends clauses and class parameter
+/// assignments share one VPI source inventory ID space. Returns the ID of an
+/// operation in that space.
+std::optional<uint64_t> vpiSourceInventoryID(mlir::Operation *op);
+/// The first source inventory ID after every entry of the design.
+uint64_t nextVPISourceInventoryID(SimDesignOp design);
 uint32_t vpiKindForClassMember(VPITypeSemanticsAttr type);
 uint32_t vpiKindForNet(VPITypeSemanticsAttr type);
 std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type);

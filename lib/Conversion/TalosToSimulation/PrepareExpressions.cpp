@@ -2655,9 +2655,7 @@ static LogicalResult materializeAssertionExpressions(
   for (auto [source, anchor] : assertions.propertyDeclarations)
     declarations[source] = anchor;
 
-  uint64_t nextID = 0;
-  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
-    nextID = std::max(nextID, uint64_t(anchor.getInventoryId()) + 1);
+  uint64_t nextID = sim::nextVPISourceInventoryID(design);
   auto reference = [&](sim::SimVPIObjectAnchorOp anchor) {
     return sim::VPIObjectRefAttr::get(builder.getContext(),
                                       FlatSymbolRefAttr::get(anchor));
@@ -2665,18 +2663,15 @@ static LogicalResult materializeAssertionExpressions(
   auto create = [&](Operation *source, Kind kind,
                     sim::SimVPIObjectAnchorOp owner, uint64_t ordinal = 0,
                     StringRef name = {}) {
-    std::string symbol;
-    do {
-      symbol = (Twine("__talos_vpi_anchor_") + Twine(nextID++)).str();
-    } while (symbols.lookupSymbolIn(design, builder.getStringAttr(symbol)));
+    uint64_t id = nextID++;
+    std::string symbol = (Twine("__talos_vpi_anchor_") + Twine(id)).str();
     return sim::SimVPIObjectAnchorOp::create(
-        builder, getSemanticLocation(source), symbol, nextID - 1,
-        uint32_t(kind), owner.getEnclosingScopeId(),
-        FlatSymbolRefAttr::get(owner), ordinal, "", name, UnitAttr{},
-        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
-        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{},
-        sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{}, UnitAttr{},
-        FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
+        builder, getSemanticLocation(source), symbol, id, uint32_t(kind),
+        owner.getEnclosingScopeId(), FlatSymbolRefAttr::get(owner), ordinal, "",
+        name, UnitAttr{}, sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{},
+        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+        IntegerAttr{}, sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{},
+        UnitAttr{}, FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
   };
   auto emitExpression = [&](sim::SimVPIObjectAnchorOp owner, uint32_t selector,
                             Operation *expression, bool sequenceOnly = false,
@@ -2988,9 +2983,8 @@ LogicalResult materializeVPISpecify(
   SymbolTableCollection symbols;
   DenseMap<FlatSymbolRefAttr, uint64_t> nextOrdinal;
   DenseMap<sim::VPIObjectRefAttr, uint32_t> terminalOrdinals;
-  uint64_t nextId = 0;
+  uint64_t nextId = sim::nextVPISourceInventoryID(design);
   for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>()) {
-    nextId = std::max(nextId, anchor.getInventoryId() + 1);
     if (auto parent = anchor.getParentAttr()) {
       auto &ordinal = nextOrdinal[parent];
       ordinal = std::max(ordinal, anchor.getOwnerOrdinal() + 1);
@@ -3455,9 +3449,7 @@ materializeVPIAttributes(sim::SimDesignOp design, ir::SVRootSymbolOp sourceRoot,
                                       FlatSymbolRefAttr::get(name));
   };
 
-  uint64_t nextId = 0;
-  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
-    nextId = std::max(nextId, anchor.getInventoryId() + 1);
+  uint64_t nextId = sim::nextVPISourceInventoryID(design);
   DenseMap<uint64_t, sim::SimStatementDeclOp> statements;
   for (auto statement : design.getOps<sim::SimStatementDeclOp>())
     statements[statement.getId()] = statement;
