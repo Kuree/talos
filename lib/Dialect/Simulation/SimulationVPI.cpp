@@ -465,9 +465,8 @@ std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type) {
 std::optional<VPIDelayCellOwner>
 getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor) {
   VPIDelayCellOwner owner;
-  if (auto limits = anchor->getAttrOfType<mlir::DenseI64ArrayAttr>(
-          "vpi_timing_check_limits");
-      limits && anchor->hasAttr("vpi_timing_check_write_policy")) {
+  if (auto limits = sim::get<metadata::VpiTimingCheckLimits>(anchor);
+      limits && sim::has<metadata::VpiTimingCheckWritePolicy>(anchor)) {
     // IEEE 1800-2023 31.2: one or two limits, in argument order.
     if (limits.empty() || limits.size() > 2 ||
         anchor.getInventoryId() > reflection::maxVPITimingCheckInventoryID)
@@ -478,12 +477,10 @@ getVPIDelayCellOwner(SimVPIObjectAnchorOp anchor) {
     owner.delays.assign(limits.asArrayRef().begin(), limits.asArrayRef().end());
     return owner;
   }
-  auto delays =
-      anchor->getAttrOfType<mlir::DenseI64ArrayAttr>("vpi_primitive_delays");
-  auto actor =
-      anchor->getAttrOfType<mlir::IntegerAttr>("vpi_primitive_delay_code_unit");
+  auto delays = sim::get<metadata::VpiPrimitiveDelays>(anchor);
+  auto actor = sim::get<metadata::VpiPrimitiveDelayCodeUnit>(anchor);
   if (!delays || !actor ||
-      !anchor->hasAttr("vpi_primitive_delay_write_policy") ||
+      !sim::has<metadata::VpiPrimitiveDelayWritePolicy>(anchor) ||
       delays.empty() || delays.size() > 3)
     return std::nullopt;
   // The cells hold the rise, fall and turn-off delays (28.16) the inertial

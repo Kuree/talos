@@ -3318,8 +3318,8 @@ LogicalResult materializeVPISpecify(
               "timing-check limit is not in design precision ticks");
         active.push_back(value / static_cast<int64_t>(designPrecisionFs));
       }
-      anchor->setAttr("vpi_timing_check_limits",
-                      builder.getDenseI64ArrayAttr(active));
+      sim::set<sim::metadata::VpiTimingCheckLimits>(
+          anchor, builder.getDenseI64ArrayAttr(active));
       if (auto attr = check->getAttrOfType<DenseI64ArrayAttr>(
               "vpi_timing_check_limit_corners_fs")) {
         auto fields = attr.asArrayRef();
@@ -3370,8 +3370,8 @@ LogicalResult materializeVPISpecify(
             llvm::all_of(corners.asArrayRef().drop_front(),
                          [](int64_t value) { return value >= 0; }))
           policy |= reflection::timingCheckWriteAllCorners;
-        anchor->setAttr("vpi_timing_check_write_policy",
-                        builder.getI32IntegerAttr(policy));
+        sim::set<sim::metadata::VpiTimingCheckWritePolicy>(
+            anchor, builder.getI32IntegerAttr(policy));
         check->setAttr(
             "talos.vpi_timing_write_identity",
             builder.getI64IntegerAttr(

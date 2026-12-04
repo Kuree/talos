@@ -18,10 +18,10 @@ module top(input clock, data, output reg setup_seen = 0, window_seen = 0);
 endmodule
 
 // CHECK: simulation.storage.decl [[SETUP:[0-9]+]] in 1 : i64 design hierarchy "{{[_a-z0-9]+}}.$vpi_delay_cell_0" {{.*}}{simulation.initial_value = 4 : i64}
-// CHECK-NEXT: simulation.vpi_object.anchor @{{[_a-z0-9]+}} {{.*}}{simulation.vpi_delay_cells = array<i64: [[SETUP]]>,{{.*}} vpi_timing_check_limits = array<i64: 4>{{[,}]}}
+// CHECK-NEXT: simulation.vpi_object.anchor @{{[_a-z0-9]+}} {{.*}}{simulation.vpi_delay_cells = array<i64: [[SETUP]]>, simulation.vpi_timing_check_limits = array<i64: 4>,
 // CHECK: simulation.storage.decl [[FIRST:[0-9]+]] in 1 : i64 {{.*}}{simulation.initial_value = 2 : i64}
 // CHECK-NEXT: simulation.storage.decl [[SECOND:[0-9]+]] in 1 : i64 {{.*}}{simulation.initial_value = 3 : i64}
-// CHECK-NEXT: simulation.vpi_object.anchor @{{[_a-z0-9]+}} {{.*}}{simulation.vpi_delay_cells = array<i64: [[FIRST]], [[SECOND]]>,{{.*}} vpi_timing_check_limits = array<i64: 2, 3>{{[,}]}}
+// CHECK-NEXT: simulation.vpi_object.anchor @{{[_a-z0-9]+}} {{.*}}{simulation.vpi_delay_cells = array<i64: [[FIRST]], [[SECOND]]>, simulation.vpi_timing_check_limits = array<i64: 2, 3>,
 
 // The $setup coordinator loads its one limit, the $setuphold coordinator
 // both of its limits, as ordinary captured state.

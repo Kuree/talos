@@ -11029,8 +11029,8 @@ void TalosSimPreparePass::runOnOperation() {
         source.emitOpError("invalid effective primitive propagation delay");
         return abort();
       }
-      anchor->setAttr("vpi_primitive_delays",
-                      builder.getDenseI64ArrayAttr(ticks));
+      sim::set<sim::metadata::VpiPrimitiveDelays>(
+          anchor, builder.getDenseI64ArrayAttr(ticks));
       auto phase =
           source->getAttrOfType<IntegerAttr>("vpi_primitive_delay_phase");
       if (!phase || !phase.getType().isSignlessInteger(32) ||
@@ -11100,10 +11100,10 @@ void TalosSimPreparePass::runOnOperation() {
                         << reflection::timingCheckWritePhaseShift;
       if (exactBanks)
         policy |= reflection::timingCheckWriteAllCorners;
-      anchor->setAttr("vpi_primitive_delay_write_policy",
-                      builder.getI32IntegerAttr(policy));
-      anchor->setAttr("vpi_primitive_delay_code_unit",
-                      builder.getI64IntegerAttr(unit.id));
+      sim::set<sim::metadata::VpiPrimitiveDelayWritePolicy>(
+          anchor, builder.getI32IntegerAttr(policy));
+      sim::set<sim::metadata::VpiPrimitiveDelayCodeUnit>(
+          anchor, builder.getI64IntegerAttr(unit.id));
       auto actor = primitiveCodeUnits.lookup(unit.id);
       if (!actor) {
         source.emitOpError("primitive delay writer requires an exact actor");

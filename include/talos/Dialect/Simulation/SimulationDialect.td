@@ -632,6 +632,16 @@ def TalosSimulationDialect : Dialect {
     // vpi_put_delays stores; on a code unit, the words that unit loads instead
     // of constant delays.
     "::mlir::DenseI64ArrayAttr":$vpi_delay_cells,
+    // A gate's one to three effective delays in design-precision ticks.
+    "::mlir::DenseI64ArrayAttr":$vpi_primitive_delays,
+    // The continuous code unit that drives a VPI-writable gate's outputs.
+    "::mlir::IntegerAttr":$vpi_primitive_delay_code_unit,
+    // The active phase and corner policy of a VPI-writable gate's delays.
+    "::mlir::IntegerAttr":$vpi_primitive_delay_write_policy,
+    // A timing check's effective limits in design-precision ticks.
+    "::mlir::DenseI64ArrayAttr":$vpi_timing_check_limits,
+    // The active phase and corner policy of a VPI-writable timing check.
+    "::mlir::IntegerAttr":$vpi_timing_check_write_policy,
     // Exact declaration and remapped source type retained until unit lowering.
     "::mlir::FlatSymbolRefAttr":$vpi_local,
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,

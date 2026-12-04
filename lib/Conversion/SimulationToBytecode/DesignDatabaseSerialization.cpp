@@ -5934,11 +5934,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto anchor : anchors) {
-      auto primitive =
-          anchor->getAttrOfType<DenseI64ArrayAttr>("vpi_primitive_delays");
-      auto limits = primitive ? primitive
-                              : anchor->getAttrOfType<DenseI64ArrayAttr>(
-                                    "vpi_timing_check_limits");
+      auto primitive = sim::get<sim::metadata::VpiPrimitiveDelays>(anchor);
+      auto limits = primitive
+                        ? primitive
+                        : sim::get<sim::metadata::VpiTimingCheckLimits>(anchor);
       if (!limits)
         continue;
       auto reference = anchorRefs.lookup(anchor);
@@ -5953,9 +5952,12 @@ SmallVector<uint8_t> serializeDesignDatabase(
       }
       uint32_t flags = primitive ? primitiveTimingKind : timingCheckLimitsKind;
       if (profile & kDatabaseProfileWrite)
-        if (auto policy = anchor->getAttrOfType<IntegerAttr>(
-                primitive ? "vpi_primitive_delay_write_policy"
-                          : "vpi_timing_check_write_policy"))
+        if (auto policy =
+                primitive
+                    ? sim::get<sim::metadata::VpiPrimitiveDelayWritePolicy>(
+                          anchor)
+                    : sim::get<sim::metadata::VpiTimingCheckWritePolicy>(
+                          anchor))
           flags |= policy.getUInt();
       auto ticks = limits.asArrayRef();
       if (auto retained = anchor->getAttrOfType<DenseI64ArrayAttr>(
@@ -7586,8 +7588,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     uint64_t stateOffset = object.stateOffset;
     if ((profile & kDatabaseProfileWrite) &&
         object.vpiKind == uint32_t(VPIObjectKind::Gate))
-      if (auto unit = object.identity->getAttrOfType<IntegerAttr>(
-              "vpi_primitive_delay_code_unit")) {
+      if (auto unit = sim::get<sim::metadata::VpiPrimitiveDelayCodeUnit>(
+              object.identity)) {
         auto mapped = codeUnitObjectIndices.find(unit.getUInt());
         if (mapped == codeUnitObjectIndices.end()) {
           object.identity->emitOpError(

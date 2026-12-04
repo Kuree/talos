@@ -1115,32 +1115,26 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       (anchorKind != Kind::ModPath || !isa<VPIPathTimingAttr>(pathTiming)))
     return emitOpError(
         "vpi_path_timing requires a module path and typed banks");
+  // The dialect has checked each declared attribute's payload kind.
+  auto limits = get<metadata::VpiTimingCheckLimits>(*this);
+  auto timingPolicy = get<metadata::VpiTimingCheckWritePolicy>(*this);
   if (anchorKind != Kind::Tchk &&
-      ((*this)->hasAttr("vpi_timing_check_limits") ||
-       (*this)->hasAttr("vpi_timing_check_limit_corners") ||
-       (*this)->hasAttr("vpi_timing_check_has_notifier") ||
-       (*this)->hasAttr("vpi_timing_check_write_policy") ||
+      (limits || (*this)->hasAttr("vpi_timing_check_limit_corners") ||
+       (*this)->hasAttr("vpi_timing_check_has_notifier") || timingPolicy ||
        (*this)->hasAttr("vpi_timing_check_arguments_unavailable")))
     return emitOpError("timing-check limits and flags require a timing check");
-  if ((*this)->hasAttr("vpi_primitive_delays") ||
-      (*this)->hasAttr("vpi_primitive_delay_corners") ||
-      (*this)->hasAttr("vpi_primitive_delay_code_unit") ||
-      (*this)->hasAttr("vpi_primitive_delay_write_policy")) {
+  auto delays = get<metadata::VpiPrimitiveDelays>(*this);
+  auto policy = get<metadata::VpiPrimitiveDelayWritePolicy>(*this);
+  auto unit = get<metadata::VpiPrimitiveDelayCodeUnit>(*this);
+  if (delays || policy || unit ||
+      (*this)->hasAttr("vpi_primitive_delay_corners")) {
     using namespace talos::reflection;
-    auto delays =
-        (*this)->getAttrOfType<DenseI64ArrayAttr>("vpi_primitive_delays");
     if (anchorKind != Kind::Gate || !delays || delays.empty() ||
         delays.size() > 3 ||
         llvm::any_of(delays.asArrayRef(),
                      [](int64_t delay) { return delay < 0; }))
       return emitOpError("primitive delays require nonnegative gate timing");
-    auto policy =
-        (*this)->getAttrOfType<IntegerAttr>("vpi_primitive_delay_write_policy");
-    auto unit =
-        (*this)->getAttrOfType<IntegerAttr>("vpi_primitive_delay_code_unit");
-    if ((*this)->hasAttr("vpi_primitive_delay_write_policy") != bool(policy) ||
-        (*this)->hasAttr("vpi_primitive_delay_code_unit") != bool(unit) ||
-        bool(policy) != bool(unit))
+    if (bool(policy) != bool(unit))
       return emitOpError(
           "primitive write policy requires an executable gate actor");
     if (policy &&
@@ -1232,16 +1226,12 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
            (*this)->hasAttr("vpi_timing_check_has_notifier")))
         return emitOpError("invalid unavailable timing-check arguments");
       size_t count = layout->limits;
-      auto limits =
-          (*this)->getAttrOfType<DenseI64ArrayAttr>("vpi_timing_check_limits");
-      if ((*this)->hasAttr("vpi_timing_check_limits") &&
-          (!limits || limits.size() != count))
+      if (limits && limits.size() != count)
         return emitOpError(
             "effective timing-check limits have the wrong arity");
-      if (auto policy = (*this)->getAttr("vpi_timing_check_write_policy")) {
+      if (auto bits = timingPolicy) {
         using namespace talos::reflection;
-        auto bits = dyn_cast<IntegerAttr>(policy);
-        if (!bits || !bits.getType().isSignlessInteger(32) || !limits ||
+        if (!bits.getType().isSignlessInteger(32) || !limits ||
             !vpiTimingCheckSupportsWrite(value.getUInt()) ||
             !(bits.getUInt() & timingCheckWritePhaseMask) ||
             (bits.getUInt() &
@@ -1267,8 +1257,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
             values.slice(1 + values[0] * count, count) != limits.asArrayRef())
           return emitOpError(
               "retained timing-check corners disagree with the active bank");
-        if (auto policy = (*this)->getAttrOfType<IntegerAttr>(
-                "vpi_timing_check_write_policy")) {
+        if (auto policy = timingPolicy) {
           using namespace talos::reflection;
           if (((policy.getUInt() & timingCheckWritePhaseMask) >>
                timingCheckWritePhaseShift) != uint64_t(values[0] + 1) ||
@@ -7440,8 +7429,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> backedAnchors;
   DenseSet<uint64_t> writablePrimitiveActors;
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
-    if (auto id = anchor->getAttrOfType<IntegerAttr>(
-            "vpi_primitive_delay_code_unit")) {
+    if (auto id = get<metadata::VpiPrimitiveDelayCodeUnit>(anchor)) {
       auto unit = codeUnits.lookup(id.getUInt());
       if (!unit || unit.getCodeUnitKind() != EntryKind::Continuous ||
           unit.getScopeId() != anchor.getEnclosingScopeId() ||

@@ -709,6 +709,16 @@ using VpiStatementId = TalosSimulationDialect::VpiStatementIdAttrHelper;
 using VpiCallSite = TalosSimulationDialect::VpiCallSiteAttrHelper;
 using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
 using VpiDelayCells = TalosSimulationDialect::VpiDelayCellsAttrHelper;
+using VpiPrimitiveDelays =
+    TalosSimulationDialect::VpiPrimitiveDelaysAttrHelper;
+using VpiPrimitiveDelayCodeUnit =
+    TalosSimulationDialect::VpiPrimitiveDelayCodeUnitAttrHelper;
+using VpiPrimitiveDelayWritePolicy =
+    TalosSimulationDialect::VpiPrimitiveDelayWritePolicyAttrHelper;
+using VpiTimingCheckLimits =
+    TalosSimulationDialect::VpiTimingCheckLimitsAttrHelper;
+using VpiTimingCheckWritePolicy =
+    TalosSimulationDialect::VpiTimingCheckWritePolicyAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;
 using VpiDeclaredType = TalosSimulationDialect::VpiDeclaredTypeAttrHelper;
 using VpiEnumTypespec = TalosSimulationDialect::VpiEnumTypespecAttrHelper;
