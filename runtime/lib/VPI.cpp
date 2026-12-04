@@ -9165,45 +9165,61 @@ void depositBits(std::vector<uint64_t> &to, uint64_t offset,
   }
 }
 
-// Writes a selected element, member or bit by rewriting its whole root
-// variable. Every observer of a write (waits, edges, value-change callbacks,
-// force masks, two/four-state switching) compares old and new bits, so only
-// the selection's bits change, but each write costs the root's full width.
-void writeSelection(__vpiHandle *handle, const uint64_t *value,
+void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
+                    uint64_t offset, const uint64_t *value,
                     const uint64_t *unknown, uint64_t width) {
-  talos_rt_context *context = handle->owner->context;
+  talos_rt_context *context = state->context;
   talos_rt_design_info_v1 root{};
-  const uint64_t offset = handle->selectionBitOffset;
-  if (talos_rt_cached_design_info(context, handle->cursor, &root) !=
-          TALOS_RT_OK ||
+  if (talos_rt_cached_design_info(context, storage, &root) != TALOS_RT_OK ||
       root.bit_width == 0 || offset > root.bit_width ||
       width > root.bit_width - offset) {
-    setError(handle->owner, "selected VPI write has an invalid layout",
-             vpiInternal);
+    setError(state, "selected VPI write has an invalid layout", vpiInternal);
     return;
   }
+  // Keep the read and the write one transaction so no other write lands
+  // between them.
+  ContextTransaction transaction(context);
+  if (root.kind == TALOS_RT_DESIGN_RECORD_NET) {
+    uint64_t stateOffset = 0;
+    auto status =
+        talos_rt_design_state_offset(context, storage, 0, &stateOffset);
+    bool connected = false;
+    if (status == TALOS_RT_OK)
+      status = talos_rt_design_net_is_connected(
+          context, stateOffset, stateOffset + root.bit_width, &connected);
+    // IEEE 1800-2023 38.34 (lrm-2023.txt:73592-73595): a net put holds
+    // against its drivers. Rewriting sibling bits would replace their
+    // existing holds and could give them a different release condition.
+    if (status == TALOS_RT_OK && connected)
+      status = talos_rt_deposit_design_nets(
+          context, stateOffset, root.bit_width, offset, width,
+          reinterpret_cast<const uint8_t *>(value),
+          reinterpret_cast<const uint8_t *>(unknown));
+    if (status != TALOS_RT_OK)
+      reportWriteFailure(state, root, status);
+    if (status != TALOS_RT_OK || connected)
+      return;
+  }
+  // For ordinary storage the observers and force masks compare old and new
+  // bits, so a whole-root write publishes only changes in the selection.
   TALOS_RT_TRY {
     const size_t limbs = static_cast<size_t>((root.bit_width + 63) / 64);
     std::vector<uint64_t> rootValue(limbs), rootUnknown(limbs);
-    // Keep the read and the write one transaction so no other write lands
-    // between them.
-    ContextTransaction transaction(context);
-    if (talos_rt_v1_design_read(context, handle->cursor, rootValue.data(),
+    if (talos_rt_v1_design_read(context, storage, rootValue.data(),
                                 rootUnknown.data(),
                                 root.bit_width) != TALOS_RT_OK) {
-      setError(handle->owner, "VPI write failed");
+      setError(state, "VPI write failed");
       return;
     }
     depositBits(rootValue, offset, value, width);
     depositBits(rootUnknown, offset, unknown, width);
-    talos_rt_status status =
-        talos_rt_v1_design_write(context, handle->cursor, rootValue.data(),
-                                 rootUnknown.data(), root.bit_width);
+    talos_rt_status status = talos_rt_v1_design_write(
+        context, storage, rootValue.data(), rootUnknown.data(), root.bit_width);
     if (status != TALOS_RT_OK)
-      reportWriteFailure(handle->owner, root, status);
+      reportWriteFailure(state, root, status);
   }
   TALOS_RT_CATCH_ALL {
-    setError(handle->owner, "VPI write buffer is out of memory", vpiSystem);
+    setError(state, "VPI write buffer is out of memory", vpiSystem);
   }
 }
 
@@ -9248,10 +9264,11 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
 // or selection. A scheduled put lands through this same write.
 void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
                        const talos_rt_design_info_v1 &info, bool selection,
-                       const uint64_t *value, const uint64_t *unknown,
-                       PLI_INT32 flags) {
+                       uint64_t selectionOffset, const uint64_t *value,
+                       const uint64_t *unknown, PLI_INT32 flags) {
   if (selection) {
-    writeSelection(handle, value, unknown, info.bit_width);
+    writeSelection(handle->owner, storage, selectionOffset, value, unknown,
+                   info.bit_width);
     return;
   }
   talos_rt_context *context = handle->owner->context;
@@ -9549,8 +9566,8 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
         (void)triggerNamedEvent(&put.object, vpiNoDelay);
       else
         writeDecodedValue(&put.object, put.storage, put.info,
-                          put.target.selection, put.value.data(),
-                          put.unknown.data(), vpiNoDelay);
+                          put.target.selection, put.target.bitOffset,
+                          put.value.data(), put.unknown.data(), vpiNoDelay);
       if (context->destroyPending ||
           context->schedulerFinishRequested.load(std::memory_order_relaxed))
         break;
@@ -18451,8 +18468,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
   // property cannot be written any more than read. Whole dynamic arrays,
   // queues, associative arrays and class variables are such objects; their
   // storage holds a managed reference that a value must never overwrite.
-  if (writtenType == vpiUndefined || !talos::reflection::findVPIValuePolicy(
-                                         static_cast<uint32_t>(writtenType))) {
+  const auto *policy =
+      talos::reflection::findVPIValuePolicy(static_cast<uint32_t>(writtenType));
+  if (writtenType == vpiUndefined || !policy) {
     setError(handle->owner, "vpi_put_value is not defined for this VPI object",
              vpiNotice);
     return nullptr;
@@ -18465,7 +18483,9 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
              vpiNotice);
     return nullptr;
   }
-  const bool selection = handle->form == VPIObjectForm::Indexed;
+  const bool sourceSelection = isSourceSelection(handle);
+  const bool selection =
+      handle->form == VPIObjectForm::Indexed || sourceSelection;
   if (selection && (classMember || handle->dynamicObject)) {
     setError(handle->owner,
              "writes to a selection of a class member are not supported",
@@ -18499,8 +18519,44 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
              vpiNotice);
     return nullptr;
   }
-  const auto storage =
+  auto storage =
       classMember && member.isStatic ? member.backingStorage : handle->cursor;
+  uint64_t selectionOffset = selection ? handle->selectionBitOffset : 0;
+  if (selection) {
+    // Indexed object handles already carry their root and offset. Expression
+    // handles carry the select recipe; resolve its indices at put time.
+    VPISelectedSpan span{};
+    if (sourceSelection) {
+      VPIValueSource expression{};
+      if (!valueSourceFor(handle, *policy, expression) ||
+          selectedObjectSpan(handle, expression, info.bit_width,
+                             /*forwardScalarConcat=*/false,
+                             span) != TALOS_RT_OK) {
+        setError(handle->owner, "VPI select has no writable span", vpiNotice);
+        return nullptr;
+      }
+      storage = span.cursor;
+      selectionOffset = span.offset;
+    } else if (talos_rt_cached_design_info(context, storage, &span.info) !=
+               TALOS_RT_OK) {
+      setError(handle->owner, "VPI select has no writable root", vpiNotice);
+      return nullptr;
+    }
+    if (!(span.info.capabilities & TALOS_RT_DESIGN_CAP_WRITE)) {
+      reportWriteFailure(handle->owner, span.info, TALOS_RT_PERMISSION_DENIED);
+      return nullptr;
+    }
+    // IEEE 1800-2023 38.34 (lrm-2023.txt:73554-73556).
+    VPIFixedPropertyValue netType{};
+    if (span.info.kind == TALOS_RT_DESIGN_RECORD_NET &&
+        talos_rt_cached_vpi_fixed_property(context, storage, vpiNetType,
+                                           &netType) == TALOS_RT_OK &&
+        netType.payload == vpiNettypeNet) {
+      setError(handle->owner, "VPI cannot write a select of a user-defined net",
+               vpiNotice);
+      return nullptr;
+    }
+  }
   if (classMember && !member.isStatic && flags != vpiNoDelay) {
     setError(handle->owner, "class member writes require vpiNoDelay",
              vpiNotice);
@@ -18596,7 +18652,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     put.dueTime = dueTime;
     put.target.storage = storage.offset;
     put.target.selection = selection;
-    put.target.bitOffset = selection ? handle->selectionBitOffset : 0;
+    put.target.bitOffset = selectionOffset;
     put.target.bitWidth = info.bit_width;
     put.storage = storage;
     put.info = info;
@@ -18612,8 +18668,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     }
     return schedulePut(handle->owner, flags, std::move(put), returnEvent);
   }
-  writeDecodedValue(handle, storage, info, selection, value.data(),
-                    unknown.data(), flags);
+  writeDecodedValue(handle, storage, info, selection, selectionOffset,
+                    value.data(), unknown.data(), flags);
   return nullptr;
 }
 

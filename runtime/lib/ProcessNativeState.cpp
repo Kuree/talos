@@ -1844,8 +1844,8 @@ static talos_rt_status nativeStateStorePlane(
            (loadPackedBits(context->forceMask, destination, bitWidth) != 0 ||
             // A held VPI put (38.34) allocates forceMask too.
             (!context->netDepositHolds.empty() &&
-             loadPackedBits(context->netDepositMask, destination, bitWidth) !=
-                 0))) ||
+             loadPackedBits(context->netDepositWatchMask, destination,
+                            bitWidth) != 0))) ||
           (!context->assignMask.empty() &&
            loadPackedBits(context->assignMask, destination, bitWidth) != 0);
       uint64_t next = 0;
@@ -1902,10 +1902,10 @@ static talos_rt_status nativeStateStorePlane(
       }
       // IEEE 1800-2023 38.34: a held put on a net also keeps its bits until
       // a driver of the net changes.
-      if (canonical && (forced || assigned ||
-                        (!context->netDepositHolds.empty() &&
-                         talos_rt_net_deposit_holds_unlocked(
-                             context, destination, storeBegin, storeEnd))))
+      bool held = canonical && !context->netDepositHolds.empty() &&
+                  talos_rt_net_deposit_holds_unlocked(context, destination,
+                                                      storeBegin, storeEnd);
+      if (canonical && (forced || assigned || held))
         continue;
       bool old =
           canonical

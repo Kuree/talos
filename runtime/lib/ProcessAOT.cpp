@@ -4595,8 +4595,8 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
                                   state->bitWidth) ||
         nativeMaskIntersectsRange(context->assignMask, state->bitOffset,
                                   state->bitWidth) ||
-        nativeMaskIntersectsRange(context->netDepositMask, state->bitOffset,
-                                  state->bitWidth))
+        nativeMaskIntersectsRange(context->netDepositWatchMask,
+                                  state->bitOffset, state->bitWidth))
       continue;
     if (context->nativeSchedulePlan && !context->nativeScheduleDeoptimized &&
         !context->stateValue.shared() &&
@@ -4767,8 +4767,8 @@ void talos_rt_aot_release_range_unlocked(talos_rt_context *context,
                                     state.bitWidth) ||
           nativeMaskIntersectsRange(context->assignMask, state.bitOffset,
                                     state.bitWidth) ||
-          nativeMaskIntersectsRange(context->netDepositMask, state.bitOffset,
-                                    state.bitWidth))
+          nativeMaskIntersectsRange(context->netDepositWatchMask,
+                                    state.bitOffset, state.bitWidth))
         continue;
       if (context->nativeSchedulePlan && !context->nativeScheduleDeoptimized &&
           !reconcileNativeRootToPlanesUnlocked(

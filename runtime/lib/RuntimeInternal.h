@@ -3505,17 +3505,14 @@ struct talos_rt_context {
   CanonicalPlane staticNBAStorage;
   // IEEE 1800-2023 38.34: a value put on a net with drivers or port aliases
   // holds until one of the net's drivers changes value; then the whole net is
-  // resolved again. Each held alias root records the put's group (the roots
-  // one put wrote) and its drivers' contributions (value | unknown << 1) at
-  // the put. `netDepositMask` marks held design bits so they stay off the
-  // clean native path while held. Kept last so that adding them moved no
-  // hot field.
-  struct NetDepositHold {
-    uint64_t group = 0;
-    std::vector<uint8_t> drivers;
+  // resolved again. A select holds only its written roots. Its release
+  // watches every driver of the declaration (lrm-2023.txt:73592-73595).
+  struct NetDepositGroup {
+    std::vector<uint64_t> heldRoots;
+    std::vector<std::pair<uint64_t, std::vector<uint8_t>>> contributions;
   };
-  std::unordered_map<uint64_t, NetDepositHold> netDepositHolds;
-  std::unordered_map<uint64_t, std::vector<uint64_t>> netDepositGroups;
+  std::unordered_map<uint64_t, uint64_t> netDepositHolds;
+  std::unordered_map<uint64_t, NetDepositGroup> netDepositGroups;
   uint64_t nextNetDepositGroup = 0;
   std::vector<uint64_t> netDepositMask;
   // How many bits of forceMask / assignMask are set. A release leaves the
@@ -3558,6 +3555,8 @@ struct talos_rt_context {
     forceBitCount = count(forceMask);
     assignBitCount = count(assignMask);
   }
+  std::unordered_map<uint64_t, std::vector<uint64_t>> netDepositWatchers;
+  std::vector<uint64_t> netDepositWatchMask;
   talos_rt_context();
   ~talos_rt_context();
 };
@@ -4891,12 +4890,15 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
 bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
                                          uint64_t bit, uint64_t storeBegin,
                                          uint64_t storeEnd) noexcept;
-// IEEE 1800-2023 38.34: puts a value on every alias of the given net bits and
-// holds it until one of their drivers changes value. Returns
+// IEEE 1800-2023 38.34 (lrm-2023.txt:73592-73595): put a value on every
+// alias of the selected bits and hold it until any driver of the declaration
+// changes value. Returns
 // TALOS_RT_PERMISSION_DENIED for a net in a switch network, with a delay or
 // with charge storage, which this does not model.
 talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
                                              uint64_t begin, uint64_t width,
+                                             uint64_t offset,
+                                             uint64_t selectedWidth,
                                              const uint8_t *value,
                                              const uint8_t *unknown) noexcept;
 talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,

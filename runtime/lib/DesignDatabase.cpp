@@ -17898,7 +17898,8 @@ static talos_rt_status accessState(talos_rt_context *context,
     // the net changes value.
     if (connected)
       return talos_rt_deposit_design_nets(
-          context, stateOffset, width, reinterpret_cast<const uint8_t *>(value),
+          context, stateOffset, width, /*offset=*/0, width,
+          reinterpret_cast<const uint8_t *>(value),
           reinterpret_cast<const uint8_t *>(unknown));
   }
   std::optional<PackedSignalTransitionBuffer> wideTransitions;

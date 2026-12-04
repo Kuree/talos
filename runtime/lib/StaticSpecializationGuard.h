@@ -34,8 +34,8 @@ staticSpecializationRootGuard(talos_rt_context *context, uint32_t actorSlot,
                                       state->bitWidth) &&
            !nativeMaskIntersectsRange(context->assignMask, state->bitOffset,
                                       state->bitWidth) &&
-           !nativeMaskIntersectsRange(context->netDepositMask, state->bitOffset,
-                                      state->bitWidth);
+           !nativeMaskIntersectsRange(context->netDepositWatchMask,
+                                      state->bitOffset, state->bitWidth);
   }
   auto dirty = [&](const std::vector<uint64_t> &mask,
                    const std::unordered_set<uint32_t> &sparse) {

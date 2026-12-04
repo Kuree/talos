@@ -1130,6 +1130,18 @@ static std::vector<uint8_t> driverContributions(const NetAliasCache &cache,
   return contributions;
 }
 
+static bool netDepositDriversUnchanged(const NetAliasCache &cache,
+                                       talos_rt_context *context,
+                                       uint64_t group, bool useNativeState) {
+  const auto &contributions = context->netDepositGroups.at(group).contributions;
+  return std::all_of(
+      contributions.begin(), contributions.end(), [&](const auto &snapshot) {
+        return snapshot.second == driverContributions(cache, context,
+                                                      snapshot.first,
+                                                      useNativeState);
+      });
+}
+
 // Ends the deposit hold (IEEE 1800-2023 38.34) of each root in `roots`, which
 // is about to take its drivers' value again, and appends its design bits to
 // `released`. The rest of its put's group stays held.
@@ -1141,23 +1153,34 @@ static void endDepositHolds(const NetAliasCache &cache,
     auto hold = context->netDepositHolds.find(root);
     if (hold == context->netDepositHolds.end())
       continue;
-    auto group = context->netDepositGroups.find(hold->second.group);
-    if (group != context->netDepositGroups.end()) {
-      std::vector<uint64_t> &groupRoots = group->second;
-      groupRoots.erase(std::remove(groupRoots.begin(), groupRoots.end(), root),
-                       groupRoots.end());
-      if (groupRoots.empty())
-        context->netDepositGroups.erase(group);
+    uint64_t groupID = hold->second;
+    auto group = context->netDepositGroups.find(groupID);
+    auto &held = group->second.heldRoots;
+    held.erase(std::remove(held.begin(), held.end(), root), held.end());
+    if (held.empty()) {
+      for (const auto &snapshot : group->second.contributions) {
+        auto watch = context->netDepositWatchers.find(snapshot.first);
+        auto &watchers = watch->second;
+        watchers.erase(std::remove(watchers.begin(), watchers.end(), groupID),
+                       watchers.end());
+        if (!watchers.empty())
+          continue;
+        context->netDepositWatchers.erase(watch);
+        for (uint64_t member : cache.members.at(snapshot.first)) {
+          context->netDepositWatchMask[member / 64] &=
+              ~(uint64_t{1} << (member % 64));
+          released.push_back(member);
+        }
+      }
+      context->netDepositGroups.erase(group);
     }
     context->netDepositHolds.erase(hold);
     auto members = cache.members.find(root);
     if (members == cache.members.end())
       continue;
-    for (uint64_t member : members->second) {
+    for (uint64_t member : members->second)
       if (member / 64 < context->netDepositMask.size())
         context->netDepositMask[member / 64] &= ~(uint64_t{1} << (member % 64));
-      released.push_back(member);
-    }
   }
 }
 
@@ -1494,24 +1517,21 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
   std::unordered_map<uint64_t, bool> heldGroups;
   bool keptDeposit = false;
   auto keepsDeposit = [&](uint64_t root) {
-    auto hold = context->netDepositHolds.find(root);
-    if (hold == context->netDepositHolds.end())
+    auto watch = context->netDepositWatchers.find(root);
+    if (watch == context->netDepositWatchers.end())
       return false;
-    auto [decision, fresh] = heldGroups.try_emplace(hold->second.group, true);
-    if (!fresh)
-      return decision->second;
-    const std::vector<uint64_t> &groupRoots =
-        context->netDepositGroups.at(hold->second.group);
-    for (uint64_t groupRoot : groupRoots)
-      if (context->netDepositHolds.at(groupRoot).drivers !=
-          driverContributions(*cache, context, groupRoot, useNativeState)) {
+    for (uint64_t group : watch->second) {
+      auto [decision, fresh] = heldGroups.try_emplace(group, true);
+      if (fresh &&
+          !netDepositDriversUnchanged(*cache, context, group, useNativeState)) {
         decision->second = false;
-        break;
+        for (uint64_t held : context->netDepositGroups.at(group).heldRoots)
+          affect(held);
       }
-    if (!decision->second)
-      for (uint64_t groupRoot : groupRoots)
-        affect(groupRoot);
-    return decision->second;
+    }
+    auto hold = context->netDepositHolds.find(root);
+    return hold != context->netDepositHolds.end() &&
+           heldGroups.at(hold->second);
   };
   for (const NetAliasRange &driver : cache->drivers) {
     uint64_t driverEnd = driver.valueOffset + driver.width;
@@ -2516,11 +2536,15 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
 
 talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
                                              uint64_t begin, uint64_t width,
+                                             uint64_t offset,
+                                             uint64_t selectedWidth,
                                              const uint8_t *value,
                                              const uint8_t *unknown) noexcept {
-  if (!context || !context->execution || !value || width == 0 ||
-      begin > UINT64_MAX - width)
+  if (!context || !context->execution || !value || selectedWidth == 0 ||
+      begin > UINT64_MAX - width || offset > width ||
+      selectedWidth > width - offset)
     return TALOS_RT_INVALID_ARGUMENT;
+  bool installing = false;
   TALOS_RT_TRY {
     ContextTransaction transaction(context);
     talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
@@ -2532,8 +2556,8 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
       return TALOS_RT_INVALID_DESIGN;
     NetAliasCache *cache = getNetAliasCache(image, context);
     std::map<uint64_t, std::pair<bool, bool>> depositedRoots;
-    for (uint64_t index = 0; index != width; ++index) {
-      auto found = cache->rootByBit.find(begin + index);
+    for (uint64_t index = 0; index != selectedWidth; ++index) {
+      auto found = cache->rootByBit.find(begin + offset + index);
       if (found == cache->rootByBit.end())
         return TALOS_RT_INVALID_HANDLE;
       bool nextValue =
@@ -2564,18 +2588,8 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
       }
       roots.push_back(root);
     }
-    // A new put replaces any earlier hold on the same roots.
-    std::vector<uint64_t> replaced;
-    endDepositHolds(*cache, context, roots, replaced);
-    if (context->netDepositMask.empty())
-      context->netDepositMask.assign(context->stateValue.size(), 0);
-    // Like a force, a held put needs the override-aware store and publication
-    // paths, which run once forceMask exists; a design without overrides
-    // never pays for the check.
-    if (context->forceMask.empty())
-      context->forceMask.assign(context->stateValue.size(), 0);
     const bool useNativeState = context->nativeStateValue != nullptr;
-    const uint64_t group = ++context->nextNetDepositGroup;
+    talos_rt_context::NetDepositGroup deposit;
     std::vector<NetPublication> publications;
     for (const auto &[root, deposited] : depositedRoots) {
       const auto &members = cache->members.find(root)->second;
@@ -2597,20 +2611,59 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
         publications.push_back(
             {destination, bit(context->stateValue, destination),
              bit(context->stateUnknown, destination), nextValue, nextUnknown});
-        context->netDepositMask[destination / 64] |= uint64_t{1}
-                                                     << (destination % 64);
-        // A held alias leaves the clean native path, whose kernels could
-        // recompute the net without a driver change.
-        talos_rt_aot_external_write_range_unlocked(context, destination, 1,
-                                                   true);
       }
-      context->netDepositHolds[root] = {
-          group, driverContributions(*cache, context, root, useNativeState)};
-      context->netDepositGroups[group].push_back(root);
+      deposit.heldRoots.push_back(root);
     }
+    if (deposit.heldRoots.empty())
+      return TALOS_RT_OK;
+
+    // Snapshot all drivers of the declaration, including the unselected
+    // bits. Aliases of a single resolved bit share one snapshot.
+    std::unordered_set<uint64_t> seenRoots;
+    for (uint64_t bit = begin; bit != begin + width; ++bit) {
+      uint64_t root = cache->rootByBit.at(bit);
+      if (seenRoots.insert(root).second)
+        deposit.contributions.emplace_back(
+            root, driverContributions(*cache, context, root, useNativeState));
+    }
+
+    // A new put replaces earlier holds on the selected roots. Separate
+    // selections and aliases keep their own release condition.
+    std::vector<uint64_t> replaced;
+    if (context->netDepositMask.empty())
+      context->netDepositMask.assign(context->stateValue.size(), 0);
+    if (context->netDepositWatchMask.empty())
+      context->netDepositWatchMask.assign(context->stateValue.size(), 0);
+    // Like a force, a held put uses the override-aware store and publication.
+    if (context->forceMask.empty())
+      context->forceMask.assign(context->stateValue.size(), 0);
+    if (context->nextNetDepositGroup == UINT64_MAX)
+      return TALOS_RT_OUT_OF_RESOURCES;
+
+    installing = true;
+    endDepositHolds(*cache, context, deposit.heldRoots, replaced);
+    const uint64_t group = ++context->nextNetDepositGroup;
+    for (uint64_t root : deposit.heldRoots)
+      context->netDepositHolds[root] = group;
+    for (const auto &publication : publications)
+      context->netDepositMask[publication.destination / 64] |=
+          uint64_t{1} << (publication.destination % 64);
+    for (const auto &snapshot : deposit.contributions) {
+      auto &watchers = context->netDepositWatchers[snapshot.first];
+      if (watchers.empty())
+        for (uint64_t bit : cache->members.at(snapshot.first)) {
+          context->netDepositWatchMask[bit / 64] |= uint64_t{1} << (bit % 64);
+          // Even a store to an unselected driver bit must check for release.
+          talos_rt_aot_external_write_range_unlocked(context, bit, 1, true);
+        }
+      watchers.push_back(group);
+    }
+    context->netDepositGroups.emplace(group, std::move(deposit));
     bool changed = false;
     if (!publishNetBits(context, *cache, publications, changed))
       return context->schedulerStatus;
+    for (uint64_t bit : replaced)
+      talos_rt_aot_release_range_unlocked(context, bit, 1);
     auto *feature = context->exactEvents.get();
     if (feature && !feature->snapshots.empty()) {
       auto flush = feature->snapshotFlush;
@@ -2624,16 +2677,25 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
       context->schedulerEpoch = 1;
     return TALOS_RT_OK;
   }
-  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
-  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    if (installing)
+      talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL {
+    if (installing)
+      talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_BYTECODE);
+    return TALOS_RT_INVALID_BYTECODE;
+  }
 }
 
 bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
                                          uint64_t bit, uint64_t storeBegin,
                                          uint64_t storeEnd) noexcept {
   if (!context || context->netDepositHolds.empty() ||
-      bit / 64 >= context->netDepositMask.size() ||
-      (context->netDepositMask[bit / 64] & (uint64_t{1} << (bit % 64))) == 0 ||
+      bit / 64 >= context->netDepositWatchMask.size() ||
+      (context->netDepositWatchMask[bit / 64] & (uint64_t{1} << (bit % 64))) ==
+          0 ||
       context->netAliases.execution != context->execution)
     return false;
   TALOS_RT_TRY {
@@ -2641,30 +2703,22 @@ bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
     auto root = cache.rootByBit.find(bit);
     if (root == cache.rootByBit.end())
       return false;
-    auto hold = context->netDepositHolds.find(root->second);
-    if (hold == context->netDepositHolds.end())
-      return false;
     const bool useNativeState = context->nativeStateValue != nullptr;
-    const std::vector<uint64_t> groupRoots =
-        context->netDepositGroups.at(hold->second.group);
-    bool unchanged = std::all_of(
-        groupRoots.begin(), groupRoots.end(), [&](uint64_t groupRoot) {
-          return context->netDepositHolds.at(groupRoot).drivers ==
-                 driverContributions(cache, context, groupRoot, useNativeState);
-        });
-    if (unchanged)
-      return true;
     // The store publishes its own roots; resolving them here too would
     // announce the same transition twice.
     std::vector<uint64_t> stored, others;
-    for (uint64_t groupRoot : groupRoots) {
-      const auto &members = cache.members.find(groupRoot)->second;
-      bool inStore =
-          std::any_of(members.begin(), members.end(), [&](uint64_t member) {
-            return storeBegin <= member && member < storeEnd;
-          });
-      (inStore ? stored : others).push_back(groupRoot);
-    }
+    for (uint64_t group : context->netDepositWatchers.at(root->second))
+      if (!netDepositDriversUnchanged(cache, context, group, useNativeState))
+        for (uint64_t held : context->netDepositGroups.at(group).heldRoots) {
+          const auto &members = cache.members.at(held);
+          bool inStore =
+              std::any_of(members.begin(), members.end(), [&](uint64_t member) {
+                return storeBegin <= member && member < storeEnd;
+              });
+          (inStore ? stored : others).push_back(held);
+        }
+    if (stored.empty() && others.empty())
+      return context->netDepositHolds.count(root->second) != 0;
     std::vector<uint64_t> released;
     endDepositHolds(cache, context, stored, released);
     for (uint64_t releasedBit : released)
@@ -2677,7 +2731,7 @@ bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
       context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     if (changed && ++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
-    return false;
+    return context->netDepositHolds.count(root->second) != 0;
   }
   TALOS_RT_CATCH_ALL {
     if (context->schedulerStatus == TALOS_RT_OK)
