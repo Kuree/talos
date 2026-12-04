@@ -11111,10 +11111,18 @@ bool validateDatabaseImpl(const Database &database) {
       }
     }
 
-    if (iterate &&
-        (lexicalForward ||
-         selector == static_cast<uint32_t>(
-                         talos::reflection::VPIRelationKind::VariablesRel)) &&
+    const bool foreachOwner =
+        sourceTable == talos::reflection::TableKind::Statement &&
+        sourceKind == static_cast<uint32_t>(
+                          talos::reflection::VPIObjectKind::ForeachStmt);
+    const bool variablesIteration =
+        iterate &&
+        selector == uint32_t(talos::reflection::VPIRelationKind::VariablesRel);
+    // IEEE 1800-2023 37.75 defines vpiVariables on a foreach as a reference
+    // to the indexed variable. Its declaration keeps its own lexical owner.
+    const bool foreachCollection = foreachOwner && variablesIteration;
+    const bool variableInventory = !foreachOwner && variablesIteration;
+    if (iterate && (lexicalForward || variableInventory) &&
         sourceClassProperties.count(packedTarget)) {
       if (sourceKind !=
           static_cast<uint32_t>(talos::reflection::VPIObjectKind::ClassDefn))
@@ -11129,10 +11137,7 @@ bool validateDatabaseImpl(const Database &database) {
         selector == uint32_t(talos::reflection::VPIObjectKind::Memory);
     if (generatedMemory && !lexicalVariableStorage.count(packedTarget))
       return false;
-    if (iterate &&
-        (lexicalForward || generatedMemory ||
-         selector == static_cast<uint32_t>(
-                         talos::reflection::VPIRelationKind::VariablesRel)) &&
+    if (iterate && (lexicalForward || generatedMemory || variableInventory) &&
         lexicalVariableStorage.count(packedTarget)) {
       auto [owner, inserted] =
           lexicalVariableOwners.emplace(packedTarget, sourceEndpoint);
@@ -11188,10 +11193,6 @@ bool validateDatabaseImpl(const Database &database) {
           !lexicalVariableScopes.emplace(sourceEndpoint, packedTarget).second)
         return false;
     }
-    const bool foreachOwner =
-        sourceTable == talos::reflection::TableKind::Statement &&
-        sourceKind == static_cast<uint32_t>(
-                          talos::reflection::VPIObjectKind::ForeachStmt);
     const bool foreachIndex =
         foreachOwner && iterate &&
         selector == static_cast<uint32_t>(
@@ -11203,9 +11204,7 @@ bool validateDatabaseImpl(const Database &database) {
           !foreachNullOwners.emplace(packedTarget, sourceEndpoint).second)
         return false;
     }
-    if (foreachOwner && iterate &&
-        selector == static_cast<uint32_t>(
-                        talos::reflection::VPIRelationKind::VariablesRel)) {
+    if (foreachCollection) {
       if (ordinal ||
           !foreachCollections.emplace(sourceEndpoint, packedTarget).second)
         return false;
@@ -11219,11 +11218,7 @@ bool validateDatabaseImpl(const Database &database) {
            !foreachIndexLocals.insert(packedTarget).second))
         return false;
     }
-    if (iterate &&
-        (lexicalForward || foreachIndex ||
-         (!foreachOwner &&
-          selector == static_cast<uint32_t>(
-                          talos::reflection::VPIRelationKind::VariablesRel))) &&
+    if (iterate && (lexicalForward || foreachIndex || variableInventory) &&
         frameLocals.count(packedTarget)) {
       if (frameLocalOwners.at(packedTarget) != sourceEndpoint)
         return false;
