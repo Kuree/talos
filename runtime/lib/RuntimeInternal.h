@@ -2814,17 +2814,6 @@ struct talos_rt_context {
   const talos_rt_static_actor_root *nativeScheduleActorRoots = nullptr;
   uint64_t nativeScheduleActorRootCount = 0;
   std::vector<std::pair<uint64_t, uint64_t>> nativeScheduleActorRootRanges;
-  // The words of the generated planes the canonical planes may be stale in
-  // while they are apart; present for plans whose actor roots carry
-  // complete write footprints (scope records).
-  std::unique_ptr<NativeRangeSync> nativeRangeSync;
-  // The switch the generated writers' brackets read (NativeWriterScope.h):
-  // nativeRangeSync once a VPI application can run while the simulation
-  // runs, null before. Only an application's VPI call separates the planes,
-  // so until one can run no writer needs counting, and an import while the
-  // planes are apart copies everything.
-  NativeRangeSync *nativeWriterTracker = nullptr;
-  bool vpiApplicationsMayRun = false;
   std::vector<uint32_t> nativeScheduleNBASiteIndex;
   std::vector<uint32_t> nativeScheduleNBARootIndex;
   std::vector<talos_rt_process_instance_v1 *> nativeScheduleActors;
@@ -3609,6 +3598,19 @@ struct talos_rt_context {
   // Bound by talos_rt_v1_scheduler_bind_owner_revocation for write-capable
   // eval plans only.
   std::unique_ptr<NativeOwnerRevocationState> nativeOwnerRevocation;
+  // Range sync (NativeRangeSync.h). Last, so that the members above keep the
+  // offsets the runtime's hot paths address them at.
+  // The words of the generated planes the canonical planes may be stale in
+  // while they are apart; present for plans whose actor roots carry
+  // complete write footprints (scope records).
+  std::unique_ptr<NativeRangeSync> nativeRangeSync;
+  // The switch the generated writers' brackets read (NativeWriterScope.h):
+  // nativeRangeSync once a VPI application can run while the simulation
+  // runs, null before. Only an application's VPI call separates the planes,
+  // so until one can run no writer needs counting, and an import while the
+  // planes are apart copies everything.
+  NativeRangeSync *nativeWriterTracker = nullptr;
+  bool vpiApplicationsMayRun = false;
   talos_rt_context();
   ~talos_rt_context();
 };
