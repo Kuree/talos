@@ -257,8 +257,10 @@ bool staticNBARootNeedsTransitions(const talos_rt_context *context,
               context->nativeScheduleNBARoots[rootIndex].static_state));
 }
 
-bool nativeStaticRootDirty(const talos_rt_context *context,
-                           uint32_t staticState) {
+// A root an external write or an override left dirty: its current value is
+// the runtime's copy until reconciled to the generated planes.
+static bool nativeStaticRootMarkedDirty(const talos_rt_context *context,
+                                        uint32_t staticState) {
   auto dirty = [staticState](const std::vector<uint64_t> &mask,
                              const std::unordered_set<uint32_t> &sparse) {
     uint64_t word = staticState / 64;
@@ -266,13 +268,18 @@ bool nativeStaticRootDirty(const talos_rt_context *context,
                ? (mask[word] & (uint64_t{1} << (staticState % 64))) != 0
                : sparse.find(staticState) != sparse.end();
   };
+  return context->nativeScheduleDirtyRootsPresent &&
+         (dirty(context->nativeScheduleTransientDirtyMask,
+                context->nativeScheduleTransientDirtyRoots) ||
+          dirty(context->nativeSchedulePersistentDirtyMask,
+                context->nativeSchedulePersistentDirtyRoots));
+}
+
+bool nativeStaticRootDirty(const talos_rt_context *context,
+                           uint32_t staticState) {
   return (context->observedWriters &&
           context->observedWriters->rootUsers.count(staticState)) ||
-         (context->nativeScheduleDirtyRootsPresent &&
-          (dirty(context->nativeScheduleTransientDirtyMask,
-                 context->nativeScheduleTransientDirtyRoots) ||
-           dirty(context->nativeSchedulePersistentDirtyMask,
-                 context->nativeSchedulePersistentDirtyRoots)));
+         nativeStaticRootMarkedDirty(context, staticState);
 }
 
 static void restoreNativeRootSubscriptionsUnlocked(talos_rt_context *,
@@ -4878,9 +4885,18 @@ bool talos_rt_aot_external_deposit_unlocked(talos_rt_context *context,
     }
     return true;
   };
+  // A watched root's current value is the runtime's copy, which its writers
+  // keep current: each publishes every change (IEEE 1800-2023 38.36.1,
+  // lrm-2023.txt:74046; talos_rt_observe_writers_unlocked). On a scoped plan a
+  // watch leaves the root unmarked, so the deposit hands that copy to the
+  // planes as it does a clean root's, and the caller publishes the change as
+  // for any deposit. Without a scoped plan a watch marks the root dirty.
+  bool scoped = context->nativeScopedWrite != nullptr;
   bool synchronized =
-      visitRoots(
-          [&](uint32_t id) { return !nativeStaticRootDirty(context, id); }) &&
+      visitRoots([&](uint32_t id) {
+        return scoped ? !nativeStaticRootMarkedDirty(context, id)
+                      : !nativeStaticRootDirty(context, id);
+      }) &&
       visitRoots([&](uint32_t id) {
         return reconcileNativeRootToPlanesUnlocked(context, plan, id);
       });
