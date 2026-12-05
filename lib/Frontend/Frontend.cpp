@@ -11268,6 +11268,26 @@ private:
     std::span<const slang::ast::Symbol *const> externalPorts =
         instance.body.getPortList();
 
+    // The formal list preserves header order. In non-ANSI declarations the
+    // port symbol can point at the inner reference or body declarator.
+    const slang::syntax::PortListSyntax *formalList = nullptr;
+    if (const auto *syntax = instance.body.getDefinition().getSyntax())
+      if (const auto *declaration =
+              syntax->as_if<slang::syntax::ModuleDeclarationSyntax>())
+        formalList = declaration->header->ports;
+    auto hasExplicitName = [&](size_t ordinal) {
+      if (!formalList)
+        return false;
+      using namespace slang::syntax;
+      if (const auto *ansi = formalList->as_if<AnsiPortListSyntax>())
+        return ordinal < ansi->ports.size() &&
+               ansi->ports[ordinal]->kind == SyntaxKind::ExplicitAnsiPort;
+      if (const auto *nonAnsi = formalList->as_if<NonAnsiPortListSyntax>())
+        return ordinal < nonAnsi->ports.size() &&
+               nonAnsi->ports[ordinal]->kind == SyntaxKind::ExplicitNonAnsiPort;
+      return false;
+    };
+
     llvm::DenseMap<const slang::ast::PortSymbol *, const slang::ast::Symbol *>
         leafToExternal;
     llvm::DenseMap<const slang::ast::Symbol *, size_t> externalOrdinals;
@@ -11365,6 +11385,8 @@ private:
         }
       }
       attrs.set("actual_is_constant", builder.getBoolAttr(actualIsConstant));
+      if (hasExplicitName(externalOrdinals.lookup(external)))
+        attrs.set("formal_explicit_name", builder.getUnitAttr());
       attrs.set("provenance", slangir::PortConnectionKindAttr::get(
                                   builder.getContext(),
                                   getConnectionProvenance(

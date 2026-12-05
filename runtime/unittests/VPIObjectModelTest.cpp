@@ -2384,7 +2384,11 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiEdge)
       expected = PropertyRealization::FixedImage;
     if (descriptor.property == vpiConnByName &&
-        descriptor.sourceType == vpiParamAssign)
+        (descriptor.sourceType == vpiParamAssign ||
+         descriptor.sourceType == vpiPort))
+      expected = PropertyRealization::FixedImage;
+    if (descriptor.property == vpiExplicitName &&
+        descriptor.sourceType == vpiPort)
       expected = PropertyRealization::FixedImage;
     if ((descriptor.property == vpiConstType &&
          descriptor.sourceType == vpiConstant) ||

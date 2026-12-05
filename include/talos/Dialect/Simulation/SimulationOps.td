@@ -1187,7 +1187,8 @@ def SimPortDeclOp : SimOp<"port.decl", [MemoryEffects<[MemWrite<SimInventoryReso
                        SimPortDirection:$direction, I64Attr:$ordinal,
                        StrAttr:$hierarchical_name,
                        OptionalAttr<StrAttr>:$debug_name,
-                       OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type);
+                       OptionalAttr<SimVPITypeSemanticsAttr>:$vpi_type,
+                       OptionalAttr<SimVPIPropertySetAttr>:$vpi_properties);
   let assemblyFormat = [{$id `in` $scope_id `source` $source_id
     `net` `=` $source_is_net `at` $source_low `:` $type $direction
     `ordinal` $ordinal `hierarchy` $hierarchical_name

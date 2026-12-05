@@ -846,15 +846,17 @@ def DefLineNoProperty : VPIProperty<"vpiDefLineNo", 16, IntegerProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
   FixedImageProperty, NoPropertyObjects, NoPropertyObjects,
   DefinitionInstanceObjects>;
+def PortDeclarationObjects : VPIObjectSet<"PortDeclarationObjects", [Port]>;
 def ExplicitNameProperty : VPIProperty<"vpiExplicitName", 19,
-  BooleanProperty, PortObjects, "37.14">;
-def ClassParameterAssignmentObjects
-    : VPIObjectSet<"ClassParameterAssignmentObjects", [ParamAssign]>;
+  BooleanProperty, PortObjects, "37.14", StaticProperty, DeniedWhenProtected,
+  0, NoPropertyObjects, NoPropertyObjects, DerivedProperty,
+  PortDeclarationObjects>;
 def ConnByNameProperty
     : VPIProperty<"vpiConnByName", 21, BooleanProperty,
                   PortAndParamAssignObjects, "37.14; 37.28", StaticProperty,
                   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
-                  DerivedProperty, ClassParameterAssignmentObjects>;
+                  DerivedProperty,
+                  VPIObjectSet<"NamedConnectionImageObjects", [Port, ParamAssign]>>;
 def NetTypeProperty : VPIProperty<"vpiNetType", 22, IntegerProperty,
   NetPropertyObjects, "37.16", StaticProperty, DeniedWhenProtected, 1,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;

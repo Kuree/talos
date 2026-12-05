@@ -415,6 +415,7 @@ def SVPortConnectionOp : Op<TalosDialect, "sv.port.connection", [
     StrAttr:$formal_path,
     I64Attr:$formal_ordinal,
     OptionalAttr<StrAttr>:$formal_name,
+    UnitAttr:$formal_explicit_name,
     TalosSVArgumentDirection:$direction,
     TypeAttr:$formal_type,
     BoolAttr:$is_net,

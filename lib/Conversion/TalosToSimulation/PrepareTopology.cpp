@@ -6288,6 +6288,28 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       continue;
     }
     uint64_t portId = nextPortId++;
+    sim::VPIPropertySetAttr portProperties;
+    if (preserveVPIMethodBindings) {
+      using Association = semantic::SVPortConnectionKind;
+      Association association = connection.getProvenance();
+      bool byName = association == Association::Named ||
+                    association == Association::Implicit ||
+                    association == Association::Wildcard;
+      constexpr uint32_t explicitNameProperty = 19;
+      constexpr uint32_t connByNameProperty = 21;
+      portProperties = sim::VPIPropertySetAttr::get(
+          builder.getContext(),
+          builder.getArrayAttr({
+              sim::VPIPropertyAttr::get(
+                  builder.getContext(),
+                  builder.getI32IntegerAttr(explicitNameProperty),
+                  builder.getBoolAttr(connection.getFormalExplicitName())),
+              sim::VPIPropertyAttr::get(
+                  builder.getContext(),
+                  builder.getI32IntegerAttr(connByNameProperty),
+                  builder.getBoolAttr(byName)),
+          }));
+    }
     auto declaration = sim::SimPortDeclOp::create(
         builder, getSemanticLocation(connection), portId, *portScopeId,
         source->second.id, source->second.kind == DescriptorInfo::Kind::Net,
@@ -6296,7 +6318,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         connection.getFormalName()
             ? builder.getStringAttr(*connection.getFormalName())
             : StringAttr{},
-        *formalVPIType);
+        *formalVPIType, portProperties);
     if (preserveVPIMethodBindings)
       if (auto attributes =
               connection->getAttrOfType<ArrayAttr>("hdl_vpi_attributes"))
