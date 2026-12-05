@@ -70,12 +70,12 @@ Value staticSpecializationGuard(ConversionPatternRewriter &rewriter,
                                         stateSlowRootsName),
               uint64_t{staticID / 64} * sizeof(uint64_t)),
       8);
-  Value clear = arith::CmpIOp::create(
-      rewriter, location, arith::CmpIPredicate::eq,
-      arith::AndIOp::create(rewriter, location, word,
-                            llvmConstant(rewriter, location, i64,
-                                         uint64_t{1} << (staticID % 64))),
-      llvmConstant(rewriter, location, i64, uint64_t{0}));
+  Value bit = arith::AndIOp::create(
+      rewriter, location, word,
+      llvmConstant(rewriter, location, i64, uint64_t{1} << (staticID % 64)));
+  Value clear =
+      arith::CmpIOp::create(rewriter, location, arith::CmpIPredicate::eq, bit,
+                            llvmConstant(rewriter, location, i64, uint64_t{0}));
   markLikelyTrue(cf::CondBranchOp::create(rewriter, location, clear,
                                           continuation, ValueRange{fastAllowed},
                                           slowBlock, ValueRange{}));

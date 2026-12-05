@@ -824,10 +824,12 @@ materializeNativeEvalDispatch(ModuleOp module,
                                  bit, llvmConstant(builder, location, i64, 0));
   };
   auto ownerWritableClean = [&](unsigned owner, Value context) -> Value {
-    if (revocable)
+    if (revocable) {
+      Value revoked = ownerRevoked(owner);
       return arith::XOrIOp::create(
-          builder, location, ownerRevoked(owner),
+          builder, location, revoked,
           llvmConstant(builder, location, builder.getI1Type(), 1));
+    }
     return guardClean(guardTables[owner], plan.ownerGuardInputs[owner].size(),
                       context);
   };
