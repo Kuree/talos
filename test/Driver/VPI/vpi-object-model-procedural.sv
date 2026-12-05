@@ -102,7 +102,7 @@ endmodule
 // CHECK-NEXT: vpiConstant objects=61 properties=8/10 relations=3/5 answers=510
 // CHECK-NEXT: vpiDeassign objects=1 properties=5/6 relations=2/4 answers=7
 // CHECK-NEXT: vpiDelayControl objects=9 properties=5/6 relations=3/5 answers=70
-// CHECK-NEXT: vpiDisable objects=1 properties=5/6 relations=1/4 answers=6
+// CHECK-NEXT: vpiDisable objects=1 properties=5/6 relations=2/4 answers=7
 // CHECK-NEXT: vpiEventControl objects=2 properties=5/6 relations=2/5 answers=14
 // CHECK-NEXT: vpiEventStmt objects=4 properties=6/7 relations=2/4 answers=32
 // CHECK-NEXT: vpiFor objects=1 properties=6/8 relations=4/26 answers=10

@@ -33,6 +33,7 @@ struct Shape {
   bool isScope = false;
   SmallVector<Attribute> properties{};
   Operation *sourceAlias = nullptr;
+  Operation *namedBlock = nullptr;
 };
 
 static void addIntegerProperty(Shape &shape, Operation *source,
@@ -223,6 +224,7 @@ statementShape(Operation *source,
         shape.kind = sequential ? Kind::NamedBegin : Kind::NamedFork;
         shape.name = statementName(declaration, name);
         shape.isScope = true;
+        shape.namedBlock = declaration;
       }
       for (Operation *item : getChildren(declaration))
         shape.isScope |=
@@ -574,6 +576,8 @@ LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<Operation *> &semanticSymbols,
     PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
+  llvm::DenseMap<Operation *, IntegerAttr> namedBlocks;
+  SmallVector<std::pair<semantic::SVDisableStatementOp, IntegerAttr>> disables;
   uint64_t nextID = 1;
   for (auto existing :
        design.getBody().front().getOps<sim::SimStatementDeclOp>())
@@ -723,6 +727,13 @@ LogicalResult materializeProceduralStatements(
           builder, location, id, builder.getI64IntegerAttr(unit.id), scopeID,
           targetKind, parentID, shape->name,
           scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
+      if (shape->namedBlock &&
+          !namedBlocks.try_emplace(shape->namedBlock, declaration.getIdAttr())
+               .second)
+        return work.source->emitError(
+            "named block has multiple VPI statement identities");
+      if (auto disable = dyn_cast<semantic::SVDisableStatementOp>(work.source))
+        disables.emplace_back(disable, declaration.getIdAttr());
       if (generateScope)
         sim::set<sim::metadata::VpiAnchor>(declaration, generateScope);
       if (shape->kind == Kind::ExpectStmt)
@@ -797,6 +808,31 @@ LogicalResult materializeProceduralStatements(
         worklist.push_back({child.source, childOwner, child.relation,
                             child.grouping, child.body});
     }
+  }
+  auto module = design->getParentOfType<ModuleOp>();
+  SymbolTableCollection symbols;
+  for (auto [disable, id] : disables) {
+    auto reference = disable.getTargetSymbolAttr();
+    Operation *target =
+        reference && module ? symbols.lookupSymbolIn(module, reference) : nullptr;
+    if (!target)
+      continue;
+    // IEEE 1800-2023 37.77 (LRM 70648–70658) refers to the authored
+    // target declaration. Several elaborated blocks can share a name.
+    sim::VPIObjectRefAttr endpoint;
+    if (auto block = namedBlocks.lookup(target)) {
+      endpoint = sim::VPIObjectRefAttr::get(
+          builder.getContext(), sim::VPIObjectRefKind::Statement, block);
+    } else if (isa<semantic::SVSubroutineSymbolOp>(target)) {
+      if (auto anchor = sim::get<sim::metadata::VpiAnchor>(target))
+        endpoint = sim::VPIObjectRefAttr::get(builder.getContext(), anchor);
+    }
+    if (endpoint)
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(disable),
+          sim::VPIObjectRefAttr::get(
+              builder.getContext(), sim::VPIObjectRefKind::Statement, id),
+          uint32_t(Relation::ExprRel), sim::VPIRelationMode::Handle, 0, endpoint);
   }
   return success();
 }
