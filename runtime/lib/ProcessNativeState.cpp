@@ -691,8 +691,9 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
         words.push_back(range);
   };
   // verify-native-write-footprints checks each footprint against the
-  // generated stores: a complete actor's WRITE rows, and the NBA roots for the
-  // NBA commit. The coordinator's is open (whole).
+  // generated stores: the WRITE rows of an actor whose writes are complete
+  // (COMPLETE, or WRITES_COMPLETE when only its reads are unknown), and the
+  // NBA roots for the NBA commit. The coordinator's is open (whole).
   std::vector<WordRange> words;
   sync.actors.assign(plan->actor_capacity, NativeRangeSync::whole);
   for (uint64_t index = 0; index != rowCount;) {
@@ -701,7 +702,8 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
     words.clear();
     for (; index != rowCount && rows[index].actor_slot == slot; ++index) {
       if (rows[index].static_state == 0)
-        complete = rows[index].flags == TALOS_RT_STATIC_ROOT_COMPLETE;
+        complete = rows[index].flags == TALOS_RT_STATIC_ROOT_COMPLETE ||
+                   (rows[index].flags & TALOS_RT_STATIC_ROOT_WRITES_COMPLETE);
       else if (rows[index].flags & TALOS_RT_STATIC_ROOT_WRITE)
         addRoot(words, rows[index].static_state);
     }

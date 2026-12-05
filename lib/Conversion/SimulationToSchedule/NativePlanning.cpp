@@ -727,11 +727,19 @@ buildNativeStaticActorRootPlan(
     const bool writersOnly = !vpi.allowsWrite();
     DenseMap<Operation *, SmallVector<Operation *, 2>> callers;
     DenseMap<Operation *, SmallVector<Operation *, 2>> callees;
-    DenseSet<Operation *> opaque;
-    SmallVector<Operation *> work;
-    auto markOpaque = [&](Operation *function) {
-      if (opaque.insert(function).second)
-        work.push_back(function);
+    // A function is opaque when some effect of its call closure has no
+    // static root, and write-opaque when some such effect is a write. Range
+    // sync needs only an actor's writes (NativeRangeSync.h): an actor whose
+    // reads alone are unknown still declares complete WRITE rows.
+    DenseSet<Operation *> opaque, writeOpaque;
+    SmallVector<std::pair<Operation *, bool>> work;
+    auto markOpaque = [&](Operation *function, bool writes = true) {
+      bool added = opaque.insert(function).second;
+      bool addedWrite = writes && writeOpaque.insert(function).second;
+      if (added && !addedWrite)
+        work.push_back({function, false});
+      if (addedWrite)
+        work.push_back({function, true});
     };
     // IEEE 1800-2023 6.6.1 and 28.12 (lrm-2023.txt:5342, 55675): the
     // drivers of a net combine into its value. A continuous assignment or
@@ -801,34 +809,37 @@ buildNativeStaticActorRootPlan(
           SmallVector<MemoryEffects::EffectInstance> instances;
           effects.getEffects(instances);
           for (const auto &effect : instances)
-            if (isa<sim::StorageResource>(effect.getResource()) &&
-                (isa<MemoryEffects::Write>(effect.getEffect()) ||
-                 (!writersOnly &&
-                  isa<MemoryEffects::Read>(effect.getEffect())))) {
-              markOpaque(function);
-              break;
+            if (isa<sim::StorageResource>(effect.getResource())) {
+              if (isa<MemoryEffects::Write>(effect.getEffect())) {
+                markOpaque(function);
+                break;
+              }
+              if (!writersOnly && isa<MemoryEffects::Read>(effect.getEffect()))
+                markOpaque(function, /*writes=*/false);
             }
         }
       });
     });
     while (!work.empty()) {
-      auto found = callers.find(work.pop_back_val());
-      if (found != callers.end())
+      auto [callee, writes] = work.pop_back_val();
+      if (auto found = callers.find(callee); found != callers.end())
         for (Operation *caller : found->second)
-          markOpaque(caller);
+          markOpaque(caller, writes);
     }
     for (const auto &[operation, slot] : actorSlots) {
       auto function = dyn_cast<sim::SimFuncOp>(operation);
       auto summary = function ? function.getEffectSummaryAttr() : ArrayAttr{};
       bool complete = summary && !opaque.contains(operation);
+      bool writesComplete = summary && !writeOpaque.contains(operation);
       if (summary)
         for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
-          const bool needsTarget =
-              !writersOnly ||
-              (effect.getEffect() != schedule::ComputeEffectKind::Read &&
-               effect.getEffect() != schedule::ComputeEffectKind::Watch);
+          const bool reads =
+              effect.getEffect() == schedule::ComputeEffectKind::Read ||
+              effect.getEffect() == schedule::ComputeEffectKind::Watch;
+          const bool needsTarget = !writersOnly || !reads;
           if (effect.getResource() == schedule::ComputeResourceKind::Unknown) {
             complete &= !needsTarget;
+            writesComplete &= reads;
             continue;
           }
           if (effect.getResource() != schedule::ComputeResourceKind::Storage &&
@@ -836,6 +847,7 @@ buildNativeStaticActorRootPlan(
             continue;
           if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor) {
             complete &= !needsTarget;
+            writesComplete &= reads;
             continue;
           }
           const auto &handles =
@@ -849,6 +861,7 @@ buildNativeStaticActorRootPlan(
               decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
               decoded.offset != 0) {
             complete &= !needsTarget;
+            writesComplete &= reads;
             continue;
           }
           uint32_t flags = 0;
@@ -862,7 +875,7 @@ buildNativeStaticActorRootPlan(
           if (flags)
             plan.push_back({slot, decoded.id, flags, 0});
         }
-      if (complete) {
+      if (writesComplete) {
         SmallVector<Operation *> pending{operation};
         DenseSet<Operation *> visited{operation};
         while (!pending.empty()) {
@@ -879,10 +892,12 @@ buildNativeStaticActorRootPlan(
       }
       if (!complete)
         unscopedActors.push_back(slot);
-      plan.push_back({slot, 0,
-                      complete ? TALOS_RT_STATIC_ROOT_COMPLETE
-                               : TALOS_RT_STATIC_ROOT_UNSCOPED,
-                      0});
+      uint32_t scope =
+          complete
+              ? TALOS_RT_STATIC_ROOT_COMPLETE
+              : TALOS_RT_STATIC_ROOT_UNSCOPED |
+                    (writesComplete ? TALOS_RT_STATIC_ROOT_WRITES_COMPLETE : 0);
+      plan.push_back({slot, 0, scope, 0});
     }
     llvm::sort(unscopedActors);
   }

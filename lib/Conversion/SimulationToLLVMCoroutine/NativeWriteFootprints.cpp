@@ -257,7 +257,10 @@ LogicalResult FootprintVerifier::readActorRoots() {
     auto state = static_cast<uint32_t>((*fields)[1]);
     uint64_t flags = (*fields)[2];
     if (state == 0) {
-      if (flags == TALOS_RT_STATIC_ROOT_COMPLETE)
+      // An actor whose reads alone are unknown declares complete writes.
+      if (flags == TALOS_RT_STATIC_ROOT_COMPLETE ||
+          flags == (TALOS_RT_STATIC_ROOT_UNSCOPED |
+                    TALOS_RT_STATIC_ROOT_WRITES_COMPLETE))
         complete[slot] = true;
       else if (flags == TALOS_RT_STATIC_ROOT_UNSCOPED)
         complete[slot] = false;

@@ -3963,6 +3963,9 @@ typedef struct talos_rt_native_merged_fragment {
 // Unknown dependencies remain conservatively affected by every disturbance.
 #define TALOS_RT_STATIC_ROOT_UNSCOPED UINT32_C(4)
 #define TALOS_RT_STATIC_ROOT_COMPLETE UINT32_C(8)
+// With UNSCOPED: the actor's reads are unknown, but its WRITE rows, driver
+// contributions included, are complete.
+#define TALOS_RT_STATIC_ROOT_WRITES_COMPLETE UINT32_C(16)
 
 typedef struct talos_rt_static_actor_root {
   uint32_t actor_slot;

@@ -2815,7 +2815,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     const talos_rt_static_actor_root &entry = actorRoots[index];
     bool scopeRecord = entry.static_state == 0 &&
                        (entry.flags == TALOS_RT_STATIC_ROOT_COMPLETE ||
-                        entry.flags == TALOS_RT_STATIC_ROOT_UNSCOPED);
+                        (entry.flags & ~TALOS_RT_STATIC_ROOT_WRITES_COMPLETE) ==
+                            TALOS_RT_STATIC_ROOT_UNSCOPED);
     if (entry.actor_slot >= plan->actor_capacity || entry.reserved != 0 ||
         entry.flags == 0 ||
         (!scopeRecord &&
@@ -2952,7 +2953,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         for (uint64_t index = 0; index != actorRootCount; ++index) {
           const auto &root = actorRoots[index];
           if (!root.static_state) {
-            if (root.flags == TALOS_RT_STATIC_ROOT_UNSCOPED)
+            if (root.flags & TALOS_RT_STATIC_ROOT_UNSCOPED)
               context->nativeScopedWrite->unscopedActors.push_back(
                   root.actor_slot);
             continue;

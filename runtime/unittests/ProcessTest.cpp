@@ -5327,9 +5327,19 @@ TEST(Scheduler, ScopedRootInventoryRequiresEveryActorExactlyOnce) {
   plan.actor_root_count = std::size(duplicate);
   EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
             TALOS_RT_INVALID_ARGUMENT);
+  // Complete writes qualify an unscoped actor only.
+  const talos_rt_static_actor_root writesOnly[] = {
+      {0, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
+      {1, 0, TALOS_RT_STATIC_ROOT_WRITES_COMPLETE, 0}};
+  plan.actor_roots = writesOnly;
+  plan.actor_root_count = std::size(writesOnly);
+  EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+            TALOS_RT_INVALID_ARGUMENT);
   const talos_rt_static_actor_root complete[] = {
       {0, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
-      {1, 0, TALOS_RT_STATIC_ROOT_UNSCOPED, 0}};
+      {1, 0,
+       TALOS_RT_STATIC_ROOT_UNSCOPED | TALOS_RT_STATIC_ROOT_WRITES_COMPLETE,
+       0}};
   plan.actor_roots = complete;
   plan.actor_root_count = std::size(complete);
   ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
