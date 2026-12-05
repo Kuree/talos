@@ -4278,7 +4278,24 @@ TEST(GeneratedDesignDatabase, EventTriggerRelations) {
   const auto &image = encoded.designDatabase;
   HeaderView header(image.data());
   SemanticDirectoryView directory(image.data() + header.getReserved());
-  EXPECT_EQ(directory.getExpressionNodeCount(), 0u);
+  // Offset owns the only expression node. The triggers retain event identities
+  // directly, including the constant selects.
+  ASSERT_EQ(directory.getExpressionNodeCount(), 1u);
+  ASSERT_EQ(directory.getExpressionRootBindingCount(), 1u);
+  ExpressionRootBindingView root(image.data() +
+                                 directory.getExpressionRootBindingOffset());
+  EXPECT_EQ(root.getSelector(), vpiExpr);
+  EXPECT_EQ(root.getMode(), expressionRootDefinitionMember);
+  ASSERT_LT(root.getOwnerIndexAndTable(), directory.getDefinitionMemberCount());
+  DefinitionMemberView owner(
+      image.data() + directory.getDefinitionMemberOffset() +
+      root.getOwnerIndexAndTable() * DefinitionMemberLayout.size);
+  EXPECT_EQ(owner.getVPIKind(), vpiParameter);
+  EXPECT_STREQ(reinterpret_cast<const char *>(
+                   image.data() + header.getStringOffset() + owner.getName()),
+               "Offset");
+  ExpressionNodeView node(image.data() + directory.getExpressionNodeOffset());
+  EXPECT_EQ(node.getKind(), vpiConstant);
   uint64_t blocking = 0, begin = 0;
   unsigned triggers = 0, blockingTriggers = 0;
   for (uint64_t index = 0; index != header.getStatementCount(); ++index) {

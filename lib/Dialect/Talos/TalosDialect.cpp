@@ -762,7 +762,7 @@ LogicalResult SVSourceParameterActualOp::verify() {
       SVInstanceBodySymbolOp, SVSourceTypeDefaultOp,
       SVSourceTypeReferenceDefaultOp, SVSourceUnaryExpressionOp,
       SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
-      SVSourceParameterReferenceOp, SVIntegerLiteralOp>(*this);
+      SVSourceParameterReferenceOp, SVIntegerLiteralOp, SVRealLiteralOp>(*this);
 }
 
 LogicalResult
@@ -836,7 +836,7 @@ LogicalResult SVSourceValueDefaultOp::verify() {
         "original value default requires exactly one expression");
   if (!isa<SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
            SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
-           SVIntegerLiteralOp>(getBody().front().front()))
+           SVIntegerLiteralOp, SVRealLiteralOp>(getBody().front().front()))
     return emitOpError(
         "original value default requires a supported typed expression");
   return success();
@@ -847,7 +847,7 @@ LogicalResult SVSourceParameterReferenceOp::verify() {
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
       SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
-      SVIntegerLiteralOp, SVSourceParameterActualOp>(*this, 0);
+      SVIntegerLiteralOp, SVRealLiteralOp, SVSourceParameterActualOp>(*this, 0);
 }
 
 LogicalResult
@@ -903,7 +903,7 @@ LogicalResult SVSourceUnaryExpressionOp::verify() {
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
       SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
-      SVIntegerLiteralOp, SVSourceParameterActualOp>(*this, 1);
+      SVIntegerLiteralOp, SVRealLiteralOp, SVSourceParameterActualOp>(*this, 1);
 }
 
 LogicalResult SVSourceBinaryExpressionOp::verify() {
@@ -919,7 +919,7 @@ LogicalResult SVSourceBinaryExpressionOp::verify() {
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
       SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
-      SVIntegerLiteralOp, SVSourceParameterActualOp>(*this, 2);
+      SVIntegerLiteralOp, SVRealLiteralOp, SVSourceParameterActualOp>(*this, 2);
 }
 
 LogicalResult SVSourceConditionalExpressionOp::verify() {
@@ -932,7 +932,7 @@ LogicalResult SVSourceConditionalExpressionOp::verify() {
       SVSourceValueDefaultOp, SVSourceClassParameterActualOp,
       SVSourceUnaryExpressionOp, SVSourceBinaryExpressionOp,
       SVSourceConditionalExpressionOp, SVSourceParameterReferenceOp,
-      SVIntegerLiteralOp, SVSourceParameterActualOp>(*this, 3);
+      SVIntegerLiteralOp, SVRealLiteralOp, SVSourceParameterActualOp>(*this, 3);
 }
 
 LogicalResult SVSourceConcatenationOp::verify() {

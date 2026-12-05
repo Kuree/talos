@@ -8492,7 +8492,8 @@ private:
 
   bool canImportOriginalValueExpression(const slang::syntax::SyntaxNode &syntax,
                                         OriginalValueReference valueReference,
-                                        bool let = false) {
+                                        bool let = false,
+                                        bool allowReal = false) {
     using SyntaxKind = slang::syntax::SyntaxKind;
     auto supported = [&](auto &&self,
                          const slang::syntax::SyntaxNode &node) -> bool {
@@ -8535,9 +8536,10 @@ private:
         return bool(valueReference(node.as<slang::syntax::NameSyntax>()));
       return node.kind == SyntaxKind::IntegerLiteralExpression ||
              node.kind == SyntaxKind::IntegerVectorExpression ||
+             ((let || allowReal) &&
+              node.kind == SyntaxKind::RealLiteralExpression) ||
              (let &&
               (node.kind == SyntaxKind::UnbasedUnsizedLiteralExpression ||
-               node.kind == SyntaxKind::RealLiteralExpression ||
                node.kind == SyntaxKind::TimeLiteralExpression));
     };
     return supported(supported, syntax);
@@ -9359,10 +9361,22 @@ private:
     if (!scope)
       return;
     const slang::syntax::SyntaxNode *syntax = parameter.defaultValSyntax;
-    if (!syntax && symbol.kind == slang::ast::SymbolKind::Parameter)
+    if (collectVPIReflection &&
+        symbol.kind == slang::ast::SymbolKind::Parameter) {
+      // ParameterBuilder retains the authored declarator when it replaces
+      // the initializer on the elaborated symbol.
+      if (!syntax)
+        syntax = symbol.getSyntax();
+      if (const auto *declarator =
+              syntax ? syntax->as_if<slang::syntax::DeclaratorSyntax>()
+                     : nullptr)
+        syntax =
+            declarator->initializer ? declarator->initializer->expr : nullptr;
+    } else if (!syntax && symbol.kind == slang::ast::SymbolKind::Parameter) {
       syntax = symbol.as<slang::ast::ParameterSymbol>()
                    .getDeclaredType()
                    ->getInitializerSyntax();
+    }
     if (!syntax && symbol.kind == slang::ast::SymbolKind::TypeParameter &&
         symbol.getSyntax())
       if (const auto *declaration =
@@ -9421,7 +9435,11 @@ private:
                    ? parameters.lookup(lookup.found)
                    : FlatSymbolRefAttr{};
       };
-      if (canImportOriginalValueExpression(*syntax, valueReference)) {
+      if (canImportOriginalValueExpression(
+              *syntax, valueReference, /*let=*/false,
+              /*allowReal=*/collectVPIReflection &&
+                  scope->asSymbol().kind ==
+                      slang::ast::SymbolKind::InstanceBody)) {
         auto root = slangir::SourceValueDefaultOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             attrs.getAttrs());
@@ -9550,8 +9568,9 @@ private:
               concreteType = typeConverter.convert(type);
           }
         } else {
-          valueExpression =
-              canImportOriginalValueExpression(*expression, valueReference);
+          valueExpression = canImportOriginalValueExpression(
+              *expression, valueReference, /*let=*/false,
+              /*allowReal=*/collectVPIReflection);
         }
         if (expression && !typeReference && !concreteType && !valueExpression)
           attrs.set("unavailable_rhs",

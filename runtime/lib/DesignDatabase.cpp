@@ -4674,9 +4674,10 @@ bool validateExpressions(
                                /*allowPackedConstants=*/enumConstant)))
         return false;
       if (floatingKind) {
-        if (definitionDefault ||
-            (!floatingLiteral && !minTypMax && !realArithmetic &&
-             timeQuery != talos::reflection::VPITimeQuery::Realtime))
+        if (!floatingLiteral &&
+            (definitionDefault ||
+             (!minTypMax && !realArithmetic &&
+              timeQuery != talos::reflection::VPITimeQuery::Realtime)))
           return false;
         width = 64;
       }

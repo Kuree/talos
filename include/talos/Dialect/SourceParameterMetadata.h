@@ -131,8 +131,8 @@ mlir::LogicalResult verifyValueParameter(Parameter op) {
 }
 
 template <typename Root, typename Actual, typename Unary, typename Binary,
-          typename Conditional, typename Reference, typename Literal,
-          typename... ExtraOwners, typename Expression>
+          typename Conditional, typename Reference, typename Integer,
+          typename Real, typename... ExtraOwners, typename Expression>
 mlir::LogicalResult verifyValueExpression(Expression op, unsigned operands) {
   if (op->hasAttr("semantic_type"))
     return op.emitOpError(
@@ -145,7 +145,8 @@ mlir::LogicalResult verifyValueExpression(Expression op, unsigned operands) {
     return op.emitOpError("source expression has an incorrect operand count");
   if (!op.getBody().empty())
     for (mlir::Operation &child : op.getBody().front())
-      if (!mlir::isa<Unary, Binary, Conditional, Reference, Literal>(child))
+      if (!mlir::isa<Unary, Binary, Conditional, Reference, Integer, Real>(
+              child))
         return op.emitOpError(
             "source expression operand must be a supported typed node");
   return mlir::success();
@@ -183,7 +184,7 @@ mlir::LogicalResult verifyValueReference(Reference op,
 // target is a full module-root reference into one direct child instance.
 template <typename InstanceBody, typename TypeDefault, typename TypeReference,
           typename Unary, typename Binary, typename Conditional,
-          typename Reference, typename Literal, typename Actual>
+          typename Reference, typename Integer, typename Real, typename Actual>
 mlir::LogicalResult verifyInstanceActual(Actual op) {
   if (!mlir::isa_and_nonnull<InstanceBody>(op->getParentOp()) ||
       op->hasAttr("semantic_type"))
@@ -200,7 +201,7 @@ mlir::LogicalResult verifyInstanceActual(Actual op) {
                           "empty syntax, or explicit unavailability");
   if (childCount(op) &&
       !mlir::isa<TypeDefault, TypeReference, Unary, Binary, Conditional,
-                 Reference, Literal>(op.getBody().front().front()))
+                 Reference, Integer, Real>(op.getBody().front().front()))
     return op.emitOpError("parameter actual has an unsupported RHS node");
   uint64_t expected = 0;
   for (mlir::Operation &sibling : op->getParentOp()->getRegion(0).front()) {

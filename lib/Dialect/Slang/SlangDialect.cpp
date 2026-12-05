@@ -631,7 +631,7 @@ LogicalResult SourceParameterActualOp::verify() {
       InstanceBodySymbolOp, SourceTypeDefaultOp, SourceTypeReferenceDefaultOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
-      IntegerLiteralOp>(*this);
+      IntegerLiteralOp, RealLiteralOp>(*this);
 }
 
 LogicalResult
@@ -703,7 +703,7 @@ LogicalResult SourceValueDefaultOp::verify() {
         "original value default requires exactly one expression");
   if (!isa<SourceUnaryExpressionOp, SourceBinaryExpressionOp,
            SourceConditionalExpressionOp, SourceParameterReferenceOp,
-           IntegerLiteralOp>(getBody().front().front()))
+           IntegerLiteralOp, RealLiteralOp>(getBody().front().front()))
     return emitOpError(
         "original value default requires a supported typed expression");
   return success();
@@ -714,7 +714,7 @@ LogicalResult SourceParameterReferenceOp::verify() {
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
-      IntegerLiteralOp, SourceParameterActualOp>(*this, 0);
+      IntegerLiteralOp, RealLiteralOp, SourceParameterActualOp>(*this, 0);
 }
 
 LogicalResult
@@ -770,7 +770,7 @@ LogicalResult SourceUnaryExpressionOp::verify() {
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
-      IntegerLiteralOp, SourceParameterActualOp>(*this, 1);
+      IntegerLiteralOp, RealLiteralOp, SourceParameterActualOp>(*this, 1);
 }
 
 LogicalResult SourceBinaryExpressionOp::verify() {
@@ -786,7 +786,7 @@ LogicalResult SourceBinaryExpressionOp::verify() {
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
-      IntegerLiteralOp, SourceParameterActualOp>(*this, 2);
+      IntegerLiteralOp, RealLiteralOp, SourceParameterActualOp>(*this, 2);
 }
 
 LogicalResult SourceConditionalExpressionOp::verify() {
@@ -799,7 +799,7 @@ LogicalResult SourceConditionalExpressionOp::verify() {
       SourceValueDefaultOp, SourceClassParameterActualOp,
       SourceUnaryExpressionOp, SourceBinaryExpressionOp,
       SourceConditionalExpressionOp, SourceParameterReferenceOp,
-      IntegerLiteralOp, SourceParameterActualOp>(*this, 3);
+      IntegerLiteralOp, RealLiteralOp, SourceParameterActualOp>(*this, 3);
 }
 
 LogicalResult SourceConcatenationOp::verify() {

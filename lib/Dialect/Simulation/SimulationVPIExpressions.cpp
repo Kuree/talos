@@ -479,7 +479,7 @@ LogicalResult SimVPIExpressionDeclOp::verify() {
     auto type = getTypeAttr();
     auto semantics = getVpiTypeAttr();
     if (getVpiKind() != uint32_t(Kind::Constant) || sourceOnly ||
-        getDefinitionAttr() || getMatchedSubjectAttr() || getOpTypeAttr() ||
+        getMatchedSubjectAttr() || getOpTypeAttr() ||
         getIndexedDirectionAttr() || getSourceFlagsAttr() ||
         (timeSpelling && realSpelling) ||
         !(timeSpelling ? reflection::isVPITimeLiteralSpelling(source)

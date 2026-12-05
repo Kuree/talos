@@ -2641,7 +2641,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                                  "declaration position"),
                  failure();
         key.set("parameter_ordinal", builder.getI64IntegerAttr(ordinal));
-      } else if (isa<semantic::SVIntegerLiteralOp>(node)) {
+      } else if (isa<semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp>(
+                     node)) {
         auto frozen = freezeSemanticConstant(node);
         if (failed(frozen))
           return failure();
@@ -3523,7 +3524,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           break;
         }
         node.reference = memberSymbols[found - sourceMembers.begin()];
-      } else if (isa<semantic::SVIntegerLiteralOp>(node.source)) {
+      } else if (isa<semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp>(
+                     node.source)) {
         auto semantic = makeVPITypeSemantics(
             node.source->getAttrOfType<TypeAttr>("semantic_type").getValue(),
             getSemanticLocation(node.source), {}, node.source);
@@ -3600,8 +3602,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                                             : sim::VPIRelationMode::Iterate;
       auto ownerRef = sim::VPIObjectRefAttr::get(builder.getContext(), owner);
       bool leaf = isa<semantic::SVSourceParameterReferenceOp>(node.source);
-      if (!leaf)
-        sim::SimVPIExpressionDeclOp::create(
+      if (!leaf) {
+        auto expression = sim::SimVPIExpressionDeclOp::create(
             builder, getSemanticLocation(node.source),
             node.reference.getValue(), ids[index],
             uint32_t(node.frozen ? VPIKind::Constant : VPIKind::Operation),
@@ -3611,6 +3613,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             node.code ? builder.getI32IntegerAttr(node.code) : IntegerAttr{},
             IntegerAttr{}, !node.frozen, member.getDefinitionAttr(),
             IntegerAttr{}, sim::VPIObjectRefAttr{});
+        if (auto spelling =
+                node.source->getAttrOfType<StringAttr>("real_literal_spelling"))
+          expression->setAttr("real_literal_spelling", spelling);
+      }
       auto relation = sim::SimVPIRelationDeclOp::create(
           builder, getSemanticLocation(node.source), ownerRef, selector, mode,
           node.ordinal,
