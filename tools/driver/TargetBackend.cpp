@@ -88,6 +88,7 @@
 #include "llvm/Transforms/Coroutines/CoroEarly.h"
 #include "llvm/Transforms/Coroutines/CoroSplit.h"
 #include "llvm/Transforms/Utils/AssignGUID.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <chrono>
@@ -367,11 +368,48 @@ struct NativeModuleSplitPlan {
   llvm::DenseSet<unsigned> nativeObjectGroups;
   /// Estimated size of each group.
   llvm::DenseMap<unsigned, uint64_t> weights;
+  /// Additional bodies for the optimizer, emitted only by their owners.
+  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
 };
+
+// Use the same budget as the native outlier's helper affinity. It bounds the
+// IR copied per helper per object, independently of LLVM's inlining policy.
+constexpr unsigned kSmallNativeHelperInstructions = 256;
+
+bool isSelfContainedNativeHelper(const llvm::Function &function) {
+  if (function.hasFnAttribute(llvm::Attribute::NoInline) ||
+      function.hasComdat() || function.hasSection() ||
+      function.hasPersonalityFn() || function.hasPrefixData() ||
+      function.hasPrologueData())
+    return false;
+  for (const llvm::BasicBlock &block : function) {
+    if (block.hasAddressTaken())
+      return false;
+    for (const llvm::Instruction &instruction : block) {
+      if (instruction.mayReadOrWriteMemory())
+        return false;
+      const auto *call = dyn_cast<llvm::CallBase>(&instruction);
+      const llvm::Function *intrinsic =
+          call ? call->getCalledFunction() : nullptr;
+      if (call && (!intrinsic || !intrinsic->isIntrinsic() ||
+                   !intrinsic->isSpeculatable()))
+        return false;
+      for (const llvm::Use &operand : instruction.operands()) {
+        if (intrinsic && call->isCallee(&operand))
+          continue;
+        if (const auto *constant = dyn_cast<llvm::Constant>(operand.get()))
+          if (constant->needsRelocation())
+            return false;
+      }
+    }
+  }
+  return true;
+}
 
 Expected<NativeModuleSplitPlan>
 planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
-                      bool keepPrivateReadDefinitions) {
+                      bool keepPrivateReadDefinitions, bool optimizePartitions,
+                      bool thinLTO) {
   // The semantic manifest supplies stable ownership and dependency identity,
   // but an owner can contain a huge generated class or tens of thousands of
   // constants.  Treating every owner as an indivisible physical shard leaves
@@ -379,8 +417,8 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
   // definition units and use deterministic longest-processing-time packing.
   // A unit is a definition together with the callees that exist only for it
   // (nativeSplitClusterRoots), so packing never moves such a callee away from
-  // its caller. ThinLTO's global index remains responsible for cross-unit
-  // importing and whole-program optimization.
+  // its caller. Directly optimized objects can also import small helpers.
+  // ThinLTO's global index handles importing into its own shards.
   llvm::DenseMap<const llvm::GlobalValue *, StringRef> ownerByValue;
   llvm::StringSet<> exported;
   for (const NativePartition &partition : plan.partitions) {
@@ -555,7 +593,7 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
         const llvm::Function *callee =
             call ? call->getCalledFunction() : nullptr;
         if (callee && callee != caller && !callee->isDeclaration() &&
-            functionSizes.lookup(callee) <= 256)
+            functionSizes.lookup(callee) <= kSmallNativeHelperInstructions)
           ++callCounts[callee];
       }
       for (const auto &[callee, count] : callCounts) {
@@ -572,6 +610,36 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
       if (found != assignments.end() &&
           !nativeObjectGroups.contains(found->second))
         found->second = choice.first;
+    }
+  }
+
+  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
+  if (optimizePartitions && module.getModuleInlineAsm().empty()) {
+    // Record uses before promotion or extraction. Eligible definitions have
+    // no external identity and every reference to them is a direct call.
+    for (const llvm::Function &helper : module) {
+      if (helper.isDeclaration() || !helper.hasLocalLinkage() ||
+          !ownerByValue.contains(&helper) || helper.isUsedByMetadata() ||
+          functionSizes.lookup(&helper) > kSmallNativeHelperInstructions)
+        continue;
+      unsigned owner = assignments.lookup(&helper);
+      llvm::SmallDenseSet<unsigned, 4> callerGroups;
+      bool directCallsOnly = true;
+      for (const llvm::Use &use : helper.uses()) {
+        const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
+        if (!call || !call->isCallee(&use)) {
+          directCallsOnly = false;
+          break;
+        }
+        auto caller = assignments.find(call->getFunction());
+        if (caller != assignments.end() && caller->second != owner &&
+            (!thinLTO || nativeObjectGroups.contains(caller->second)))
+          callerGroups.insert(caller->second);
+      }
+      if (directCallsOnly && !callerGroups.empty() &&
+          isSelfContainedNativeHelper(helper))
+        for (unsigned group : callerGroups)
+          helperImports[group].push_back(&helper);
     }
   }
 
@@ -646,7 +714,7 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
   }
   return NativeModuleSplitPlan{std::move(assignments), std::move(groups),
                                std::move(nativeObjectGroups),
-                               std::move(weights)};
+                               std::move(weights), std::move(helperImports)};
 }
 
 // Declares, on first use, a global that a partition definition references but
@@ -663,6 +731,14 @@ public:
     auto *global = dyn_cast<llvm::GlobalValue>(value);
     if (!global || global->getParent() == &partition)
       return global;
+    // An imported body can reference an intrinsic declaration in an already
+    // extracted partition instead of the original module's declaration.
+    if (auto *function = dyn_cast<llvm::Function>(global);
+        function && function->isIntrinsic())
+      if (llvm::Function *local = partition.getFunction(global->getName())) {
+        mapping[global] = local;
+        return local;
+      }
     llvm::GlobalValue *declaration;
     if (global->getValueType()->isFunctionTy()) {
       llvm::Function *function = llvm::Function::Create(
@@ -798,6 +874,22 @@ takeNativeModulePartition(llvm::Module &module,
         result->getOrInsertNamedMetadata(source.getName());
     for (const llvm::MDNode *operand : source.operands())
       node->addOperand(mapper.mapMDNode(*operand));
+  }
+  if (auto imports = plan.helperImports.find(group);
+      imports != plan.helperImports.end()) {
+    // The source module or an earlier extracted partition still owns every
+    // helper here. Fill the declaration already used by the current callers.
+    for (const llvm::Function *helper : imports->second) {
+      auto *copy = cast<llvm::Function>(mapper.mapValue(*helper));
+      for (auto [source, dest] : llvm::zip(helper->args(), copy->args()))
+        mapping[&source] = &dest;
+      SmallVector<llvm::ReturnInst *, 2> returns;
+      copy->clearMetadata();
+      CloneFunctionInto(copy, helper, mapping,
+                        CloneFunctionChangeType::DifferentModule, returns, "",
+                        nullptr, nullptr, &materializer);
+      copy->setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+    }
   }
   return result;
 }
@@ -1658,7 +1750,8 @@ LogicalResult emitTargetOutput(ModuleOp module,
   };
   if (splitModule) {
     Expected<NativeModuleSplitPlan> splitPlan = planNativeModuleSplit(
-        *llvmModule, *nativePartitionPlan, keepPrivateReadDefinitions);
+        *llvmModule, *nativePartitionPlan, keepPrivateReadDefinitions,
+        hostOptLevel != 0, thinLTO);
     if (!splitPlan) {
       logAllUnhandledErrors(splitPlan.takeError(), errs(), "talos: error: ");
       return failure();
