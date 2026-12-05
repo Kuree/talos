@@ -323,9 +323,15 @@ extern "C" talos_rt_status talos_rt_v1_import_call(
     talos_rt_import_output_v1 *outputs, uint32_t outputCount) {
   if (!site)
     return TALOS_RT_INVALID_ARGUMENT;
-  talos_rt_status status =
-      importCallImpl(context, site, inputs, inputCount, outputs, outputCount,
-                     (site->flags & TALOS_RT_IMPORT_CONTEXT) != 0);
+  const bool exposeContext = (site->flags & TALOS_RT_IMPORT_CONTEXT) != 0;
+  // Only a context import may call VPI (IEEE 1800-2023 35.5.1.3,
+  // lrm-2023.txt:64136-64137); it and the callbacks its calls cause run above
+  // its caller's activation.
+  std::optional<UnheldApplicationCall> caller;
+  if (exposeContext)
+    caller.emplace(context);
+  talos_rt_status status = importCallImpl(context, site, inputs, inputCount,
+                                          outputs, outputCount, exposeContext);
   return context && context->vpiState
              ? talos_rt_vpi_after_client_return(context, status)
              : status;

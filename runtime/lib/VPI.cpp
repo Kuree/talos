@@ -854,6 +854,20 @@ bool deliverValueChanges(VPIState *state, bool applicationReturned);
 /// cbAtEndOfSimTime callback in Pre-Postponed (IEEE 1800-2023 Table 4-1,
 /// 4.4.3.2, 4.4.3.4, 4.4.3.9).
 bool callbackAtRegionBoundary(const VPIState *state);
+/// Whether a first native watch can begin from the running call: its writers
+/// publish from their next activation (talos_rt_observe_writers_unlocked), so
+/// every generated activation that is running then must be one the runtime
+/// holds, which publishes each change itself. That is the caller's
+/// activation when the call comes from a callback the runtime dispatches or
+/// from an activation it executes (runtimeHoldsActivation), whatever the
+/// caller (a calltf, a context import, a callback nested in either), and no
+/// application routine that generated code called from an activation the
+/// runtime does not hold waits beneath (UnheldApplicationCall). Updates staged
+/// before the watch still commit unpublished: see VPIState::watchHandoffRoots.
+bool watchCanBeginUnlocked(const talos_rt_context *context) {
+  return context->vpiUnheldCallers == 0 &&
+         (context->vpiTimeCallbackActive || runtimeHoldsActivation(context));
+}
 void shutdownValueChangeCallbacks(VPIState *state);
 
 // Share the existing cold reset/signal gates. Ordinary timer callbacks with
@@ -12794,6 +12808,7 @@ talos_rt_v1_vpi_user_system_task(talos_rt_context *context, uint32_t slot) {
   ContextTransaction transaction(context);
   if (state->phase != VPIPhase::Running)
     return TALOS_RT_INVALID_LIFECYCLE;
+  UnheldApplicationCall caller(context);
   return invokeUserSystemTask(*state, slot, /*compiling=*/false);
 }
 
@@ -22203,13 +22218,8 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       newSpan = true;
     }
     if (!root.registrations) {
-      // A native calltf runs with its source process in the runtime. The
-      // generated eval closure hands the activation back before entering it,
-      // so a new watch can guard its writers before their next publication.
-      const bool nativeCalltf = state->context->activeNativeProcess &&
-                                state->activeUserTask != UINT32_MAX;
       if (observedRun && state->phase == VPIPhase::Running &&
-          !state->context->vpiTimeCallbackActive && !nativeCalltf) {
+          !watchCanBeginUnlocked(state->context)) {
         setError(state, "register a new native value-change watch at a "
                         "simulation boundary");
         return nullptr;

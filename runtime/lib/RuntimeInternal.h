@@ -3609,8 +3609,42 @@ struct talos_rt_context {
   // an import while the planes are apart copies everything.
   std::unique_ptr<NativeRangeSync> nativeRangeSync;
   bool vpiApplicationsMayRun = false;
+  // The application routines running, with what they cause, that generated
+  // code called from an activation the runtime does not hold
+  // (UnheldApplicationCall).
+  uint32_t vpiUnheldCallers = 0;
   talos_rt_context();
   ~talos_rt_context();
+};
+
+/// Whether the runtime holds the activation running now: a process
+/// activation it executes, in either tier, or an observer it evaluates. An
+/// eval owner that the generated coordinator runs is not one.
+inline bool runtimeHoldsActivation(const talos_rt_context *context) {
+  return context->activeNativeProcess || context->observerDepth;
+}
+
+/// Counts, while it runs and until what it caused has been delivered, an
+/// application routine (a context import, a calltf) that generated code calls
+/// from an activation the runtime does not hold: the code beneath it, and
+/// beneath any callback it causes, may still store without publishing.
+class UnheldApplicationCall {
+public:
+  explicit UnheldApplicationCall(talos_rt_context *context)
+      : context(context && !runtimeHoldsActivation(context) ? context
+                                                            : nullptr) {
+    if (this->context)
+      ++this->context->vpiUnheldCallers;
+  }
+  UnheldApplicationCall(const UnheldApplicationCall &) = delete;
+  UnheldApplicationCall &operator=(const UnheldApplicationCall &) = delete;
+  ~UnheldApplicationCall() {
+    if (context)
+      --context->vpiUnheldCallers;
+  }
+
+private:
+  talos_rt_context *context;
 };
 
 // Execute due Pre-Active foreign work; never advance time or drain actors.
