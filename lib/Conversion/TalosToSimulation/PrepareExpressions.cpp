@@ -385,6 +385,33 @@ VPIExpressionMaterializer::resolveGroup(ArrayRef<Operation *> expressions,
 }
 
 namespace {
+static Operation *skipImplicitConversions(Operation *expression) {
+  while (isa<semantic::SVConversionExpressionOp>(expression)) {
+    auto implicit = expression->getAttrOfType<BoolAttr>("is_implicit");
+    auto operands = getChildren(expression);
+    if (!implicit || !implicit.getValue() || operands.size() != 1)
+      break;
+    expression = operands.front();
+  }
+  return expression;
+}
+
+// Slang represents the compound operation with a synthetic binary expression
+// whose left operand reads the assignment's target through a placeholder.
+static Operation *getCompoundAssignmentOperand(
+    Operation *expression, semantic::SVBinaryOperator operation) {
+  auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(
+      skipImplicitConversions(expression));
+  if (!binary || binary.getOperatorKind() != operation)
+    return nullptr;
+  auto operands = getChildren(binary);
+  if (operands.size() != 2 ||
+      !isa<semantic::SVLValueReferenceExpressionOp>(
+          skipImplicitConversions(operands.front())))
+    return nullptr;
+  return operands.back();
+}
+
 struct TemporalOperands {
   uint32_t code = 0;
   std::optional<bool> strength;
@@ -1805,27 +1832,10 @@ VPIExpressionMaterializer::resolveImpl(
           auto name = semantic::stringifySVBinaryOperator(*binary);
           auto *operation = reflection::findVPISourceOperator(
               std::string_view(name.data(), name.size()), 2);
-          auto skipImplicitConversions = [](Operation *expression) {
-            while (isa<semantic::SVConversionExpressionOp>(expression)) {
-              auto implicit =
-                  expression->getAttrOfType<BoolAttr>("is_implicit");
-              auto operands = getChildren(expression);
-              if (!implicit || !implicit.getValue() || operands.size() != 1)
-                break;
-              expression = operands.front();
-            }
-            return expression;
-          };
-          auto rhs = dyn_cast<semantic::SVBinaryExpressionOp>(
-              skipImplicitConversions(children.back()));
-          if (!operation || !rhs || rhs.getOperatorKind() != *binary)
+          Operation *rhs = getCompoundAssignmentOperand(children.back(), *binary);
+          if (!operation || !rhs)
             return unsupported();
-          auto parts = getChildren(rhs);
-          if (parts.size() != 2 ||
-              !isa<semantic::SVLValueReferenceExpressionOp>(
-                  skipImplicitConversions(parts.front())))
-            return unsupported();
-          children.back() = parts.back();
+          children.back() = rhs;
           code = operation->value;
         }
       } else if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(source)) {
@@ -3967,7 +3977,8 @@ LogicalResult materializeProceduralExpressionRelations(
         }
         return WalkResult::advance();
       }
-      if (isa<semantic::SVExpressionStatementOp>(source) &&
+      if (isa<semantic::SVExpressionStatementOp,
+              semantic::SVProceduralAssignStatementOp>(source) &&
           children.size() == 1 &&
           isa<semantic::SVAssignmentExpressionOp>(children.front())) {
         source = children.front();
@@ -3978,8 +3989,17 @@ LogicalResult materializeProceduralExpressionRelations(
         size_t prefix = assignment.getHasTimingControl() ? 1 : 0;
         if (children.size() == prefix + 2) {
           emit(Relation::LhsRel, children[prefix]);
-          emit(Relation::RhsRel, children[prefix + 1]);
+          // IEEE 1800-2023 37.64 (LRM 70352–70369) exposes the source RHS
+          // independently of the combined operator.
+          Operation *rhs = children[prefix + 1];
+          if (auto binary = assignment.getOperatorKind())
+            if (Operation *operand = getCompoundAssignmentOperand(rhs, *binary))
+              rhs = operand;
+          emit(Relation::RhsRel, rhs);
         }
+      } else if (isa<semantic::SVProceduralDeassignStatementOp>(source)) {
+        if (children.size() == 1)
+          emit(Relation::LhsRel, children.front());
       } else if (auto conditional =
                      dyn_cast<semantic::SVConditionalStatementOp>(source)) {
         if (conditional.getConditionCount() == 1 &&
