@@ -1,6 +1,7 @@
 //===- SimulationSchedulerMainLowering.cpp - Native scheduler entry ----===//
 
 #include "NativeStateAccess.h"
+#include "SimulationAOTPlanning.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
@@ -726,7 +727,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
           integerStructAttr(boundType, {bound.handleID, rootRows.size(),
                                         bound.offset, bound.width}));
     }
-    constexpr StringLiteral boundsName = "__talos_static_state_bounds_v1";
+    constexpr StringLiteral boundsName = staticStateBoundsName;
     constexpr StringLiteral rootsName = "__talos_static_state_roots_v1";
     makeConstantGlobal(module, location,
                        LLVM::LLVMArrayType::get(boundType, boundRows.size()),
@@ -1095,7 +1096,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     return failure();
   if (useAOT) {
     Value plan = LLVM::AddressOfOp::create(builder, location, pointer,
-                                           "__talos_aot_schedule_plan_v1");
+                                           aotSchedulePlanName);
     Value installStatus =
         LLVM::CallOp::create(
             builder, location, TypeRange{i32},

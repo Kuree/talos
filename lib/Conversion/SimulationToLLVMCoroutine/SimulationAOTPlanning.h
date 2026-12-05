@@ -304,6 +304,23 @@ struct NativeEvalTransactionPlan {
   llvm::SmallVector<uint32_t> publicationRoots;
 };
 
+// Tables the runtime reads from a native AOT schedule, which the native
+// write-footprint check (NativeWriteFootprints.cpp) reads too.
+inline constexpr llvm::StringLiteral aotSchedulePlanName =
+    "__talos_aot_schedule_plan_v1";
+inline constexpr llvm::StringLiteral aotNBARootsName =
+    "__talos_aot_nba_roots_v1";
+inline constexpr llvm::StringLiteral aotStaticActorRootsName =
+    "__talos_aot_static_actor_roots_v1";
+// The static-root registration table of designs registered in a loop.
+inline constexpr llvm::StringLiteral staticStateBoundsName =
+    "__talos_static_state_bounds_v1";
+
+/// Fails when a generated owner with a complete footprint in the static
+/// actor-root table stores state-plane bytes of a root it does not declare
+/// written (NativeWriteFootprints.cpp). Runs while plane accesses are typed.
+mlir::LogicalResult verifyNativeWriteFootprints(mlir::ModuleOp module);
+
 // The NBA barriers and their two-state variants. A caller names the variant
 // it needs; the variants are declared at their first call and defined from
 // their four-state source once every access of the source exists. Canonical

@@ -5025,6 +5025,10 @@ public:
     if (failed(detail::prepareNativeFunctionFinalizationInputs(
             module, getAnalysisManager())))
       return signalPassFailure();
+    // Last point where every state-plane write is a typed access.
+    if (failed(detail::verifyNativeWriteFootprints(module)))
+      return signalPassFailure();
+    timing.mark("write footprint verification");
     OpPassManager finalization(ModuleOp::getOperationName());
     auto &functions = finalization.nest<LLVM::LLVMFuncOp>();
     // Function finalization and LLVM translation see state and NBA

@@ -637,6 +637,26 @@ def WeightNativeClockedGuardsPass
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
 
+def VerifyNativeWriteFootprintsPass
+    : Pass<"verify-native-write-footprints", "mlir::ModuleOp"> {
+  let summary = "Check that generated owners store only into their declared "
+                "write footprints";
+  let description = [{
+    With a static actor-root table that carries scope records, checks every
+    generated owner the runtime gives a write footprint: an actor whose scope
+    record says its rows are complete (its WRITE rows), the schedule's NBA
+    commit (the NBA roots), and the schedule's binder and promotion hooks
+    (no state). Every typed state-plane store, and every fill or copy into a
+    plane address, that the owner's call closure reaches must lie in the
+    containers of roots the owner declares written, or in bytes no root
+    owns. Owners are found from the tables the runtime reads: the spawn plans
+    and the schedule plan. Fails on a store outside the footprint, a plane
+    store whose bytes are unbounded, or a plane address handed to generated
+    code. Runs in finalize-native-functions before lower-native-state-access.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
 def FinalizeNativeFunctionsPass
     : Pass<"finalize-native-functions", "mlir::ModuleOp"> {
   let summary = "Finalize native functions and publish partition manifests";

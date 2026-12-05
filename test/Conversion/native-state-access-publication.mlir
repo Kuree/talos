@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --publish-native-proofs | FileCheck %s --implicit-check-not=summary_reported --implicit-check-not=written_bits
+// RUN: talos-opt %s --publish-native-proofs | FileCheck %s --implicit-check-not=summary_reported
 
 // Typed unknown-plane stores report their X/Z changes like LLVM ones (IEEE
 // 1800-2023 6.3.1). The first may change only root 1's bits, as its written
@@ -10,14 +10,15 @@
 // CHECK: %[[BYTE:.*]] = llvm.add %[[D]], %{{.*}} : i64
 // CHECK: %[[BIT:.*]] = llvm.shl %[[BYTE]], %{{.*}} : i64
 // CHECK: llvm.xor %[[OLD]], %[[V]]
-// CHECK: schedule.state.store %[[V]], @__talos_state_unknown[%[[D]] + 32] <{alignment = 1 : i64}> : i8
+// Typed stores keep their written bits for the native write-footprint check.
+// CHECK: schedule.state.store %[[V]], @__talos_state_unknown[%[[D]] + 32] <{alignment = 1 : i64, written_bits = array<i64: 256, 64>}> : i8
 // CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_unknown_v1(%[[BIT]],
 // CHECK: llvm.mlir.addressof @__talos_state_unknown_summary_v1
 // CHECK: llvm.mlir.constant(2 : i64)
 // A writer that reported its roots itself is not instrumented again, and its
 // written bits lie outside every proof.
 // CHECK-NOT: talos_rt_v1_native_state_mark_unknown
-// CHECK: schedule.state.store %[[V]], @__talos_state_unknown[%[[D]]] <{alignment = 1 : i64}> : i8
+// CHECK: schedule.state.store %[[V]], @__talos_state_unknown[%[[D]]] <{alignment = 1 : i64, written_bits = array<i64: 0, 8>}> : i8
 // CHECK-NEXT: schedule.state.load @__talos_state_unknown[%[[D]] + 1]
 // A store without a declared range publishes at bit (%d + 1) * 8 and reports
 // its bits through the runtime, which finds their roots.

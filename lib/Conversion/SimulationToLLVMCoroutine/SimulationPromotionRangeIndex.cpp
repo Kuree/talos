@@ -802,13 +802,12 @@ public:
     if (!work.valid)
       return signalPassFailure();
     bool changed = !work.stores.empty() || !work.bulkWrites.empty();
-    // Proof publication is the last reader of declared write ranges.
+    // Proof publication is the last reader of the LLVM stores' declared write
+    // ranges. A typed store keeps its written bits for the native write
+    // footprint check; lower-native-state-access drops them.
     for (Operation *store : work.allStores) {
-      if (auto typed = dyn_cast<schedule::NativeStateStoreOp>(store)) {
-        changed |= static_cast<bool>(typed.getWrittenBitsAttr());
-        typed.removeWrittenBitsAttr();
+      if (isa<schedule::NativeStateStoreOp>(store))
         continue;
-      }
       changed |= schedule::has<schedule::Field::EvalUnknownWriteRange>(store);
       schedule::remove<schedule::Field::EvalUnknownWriteRange>(store);
     }

@@ -8,6 +8,7 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Analysis/ClockInferenceAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
@@ -725,11 +726,46 @@ buildNativeStaticActorRootPlan(
     // this proof quadratic even when the generated table is small.
     const bool writersOnly = !vpi.allowsWrite();
     DenseMap<Operation *, SmallVector<Operation *, 2>> callers;
+    DenseMap<Operation *, SmallVector<Operation *, 2>> callees;
     DenseSet<Operation *> opaque;
     SmallVector<Operation *> work;
     auto markOpaque = [&](Operation *function) {
       if (opaque.insert(function).second)
         work.push_back(function);
+    };
+    // IEEE 1800-2023 6.6.1 and 28.12 (lrm-2023.txt:5342, 55675): the
+    // drivers of a net combine into its value. A continuous assignment or
+    // gate drives its net through a contribution of its own, which native
+    // code stores beside the net in both planes before resolving. The net
+    // summary names the resolved net only. The driver contributions a
+    // function stores are static roots of its own: a driver resolved here,
+    // or passed down a call from one. A driver of any other source leaves
+    // the footprint open.
+    DenseMap<Operation *, SmallVector<uint32_t, 2>> driverRoots;
+    auto noteDriver = [&](sim::SimFuncOp function, Value driver) {
+      Value source = driver;
+      while (auto view = source.getDefiningOp<ViewLikeOpInterface>()) {
+        if (!isa<sim::DriverType>(view.getViewSource().getType()))
+          break;
+        source = view.getViewSource();
+      }
+      std::optional<uint64_t> id = analysis::getNativeStaticDriverID(source);
+      if (!id) {
+        auto formal = dyn_cast<BlockArgument>(source);
+        if (!formal || formal.getOwner() != &function.getBody().front())
+          markOpaque(function);
+        return;
+      }
+      auto handle = stateLayout.drivers.find(*id);
+      talos_rt_stable_handle_v1 decoded{};
+      if (handle == stateLayout.drivers.end() ||
+          !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+          decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+          decoded.offset != 0) {
+        markOpaque(function);
+        return;
+      }
+      driverRoots[function].push_back(decoded.id);
     };
     design.walk([&](sim::SimFuncOp function) {
       if (function.isExternal())
@@ -740,11 +776,22 @@ buildNativeStaticActorRootPlan(
           name = call.getCallee();
         else if (auto call = dyn_cast<sim::SimTaskCallOp>(op))
           name = call.getCallee();
+        // A spawned process drives its captures as an actor of its own; a
+        // read or a slice drives nothing.
+        bool drives =
+            !isa<sim::SimSpawnOp, sim::SimDriverReadOp, ViewLikeOpInterface>(
+                op);
+        if (drives)
+          for (Value operand : op->getOperands())
+            if (isa<sim::DriverType>(operand.getType()))
+              noteDriver(function, operand);
         if (!name.empty()) {
-          if (auto callee = symbols.lookup<sim::SimFuncOp>(name))
+          if (auto callee = symbols.lookup<sim::SimFuncOp>(name)) {
             callers[callee].push_back(function);
-          else
+            callees[function].push_back(callee);
+          } else {
             markOpaque(function);
+          }
           return;
         }
         if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimRefAllocOp,
@@ -815,6 +862,21 @@ buildNativeStaticActorRootPlan(
           if (flags)
             plan.push_back({slot, decoded.id, flags, 0});
         }
+      if (complete) {
+        SmallVector<Operation *> pending{operation};
+        DenseSet<Operation *> visited{operation};
+        while (!pending.empty()) {
+          Operation *current = pending.pop_back_val();
+          if (auto roots = driverRoots.find(current);
+              roots != driverRoots.end())
+            for (uint32_t root : roots->second)
+              plan.push_back({slot, root, TALOS_RT_STATIC_ROOT_WRITE, 0});
+          if (auto next = callees.find(current); next != callees.end())
+            for (Operation *callee : next->second)
+              if (visited.insert(callee).second)
+                pending.push_back(callee);
+        }
+      }
       if (!complete)
         unscopedActors.push_back(slot);
       plan.push_back({slot, 0,

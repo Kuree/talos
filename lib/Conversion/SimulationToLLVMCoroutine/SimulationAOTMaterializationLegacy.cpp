@@ -444,10 +444,14 @@ LogicalResult makeNativeAOTPlanLegacy(
                llvmConstant(builder, location, i64, scalarMask(width)))
         .getResult();
   };
+  // Each store rewrites a window around the root and keeps every bit outside
+  // it: the root's bits are the ones it writes.
   auto storeRoot = [&](schedule::StatePlane plane, uint64_t offset,
                        uint64_t width, Value value) {
     uint64_t firstByte = offset / 8;
     uint64_t shift = offset % 8;
+    auto writtenBits = builder.getDenseI64ArrayAttr(
+        {static_cast<int64_t>(offset), static_cast<int64_t>(width)});
     Value oldLow = schedule::NativeStateLoadOp::create(
         builder, location, i64, plane, Value(), firstByte, 1);
     uint64_t lowMask = scalarMask(width) << shift;
@@ -462,10 +466,11 @@ LogicalResult makeNativeAOTPlanLegacy(
     positioned =
         arith::AndIOp::create(builder, location, positioned,
                               llvmConstant(builder, location, i64, lowMask));
-    schedule::NativeStateStoreOp::create(
+    auto low = schedule::NativeStateStoreOp::create(
         builder, location,
         arith::OrIOp::create(builder, location, cleared, positioned), plane,
         Value(), firstByte, 1);
+    detail::setNativeAccessWrittenBits(low, writtenBits);
     if (width <= 64 - shift)
       return;
     uint64_t highWidth = width - (64 - shift);
@@ -487,8 +492,9 @@ LogicalResult makeNativeAOTPlanLegacy(
         arith::AndIOp::create(
             builder, location, highValue,
             llvmConstant(builder, location, builder.getI8Type(), highMask)));
-    schedule::NativeStateStoreOp::create(builder, location, newHigh, plane,
-                                         Value(), firstByte + 8, 1);
+    auto high = schedule::NativeStateStoreOp::create(
+        builder, location, newHigh, plane, Value(), firstByte + 8, 1);
+    detail::setNativeAccessWrittenBits(high, writtenBits);
   };
 
   for (uint32_t word = 0; word != nbaDirtyWordCount; ++word) {

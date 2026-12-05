@@ -27,6 +27,25 @@ namespace talos::analysis {
 /// container. A zero result keeps the declaration in the ordinary layout.
 unsigned getSampledContainerBytes(mlir::Type type);
 
+/// The bits a static root of `width` bits allocates: a register-sized root
+/// gets a whole native container, its tail padding included, so exact-byte
+/// i24/i40/i48/i56 accesses stay one machine load or store; a wider root
+/// gets exactly its bits. The padding belongs to the root.
+inline uint64_t getNativeRootContainerBits(uint64_t width) {
+  if (width > 64)
+    return width;
+  uint64_t container = 8;
+  while (container < width)
+    container *= 2;
+  return container;
+}
+
+/// The descriptor ID of the driver contribution a `!simulation.driver` value
+/// names, through constant and dynamic slices: a `simulation.context.driver`
+/// lookup or a process capture with a descriptor ID. Empty for any other
+/// source, including a function formal.
+std::optional<uint64_t> getNativeStaticDriverID(mlir::Value value);
+
 /// Stable root allocation and connectivity facts for native simulation state.
 struct NativeStateLayoutAnalysis {
   struct Bound {

@@ -31,7 +31,9 @@ uint64_t encodeStaticHandle(uint32_t id) {
   return talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, id, 0);
 }
 
-std::optional<uint64_t> getStaticDriverID(Value value) {
+} // namespace
+
+std::optional<uint64_t> getNativeStaticDriverID(Value value) {
   while (value) {
     if (auto context = value.getDefiningOp<sim::SimContextDriverOp>())
       return context.getId();
@@ -63,8 +65,6 @@ std::optional<uint64_t> getStaticDriverID(Value value) {
     return std::nullopt;
   return descriptor.getValue().getZExtValue();
 }
-
-} // namespace
 
 unsigned getSampledContainerBytes(Type type) {
   auto width = isa<FloatType>(type)
@@ -144,10 +144,9 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
     for (const sim::ManagedHandleSlot &slot : managedRootSlots)
       managedRootOffsets.push_back(slot.bitOffset);
     // Give register-sized roots a native container, including its tail
-    // padding. Exact-byte i24/i40/i48/i56 accesses otherwise split into several
-    // machine loads/stores. Logical handle bounds still exclude all padding.
+    // padding. Logical handle bounds still exclude all padding.
     unsigned containerWidth =
-        *width <= 64 ? llvm::PowerOf2Ceil(std::max(8u, *width)) : 0;
+        *width <= 64 ? getNativeRootContainerBits(*width) : 0;
     uint64_t alignment = containerWidth ? containerWidth : 8;
     if (auto elementAlignment = sim::getProvenanceAlignment(type))
       alignment = std::max(alignment, *elementAlignment);
@@ -309,18 +308,22 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
            declaration.getStrength1(), false, strengthGroup, strengthBank});
     } else if (auto drive =
                    dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
-      if (std::optional<uint64_t> id = getStaticDriverID(drive.getDriver()))
+      if (std::optional<uint64_t> id =
+              getNativeStaticDriverID(drive.getDriver()))
         initialXDrivers.insert(*id);
     } else if (auto drive =
                    dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
                        operation)) {
-      if (std::optional<uint64_t> id = getStaticDriverID(drive.getLowDriver()))
+      if (std::optional<uint64_t> id =
+              getNativeStaticDriverID(drive.getLowDriver()))
         initialXDrivers.insert(*id);
-      if (std::optional<uint64_t> id = getStaticDriverID(drive.getHighDriver()))
+      if (std::optional<uint64_t> id =
+              getNativeStaticDriverID(drive.getHighDriver()))
         initialXDrivers.insert(*id);
     } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(operation);
                drive && sim::has<sim::metadata::InitialDriverX>(drive)) {
-      if (std::optional<uint64_t> id = getStaticDriverID(drive.getDriver()))
+      if (std::optional<uint64_t> id =
+              getNativeStaticDriverID(drive.getDriver()))
         initialXDrivers.insert(*id);
     } else if (isa<sim::SimPassSwitchDeclOp>(operation)) {
       layout.hasPassSwitch = true;

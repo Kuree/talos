@@ -2018,10 +2018,10 @@ FailureOr<bool> makeNativeEvalPlan(
   Type stateType = LLVM::LLVMArrayType::get(pointer, actorCount);
   constexpr StringLiteral stateName = "__talos_aot_schedule_state_v1";
   constexpr StringLiteral nodesName = "__talos_aot_schedule_nodes_v1";
-  constexpr StringLiteral nbaRootsName = "__talos_aot_nba_roots_v1";
+  constexpr StringLiteral nbaRootsName = aotNBARootsName;
   constexpr StringLiteral nbaSitesName = "__talos_aot_nba_sites_v1";
   constexpr StringLiteral fanoutName = "__talos_aot_static_fanout_v1";
-  constexpr StringLiteral actorRootsName = "__talos_aot_static_actor_roots_v1";
+  constexpr StringLiteral actorRootsName = aotStaticActorRootsName;
   constexpr StringLiteral clockKernelsName = "__talos_aot_clock_kernels_v1";
   constexpr StringLiteral mergedFragmentsName =
       "__talos_aot_merged_fragments_v1";
@@ -2052,7 +2052,7 @@ FailureOr<bool> makeNativeEvalPlan(
       "__talos_eval_promotion_invalidate_v1";
   constexpr StringLiteral promotionQueryName =
       "__talos_eval_promotion_query_v1";
-  constexpr StringLiteral planName = "__talos_aot_schedule_plan_v1";
+  constexpr StringLiteral planName = aotSchedulePlanName;
   unsigned ownerCount = std::max<size_t>(64, mergedFragments.size());
   APInt allOwners = APInt::getAllOnes(ownerCount);
   const EvalReadySetLayout readyLayout(ownerCount);
@@ -7379,9 +7379,13 @@ FailureOr<bool> makeNativeEvalPlan(
       return schedule::NativeStateLoadOp::create(builder, location, type, plane,
                                                  byteOffset, 0, 1);
     };
+    // The clipped mask preserves every bit outside this canonical root,
+    // including neighbors in the byte-rounded load/store window.
     auto storeWindow = [&](schedule::StatePlane plane, Value value) {
-      return schedule::NativeStateStoreOp::create(builder, location, value,
-                                                  plane, byteOffset, 0, 1);
+      auto store = schedule::NativeStateStoreOp::create(
+          builder, location, value, plane, byteOffset, 0, 1);
+      detail::setNativeAccessWrittenBits(store, publicationRange);
+      return store;
     };
     active = arith::AndIOp::create(builder, location, active, overlaps);
     Value oldFieldValue = entryAlloca(builder, location, i64, 1, 8);
@@ -7428,10 +7432,8 @@ FailureOr<bool> makeNativeEvalPlan(
         Operation *store =
             storeWindow(plane, arith::SelectOp::create(builder, location,
                                                        active, staged, old));
-        if (plane == stateUnknown) {
+        if (plane == stateUnknown)
           detail::setNativeLatchDestination(store);
-          detail::setNativeAccessWrittenBits(store, publicationRange);
-        }
       };
       commitAlignedPlane(stateValue, entry.valueName, oldFieldValue);
       if (!forcedTwoStateEval)
@@ -7544,9 +7546,6 @@ FailureOr<bool> makeNativeEvalPlan(
           stateUnknown, arith::SelectOp::create(builder, location, active,
                                                 mergedUnknown, oldUnknown));
       detail::setNativeLatchDestination(store);
-      // The clipped mask preserves every bit outside this canonical root,
-      // including neighbors in the byte-rounded load/store window.
-      detail::setNativeAccessWrittenBits(store, publicationRange);
     } else
       LLVM::StoreOp::create(builder, location,
                             llvmConstant(builder, location, i64, 0),
