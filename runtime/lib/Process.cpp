@@ -5538,7 +5538,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   if (__builtin_expect(!context->stateValue.shared(), 0) &&
-      !options.writersSuspended && context->nativeRangeSync)
+      !options.writersSuspended && context->nativeWriterTracker)
     return runSchedulerSuspendingWriters(context, options, drainedIdle);
   if (options.nativePlan &&
       (!context->nativeSchedulePlan || activeNativeAOTContext != context ||

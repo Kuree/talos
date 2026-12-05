@@ -495,6 +495,9 @@ typedef struct talos_rt_handle_v1 {
 #define TALOS_RT_EXECUTION_TWO_STATE (UINT32_C(1) << 11)
 // A native read executable has source publication paths for watched writers.
 #define TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS (UINT32_C(1) << 12)
+// A VPI executable whose design calls a context import, through which a VPI
+// application may run inside generated code (IEEE 1800-2023 35.5.3).
+#define TALOS_RT_EXECUTION_VPI_CONTEXT_IMPORTS (UINT32_C(1) << 13)
 
 // Executable scheduler-queue ordinals. PLI callbacks use separate scheduler
 // checkpoints; Preponed sampling uses a slot-boundary hook.

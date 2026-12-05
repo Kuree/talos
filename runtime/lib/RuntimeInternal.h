@@ -2818,6 +2818,13 @@ struct talos_rt_context {
   // while they are apart; present for plans whose actor roots carry
   // complete write footprints (scope records).
   std::unique_ptr<NativeRangeSync> nativeRangeSync;
+  // The switch the generated writers' brackets read (NativeWriterScope.h):
+  // nativeRangeSync once a VPI application can run while the simulation
+  // runs, null before. Only an application's VPI call separates the planes,
+  // so until one can run no writer needs counting, and an import while the
+  // planes are apart copies everything.
+  NativeRangeSync *nativeWriterTracker = nullptr;
+  bool vpiApplicationsMayRun = false;
   std::vector<uint32_t> nativeScheduleNBASiteIndex;
   std::vector<uint32_t> nativeScheduleNBARootIndex;
   std::vector<talos_rt_process_instance_v1 *> nativeScheduleActors;
@@ -4488,6 +4495,14 @@ talos_rt_status
 talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context);
 void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
                                                       bool active);
+// A VPI application can run from now while the simulation runs: it has
+// registered a callback or a system task or function, or the design calls a
+// context import, the only import that may reach the model through VPI (IEEE
+// 1800-2023 35.5.3, lrm-2023.txt:64303-64308; H.9.5, lrm-2023.txt:
+// 82890-82895). The generated writers are counted from now
+// (nativeWriterTracker). Call it before the registration takes effect; only
+// the first call has an effect.
+void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context);
 // Physical overlap includes aliased storage. The lists belong to one watched
 // root and let removal release exactly the routes registration acquired.
 talos_rt_status

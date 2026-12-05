@@ -19514,6 +19514,11 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_register_cb(p_cb_data callbackData) {
     setError(state, "VPI callback registration requires data and a routine");
     return nullptr;
   }
+  {
+    // The routine may run while generated writers run.
+    ContextMutexLock lock(state->context);
+    talos_rt_vpi_applications_may_run_unlocked(state->context);
+  }
   const std::optional<uint32_t> sync = syncCallbackStage(callbackData->reason);
   const bool nextTime = callbackData->reason == cbNextSimTime;
   const bool startTime = callbackData->reason == cbAtStartOfSimTime;
@@ -19808,6 +19813,11 @@ vpi_register_systf(p_vpi_systf_data registration) {
     setError(state, "VPI system task/function registration must occur before "
                     "elaboration");
     return nullptr;
+  }
+  {
+    // Its calltf runs when the design calls it, inside a generated writer.
+    ContextMutexLock lock(state->context);
+    talos_rt_vpi_applications_may_run_unlocked(state->context);
   }
   if (registration->type != vpiSysTask && registration->type != vpiSysFunc) {
     setError(state,

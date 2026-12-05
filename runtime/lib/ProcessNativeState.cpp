@@ -622,10 +622,13 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     return true;
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)
+  // The tracker vouches for the stale words only while it counts the
+  // generated writers (nativeWriterTracker).
   NativeRangeSync *sync = context->nativeRangeSync.get();
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-  if (sync && plan && value == plan->state_value &&
-      unknown == plan->state_unknown && bitCount == sync->bitCount()) {
+  if (sync && context->nativeWriterTracker && plan &&
+      value == plan->state_value && unknown == plan->state_unknown &&
+      bitCount == sync->bitCount()) {
     sync->import(context->stateValue, context->stateUnknown, value, unknown);
     return true;
   }
@@ -681,6 +684,8 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
     context->nativeRangeSync = std::make_unique<NativeRangeSync>();
   NativeRangeSync &sync = *context->nativeRangeSync;
   sync.configure(plan->state_bit_count);
+  if (context->vpiApplicationsMayRun)
+    context->nativeWriterTracker = &sync;
   using WordRange = NativeRangeSync::WordRange;
   auto addRoot = [&](std::vector<WordRange> &words, uint32_t id) {
     // The root's container lies in the words of its bits: a container of at
@@ -714,6 +719,17 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
   for (uint32_t index = 0; index != plan->nba_root_count; ++index)
     addRoot(words, plan->nba_roots[index].static_state);
   sync.nbaCommit = sync.addFootprint(words);
+}
+
+void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context) {
+  if (!context || context->vpiApplicationsMayRun)
+    return;
+  context->vpiApplicationsMayRun = true;
+  if (NativeRangeSync *sync = context->nativeRangeSync.get()) {
+    // The writers so far went uncounted: the next import copies everything.
+    sync->invalidate();
+    context->nativeWriterTracker = sync;
+  }
 }
 
 bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {

@@ -17,7 +17,10 @@
 // suspended while the runtime runs the schedule (runScheduler), which
 // generated code reaches through several entries: they store nothing until
 // the call returns, so their stores so far are pending once, and the imports
-// nested in the call do not copy them again.
+// nested in the call do not copy them again. The writers are counted only
+// once a VPI application can run (talos_rt_vpi_applications_may_run_unlocked):
+// before, nothing can separate the planes, and an import that finds them
+// apart copies everything.
 //
 // Invariant: after an import, every word of the canonical planes equals the
 // generated planes' word, so every runtime-visible byte equals its

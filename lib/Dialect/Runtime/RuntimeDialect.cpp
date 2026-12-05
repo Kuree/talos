@@ -133,6 +133,8 @@ static_assert(static_cast<uint32_t>(ExecutionFlags::PolledCollection) ==
               TALOS_RT_EXECUTION_POLLED_COLLECTION);
 static_assert(static_cast<uint32_t>(ExecutionFlags::TwoState) ==
               TALOS_RT_EXECUTION_TWO_STATE);
+static_assert(static_cast<uint32_t>(ExecutionFlags::ContextImports) ==
+              TALOS_RT_EXECUTION_VPI_CONTEXT_IMPORTS);
 
 ExecutionFlags getExecutionFlags(Operation *module) {
   ExecutionFlagsAttr flags = get<ExecutionFlagSet>(module);
