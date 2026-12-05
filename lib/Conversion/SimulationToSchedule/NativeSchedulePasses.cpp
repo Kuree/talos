@@ -1215,6 +1215,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // std::randomize, shuffle, randcase, randsequence and process
             // srandom (18.13.3, 18.14.1, 18.14.2): the runtime selects a stream
             // by its active process, which process::self also reads (9.7).
+            // A user system task's calltf can read and write design state,
+            // register callbacks, and control simulation. Keep its complete
+            // activation at the runtime boundary with the source process.
             bool requiresRuntime = isa<
                 sim::SimFileOpenMCDOp, sim::SimFileOpenOp, sim::SimFileCloseOp,
                 sim::SimFileGetcOp, sim::SimFileUngetcOp, sim::SimFileGetlineOp,
@@ -1227,8 +1230,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 sim::SimRandomBoundedOp, sim::SimRandomSeedOp,
                 sim::SimRandomStateOp, sim::SimRandomSetStateOp,
                 sim::SimProcessCurrentOp, sim::SimProcessRandomStateOp,
-                sim::SimProcessSetRandomStateOp, sim::SimEventTriggerOp>(
-                operation);
+                sim::SimProcessSetRandomStateOp, sim::SimEventTriggerOp,
+                sim::SimVPIUserSystemTaskOp>(operation);
             if (!requiresRuntime && !hotFor(current).canExecute(operation))
               return;
             // Dynamic stores without a direct-lowering certificate use

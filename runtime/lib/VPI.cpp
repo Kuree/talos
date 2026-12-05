@@ -22203,8 +22203,13 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       newSpan = true;
     }
     if (!root.registrations) {
+      // A native calltf runs with its source process in the runtime. The
+      // generated eval closure hands the activation back before entering it,
+      // so a new watch can guard its writers before their next publication.
+      const bool nativeCalltf = state->context->activeNativeProcess &&
+                                state->activeUserTask != UINT32_MAX;
       if (observedRun && state->phase == VPIPhase::Running &&
-          !state->context->vpiTimeCallbackActive) {
+          !state->context->vpiTimeCallbackActive && !nativeCalltf) {
         setError(state, "register a new native value-change watch at a "
                         "simulation boundary");
         return nullptr;
