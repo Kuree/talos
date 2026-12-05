@@ -439,6 +439,7 @@ struct VPIValueChangeRoot {
   std::vector<uint64_t> wide;
   uint32_t registrations = 0;
   std::vector<uint32_t> watchedRoots, watchedActors;
+  bool resolvedNet = false;
   uint64_t ownerChecksAtAttach = 0;
   std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
 };
@@ -2809,6 +2810,11 @@ bool resolveObjectTypeValueFormat(__vpiHandle *handle,
     return true;
   }
   case Default::Semantic: {
+    if (source.exactType == vpiPartSelect ||
+        source.exactType == vpiIndexedPartSelect) {
+      format = vpiVectorVal;
+      return true;
+    }
     if (!source.hasSemanticCursor) {
       // Integral constants synthesized by traversal do not carry a semantic
       // type record; their closest representation is an integer.
@@ -8269,15 +8275,19 @@ talos_rt_status readSelectedNetStrength(__vpiHandle *handle,
              : TALOS_RT_INVALID_HANDLE;
 }
 
-bool isSourceSelection(__vpiHandle *handle) {
+bool isSourceSelection(__vpiHandle *handle, VPIExpressionInfo *out = nullptr) {
   if (handle->form != VPIObjectForm::Design || handle->statement)
     return false;
   VPIExpressionInfo expression{};
-  return talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
-                                        &expression) == TALOS_RT_OK &&
-         (talos::reflection::isVPIBitSelection(expression.kind) ||
-          expression.kind == vpiPartSelect ||
-          expression.kind == vpiIndexedPartSelect);
+  if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                     &expression) != TALOS_RT_OK ||
+      !(talos::reflection::isVPIBitSelection(expression.kind) ||
+        expression.kind == vpiPartSelect ||
+        expression.kind == vpiIndexedPartSelect))
+    return false;
+  if (out)
+    *out = expression;
+  return true;
 }
 
 struct VPISelectedObjectIdentity {
@@ -21525,7 +21535,10 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     return TALOS_RT_INVALID_HANDLE;
   if (original.capabilities & TALOS_RT_DESIGN_CAP_FRAME_LOCAL)
     return TALOS_RT_PERMISSION_DENIED;
-  if (original.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
+  VPIExpressionInfo expression{};
+  const bool staticSelect =
+      isSourceSelection(handle, &expression) && expression.constantSelect;
+  if (!staticSelect && original.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
       original.kind != TALOS_RT_DESIGN_RECORD_NET)
     return TALOS_RT_TIER_UNAVAILABLE;
   auto *policy = valuePolicyFor(handle);
@@ -21566,23 +21579,41 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
   if (format != vpiSuppressVal &&
       !talos::reflection::acceptsVPIValueFormat(*source.policy, format))
     return TALOS_RT_INVALID_ARGUMENT;
+  auto backing = source.cursor;
+  uint64_t selectedOffset = source.selectionBitOffset;
+  bool isNet = source.info.kind == TALOS_RT_DESIGN_RECORD_NET;
+  if (staticSelect) {
+    // A constant packed selection observes the backing value's span while
+    // retaining its own callback handle and format (38.36.1, lines 74042–74048).
+    VPISelectedSpan span{};
+    if (selectedObjectSpan(handle, source, source.info.bit_width, false,
+                           span) != TALOS_RT_OK ||
+        span.info.kind != TALOS_RT_DESIGN_RECORD_NET)
+      return TALOS_RT_TIER_UNAVAILABLE;
+    if (span.info.capabilities & TALOS_RT_DESIGN_CAP_FRAME_LOCAL)
+      return TALOS_RT_PERMISSION_DENIED;
+    backing = span.cursor;
+    selectedOffset = span.offset;
+    isNet = true;
+  }
   VPIStaticChangeTarget target;
-  if (talos_rt_design_state_location(context, source.cursor,
+  if (talos_rt_design_state_location(context, backing,
                                      &target.rootStateOffset, &target.rootWidth,
                                      &target.fourState) != TALOS_RT_OK)
     return TALOS_RT_TIER_UNAVAILABLE;
-  if (!source.info.bit_width || source.selectionBitOffset > target.rootWidth ||
-      source.info.bit_width > target.rootWidth - source.selectionBitOffset)
+  if (!source.info.bit_width || selectedOffset > target.rootWidth ||
+      source.info.bit_width > target.rootWidth - selectedOffset)
     return TALOS_RT_INVALID_HANDLE;
   // The publication and delivery carry root widths and offsets as 32 bits.
   if (target.rootWidth > UINT32_MAX)
     return TALOS_RT_TIER_UNAVAILABLE;
-  target.object = source.cursor;
-  target.selectedOffset = target.rootStateOffset + source.selectionBitOffset;
+  target.object = backing;
+  target.selectedOffset = target.rootStateOffset + selectedOffset;
   target.selectedWidth = source.info.bit_width;
   target.objectType = source.exactType;
   target.valueFormat = format;
   target.isSigned = valueSigned(handle, source);
+  target.isNet = isNet;
   *out = target;
   return TALOS_RT_OK;
 }
@@ -21731,25 +21762,19 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     return nullptr;
   }
   const auto *execution = state->context->execution;
-  talos_rt_design_info_v1 info{};
   const bool sourceRun =
       execution && (execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) &&
       !(execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS);
   const bool observedRun =
       execution &&
       (execution->flags & TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS);
-  // A bytecode run, under any native scheduler, publishes every store,
-  // including each change of a net's resolved value (IEEE 1800-2023
-  // 38.36.1); native publishing writers are certified for static variables
-  // only.
-  if ((!sourceRun && !observedRun) ||
-      talos_rt_cached_design_info(state->context, target.object, &info) !=
-          TALOS_RT_OK ||
-      (info.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
-       !(sourceRun && info.kind == TALOS_RT_DESIGN_RECORD_NET))) {
-    setError(state, "value-change callback needs a certified writer path; "
-                    "use a bytecode run without exported DPI routines, or a "
-                    "static variable with a publishing writer");
+  // The native writer index describes resolved net writes, including
+  // collapsed aliases. The same root subscription consumes publications
+  // from those retained source writers and the runtime net resolver
+  // (IEEE 1800-2023 38.36.1, lines 74040–74048).
+  if (!sourceRun && !observedRun) {
+    setError(state, "value-change callback needs certified publishing writers "
+                    "or a bytecode run without exported DPI routines");
     return nullptr;
   }
   auto *source = findHandle(data->obj);
@@ -21772,7 +21797,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     record.callback.ticksPerUnit =
         std::pow(10.0L, static_cast<long double>(scope->timeUnit) - precision);
   }
-  if (vpi_get(vpiArrayMember, data->obj)) {
+  if (propertyFor(source, vpiArrayMember) && isIndexedArrayMember(source)) {
     bool indexed = false;
     for (auto step = source->selectionSteps.rbegin();
          step != source->selectionSteps.rend(); ++step)
@@ -21906,7 +21931,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     if (observedRun && root.registrations == 1) {
       std::vector<uint32_t> roots, actors;
       auto status = talos_rt_observe_writers_unlocked(
-          state->context, root.offset, root.width, roots, actors);
+          state->context, root.offset, root.width, target.isNet, roots, actors);
       if (status != TALOS_RT_OK) {
         setError(state,
                  "value-change callback has no scoped publishing writer");
@@ -21916,6 +21941,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
           state->context->observedWriters->nativeOwnerChecks;
       root.watchedRoots = std::move(roots);
       root.watchedActors = std::move(actors);
+      root.resolvedNet = target.isNet;
     }
     rollback.demand = true;
     acquireObservationDemand(state, cbValueChange);
@@ -21968,8 +21994,8 @@ PLI_INT32 removeValueChangeCallback(VPIState *state, __vpiHandle *handle) {
             static_cast<unsigned long long>(
                 state->context->observedWriters->nativeOwnerChecks -
                 root.ownerChecksAtAttach));
-      talos_rt_unobserve_writers_unlocked(state->context, root.watchedRoots,
-                                          root.watchedActors);
+      talos_rt_unobserve_writers_unlocked(
+          state->context, root.resolvedNet, root.watchedRoots, root.watchedActors);
     }
   }
   state->handles.recycleCallback(primary);
@@ -22209,7 +22235,8 @@ void shutdownValueChangeCallbacks(VPIState *state) {
       talos_rt_unregister_signal_wait_unlocked(state->context,
                                                root->subscriptions);
       if (!root->watchedRoots.empty())
-        talos_rt_unobserve_writers_unlocked(state->context, root->watchedRoots,
+        talos_rt_unobserve_writers_unlocked(state->context, root->resolvedNet,
+                                            root->watchedRoots,
                                             root->watchedActors);
     }
   auto &pending = state->context->pendingDesignComputedWaiters;

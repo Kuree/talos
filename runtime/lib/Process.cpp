@@ -3474,6 +3474,9 @@ addAOTProcess(talos_rt_context *context, talos_rt_process_instance_v1 *instance,
             found->postObserved)
           status = TALOS_RT_INVALID_ARGUMENT;
       }
+      if (status == TALOS_RT_OK)
+        status = talos_rt_bind_observed_net_writer_unlocked(
+            context, actorSlot, *found, *instance);
     }
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }

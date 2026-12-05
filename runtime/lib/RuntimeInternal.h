@@ -2656,8 +2656,14 @@ struct PlusargIndexEdge {
 };
 
 struct NativeObservedWriters {
+  struct NetWriter {
+    uint32_t users = 0;
+    uint64_t token = 0;
+    std::vector<uint32_t> originalContinuations;
+  };
   std::unordered_map<uint32_t, uint32_t> rootUsers;
   std::vector<uint32_t> actorUsers;
+  std::unordered_map<uint32_t, NetWriter> netWriters;
   // Distinct subscribed writers. XOR recovers the sole slot after an alias
   // or another subscription is removed, without rescanning the actor table.
   uint32_t activeActorCount = 0;
@@ -4439,11 +4445,16 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
 // root and let removal release exactly the routes registration acquired.
 talos_rt_status
 talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
-                                  uint64_t width, std::vector<uint32_t> &roots,
+                                  uint64_t width, bool resolvedNet,
+                                  std::vector<uint32_t> &roots,
                                   std::vector<uint32_t> &actors);
 void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
+                                         bool resolvedNet,
                                          std::vector<uint32_t> &roots,
                                          std::vector<uint32_t> &actors);
+talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
+    talos_rt_context *context, uint32_t slot, ScheduledProcess &scheduled,
+    const talos_rt_process_instance_v1 &owner);
 
 void talos_rt_aot_external_write_range_unlocked(talos_rt_context *context,
                                                 uint64_t bitOffset,

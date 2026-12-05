@@ -4,7 +4,7 @@
 // RUN: timeout 600 talos -O3 --vpi=full --execution-tier=native %t/design.sv %t/plugin.so -o %t/sim
 // RUN: timeout 300 %t/sim > %t/output
 // RUN: FileCheck %s < %t/output
-// RUN: timeout 300 %t/sim +uncertified | FileCheck %s --check-prefix=UNCERTIFIED
+// RUN: timeout 300 %t/sim +resolved-net | FileCheck %s --check-prefix=NET
 //
 // CHECK: clock=1 q=0
 // CHECK-NEXT: clock=0 q=0
@@ -21,8 +21,8 @@
 // CHECK-NEXT: SV q=2 sampled=3 unrelated=33 net=1 wakes=2
 // CHECK-NOT: {{.}}
 //
-// UNCERTIFIED: declined uncertified native writers
-// UNCERTIFIED-NOT: {{.}}
+// NET: resolved net=7
+// NET-NOT: {{.}}
 
 //--- design.sv
 module top;
@@ -31,7 +31,7 @@ module top;
   logic [7:0] nba_q;
   bit driver = 0;
   wire wake_net = driver;
-  wire [7:0] uncertified_net = q;
+  wire [7:0] resolved_net = q;
   int wakes = 0;
 
   always @(posedge clk) begin
@@ -44,7 +44,10 @@ module top;
   always @(posedge wake_net) wakes++;
 
   initial begin
-    if ($test$plusargs("uncertified")) $finish;
+    if ($test$plusargs("resolved-net")) begin
+      #2 q = 7;
+      #1 $finish;
+    end
     #2 clk = 0;
     #2 clk = 1;
     #1 $display("SV q=%0d sampled=%0d unrelated=%0d net=%0d wakes=%0d",
@@ -141,6 +144,17 @@ static void watch(vpiHandle object, PLI_INT32 (*routine)(p_cb_data),
     fail(operation);
 }
 
+static PLI_INT32 net_changed(p_cb_data event) {
+  vpi_printf("resolved net=%d\n", event->value->value.integer);
+  return 0;
+}
+
+static PLI_INT32 watch_net(p_cb_data event) {
+  (void)event;
+  watch(lookup("top.resolved_net"), net_changed, "net registration");
+  return 0;
+}
+
 static PLI_INT32 start(p_cb_data event) {
   (void)event;
   clock_handle = lookup("top.clk");
@@ -152,20 +166,13 @@ static PLI_INT32 start(p_cb_data event) {
   if (!vpi_get_vlog_info(&info))
     fail("vlog info");
   for (int i = 0; i < info.argc; ++i) {
-    if (strcmp(info.argv[i], "+uncertified") != 0)
+    if (strcmp(info.argv[i], "+resolved-net") != 0)
       continue;
-    s_vpi_time time = {.type = vpiSuppressTime};
-    s_vpi_value value = {.format = vpiSuppressVal};
-    s_cb_data change = {.reason = cbValueChange, .cb_rtn = q_changed,
-                        .obj = lookup("top.uncertified_net"),
-                        .time = &time, .value = &value};
-    if (vpi_register_cb(&change))
-      fail("accepted uncertified native writers");
-    s_vpi_error_info error = {0};
-    if (!vpi_chk_error(&error) ||
-        !strstr(error.message, "certified writer path"))
-      fail("uncertified registration");
-    vpi_printf("declined uncertified native writers\n");
+    s_vpi_time time = {.type = vpiSimTime, .low = 1};
+    s_cb_data delayed = {.reason = cbAfterDelay, .cb_rtn = watch_net,
+                         .time = &time};
+    if (!vpi_register_cb(&delayed))
+      fail("net watch time registration");
     return 0;
   }
   watch(clock_handle, clock_changed, "clock registration");

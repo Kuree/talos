@@ -19,10 +19,11 @@ struct VPIStaticChangeTarget {
   int32_t valueFormat = 0;
   bool fourState = false;
   bool isSigned = false;
+  bool isNet = false;
 };
 
 // Private fast binding query on the VPI owner thread. It does not register
-// callbacks, select an executor or read a value. TIER_UNAVAILABLE means the
+// callbacks or select an executor. TIER_UNAVAILABLE means the
 // target needs a broader binder (real/managed values, expressions,
 // terminals or strengths). Automatic variables are forbidden by LRM 37.43.
 // Failure clears the output. The binder accepts static packed integral

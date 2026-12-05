@@ -4510,9 +4510,35 @@ static void disturbNativeScheduleUnlocked(talos_rt_context *context,
     restoreFannedOutSubscriptionsUnlocked(context);
 }
 
+talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
+    talos_rt_context *context, uint32_t slot, ScheduledProcess &scheduled,
+    const talos_rt_process_instance_v1 &owner) {
+  auto *observed = context->observedWriters.get();
+  if (!observed)
+    return TALOS_RT_OK;
+  auto found = observed->netWriters.find(slot);
+  if (found == observed->netWriters.end() ||
+      found->second.token == scheduled.token)
+    return TALOS_RT_OK;
+  if (!(owner.descriptor->available_tiers & TALOS_RT_TIER_MASK_BYTECODE))
+    return TALOS_RT_TIER_UNAVAILABLE;
+  // The bytecode resolver commits a drive's complete resolved value before
+  // notifying any subscriber (IEEE 1800-2023 38.36.1, lines 74040–74048).
+  // Set the existing continuation route before the actor can execute.
+  const auto &layout = *owner.descriptor->frame_layout;
+  std::vector<uint32_t> publishing(
+      layout.continuations, layout.continuations + layout.continuation_count);
+  auto &writer = found->second;
+  writer.originalContinuations = std::move(scheduled.bytecodeContinuations);
+  scheduled.bytecodeContinuations = std::move(publishing);
+  writer.token = scheduled.token;
+  return TALOS_RT_OK;
+}
+
 talos_rt_status
 talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
-                                  uint64_t width, std::vector<uint32_t> &roots,
+                                  uint64_t width, bool resolvedNet,
+                                  std::vector<uint32_t> &roots,
                                   std::vector<uint32_t> &actors) {
   if (!context || !width || offset > UINT64_MAX - width)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -4547,7 +4573,10 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
   if (plan) {
     const auto *scope = context->nativeScopedWrite.get();
     if (scope) {
-      actors = scope->unscopedActors;
+      // HDL driver effects name their resolved roots, expanded across port
+      // aliases by the compiler. Runtime-owned net updates already publish.
+      if (!resolvedNet)
+        actors = scope->unscopedActors;
       for (uint32_t root : roots) {
         auto found = scope->rootDependentActors.find(root);
         if (found == scope->rootDependentActors.end())
@@ -4574,7 +4603,7 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
   if (!context->observedWriters)
     context->observedWriters = std::make_unique<NativeObservedWriters>();
   auto &observed = *context->observedWriters;
-  size_t acquired = 0;
+  size_t acquired = 0, acquiredActors = 0;
   TALOS_RT_TRY {
     if (plan)
       observed.actorUsers.resize(plan->actor_capacity);
@@ -4595,31 +4624,68 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
         context->postponedHooksDisarmed = true;
       observed.clockHandoff = clockHandoff;
     }
-    for (uint32_t slot : actors)
+    for (uint32_t slot : actors) {
+      if (resolvedNet)
+        ++observed.netWriters[slot].users;
       if (!observed.actorUsers[slot]++) {
         ++observed.activeActorCount;
         observed.activeActorXor ^= slot;
       }
+      ++acquiredActors;
+      if (!resolvedNet)
+        continue;
+      auto *scheduled = findScheduledProcess(
+          context, context->nativeScheduleActorTokens[slot]);
+      if (!scheduled)
+        continue; // Bind at actor creation if the source has yet to spawn.
+      const auto *owner = context->nativeScheduleActors[slot];
+      if (!owner && scheduled->suspendedAOTActorSlot == slot &&
+          !scheduled->callers.empty())
+        owner = scheduled->callers.front();
+      if (owner) {
+        auto status = talos_rt_bind_observed_net_writer_unlocked(
+            context, slot, *scheduled, *owner);
+        if (status != TALOS_RT_OK) {
+          roots.resize(acquired);
+          actors.resize(acquiredActors);
+          talos_rt_unobserve_writers_unlocked(context, resolvedNet, roots,
+                                              actors);
+          return status;
+        }
+      }
+    }
   }
   TALOS_RT_CATCH_ALL {
     roots.resize(acquired);
-    actors.clear();
-    talos_rt_unobserve_writers_unlocked(context, roots, actors);
+    actors.resize(acquiredActors);
+    talos_rt_unobserve_writers_unlocked(context, resolvedNet, roots, actors);
     TALOS_RT_RETHROW;
   }
   return TALOS_RT_OK;
 }
 
 void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
+                                         bool resolvedNet,
                                          std::vector<uint32_t> &roots,
                                          std::vector<uint32_t> &actors) {
   auto &observed = *context->observedWriters;
   observed.revokeOwnerGuard();
-  for (uint32_t actor : actors)
+  for (uint32_t actor : actors) {
     if (!--observed.actorUsers[actor]) {
       --observed.activeActorCount;
       observed.activeActorXor ^= actor;
     }
+    if (resolvedNet) {
+      auto found = observed.netWriters.find(actor);
+      auto &route = found->second;
+      if (!--route.users) {
+        if (auto *scheduled = findScheduledProcess(context, route.token))
+          scheduled->bytecodeContinuations =
+              std::move(route.originalContinuations);
+        observed.netWriters.erase(found);
+      }
+    }
+  }
   for (uint32_t root : roots) {
     auto it = observed.rootUsers.find(root);
     if (--it->second != 0)
