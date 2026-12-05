@@ -59,6 +59,11 @@ endmodule
 // overlaps it from offset -64 to 64, and starts at most at bit 0 of it.
 // CHECK-LABEL: func.func private @unit_2.__talos_eval_body_0(
 // CHECK-NOT: llvm.call @talos_rt_v1_native_state_load_plane
+// Without the clean flag, the guard asks the runtime only while the port's
+// slow-root bit (root 5) is set.
+// CHECK: llvm.mlir.addressof @__talos_state_slow_roots_v1
+// CHECK: llvm.mlir.constant(32 : i64) : i64
+// CHECK: llvm.call @talos_rt_v1_static_specialization_guard
 // CHECK: %[[OFFSET:[0-9]+]] = llvm.mlir.constant(0 : i64) : i64
 // CHECK-NEXT: %[[LOWER:[0-9]+]] = llvm.mlir.constant(-64 : i64) : i64
 // CHECK-NEXT: %[[UPPER:[0-9]+]] = llvm.mlir.constant(64 : i64) : i64

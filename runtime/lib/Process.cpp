@@ -13,6 +13,7 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
+#include "StaticSpecializationGuard.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -8156,7 +8157,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
           context->nativeScheduleExternalWritePending = false;
           std::vector<uint32_t> released;
-          if (context->nativeOwnerRevocation)
+          if (context->nativeOwnerRevocation || context->nativeStateSlowRoots)
             released.assign(context->nativeScheduleTransientDirtyRoots.begin(),
                             context->nativeScheduleTransientDirtyRoots.end());
           std::fill(context->nativeScheduleTransientDirtyMask.begin(),
@@ -8172,6 +8173,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           // execution at this quiescent boundary.
           talos_rt_owner_revocation_roots_cleared_unlocked(context, released,
                                                            "slot-end");
+          for (uint32_t root : released)
+            refreshStateSlowRootUnlocked(context, root);
         }
         refreshNativeStaticSpecializationFastUnlocked(context);
         // Runtime intervention only needs to reach a canonical, quiescent

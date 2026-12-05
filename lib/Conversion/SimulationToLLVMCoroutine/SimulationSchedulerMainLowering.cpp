@@ -1125,6 +1125,27 @@ LogicalResult makeSchedulerMain(ModuleOp module,
           getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
           ValueRange{runtimeContext, bindStatus});
     }
+    // Guarded state accesses ask the runtime only for a slow root once the
+    // installed plan keeps the bitset current.
+    if (auto slowRoots =
+            module.lookupSymbol<LLVM::GlobalOp>(stateSlowRootsName)) {
+      uint64_t words =
+          cast<LLVM::LLVMArrayType>(slowRoots.getGlobalType()).getNumElements();
+      Value bindStatus =
+          LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              getNativeRuntimeCallee(
+                  context, NativeRuntimeEntry::NativeStateBindSlowRoots),
+              ValueRange{runtimeContext,
+                         LLVM::AddressOfOp::create(builder, location, pointer,
+                                                   stateSlowRootsName),
+                         llvmConstant(builder, location, i32, words)})
+              .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, bindStatus});
+    }
   }
   // The driver asks for the startup steps; they run before the root process
   // spawns (IEEE 1800-2023 36.10.2: VPI startup routines and cbEndOfCompile
@@ -1314,6 +1335,8 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   if (module.lookupSymbol<LLVM::GlobalOp>(evalOwnerRevocationName))
     declareNativeRuntime(module,
                          NativeRuntimeEntry::SchedulerBindOwnerRevocation);
+  if (useAOT && module.lookupSymbol<LLVM::GlobalOp>(stateSlowRootsName))
+    declareNativeRuntime(module, NativeRuntimeEntry::NativeStateBindSlowRoots);
   declareNativeRuntime(module, NativeRuntimeEntry::SchedulerRunAot);
   if (requiresEventSnapshotFeature)
     declareNativeRuntime(module, NativeRuntimeEntry::EventSnapshotLinkAnchor);

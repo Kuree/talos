@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
-// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=OFF
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=OFF --implicit-check-not=__talos_state_slow_roots_v1
 
 // A clean procedural store must include its publication in the fast path.
 // Checking only direct plane stores misses capability-only generic fanout.
@@ -47,6 +47,8 @@ module attributes {
   }
 }
 
+// Every guarded root starts slow; main binds the bitset to the installed plan.
+// CHECK: llvm.mlir.global internal @__talos_state_slow_roots_v1(dense<-1> : tensor<1xi64>)
 // CHECK-LABEL: llvm.func @write_q(
 // CHECK: llvm.mlir.addressof @__talos_state_specialization_fast_v1
 // CHECK: llvm.cond_br
@@ -56,9 +58,28 @@ module attributes {
 // CHECK: llvm.store
 // CHECK-NOT: llvm.call @talos_rt_v1_native_state_{{.*}}_plane
 // CHECK: llvm.call @talos_rt_v1_scheduler_static_transition
+// Without the clean flag, root 1's slow bit decides; only a set bit asks the
+// runtime guard.
+// CHECK: llvm.mlir.addressof @__talos_state_specialization_fast_v1
+// CHECK: llvm.cond_br
+// CHECK: %[[SLOW:.*]] = llvm.mlir.addressof @__talos_state_slow_roots_v1
+// CHECK-NEXT: %[[WORD:.*]] = llvm.getelementptr %[[SLOW]][0]
+// CHECK-NEXT: %[[BITS:.*]] = llvm.load %[[WORD]]
+// CHECK-NEXT: %[[MASK:.*]] = llvm.mlir.constant(2 : i64)
+// CHECK-NEXT: %[[BIT:.*]] = llvm.and %[[BITS]], %[[MASK]]
+// CHECK-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64)
+// CHECK-NEXT: %[[CLEAR:.*]] = llvm.icmp "eq" %[[BIT]], %[[ZERO]]
+// CHECK-NEXT: llvm.cond_br %[[CLEAR]] weights([1048575, 1]), ^{{bb[0-9]+}}(%{{.*}} : i1), ^[[ASK:bb[0-9]+]]
+// CHECK: ^[[ASK]]:
 // CHECK: llvm.call @talos_rt_v1_static_specialization_guard
 // CHECK: llvm.call @talos_rt_v1_native_state_store_plane
 // CHECK: llvm.call @talos_rt_v1_scheduler_signal_transition
+// CHECK-LABEL: llvm.func @main(
+// CHECK: llvm.call @talos_rt_v1_scheduler_install_aot
+// CHECK: %[[TABLE:.*]] = llvm.mlir.addressof @__talos_state_slow_roots_v1
+// CHECK-NEXT: %[[WORDS:.*]] = llvm.mlir.constant(1 : i32)
+// CHECK-NEXT: %[[BOUND:.*]] = llvm.call @talos_rt_v1_native_state_bind_slow_roots(%{{.*}}, %[[TABLE]], %[[WORDS]])
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail(%{{.*}}, %[[BOUND]])
 // OFF-LABEL: llvm.func @write_q(
 // OFF-NOT: llvm.mlir.addressof @__talos_state_specialization_fast_v1
 // OFF-NOT: llvm.call @talos_rt_v1_native_state_{{.*}}_plane

@@ -5165,6 +5165,15 @@ talos_rt_status talos_rt_v1_native_state_bind_shared(talos_rt_context *context,
 talos_rt_status
 talos_rt_v1_native_state_bind_specialization(talos_rt_context *context,
                                              uint32_t *fast);
+// Bind the generated slow-root bitset after installing the native plan: one
+// bit per static state id in [0, 64 * word_count). The runtime keeps a root's
+// bit clear exactly while talos_rt_v1_static_specialization_guard grants that
+// root direct addressing, and sets it inside the ingress that changes the
+// answer, before generated code runs again. Generated code asks the guard only
+// for a root whose bit is set. The bitset outlives the context.
+talos_rt_status
+talos_rt_v1_native_state_bind_slow_roots(talos_rt_context *context,
+                                         uint64_t *words, uint32_t word_count);
 // Bind canonical retained continuous contributions after native state sync.
 // The returned planes remain stable until context destruction. Generated
 // clean stores update the exact written bits and set the corresponding mask.

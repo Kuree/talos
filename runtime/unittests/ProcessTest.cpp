@@ -6297,6 +6297,52 @@ TEST(Scheduler, OwnerRevocationTransfersOnlyAffectedOwners) {
   EXPECT_EQ(fixture.mixed[0], 0u);
 }
 
+TEST(Scheduler, SlowRootsFollowTheAddressingGuard) {
+  // The bitset outlives the context, as the generated global does.
+  uint64_t words[1] = {UINT64_MAX};
+  OwnerRevocationFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.install());
+  talos_rt_context *context = fixture.context;
+  // A clear bit stands for the guard's grant, so the two must agree on every
+  // root the bitset covers.
+  auto agrees = [&] {
+    for (uint32_t root = 0; root != 64; ++root)
+      if (((words[0] >> root & 1) == 0) !=
+          (talos_rt_v1_static_specialization_guard(
+               context, UINT32_MAX, root, TALOS_RT_STATIC_ROOT_READ) != 0))
+        return false;
+    return true;
+  };
+  ASSERT_EQ(talos_rt_v1_native_state_bind_slow_roots(context, words, 1),
+            TALOS_RT_OK);
+  // Only the registered roots 1 and 2 are fast.
+  EXPECT_EQ(words[0], ~uint64_t{6});
+  EXPECT_TRUE(agrees());
+  EXPECT_EQ(talos_rt_v1_native_state_bind_slow_roots(context, words, 1),
+            TALOS_RT_INVALID_LIFECYCLE);
+  NativeAOTMutexScope locked(context);
+  // A deposit on root 2 makes it slow until it is reconciled; root 1 stays
+  // fast.
+  markNativeDirtyRootUnlocked(context, 2, true);
+  EXPECT_EQ(words[0], ~uint64_t{2});
+  EXPECT_TRUE(agrees());
+  clearNativeDirtyRootUnlocked(context, 2, true);
+  EXPECT_EQ(words[0], ~uint64_t{6});
+  EXPECT_TRUE(agrees());
+  // Deoptimization makes every root slow.
+  context->nativeScheduleDeoptimized = true;
+  refreshStateSlowRootsUnlocked(context);
+  EXPECT_EQ(words[0], UINT64_MAX);
+  EXPECT_TRUE(agrees());
+  context->nativeScheduleDeoptimized = false;
+  refreshStateSlowRootsUnlocked(context);
+  EXPECT_EQ(words[0], ~uint64_t{6});
+  // Releasing the plan leaves every root slow and unbinds the bitset.
+  releaseStateSlowRootsUnlocked(context);
+  EXPECT_EQ(words[0], UINT64_MAX);
+  EXPECT_EQ(context->nativeStateSlowRoots, nullptr);
+}
+
 TEST(Scheduler, AOTStaticEvalIslandIsDistinctFromFullyStatic) {
   AOTTestState state;
   uint64_t ingress = 0;

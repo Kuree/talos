@@ -1,5 +1,62 @@
 //===- StaticSpecializationGuard.cpp - Shared cold VPI root scans --------===//
 #include "StaticSpecializationGuard.h"
+#include "ProcessContext.h"
+
+#include <algorithm>
+
+namespace {
+
+// A root's bit is clear only where the scalar guard grants it with a live
+// plan and no diagnostic count to record (the guard's other branch serves
+// generic fragments without a plan).
+bool stateRootSlow(talos_rt_context *context, uint32_t root) {
+  return !context->nativeSchedulePlan || context->signalDiagnosticsEnabled ||
+         !staticSpecializationRootGuard(context, UINT32_MAX, root,
+                                        TALOS_RT_STATIC_ROOT_READ);
+}
+
+} // namespace
+
+void refreshStateSlowRootUnlocked(talos_rt_context *context, uint32_t root) {
+  if (!context || !context->nativeStateSlowRoots ||
+      root / 64 >= context->nativeStateSlowRootWords)
+    return;
+  uint64_t bit = uint64_t{1} << (root % 64);
+  uint64_t &word = context->nativeStateSlowRoots[root / 64];
+  word = stateRootSlow(context, root) ? word | bit : word & ~bit;
+}
+
+void refreshStateSlowRootsUnlocked(talos_rt_context *context) {
+  if (!context || !context->nativeStateSlowRoots)
+    return;
+  for (uint64_t root = 0;
+       root != uint64_t{64} * context->nativeStateSlowRootWords; ++root)
+    refreshStateSlowRootUnlocked(context, static_cast<uint32_t>(root));
+}
+
+void releaseStateSlowRootsUnlocked(talos_rt_context *context) {
+  if (!context || !context->nativeStateSlowRoots)
+    return;
+  std::fill(context->nativeStateSlowRoots,
+            context->nativeStateSlowRoots + context->nativeStateSlowRootWords,
+            UINT64_MAX);
+  context->nativeStateSlowRoots = nullptr;
+  context->nativeStateSlowRootWords = 0;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_native_state_bind_slow_roots(talos_rt_context *context,
+                                         uint64_t *words, uint32_t word_count) {
+  if (!context || !words || !word_count)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextMutexLock lock(context);
+  if (!context->nativeSchedulePlan || context->nativeStateSlowRoots)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  context->nativeStateSlowRoots = words;
+  context->nativeStateSlowRootWords = word_count;
+  refreshStateSlowRootsUnlocked(context);
+  return TALOS_RT_OK;
+}
 
 extern "C" TALOS_RT_FEATURE_HELPER __attribute__((noinline)) uint32_t
 talos_rt_v1_static_specialization_guard_roots(talos_rt_context *context,

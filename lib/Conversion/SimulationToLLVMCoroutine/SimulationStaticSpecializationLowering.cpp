@@ -48,6 +48,7 @@ Value staticSpecializationGuard(ConversionPatternRewriter &rewriter,
   BlockArgument result =
       continuation->addArgument(rewriter.getI1Type(), location);
   Region *region = head->getParent();
+  Block *rootBlock = rewriter.createBlock(region, continuation->getIterator());
   Block *slowBlock = rewriter.createBlock(region, continuation->getIterator());
 
   rewriter.setInsertionPointToEnd(head);
@@ -55,6 +56,27 @@ Value staticSpecializationGuard(ConversionPatternRewriter &rewriter,
   Value fastAllowed =
       llvmConstant(rewriter, location, rewriter.getI1Type(), uint32_t{1});
   markLikelyTrue(cf::CondBranchOp::create(rewriter, location, useFast,
+                                          continuation, ValueRange{fastAllowed},
+                                          rootBlock, ValueRange{}));
+
+  // The runtime keeps this root's slow bit clear exactly while the guard
+  // below would grant it, so a clear bit answers without the call.
+  rewriter.setInsertionPointToEnd(rootBlock);
+  IntegerType i64 = rewriter.getI64Type();
+  Value word = LLVM::LoadOp::create(
+      rewriter, location, i64,
+      byteGEP(rewriter, location,
+              LLVM::AddressOfOp::create(rewriter, location, pointer,
+                                        stateSlowRootsName),
+              uint64_t{staticID / 64} * sizeof(uint64_t)),
+      8);
+  Value clear = arith::CmpIOp::create(
+      rewriter, location, arith::CmpIPredicate::eq,
+      arith::AndIOp::create(rewriter, location, word,
+                            llvmConstant(rewriter, location, i64,
+                                         uint64_t{1} << (staticID % 64))),
+      llvmConstant(rewriter, location, i64, uint64_t{0}));
+  markLikelyTrue(cf::CondBranchOp::create(rewriter, location, clear,
                                           continuation, ValueRange{fastAllowed},
                                           slowBlock, ValueRange{}));
 

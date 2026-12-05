@@ -83,4 +83,11 @@ staticSpecializationRootGuard(talos_rt_context *context, uint32_t actorSlot,
   return 0;
 }
 
+// Keep the generated slow-root bitset equal to the guard's answer: call after
+// every change to a root's dirty or watched state, and after plan-wide
+// changes (deoptimization, plan release).
+void refreshStateSlowRootUnlocked(talos_rt_context *context, uint32_t root);
+void refreshStateSlowRootsUnlocked(talos_rt_context *context);
+void releaseStateSlowRootsUnlocked(talos_rt_context *context);
+
 #endif

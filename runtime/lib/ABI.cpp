@@ -1699,6 +1699,8 @@ ABI_FUNCTION(talos_rt_v1_native_promotion_slices_recount,
 ABI_FUNCTION(talos_rt_v1_scheduler_install_aot,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_native_schedule_plan *));
+ABI_FUNCTION(talos_rt_v1_native_state_bind_slow_roots,
+             talos_rt_status (*)(talos_rt_context *, uint64_t *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_bind_owner_revocation,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_native_owner_revocation *));

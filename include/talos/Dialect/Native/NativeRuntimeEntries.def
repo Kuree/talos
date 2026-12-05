@@ -866,6 +866,9 @@ TALOS_NATIVE_RUNTIME(NativeStateBindShared,
 TALOS_NATIVE_RUNTIME(NativeStateBindSpecialization,
                      talos_rt_v1_native_state_bind_specialization,
                      SIG(I32, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(NativeStateBindSlowRoots,
+                     talos_rt_v1_native_state_bind_slow_roots,
+                     SIG(I32, Ptr, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(NativeStateBindUnknownSummary,
                      talos_rt_v1_native_state_bind_unknown_summary,
                      SIG(I32, Ptr, Ptr, I64, Ptr, Ptr, I64, Ptr, I64), None)

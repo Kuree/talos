@@ -164,6 +164,21 @@ void materializeNativeStatePlanes(ModuleOp module,
     LLVM::ReturnOp::create(builder, location,
                            LLVM::ZeroOp::create(builder, location, array));
   }
+  if (!layout.guardedHandles.empty()) {
+    // Every guarded root starts slow: until the runtime binds the bitset to
+    // an installed plan, each guarded access asks the runtime.
+    uint32_t maximum = *llvm::max_element(layout.guardedHandles);
+    uint64_t words = uint64_t{maximum} / 64 + 1;
+    auto i64 = builder.getI64Type();
+    builder.setInsertionPointToStart(module.getBody());
+    LLVM::GlobalOp::create(
+        builder, location, LLVM::LLVMArrayType::get(i64, words), false,
+        LLVM::Linkage::Internal, stateSlowRootsName,
+        DenseElementsAttr::get(
+            RankedTensorType::get({static_cast<int64_t>(words)}, i64),
+            APInt::getAllOnes(64)),
+        8);
+  }
 
   struct Initial {
     uint64_t width;

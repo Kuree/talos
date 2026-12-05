@@ -2794,6 +2794,10 @@ struct talos_rt_context {
   // Addressing permission for native fragments in either scheduler.
   // This does not authorize static fanout, NBA elision, or two-state execution.
   uint32_t *nativeStateSpecializationFast = nullptr;
+  // The generated slow-root bitset (talos_rt_v1_native_state_bind_slow_roots):
+  // a clear bit answers the per-root addressing guard without a call.
+  uint64_t *nativeStateSlowRoots = nullptr;
+  uint32_t nativeStateSlowRootWords = 0;
   const talos_rt_static_nba_root *nativeScheduleNBARoots = nullptr;
   uint32_t nativeScheduleNBARootCount = 0;
   const talos_rt_static_nba_site *nativeScheduleNBASites = nullptr;
