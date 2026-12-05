@@ -2708,8 +2708,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     sim::SimScopeDeclOp scope = scopes.declarations[scopeId];
     FlatSymbolRefAttr definition = scope.getVpiDefinitionAttr();
     uint32_t scopeKind = sim::vpiKindForScope(scope);
-    if (!definition || (scopeKind != static_cast<uint32_t>(VPIKind::Module) &&
-                        scopeKind != static_cast<uint32_t>(VPIKind::Interface)))
+    if (!definition || (scopeKind != uint32_t(VPIKind::Module) &&
+                        scopeKind != uint32_t(VPIKind::Interface) &&
+                        (scopeKind != uint32_t(VPIKind::Program) ||
+                         !preserveVPIMethodBindings)))
       return;
 
     SmallVector<DefinitionMemberSignature> signatures;
@@ -2736,7 +2738,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         }
         signature.originalDefault = *originalDefault;
         signature.unavailableDefault = !originalDefault->empty();
-      } else if (scopeKind != static_cast<uint32_t>(VPIKind::Module)) {
+      } else if (scopeKind != uint32_t(VPIKind::Module) &&
+                 !preserveVPIMethodBindings) {
         continue;
       } else if (auto port = dyn_cast<semantic::SVPortSymbolOp>(child)) {
         switch (port.getDirection()) {

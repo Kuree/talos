@@ -340,9 +340,12 @@ def VPIEarlyScopeOfDeclaredChild : VPITraversalEdge<VPIEarlyScopeChildren,
 
 // 37.13 IO declaration.
 def VPIEarlyContainersIODecls : VPITraversalEdge<
-  VPIObjectSet<"EarlyIODeclContainers", [Package, Interface, Program, UdpDefn,
-    Task, Function]>, IODecl, IterateMode, IODeclObjects, NoOrder,
-  "37.13">;
+  VPIObjectSet<"EarlyIODeclContainers", [Package, UdpDefn, Task, Function]>,
+  IODecl, IterateMode, IODeclObjects, NoOrder, "37.13">;
+def VPIEarlyInterfaceProgramIODecls : VPITraversalEdge<
+  VPIObjectSet<"EarlyInterfaceProgramIODeclOwners", [Interface, Program]>,
+  IODecl, IterateMode, IODeclObjects, NoOrder, "37.13", 0,
+  AutomaticDefinitionMember>;
 def VPIEarlyIODeclInstance : VPITraversalEdge<IODeclObjects, InstanceRel,
   HandleMode, VPIEarlyInstances, NoOrder, "37.13", 0,
   AutomaticDefinitionMemberParent>;

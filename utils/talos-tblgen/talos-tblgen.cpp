@@ -1751,12 +1751,16 @@ bool validateVPIObjectModel(const RecordKeeper &records) {
         }
       }
       if (automaticName == "DefinitionMember") {
-        for (const Record *source : expandedSets.lookup(sources))
-          if (source->getValueAsString("apiName") != "vpiModule") {
+        for (const Record *source : expandedSets.lookup(sources)) {
+          StringRef name = source->getValueAsString("apiName");
+          if (name != "vpiModule" && name != "vpiInterface" &&
+              name != "vpiProgram") {
             PrintError(edge->getLoc(),
-                       "automatic definition-member source is not a module");
+                       "automatic definition-member source is not an "
+                       "instance with a shared definition");
             return false;
           }
+        }
         for (const Record *target : expandedSets.lookup(targets))
           if (target->getValueAsString("apiName") != "vpiIODecl") {
             PrintError(edge->getLoc(),
