@@ -1672,10 +1672,18 @@ VPIExpressionMaterializer::resolveImpl(
         // declaration supplies a raw identifier. Imported/hierarchical names
         // need their complete source reference syntax in a later extension.
         if (name && !name.empty()) {
+          Operation *owner = declaration->getParentOp();
+          bool blockDeclaration = isa<semantic::SVStatementBlockSymbolOp>(owner);
           auto hasLexicalParent = [&](Operation *parent) {
-            for (; parent; parent = parent->getParentOp())
-              if (declaration->getParentOp() == parent)
+            for (; parent; parent = parent->getParentOp()) {
+              if (owner == parent)
                 return true;
+              if (auto block = dyn_cast<semantic::SVBlockStatementOp>(parent);
+                  blockDeclaration && block && block.getBlockSymbolAttr() &&
+                  sourceSymbols.lookupSymbolIn(module, block.getBlockSymbolAttr()) ==
+                      owner)
+                return true;
+            }
             return false;
           };
           if (hasLexicalParent(source->getParentOp()) ||
@@ -3865,14 +3873,18 @@ LogicalResult materializeProceduralExpressionRelations(
         return WalkResult::advance();
       uint64_t id = identity.getValue().getZExtValue();
       auto statement = statements.lookup(id);
-      // A statement label aliases its assertion. Walk through the wrapper
-      // before claiming the occurrence so we retain the assertion operand.
-      if (!statement ||
-          (isa<semantic::SVBlockStatementOp>(source) &&
+      if (!statement)
+        return WalkResult::advance();
+      // A loop declaration scope or an assertion label may share the nested
+      // statement's identity. The nested statement owns the expressions.
+      if (auto block = dyn_cast<semantic::SVBlockStatementOp>(source);
+          block &&
+          (block.getIsImplicitLoopScope() ||
            reflection::vpiObjectSetContains(
                reflection::VPIObjectSetID::ImmediateAssertionObjects,
-               statement.getVpiKind())) ||
-          !visited.insert(id).second)
+               statement.getVpiKind())))
+        return WalkResult::advance();
+      if (!visited.insert(id).second)
         return WalkResult::advance();
       auto sourceRef = sim::VPIObjectRefAttr::get(
           builder.getContext(), sim::VPIObjectRefKind::Statement, identity);
