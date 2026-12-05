@@ -1,6 +1,5 @@
 // CLAUSE: Generic interconnect: an interconnect net reports vpiInterconnect, takes its typespec from what it connects, and an interconnect array iterates vpiElement
-// XFAIL: *
-// interconnect net reports resolved=0 where the probe expects 1; the required value is unverified against 37
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.24/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

@@ -1,6 +1,5 @@
 // CLAUSE: Variables: vpiVariables lists each variable with its specific type, size and sign, a string's size follows its contents, and array members report vpiArrayMember and vpiIndex
-// XFAIL: *
-// vpi_get(vpiSigned) returns 0 for every variable, even int and logic signed, and vpi_handle(vpiExpr) returns NULL for a variable with an initializer (detail 8).
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.17/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

@@ -1,6 +1,5 @@
 // CLAUSE: Simple expressions: bit-selects give their name, parent, index and constant-select flag, track their index, and vpiUse lists the uses of a vector and of a bit
-// XFAIL: *
-// a parameter bit-select reports name=null where the name is P[3]
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.58/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

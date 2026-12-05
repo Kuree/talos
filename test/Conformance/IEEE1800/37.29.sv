@@ -1,6 +1,5 @@
 // CLAUSE: Virtual interface: vpiActual follows the variable's current interface or modport and is NULL before assignment, vpiExpr gives the declared initializer, and arrays iterate by element
-// XFAIL: *
-// vpiDefName of an interface typespec returns NULL, and vpiExpr of a virtual interface variable with a declared initializer returns NULL (detail 1).
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.29/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

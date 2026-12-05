@@ -1,6 +1,5 @@
 // CLAUSE: Attribute instance attached to a declaration
-// XFAIL: *
-// vpi_iterate(vpiAttribute) yields no attributes, so the attribute is not observable through VPI.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/A.9.1/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier --vpi=read %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
