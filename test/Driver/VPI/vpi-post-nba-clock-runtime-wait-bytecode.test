@@ -1,0 +1,9 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-post-nba-clock-runtime-wait.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O1 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-post-nba-clock-runtime-wait.sv
+
+// IEEE 1800-2023 4.5, 9.4.2: the bytecode tier schedules the runtime-owned
+// consumer on the clock put, as the native eval tier does (see
+// vpi-post-nba-clock-runtime-wait.sv).

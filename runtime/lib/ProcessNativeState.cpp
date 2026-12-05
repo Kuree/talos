@@ -1089,18 +1089,19 @@ bool talos_rt_publish_native_signal_transition_unlocked(
     const uint8_t *newUnknown, bool indexedExternalDeposit,
     bool establishesOverride) {
   uint64_t sequence = 0;
-  if (indexedExternalDeposit && publishStaticAOTSignalTransitionUnlocked(
-                                    context, stableID, bitWidth, changed,
-                                    posedge, negedge, &sequence, true)) {
-    // The exact static-AOT deposit path returns before the ordinary native
-    // publisher. Keep coverage at the same semantic commit point as every
-    // other transition observer.
-    if (context->coverage)
-      talos_rt_coverage_record_transition_unlocked(
-          context, stableID, bitWidth, changed, newValue, newUnknown);
-    if (context->saif)
-      talos_rt_saif_record_transition_unlocked(context, stableID, bitWidth,
-                                               changed, newValue, newUnknown);
+  // The exact static-AOT deposit path delivers the static fanout table alone
+  // and returns before the ordinary native publisher. Take it only when that
+  // table is the object's sole consumer. A runtime-owned process of a
+  // runtime-calendar plan keeps an ordinary subscription, and must be
+  // scheduled by the same update (IEEE 1800-2023 4.5, 9.4.2;
+  // lrm-2023.txt:3797-3799, 14752-14753). So must coverage, SAIF, clocking,
+  // conditional and observer consumers, which the ordinary publisher records
+  // at the same commit point.
+  if (indexedExternalDeposit &&
+      talos_rt_transition_unconsumed_unlocked(context, stableID) &&
+      publishStaticAOTSignalTransitionUnlocked(context, stableID, bitWidth,
+                                               changed, posedge, negedge,
+                                               &sequence, true)) {
     talos_rt_invalidate_signal_snapshots_unlocked(context, stableID, bitWidth);
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
