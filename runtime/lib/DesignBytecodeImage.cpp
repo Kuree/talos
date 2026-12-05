@@ -73,6 +73,25 @@ bool validRange(uint64_t offset, uint64_t count, uint64_t stride,
          offset <= size && count * stride <= size - offset;
 }
 
+constexpr uint16_t kVPIGateSiteFlags =
+    TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE |
+    TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK |
+    TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK |
+    TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
+
+// A gate site store has at most one polarity bank, and a bank is never a raw
+// user-defined net drive; the other flags need the site. Its immediate is the
+// site index.
+bool validVPIGateSiteFlags(uint16_t flags) {
+  uint16_t gate = flags & kVPIGateSiteFlags;
+  if (!(gate & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE))
+    return gate == 0;
+  uint16_t kind = gate & ~TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE;
+  return kind == 0 || kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK ||
+         kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK ||
+         kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
+}
+
 uint64_t imageChecksum(const uint8_t *data, uint64_t size) {
   return talos_stable_image_checksum(data, static_cast<size_t>(size), 32);
 }
@@ -2826,10 +2845,11 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
                       functionIndex, pc, instruction.opcode);
       break;
     case TALOS_RT_DB_STORE_STATE:
-      if ((instruction.flags &
-           ~(TALOS_RT_DB_STORE_STATE_CHANGED |
-             TALOS_RT_DB_STORE_STATE_CONTINUOUS |
-             TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION)) != 0 ||
+      if ((instruction.flags & ~(TALOS_RT_DB_STORE_STATE_CHANGED |
+                                 TALOS_RT_DB_STORE_STATE_CONTINUOUS |
+                                 TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION |
+                                 kVPIGateSiteFlags)) != 0 ||
+          !validVPIGateSiteFlags(instruction.flags) ||
           ((instruction.flags & TALOS_RT_DB_STORE_STATE_CHANGED) != 0
                ? (!reg(instruction.destination) ||
                   layoutAt(image, function, instruction.destination).width != 1)
@@ -2840,7 +2860,11 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
             layoutAt(image, function, instruction.source1).kind !=
                 TALOS_RT_DBREG_STRING)) ||
           instruction.source2 || instruction.auxiliary ||
-          instruction.immediate || !reg(instruction.source0) ||
+          instruction.immediate >
+              ((instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE)
+                   ? UINT32_MAX
+                   : 0) ||
+          !reg(instruction.source0) ||
           (!numeric(instruction.source1) && !floating(instruction.source1) &&
            (!reg(instruction.source1) ||
             (layoutAt(image, function, instruction.source1).kind !=

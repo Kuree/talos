@@ -3,6 +3,7 @@
 
 #include "OwnerRevocation.h"
 #include "RuntimeInternal.h"
+#include "VPIGateDelays.h"
 #include "talos/Runtime/StableHash.h"
 
 #include <atomic>
@@ -410,6 +411,7 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
                  static_cast<unsigned long long>(
                      context->signalDiagnostics.observedBatchActivations));
   talos_rt_owner_revocation_report_unlocked(context);
+  talos_rt_vpi_gate_report_unlocked(context);
   if (const NativeUnknownSummary *summary =
           context->nativeUnknownSummary.get()) {
     uint64_t dirty = 0;

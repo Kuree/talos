@@ -1067,6 +1067,16 @@ inline FastHandle fastHandle(const uint8_t *data, uint32_t offset) {
   return handle;
 }
 
+/// Whether a store marked TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE, whose
+/// immediate is its site, drives an output of a gate VPI gave delays (IEEE
+/// 1800-2023 38.32): the only stores that go through a gate's inertial site.
+/// One byte by site decides it.
+inline bool vpiGateSiteWritten(const talos_rt_context *context, uint64_t site) {
+  const VPIGateDelayState *gates = context->vpiGateDelays.get();
+  return gates && site < gates->writtenSites.size() &&
+         gates->writtenSites[site];
+}
+
 /// Resolves a static state for `op`, caching the result. The caller holds
 /// the context mutex. Returns false when the state is unknown or out of the
 /// execution's state planes (the general path reports the error).
@@ -3127,6 +3137,24 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       if (!isLoad && context &&
           context->activeExecRegion == TALOS_RT_REGION_POSTPONED)
         return TALOS_RT_INVALID_LIFECYCLE;
+      if (!isLoad && !isOverride &&
+          (instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE) &&
+          context && vpiGateSiteWritten(context, instruction.immediate)) {
+        bool scheduled = false;
+        talos_rt_status gateStatus = driveVPIGateSite(
+            image, context, read(instruction.source1),
+            frame.data + layout(instruction.source0).offset, instruction.flags,
+            instruction.immediate, scheduled);
+        if (gateStatus != TALOS_RT_OK)
+          return gateStatus;
+        if (scheduled) {
+          // The driver changes when the transition matures.
+          if (instruction.flags & TALOS_RT_DB_STORE_STATE_CHANGED)
+            write(instruction.destination,
+                  Logic{1, false, LimbVector(1), LimbVector(1)});
+          break;
+        }
+      }
       uint32_t valueRegister =
           isLoad ? instruction.destination : instruction.source1;
       Layout valueLayout = layout(valueRegister);

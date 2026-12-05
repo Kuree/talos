@@ -10992,6 +10992,7 @@ void TalosSimPreparePass::runOnOperation() {
     return cells;
   };
   llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
+  llvm::DenseMap<uint64_t, FlatSymbolRefAttr> undelayedWritableGates;
   if (preserveVPIMethodBindings) {
     SymbolTableCollection primitiveSymbols;
     llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> primitiveCodeUnits;
@@ -11111,14 +11112,38 @@ void TalosSimPreparePass::runOnOperation() {
       }
       sim::set<sim::metadata::VpiPrimitiveDelaySource>(
           actor, FlatSymbolRefAttr::get(anchor));
-      auto cells = allocateDelayCells(anchor, unit.source);
-      if (failed(cells))
-        return abort();
-      primitiveDelayCells[unit.id] = *cells;
-      // The same inertial site handles initial zero delays and any later
-      // change, reading the delays from the cells.
-      if (!source.getDelayFs())
-        source->setAttr("delay_fs", builder.getDenseI64ArrayAttr({0}));
+      // A gate without a delay specification has zero delays (IEEE
+      // 1800-2023 28.16) and drives plainly, exactly as it would were VPI
+      // unable to write them, so it has no cells and the state layout is the
+      // one VPI cannot write. Once VPI sets its delays (38.32), the runtime
+      // keeps them and moves the code holding the gate to its bytecode, which
+      // schedules each output change with them (VPIDelaySiteAttr).
+      if (source.getDelayFs()) {
+        auto cells = allocateDelayCells(anchor, unit.source);
+        if (failed(cells))
+          return abort();
+        primitiveDelayCells[unit.id] = *cells;
+        continue;
+      }
+      undelayedWritableGates[unit.id] = FlatSymbolRefAttr::get(anchor);
+      // Each output driver of such a gate is a site its bytecode stores
+      // name (sim::buildVPIGateSiteTable), and the polarity banks of a
+      // conditional gate's output share one inertial component (28.6, 28.16
+      // pick the delay from the output's logical transition).
+      SmallVector<int64_t> siteDrivers;
+      int64_t component = -1;
+      for (const DriverInfo &driver : actorDrivers->second) {
+        if (driver.descriptor.kind != DescriptorInfo::Kind::Driver) {
+          source.emitOpError("VPI-writable gate output is not a net driver");
+          return abort();
+        }
+        if (!driver.strengthBank || *driver.strengthBank == 0)
+          ++component;
+        siteDrivers.push_back(static_cast<int64_t>(driver.descriptor.id));
+        siteDrivers.push_back(component);
+      }
+      sim::set<sim::metadata::VpiDelaySiteDrivers>(
+          anchor, builder.getDenseI64ArrayAttr(siteDrivers));
     }
   }
 
@@ -12357,6 +12382,9 @@ void TalosSimPreparePass::runOnOperation() {
                              builder.getI64IntegerAttr(unit.id))};
     if (auto cells = primitiveDelayCells.lookup(unit.id))
       functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
+    if (auto gate = undelayedWritableGates.lookup(unit.id))
+      functionAttrs.push_back(
+          sim::named<sim::metadata::VpiPrimitiveDelaySource>(gate));
     if (isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)) {
       // Only a check whose anchor VPI may write has cells.
       if (auto anchor = sim::get<sim::metadata::VpiAnchor>(unit.source))

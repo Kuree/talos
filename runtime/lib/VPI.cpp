@@ -11,6 +11,7 @@
 #include "ProcessShared.h"
 #include "VPIDesignForce.h"
 #include "VPIExpressionValue.h"
+#include "VPIGateDelays.h"
 #include "VPIHandleToken.h"
 #include "VPIInternal.h"
 #include "VPIPackedCallbackValue.h"
@@ -20759,7 +20760,10 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
         primitive ? TALOS_RT_VPI_DELAY_CELL_PRIMITIVE
                   : TALOS_RT_VPI_DELAY_CELL_TIMING_CHECK,
         identity);
-    if (!cells || cells->second != (primitive ? 3 : count)) {
+    // A gate without a delay specification has no cells: the runtime keeps
+    // the delays VPI gives it (VPIGateDelays.cpp).
+    bool gate = !cells && primitive && context->vpiGateSites;
+    if (!gate && (!cells || cells->second != (primitive ? 3 : count))) {
       setError(state, "VPI-writable object has no executable delay cells",
                vpiInternal);
       return;
@@ -20796,6 +20800,21 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
     if (!error) {
       // Allocate the override before changing any executable state.
       overrides.insert_or_assign(identity, next);
+      if (gate) {
+        ContextMutexLock contextLock(context);
+        const auto &ticks = next.ticks[next.active];
+        talos_rt_status status = talos_rt_vpi_gate_set_delays_unlocked(
+            context, identity,
+            {static_cast<uint64_t>(ticks[0]), static_cast<uint64_t>(ticks[1]),
+             static_cast<uint64_t>(ticks[2])});
+        if (status == TALOS_RT_INVALID_ARGUMENT) {
+          overrides.erase(identity);
+          error = "VPI-writable object has no executable delay cells";
+        } else if (status != TALOS_RT_OK) {
+          context->schedulerStatus = status;
+          error = "VPI could not move the gate's processes to bytecode";
+        }
+      }
       // IEEE 1800-2023 38.32 sets an object's delays but does not address
       // transitions already scheduled with the old ones. Talos (an
       // implementation choice) schedules the primitive's next output change
@@ -20804,7 +20823,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       // it was scheduled with. A timing check compares its next event with
       // the new limits. The context transaction serializes these stores with
       // every evaluation, so no code reads a partly published bank.
-      for (uint64_t slot = 0; slot != cells->second; ++slot) {
+      for (uint64_t slot = 0; cells && slot != cells->second; ++slot) {
         [[maybe_unused]] auto status = talos_rt_store_vpi_delay_cell(
             context, context->vpiDelayCellBits[cells->first + slot],
             static_cast<uint64_t>(next.ticks[next.active][slot]));

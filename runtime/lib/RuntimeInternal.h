@@ -681,7 +681,9 @@ struct ScheduledProcess {
   std::vector<std::pair<uint32_t, uint32_t>> continuationRanks;
   // AOT-owned actors may execute selected continuation activations through
   // bytecode without leaving the static schedule. The sorted table includes
-  // continuation zero when the initial activation is bytecode-only.
+  // continuation zero when the initial activation is bytecode-only. A process
+  // whose body drives a gate VPI gave delays runs every continuation through
+  // bytecode (VPIGateDelays.cpp).
   std::vector<uint32_t> bytecodeContinuations;
   uint32_t aotActorSlot = UINT32_MAX;
   // A task borrows the logical process, not the caller's generated frame
@@ -2736,6 +2738,37 @@ struct NativeOwnerRevocationState {
   uint64_t rejoins = 0;
 };
 
+// VPI-writable gates without delays (IEEE 1800-2023 28.16, 38.32), from the
+// first vpi_put_delays to one (VPIGateDelays.cpp): the rise, fall and
+// turn-off delays VPI gave each gate, by actor code unit; the sites of those
+// gates; the bytecode functions whose processes now run on bytecode, sorted;
+// the roots the moved AOT actors write, which keep the owners that run those
+// actors on their source route, and whether a moved actor's footprint is
+// unknown; and the low polarity bank (28.6) of a conditional gate's output
+// while its bytecode reaches the high bank, which schedules both as one
+// strength pair.
+struct VPIGateDelayState {
+  std::unordered_map<uint64_t, std::array<uint64_t, 3>> delays;
+  // By site index: whether the site is an output of a gate VPI gave delays.
+  // Stores to every other gate's sites stay plain.
+  std::vector<uint8_t> writtenSites;
+  // Whether generated plan code drives a gate VPI gave delays
+  // (TALOS_RT_VPI_GATE_SITE_PLAN_CODE).
+  bool planCode = false;
+  std::vector<uint32_t> bytecodeFunctions;
+  std::unordered_set<uint32_t> writtenRoots;
+  bool unscopedWriter = false;
+  struct LowBank {
+    bool pending = false;
+    uint64_t codeUnit = 0;
+    uint32_t component = 0;
+    std::array<uint8_t, 32> handle{};
+    uint64_t width = 0;
+    bool fourState = false;
+    std::vector<uint64_t> value, unknown;
+  } lowBank;
+};
+
 // schedulerFinishRequested after the Final phase consumed a pending request.
 inline constexpr uint32_t kSchedulerFinishConsumedByFinals = 2;
 
@@ -3612,8 +3645,8 @@ struct talos_rt_context {
   // Bound by talos_rt_v1_scheduler_bind_owner_revocation for write-capable
   // eval plans only.
   std::unique_ptr<NativeOwnerRevocationState> nativeOwnerRevocation;
-  // Range sync (NativeRangeSync.h). Last, so that the members above keep the
-  // offsets the runtime's hot paths address them at.
+  // Range sync (NativeRangeSync.h). After the members the runtime's hot paths
+  // address, so that they keep their offsets.
   // The words of the generated planes the canonical planes may be stale in
   // while they are apart; present for plans whose actor roots carry
   // complete write footprints (scope records), once a VPI application can
@@ -3644,6 +3677,17 @@ struct talos_rt_context {
   // Whether a static root belongs to a root of that capture. Set by VPI when
   // it arms one, so the scheduler links no VPI code for it.
   bool (*vpiNBAHandoffRoot)(const talos_rt_context *, uint32_t) = nullptr;
+  // The generated --vpi=full gate-site table
+  // (talos_rt_v1_vpi_bind_gate_sites), owned by the generated module, and
+  // the delays VPI gave those gates (null until the first such put).
+  const uint64_t *vpiGateSites = nullptr;
+  uint64_t vpiGateSiteCount = 0;
+  const uint64_t *vpiGateFunctions = nullptr;
+  uint64_t vpiGateFunctionCount = 0;
+  std::unique_ptr<VPIGateDelayState> vpiGateDelays;
+  // A native plan that cannot run one actor on bytecode by itself leaves for
+  // the runtime scheduler at its next boundary (talos_rt_v1_scheduler_run_aot).
+  bool nativeScheduleDeoptRequested = false;
   talos_rt_context();
   ~talos_rt_context();
 };

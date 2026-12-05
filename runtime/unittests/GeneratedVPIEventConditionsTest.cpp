@@ -243,6 +243,10 @@ struct DelayCellFixture {
   std::vector<uint64_t> owners;
   // The object of each owner record, in record order.
   std::vector<Object> objects;
+  // The sites of the gates without a delay specification and the bytecode
+  // functions that drive them (see talos_rt_v1_vpi_bind_gate_sites).
+  std::vector<uint64_t> gateSites;
+  std::vector<uint64_t> gateFunctions;
   talos_rt_context *context = nullptr;
 
   talos_rt_status bind(talos_rt_context *target) {
@@ -252,11 +256,19 @@ struct DelayCellFixture {
         owners.size() / TALOS_RT_VPI_DELAY_CELL_OWNER_WORDS);
   }
   // Starts the cells at their compiled delays, as the state image does
-  // before VPI starts, and binds them.
+  // before VPI starts, and binds them and the gate sites.
   talos_rt_status start(talos_rt_context *target) {
     for (auto [bit, ticks] : llvm::zip(cellBits, initial))
       if (talos_rt_status status =
               talos_rt_store_vpi_delay_cell(target, bit, ticks);
+          status != TALOS_RT_OK)
+        return status;
+    if (!gateSites.empty())
+      if (talos_rt_status status = talos_rt_v1_vpi_bind_gate_sites(
+              target, gateSites.data(),
+              gateSites.size() / TALOS_RT_VPI_GATE_SITE_WORDS,
+              gateFunctions.data(),
+              gateFunctions.size() / TALOS_RT_VPI_GATE_FUNCTION_WORDS);
           status != TALOS_RT_OK)
         return status;
     return bind(target);
@@ -341,11 +353,30 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
     });
     ASSERT_EQ(marked, 1u);
   }
+  // The functions that drive each gate site, by symbol, until encoding
+  // numbers them.
+  std::vector<std::pair<uint64_t, std::string>> gateDrives;
   if (delayCells) {
     auto table = sim::buildVPIDelayCellTable(design);
     ASSERT_TRUE(mlir::succeeded(table));
     auto layout = analysis::NativeStateLayoutAnalysis::compute(*module);
     ASSERT_TRUE(mlir::succeeded(layout));
+    auto gates = sim::buildVPIGateSiteTable(design);
+    ASSERT_TRUE(mlir::succeeded(gates));
+    for (const auto &site : gates->sites) {
+      auto driver =
+          llvm::find_if(layout->driverLayouts, [&](const auto &entry) {
+            return entry.id == site.driver;
+          });
+      ASSERT_NE(driver, layout->driverLayouts.end());
+      llvm::append_range(
+          delayCells->gateSites,
+          std::array<uint64_t, TALOS_RT_VPI_GATE_SITE_WORDS>{
+              driver->offset, driver->width, site.codeUnit, site.component, 0});
+    }
+    for (auto [site, function] : gates->drives)
+      gateDrives.emplace_back(gates->sites[site].codeUnit,
+                              function.getSymName().str());
     llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
     for (auto storage : design.getOps<sim::SimStorageDeclOp>())
       storages[storage.getId()] = storage;
@@ -395,6 +426,20 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   auto encoded = encodeSimulationDesign(design, options);
   ASSERT_TRUE(mlir::succeeded(encoded));
   result = std::move(*encoded);
+  if (delayCells) {
+    std::vector<std::array<uint64_t, TALOS_RT_VPI_GATE_FUNCTION_WORDS>> rows;
+    for (const auto &[gate, symbol] : gateDrives) {
+      auto function = llvm::find_if(result.functions, [&](const auto &entry) {
+        return entry.symbol == symbol;
+      });
+      ASSERT_NE(function, result.functions.end());
+      rows.push_back({gate, function->index});
+    }
+    llvm::sort(rows);
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    for (const auto &row : rows)
+      llvm::append_range(delayCells->gateFunctions, row);
+  }
   execution.version = TALOS_RT_VERSION;
   execution.flags = result.executionFlags;
   execution.bytecode = result.bytecode.data();

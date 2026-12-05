@@ -597,6 +597,11 @@ private:
                  ::mlir::ArrayRef<::mlir::Operation *> operations,
                  ::mlir::Value previousUdpInputs = {},
                  ::mlir::Value *nextUdpInputs = nullptr);
+  /// Drive one primitive output terminal, marking the drive of a VPI-writable
+  /// gate without delays with its inertial site.
+  ::mlir::LogicalResult writeGateOutput(::mlir::Operation *output,
+                                        ::mlir::Value value,
+                                        std::optional<uint32_t> bank);
   ::mlir::LogicalResult
   lowerImmediateAssertion(semantic::SVImmediateAssertionStatementOp op);
   ::mlir::LogicalResult
@@ -1103,6 +1108,10 @@ private:
   ::llvm::DenseMap<uint64_t, ::mlir::Value> nodeLvalues;
   bool deferDriverResolution = false;
   uint64_t nextInertialDriveComponent = 0;
+  // While lowering an output of a VPI-writable gate without delays: the mark
+  // of its plain driver writes, and their count.
+  ::talos::sim::VPIDelaySiteAttr gateOutputSite;
+  unsigned gateOutputDrives = 0;
   struct TimingPathDelayGroup {
     std::array<::mlir::Value, 12> masks;
     ::mlir::Value delay;

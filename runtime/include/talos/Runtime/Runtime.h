@@ -1157,6 +1157,20 @@ enum {
 // CHANGED is also set, the result is false because no logical net transition
 // has been published yet.
 #define TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION UINT16_C(4)
+// An output drive of a VPI-writable gate without delays (IEEE 1800-2023
+// 28.16, 38.32). Once VPI has given the gate delays, the store goes through
+// the gate's inertial site, which schedules it with them or, while the
+// delays are zero and no transition is pending, lets it store plainly. A
+// scheduled store changes nothing now (CHANGED reports false). The bank
+// flags mark a conditional gate's polarity banks (28.6): the low bank's
+// drive waits for the high bank's, which schedules both as one strength
+// pair. PUBLISH_RAW marks a single drive of a user-defined net. The
+// immediate is the site's index in the bound gate site table
+// (talos_rt_v1_vpi_bind_gate_sites).
+#define TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE UINT16_C(8)
+#define TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK UINT16_C(16)
+#define TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK UINT16_C(32)
+#define TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW UINT16_C(64)
 
 typedef uint16_t talos_rt_design_extract_kind;
 enum {
@@ -3600,6 +3614,27 @@ talos_rt_status talos_rt_v1_vpi_bind_delay_cells(talos_rt_context *context,
                                                  uint64_t cell_count,
                                                  const uint64_t *owners,
                                                  uint64_t owner_count);
+// A VPI-writable gate without a delay specification has zero delays (IEEE
+// 1800-2023 28.16) and no cells: its generated code drives plainly. Its
+// bytecode drives through the gate's inertial site
+// (TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE) once vpi_put_delays gives it
+// delays, and the runtime then moves the processes that drive it to
+// bytecode. The generated main binds, before VPI startup,
+// one site record {driver state bit offset, driver bit width, gate actor code
+// unit, inertial site component, flags} per output driver, in the site order
+// the bytecode stores name, and one record {gate actor code unit, bytecode
+// function} per bytecode body that drives the gate, ordered by code unit and
+// then function. Both arrays belong to the caller and must outlive the
+// context.
+enum { TALOS_RT_VPI_GATE_SITE_WORDS = 5, TALOS_RT_VPI_GATE_FUNCTION_WORDS = 2 };
+// Generated plan code (a fused kernel or eval body) also drives the site, so
+// a native plan that runs it must leave it once the gate has delays.
+#define TALOS_RT_VPI_GATE_SITE_PLAN_CODE UINT64_C(1)
+talos_rt_status talos_rt_v1_vpi_bind_gate_sites(talos_rt_context *context,
+                                                const uint64_t *sites,
+                                                uint64_t site_count,
+                                                const uint64_t *functions,
+                                                uint64_t function_count);
 
 // Complete elaboration, enter time zero, and finish simulation respectively.
 // These are cold lifecycle boundaries; they never add scheduler polling.

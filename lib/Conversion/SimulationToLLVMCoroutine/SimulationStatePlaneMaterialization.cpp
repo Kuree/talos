@@ -4,6 +4,8 @@
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Runtime/RuntimeDialect.h"
+#include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -356,6 +358,88 @@ void materializeNativeStatePlanes(ModuleOp module,
       DenseIntElementsAttr::get(tensor, ArrayRef<uint64_t>(fills)), 8);
 }
 
+static void createI64Table(OpBuilder &builder, Location location,
+                           StringRef name, ArrayRef<uint64_t> values) {
+  Type i64 = builder.getI64Type();
+  auto tensor = RankedTensorType::get({int64_t(values.size())}, i64);
+  LLVM::GlobalOp::create(builder, location,
+                         LLVM::LLVMArrayType::get(i64, values.size()),
+                         /*constant=*/true, LLVM::Linkage::Internal, name,
+                         DenseIntElementsAttr::get(tensor, values), 8);
+}
+
+// IEEE 1800-2023 38.32: VPI may give a gate without a delay specification
+// delays. Each bytecode store of the gate's output names its site, in the
+// order of sim::buildVPIGateSiteTable, which this table keeps; the runtime
+// moves the bodies that drive the gate to bytecode.
+static LogicalResult
+materializeVPIGateSites(ModuleOp module, sim::SimDesignOp design,
+                        const NativeStateLayout &stateLayout) {
+  if (module.lookupSymbol(vpiGateSitesGlobalName))
+    return success();
+  FailureOr<sim::VPIGateSiteTable> table = sim::buildVPIGateSiteTable(design);
+  if (failed(table))
+    return failure();
+  if (table->sites.empty())
+    return success();
+  // A kernel or eval body made from a gate's code runs only inside the native
+  // plan: the runtime hands its owners to their source processes, or the
+  // plan to the runtime, once the gate has delays. Only source processes
+  // need bytecode.
+  constexpr schedule::EvalRole planCode = schedule::EvalRole::ClockedKernel |
+                                          schedule::EvalRole::FusedKernel |
+                                          schedule::EvalRole::EvalBody;
+  SmallVector<uint64_t> siteFlags(table->sites.size(), 0);
+  SmallVector<std::array<uint64_t, 2>> functions;
+  for (auto [site, function] : table->drives) {
+    if (auto index = runtime::get<runtime::BytecodeFunction>(function))
+      functions.push_back(
+          {table->sites[site].codeUnit, index.getValue().getZExtValue()});
+    else if (schedule::bitEnumContainsAny(schedule::getEvalRoles(function),
+                                          planCode))
+      siteFlags[site] |= TALOS_RT_VPI_GATE_SITE_PLAN_CODE;
+    else
+      return function.emitOpError("drives a VPI-writable gate's output but "
+                                  "has no bytecode body");
+  }
+  llvm::sort(functions);
+  functions.erase(std::unique(functions.begin(), functions.end()),
+                  functions.end());
+  llvm::DenseMap<uint64_t, const NativeStateLayout::Driver *> drivers;
+  for (const auto &driver : stateLayout.driverLayouts)
+    drivers[driver.id] = &driver;
+  SmallVector<std::array<uint64_t, 5>> sites;
+  for (auto [site, flags] : llvm::zip(table->sites, siteFlags)) {
+    const NativeStateLayout::Driver *driver = drivers.lookup(site.driver);
+    if (!driver)
+      return design.emitOpError("VPI-writable gate output driver ")
+             << site.driver << " has no state layout";
+    auto first = llvm::lower_bound(
+        functions, site.codeUnit,
+        [](const auto &function, uint64_t gate) { return function[0] < gate; });
+    if (first == functions.end() || (*first)[0] != site.codeUnit)
+      return design.emitOpError("VPI-writable gate ")
+             << site.codeUnit << " has no bytecode body that drives its output";
+    sites.push_back(
+        {driver->offset, driver->width, site.codeUnit, site.component, flags});
+  }
+  static_assert(TALOS_RT_VPI_GATE_SITE_WORDS == 5 &&
+                    TALOS_RT_VPI_GATE_FUNCTION_WORDS == 2,
+                "gate tables are {offset, width, code unit, component, flags} "
+                "and {code unit, function}");
+  SmallVector<uint64_t> siteWords, functionWords;
+  for (const auto &site : sites)
+    llvm::append_range(siteWords, site);
+  for (const auto &function : functions)
+    llvm::append_range(functionWords, function);
+  OpBuilder builder(module.getContext());
+  builder.setInsertionPointToStart(module.getBody());
+  createI64Table(builder, design.getLoc(), vpiGateSitesGlobalName, siteWords);
+  createI64Table(builder, design.getLoc(), vpiGateFunctionsGlobalName,
+                 functionWords);
+  return success();
+}
+
 LogicalResult materializeVPIDelayCells(ModuleOp module,
                                        const NativeStateLayout &stateLayout) {
   if (module.lookupSymbol(vpiDelayCellsGlobalName))
@@ -367,6 +451,8 @@ LogicalResult materializeVPIDelayCells(ModuleOp module,
     return success();
   FailureOr<sim::VPIDelayCellTable> table = sim::buildVPIDelayCellTable(design);
   if (failed(table))
+    return failure();
+  if (failed(materializeVPIGateSites(module, design, stateLayout)))
     return failure();
   if (table->cells.empty())
     return success();
@@ -380,17 +466,9 @@ LogicalResult materializeVPIDelayCells(ModuleOp module,
   }
   OpBuilder builder(module.getContext());
   builder.setInsertionPointToStart(module.getBody());
-  Location location = design.getLoc();
-  Type i64 = builder.getI64Type();
-  auto global = [&](StringRef name, ArrayRef<uint64_t> values) {
-    auto tensor = RankedTensorType::get({int64_t(values.size())}, i64);
-    LLVM::GlobalOp::create(builder, location,
-                           LLVM::LLVMArrayType::get(i64, values.size()),
-                           /*constant=*/true, LLVM::Linkage::Internal, name,
-                           DenseIntElementsAttr::get(tensor, values), 8);
-  };
-  global(vpiDelayCellsGlobalName, cellBits);
-  global(vpiDelayCellOwnersGlobalName, table->owners);
+  createI64Table(builder, design.getLoc(), vpiDelayCellsGlobalName, cellBits);
+  createI64Table(builder, design.getLoc(), vpiDelayCellOwnersGlobalName,
+                 table->owners);
   return success();
 }
 

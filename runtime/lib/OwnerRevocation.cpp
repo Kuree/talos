@@ -20,6 +20,7 @@
 #include "ProcessContext.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
+#include "VPIGateDelays.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -98,10 +99,13 @@ bool rootDirty(const std::vector<uint64_t> &mask,
 }
 
 // The disturbances that invalidate a root's owners: a pending runtime write
-// the generated planes have not taken (dirty), or a watched writer that must
-// publish each change (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046).
+// the generated planes have not taken (dirty), a watched writer that must
+// publish each change (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046), or a
+// writer moved to bytecode to drive a gate VPI gave delays (38.32,
+// VPIGateDelays.cpp).
 bool rootDisturbed(const talos_rt_context *context, uint32_t root) {
-  return (context->observedWriters &&
+  return talos_rt_vpi_gate_root_written(context, root) ||
+         (context->observedWriters &&
           context->observedWriters->rootUsers.count(root)) ||
          (context->nativeScheduleDirtyRootsPresent &&
           (rootDirty(context->nativeScheduleTransientDirtyMask,
@@ -115,6 +119,7 @@ bool rootDisturbed(const talos_rt_context *context, uint32_t root) {
 // invalidates it.
 bool unknownFootprintDisturbed(const talos_rt_context *context) {
   return context->nativeScheduleDirtyRootsPresent || context->observedWriters ||
+         talos_rt_vpi_gate_unscoped_writer(context) ||
          context->vpiObservationDemand ||
          context->nativeScheduleExternalWritePending ||
          (context->nativeScopedWrite &&

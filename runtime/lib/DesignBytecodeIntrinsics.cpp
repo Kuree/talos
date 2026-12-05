@@ -5,6 +5,7 @@
 #include "DesignBytecodeExecution.h"
 #include "DesignBytecodeNets.h"
 #include "OwnerRevocation.h"
+#include "ProcessShared.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "VPIValueChange.h"
@@ -148,6 +149,263 @@ referenceStatePlanes(talos_rt_context *context, uint64_t stateBitCount) {
       unknown = context->nativeStateUnknown;
   }
   return {value, unknown};
+}
+
+/// A driver handle register's fields: the descriptor kind, the object base
+/// (a stable handle), and the selected bit range.
+struct DriverHandle {
+  uint32_t kind = 0;
+  uint64_t objectBase = 0;
+  int64_t start = kInvalidHandleStart;
+  int64_t end = 0;
+};
+
+static DriverHandle readDriverHandle(const uint8_t *address) {
+  DriverHandle handle;
+  std::memcpy(&handle.kind, address, 4);
+  std::memcpy(&handle.objectBase, address + 8, 8);
+  std::memcpy(&handle.start, address + 16, 8);
+  std::memcpy(&handle.end, address + 24, 8);
+  return handle;
+}
+
+/// The part of a driver that a drive of `width` bits through `handle`
+/// selects: the stable handle of its first bit, and the first and last value
+/// bits it takes. `suppressed` marks a selection outside the driver.
+struct DriverSelection {
+  uint64_t stable = UINT64_MAX;
+  int64_t first = 0;
+  int64_t last = 0;
+  bool suppressed = false;
+};
+
+static std::optional<DriverSelection> selectDriver(const DriverHandle &handle,
+                                                   uint64_t width) {
+  uint32_t staticID = 0;
+  int64_t begin = 0;
+  if (handle.kind != TALOS_RT_DESCRIPTOR_DRIVER ||
+      !decodeStaticHandle(handle.objectBase, staticID, begin) ||
+      begin > handle.end)
+    return std::nullopt;
+  if (handle.start == kInvalidHandleStart)
+    return DriverSelection{UINT64_MAX, 0, 0, true};
+  int64_t first = handle.start < begin ? begin - handle.start : 0;
+  int64_t last = static_cast<int64_t>(width);
+  if (handle.start > handle.end || handle.end - handle.start < last)
+    last = handle.end - handle.start;
+  if (first >= last)
+    return DriverSelection{UINT64_MAX, first, last, true};
+  uint64_t stable = encodeStaticHandle(staticID, handle.start + first);
+  if (stable == UINT64_MAX)
+    return std::nullopt;
+  return DriverSelection{stable, first, last, false};
+}
+
+/// The selected bits of `source`, packed into value and unknown bytes.
+struct PackedPlanes {
+  std::vector<uint8_t> value;
+  std::vector<uint8_t> unknown;
+};
+
+static PackedPlanes packSelection(const Logic &source,
+                                  const DriverSelection &selection) {
+  uint64_t width = static_cast<uint64_t>(selection.last - selection.first);
+  uint64_t bytes = (width + 7) / 8;
+  PackedPlanes planes{std::vector<uint8_t>(static_cast<size_t>(bytes), 0),
+                      std::vector<uint8_t>(static_cast<size_t>(bytes), 0)};
+  for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
+    uint64_t sourceBit = static_cast<uint64_t>(selection.first) + bitIndex;
+    uint8_t mask = static_cast<uint8_t>(1u << (bitIndex % 8));
+    if (bit(source.value, sourceBit))
+      planes.value[bitIndex / 8] |= mask;
+    if (source.fourState && bit(source.unknown, sourceBit))
+      planes.unknown[bitIndex / 8] |= mask;
+  }
+  return planes;
+}
+
+/// Schedule `value` on the driver `handle` addresses after the rise, fall or
+/// turn-off delay of its transition (IEEE 1800-2023 28.16). The scheduler
+/// treats a pending transaction of the same site as 10.3.3 does.
+static talos_rt_status
+scheduleInertialDrive(talos_rt_context *context, const Logic &value,
+                      const uint8_t *handle,
+                      const std::array<uint64_t, 3> &delays, uint64_t codeUnit,
+                      uint32_t component, uint32_t flags) {
+  auto [valuePlane, unknownPlane] =
+      referenceStatePlanes(context, context->execution->state_bit_count);
+  std::optional<DriverSelection> selection =
+      selectDriver(readDriverHandle(handle), value.width);
+  if (!selection)
+    return TALOS_RT_INVALID_HANDLE;
+  if (selection->suppressed)
+    return talos_rt_v1_scheduler_inertial_driver(
+        context, valuePlane, unknownPlane, context->execution->state_bit_count,
+        UINT64_MAX, value.width, codeUnit, component, flags, delays[0],
+        delays[1], delays[2], nullptr, nullptr);
+  PackedPlanes planes = packSelection(value, *selection);
+  return talos_rt_v1_scheduler_inertial_driver(
+      context, valuePlane, unknownPlane, context->execution->state_bit_count,
+      selection->stable,
+      static_cast<uint64_t>(selection->last - selection->first), codeUnit,
+      component, flags, delays[0], delays[1], delays[2], planes.value.data(),
+      planes.unknown.data());
+}
+
+/// Schedule the two polarity banks of a conditional primitive's output as one
+/// strength pair, with the delay of the logical `transition` (IEEE 1800-2023
+/// 28.6, 28.16).
+static talos_rt_status
+scheduleInertialStrengthPair(talos_rt_context *context, const Logic &low,
+                             const uint8_t *lowHandle, const Logic &high,
+                             const uint8_t *highHandle, const Logic &transition,
+                             const std::array<uint64_t, 3> &delays,
+                             uint64_t codeUnit, uint32_t component) {
+  auto [valuePlane, unknownPlane] =
+      referenceStatePlanes(context, context->execution->state_bit_count);
+  std::optional<DriverSelection> lowSelection =
+      selectDriver(readDriverHandle(lowHandle), low.width);
+  std::optional<DriverSelection> highSelection =
+      selectDriver(readDriverHandle(highHandle), low.width);
+  if (!lowSelection || !highSelection)
+    return TALOS_RT_INVALID_HANDLE;
+  if (lowSelection->first != highSelection->first ||
+      lowSelection->last != highSelection->last ||
+      lowSelection->suppressed != highSelection->suppressed)
+    return TALOS_RT_INVALID_HANDLE;
+  if (lowSelection->suppressed)
+    return talos_rt_v1_scheduler_inertial_driver_strength_pair(
+        context, valuePlane, unknownPlane, context->execution->state_bit_count,
+        UINT64_MAX, UINT64_MAX, low.width, codeUnit, component, delays[0],
+        delays[1], delays[2], nullptr, nullptr, nullptr, nullptr, nullptr,
+        nullptr);
+  PackedPlanes lowPlanes = packSelection(low, *lowSelection);
+  PackedPlanes highPlanes = packSelection(high, *lowSelection);
+  PackedPlanes transitionPlanes = packSelection(transition, *lowSelection);
+  return talos_rt_v1_scheduler_inertial_driver_strength_pair(
+      context, valuePlane, unknownPlane, context->execution->state_bit_count,
+      lowSelection->stable, highSelection->stable,
+      static_cast<uint64_t>(lowSelection->last - lowSelection->first), codeUnit,
+      component, delays[0], delays[1], delays[2], lowPlanes.value.data(),
+      lowPlanes.unknown.data(), highPlanes.value.data(),
+      highPlanes.unknown.data(), transitionPlanes.value.data(),
+      transitionPlanes.unknown.data());
+}
+
+/// The logical value of a conditional primitive's output from its polarity
+/// banks: the low bank drives 0 or z, the high bank 1 or z, and an L or H
+/// result (one bank x) takes the delay of a transition to x (IEEE 1800-2023
+/// 28.6).
+static Logic strengthPairTransition(const Logic &low, const Logic &high) {
+  Logic transition = allX(low.width);
+  for (uint64_t index = 0; index != low.width; ++index) {
+    bool lowZ = bit(low.value, index) && bit(low.unknown, index);
+    bool highZ = bit(high.value, index) && bit(high.unknown, index);
+    bool lowZero = !bit(low.value, index) && !bit(low.unknown, index);
+    bool highOne = bit(high.value, index) && !bit(high.unknown, index);
+    if (lowZero && highZ) {
+      setBit(transition.value, index, false);
+      setBit(transition.unknown, index, false);
+    } else if (lowZ && highOne) {
+      setBit(transition.value, index, true);
+      setBit(transition.unknown, index, false);
+    } else if (lowZ && highZ) {
+      setBit(transition.value, index, true);
+    }
+  }
+  return transition;
+}
+
+talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
+                                 const Logic &value, const uint8_t *handleBytes,
+                                 uint16_t flags, uint64_t siteIndex,
+                                 bool &scheduled) {
+  scheduled = false;
+  VPIGateDelayState &gates = *context->vpiGateDelays;
+  DriverHandle handle = readDriverHandle(handleBytes);
+  uint32_t staticID = 0;
+  int64_t begin = 0;
+  if (!context->execution || siteIndex >= context->vpiGateSiteCount ||
+      handle.kind != TALOS_RT_DESCRIPTOR_DRIVER ||
+      !decodeStaticHandle(handle.objectBase, staticID, begin) || begin < 0)
+    return TALOS_RT_INVALID_HANDLE;
+  const uint64_t *site =
+      context->vpiGateSites + siteIndex * TALOS_RT_VPI_GATE_SITE_WORDS;
+  uint64_t codeUnit = site[2];
+  auto component = static_cast<uint32_t>(site[3]);
+  uint64_t rootBit = 0;
+  std::array<uint64_t, 3> delays{};
+  bool idle = true;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    // The handle addresses part of the site's driver: a select narrows the
+    // object's first bit, `begin`, within its static root.
+    const NativeStaticState *root = findNativeStaticState(context, staticID);
+    if (!root)
+      return TALOS_RT_INVALID_HANDLE;
+    rootBit = root->bitOffset;
+    uint64_t driverBit = rootBit + static_cast<uint64_t>(begin);
+    if (driverBit < site[0] || driverBit - site[0] >= site[1])
+      return TALOS_RT_INVALID_HANDLE;
+    if (auto found = gates.delays.find(codeUnit); found != gates.delays.end())
+      delays = found->second;
+    idle = delays == std::array<uint64_t, 3>{} &&
+           !context->inertialDriverPending.count(
+               InertialDriverSite{codeUnit, component});
+  }
+  VPIGateDelayState::LowBank &stash = gates.lowBank;
+  if (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK) {
+    // The low bank of this output was offered first: both banks take one
+    // path, since nothing between the two drives changes the gate's delays
+    // or its pending transition.
+    if (!stash.pending)
+      return idle ? TALOS_RT_OK : TALOS_RT_INVALID_LIFECYCLE;
+    stash.pending = false;
+    if (stash.codeUnit != codeUnit || stash.component != component)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    Logic low{static_cast<uint32_t>(stash.width), stash.fourState,
+              LimbVector(stash.value.size()), LimbVector(stash.unknown.size())};
+    std::copy(stash.value.begin(), stash.value.end(), low.value.begin());
+    std::copy(stash.unknown.begin(), stash.unknown.end(), low.unknown.begin());
+    scheduled = true;
+    return scheduleInertialStrengthPair(
+        context, low, stash.handle.data(), value, handleBytes,
+        strengthPairTransition(low, value), delays, codeUnit, component);
+  }
+  if (idle)
+    return TALOS_RT_OK;
+  if (stash.pending)
+    return TALOS_RT_INVALID_LIFECYCLE;
+  // A native drive of a mirror driver leaves its slot stale
+  // (refreshMirrorDriverSlots): refresh the bits this drive addresses, so the
+  // transition the inertial site compares against is the driver's current
+  // value.
+  if (handle.start != kInvalidHandleStart && handle.start >= 0 &&
+      handle.start < handle.end)
+    refreshMirrorDriverSlots(
+        image, context, rootBit + static_cast<uint64_t>(handle.start),
+        rootBit + std::min<uint64_t>(static_cast<uint64_t>(handle.end),
+                                     static_cast<uint64_t>(handle.start) +
+                                         value.width));
+  scheduled = true;
+  if (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK) {
+    stash.pending = true;
+    stash.codeUnit = codeUnit;
+    stash.component = component;
+    std::memcpy(stash.handle.data(), handleBytes, stash.handle.size());
+    stash.width = value.width;
+    stash.fourState = value.fourState;
+    stash.value.assign(value.value.begin(), value.value.end());
+    stash.unknown.assign(value.unknown.begin(), value.unknown.end());
+    return TALOS_RT_OK;
+  }
+  uint32_t inertialFlags =
+      (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW)
+          ? TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION |
+                TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW
+          : 0;
+  return scheduleInertialDrive(context, value, handleBytes, delays, codeUnit,
+                               static_cast<uint32_t>(component), inertialFlags);
 }
 
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
@@ -3244,58 +3502,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!rise || !fall || !turnoff || !codeUnit || !component || !flags ||
         *component > UINT32_MAX || *flags > UINT32_MAX)
       return TALOS_RT_INVALID_BYTECODE;
-    Layout valueLayout = layoutAt(image, frame.function, inputRegister(0));
-    Logic value = readLogic(frame.data, valueLayout);
-    auto suppress = [&] {
-      return talos_rt_v1_scheduler_inertial_driver(
-          context, queuedValuePlane(), queuedUnknownPlane(),
-          context->execution->state_bit_count, UINT64_MAX, value.width,
-          *codeUnit, static_cast<uint32_t>(*component),
-          static_cast<uint32_t>(*flags), *rise, *fall, *turnoff, nullptr,
-          nullptr);
-    };
+    Logic value = readLogic(frame.data,
+                            layoutAt(image, frame.function, inputRegister(0)));
     Layout destination = layoutAt(image, frame.function, inputRegister(1));
-    uint32_t kind = 0;
-    uint64_t objectBase = 0;
-    int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-    const uint8_t *address = frame.data + destination.offset;
-    std::memcpy(&kind, address, 4);
-    std::memcpy(&objectBase, address + 8, 8);
-    std::memcpy(&start, address + 16, 8);
-    std::memcpy(&end, address + 24, 8);
-    uint32_t staticID = 0;
-    if (kind != TALOS_RT_DESCRIPTOR_DRIVER ||
-        !decodeStaticHandle(objectBase, staticID, begin) || begin > end)
-      return TALOS_RT_INVALID_HANDLE;
-    if (start == kInvalidHandleStart)
-      return suppress();
-    int64_t first = start < begin ? begin - start : 0;
-    int64_t last = static_cast<int64_t>(value.width);
-    if (start > end || end - start < last)
-      last = end - start;
-    if (first >= last)
-      return suppress();
-    int64_t selectedStart = start + first;
-    uint64_t stable = encodeStaticHandle(staticID, selectedStart);
-    if (stable == UINT64_MAX)
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t width = static_cast<uint64_t>(last - first);
-    uint64_t bytes = (width + 7) / 8;
-    std::vector<uint8_t> selectedValue(static_cast<size_t>(bytes), 0);
-    std::vector<uint8_t> selectedUnknown(static_cast<size_t>(bytes), 0);
-    for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
-      uint64_t source = static_cast<uint64_t>(first) + bitIndex;
-      uint8_t mask = static_cast<uint8_t>(1u << (bitIndex % 8));
-      if (bit(value.value, source))
-        selectedValue[bitIndex / 8] |= mask;
-      if (value.fourState && bit(value.unknown, source))
-        selectedUnknown[bitIndex / 8] |= mask;
-    }
-    return talos_rt_v1_scheduler_inertial_driver(
-        context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, stable, width, *codeUnit,
-        static_cast<uint32_t>(*component), static_cast<uint32_t>(*flags), *rise,
-        *fall, *turnoff, selectedValue.data(), selectedUnknown.data());
+    return scheduleInertialDrive(
+        context, value, frame.data + destination.offset,
+        {*rise, *fall, *turnoff}, *codeUnit, static_cast<uint32_t>(*component),
+        static_cast<uint32_t>(*flags));
   }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER: {
     if (!context || !context->execution)
@@ -3499,99 +3712,18 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!rise || !fall || !turnoff || !codeUnit || !component ||
         *component > UINT32_MAX)
       return TALOS_RT_INVALID_BYTECODE;
-    Logic low = readLogic(frame.data,
-                          layoutAt(image, frame.function, inputRegister(0)));
-    Logic high = readLogic(frame.data,
-                           layoutAt(image, frame.function, inputRegister(2)));
-    Logic transition = readLogic(
-        frame.data, layoutAt(image, frame.function, inputRegister(4)));
-    struct Selection {
-      uint64_t stable = UINT64_MAX;
-      int64_t first = 0;
-      int64_t last = 0;
-      bool suppressed = false;
+    auto logicInput = [&](uint32_t index) {
+      return readLogic(frame.data,
+                       layoutAt(image, frame.function, inputRegister(index)));
     };
-    auto select = [&](unsigned inputIndex) -> std::optional<Selection> {
-      Layout destination =
-          layoutAt(image, frame.function, inputRegister(inputIndex));
-      uint32_t kind = 0;
-      uint64_t objectBase = 0;
-      int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-      const uint8_t *address = frame.data + destination.offset;
-      std::memcpy(&kind, address, 4);
-      std::memcpy(&objectBase, address + 8, 8);
-      std::memcpy(&start, address + 16, 8);
-      std::memcpy(&end, address + 24, 8);
-      uint32_t staticID = 0;
-      if (kind != TALOS_RT_DESCRIPTOR_DRIVER ||
-          !decodeStaticHandle(objectBase, staticID, begin) || begin > end)
-        return std::nullopt;
-      if (start == kInvalidHandleStart)
-        return Selection{UINT64_MAX, 0, 0, true};
-      int64_t first = start < begin ? begin - start : 0;
-      int64_t last = static_cast<int64_t>(low.width);
-      if (start > end || end - start < last)
-        last = end - start;
-      if (first >= last)
-        return Selection{UINT64_MAX, first, last, true};
-      uint64_t stable = encodeStaticHandle(staticID, start + first);
-      if (stable == UINT64_MAX)
-        return std::nullopt;
-      return Selection{stable, first, last, false};
+    auto handleInput = [&](uint32_t index) {
+      return frame.data +
+             layoutAt(image, frame.function, inputRegister(index)).offset;
     };
-    std::optional<Selection> lowSelection = select(1);
-    std::optional<Selection> highSelection = select(3);
-    if (!lowSelection || !highSelection)
-      return TALOS_RT_INVALID_HANDLE;
-    auto suppress = [&] {
-      return talos_rt_v1_scheduler_inertial_driver_strength_pair(
-          context, queuedValuePlane(), queuedUnknownPlane(),
-          context->execution->state_bit_count, UINT64_MAX, UINT64_MAX,
-          low.width, *codeUnit, static_cast<uint32_t>(*component), *rise, *fall,
-          *turnoff, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-    };
-    if (lowSelection->suppressed || highSelection->suppressed) {
-      if (lowSelection->suppressed != highSelection->suppressed ||
-          lowSelection->first != highSelection->first ||
-          lowSelection->last != highSelection->last)
-        return TALOS_RT_INVALID_HANDLE;
-      return suppress();
-    }
-    if (lowSelection->first != highSelection->first ||
-        lowSelection->last != highSelection->last)
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t width =
-        static_cast<uint64_t>(lowSelection->last - lowSelection->first);
-    uint64_t bytes = (width + 7) / 8;
-    struct Planes {
-      std::vector<uint8_t> value;
-      std::vector<uint8_t> unknown;
-    };
-    auto extract = [&](const Logic &source) {
-      Planes planes{std::vector<uint8_t>(static_cast<size_t>(bytes), 0),
-                    std::vector<uint8_t>(static_cast<size_t>(bytes), 0)};
-      for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
-        uint64_t sourceBit =
-            static_cast<uint64_t>(lowSelection->first) + bitIndex;
-        uint8_t mask = static_cast<uint8_t>(1u << (bitIndex % 8));
-        if (bit(source.value, sourceBit))
-          planes.value[bitIndex / 8] |= mask;
-        if (source.fourState && bit(source.unknown, sourceBit))
-          planes.unknown[bitIndex / 8] |= mask;
-      }
-      return planes;
-    };
-    Planes lowPlanes = extract(low);
-    Planes highPlanes = extract(high);
-    Planes transitionPlanes = extract(transition);
-    return talos_rt_v1_scheduler_inertial_driver_strength_pair(
-        context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, lowSelection->stable,
-        highSelection->stable, width, *codeUnit,
-        static_cast<uint32_t>(*component), *rise, *fall, *turnoff,
-        lowPlanes.value.data(), lowPlanes.unknown.data(),
-        highPlanes.value.data(), highPlanes.unknown.data(),
-        transitionPlanes.value.data(), transitionPlanes.unknown.data());
+    return scheduleInertialStrengthPair(
+        context, logicInput(0), handleInput(1), logicInput(2), handleInput(3),
+        logicInput(4), {*rise, *fall, *turnoff}, *codeUnit,
+        static_cast<uint32_t>(*component));
   }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR: {
     if (!context || !context->execution)

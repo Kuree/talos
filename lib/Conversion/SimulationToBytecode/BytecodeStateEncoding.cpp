@@ -180,28 +180,52 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
         ::talos::schedule::has<::talos::schedule::Field::DeferNetResolution>(op)
             ? TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION
             : 0;
-    emit({StoreState, flags, 0, reg(plan, op.getDriver()),
-          reg(plan, op.getValue())});
-    return success();
+    return emitDrive(plan, op,
+                     {StoreState, flags, 0, reg(plan, op.getDriver()),
+                      reg(plan, op.getValue())});
   }
   if (auto op = dyn_cast<sim::SimDriverDriveDelayedNetOp>(operation)) {
     uint16_t flags = op.getDeferResolution()
                          ? TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION
                          : 0;
-    emit({StoreState, flags, 0, reg(plan, op.getDriver()),
-          reg(plan, op.getValue())});
-    return success();
+    return emitDrive(plan, op,
+                     {StoreState, flags, 0, reg(plan, op.getDriver()),
+                      reg(plan, op.getValue())});
   }
   if (auto op = dyn_cast<sim::SimDriverDriveChangedOp>(operation)) {
     uint16_t flags = TALOS_RT_DB_STORE_STATE_CHANGED;
     if (::talos::schedule::has<::talos::schedule::Field::DeferNetResolution>(
             op))
       flags |= TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION;
-    emit({StoreState, flags, reg(plan, op.getChanged()),
-          reg(plan, op.getDriver()), reg(plan, op.getValue())});
-    return success();
+    return emitDrive(plan, op,
+                     {StoreState, flags, reg(plan, op.getChanged()),
+                      reg(plan, op.getDriver()), reg(plan, op.getValue())});
   }
   return std::nullopt;
+}
+
+LogicalResult Encoder::emitDrive(FunctionPlan &plan, Operation *drive,
+                                 Instruction store) {
+  // An output drive of a VPI-writable gate without delays stores through the
+  // gate's inertial site once VPI has given the gate delays (IEEE 1800-2023
+  // 38.32, 28.16); until then it stores plainly, as native code does.
+  if (auto site = sim::get<sim::metadata::VpiDelaySite>(drive)) {
+    std::optional<uint32_t> bank = site.getBank();
+    if (bank && *bank > 1)
+      return drive->emitOpError("has an invalid VPI delay site bank");
+    auto index = vpiGateSiteOfDrive.find(drive);
+    if (index == vpiGateSiteOfDrive.end())
+      return drive->emitOpError("has no VPI delay site");
+    store.flags |= TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE;
+    store.immediate = index->second;
+    if (bank)
+      store.flags |= *bank == 0 ? TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK
+                                : TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK;
+    else if (sim::has<sim::metadata::UserNetRawDrive>(drive))
+      store.flags |= TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
+  }
+  emit(store);
+  return success();
 }
 
 } // namespace talos::bytecode

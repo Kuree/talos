@@ -4723,8 +4723,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       if (failed(converted))
         return failure();
       for (Operation *output : outputs)
-        if (failed(writeLValue(output, *converted, false, false,
-                               getSemanticLocation(output))))
+        if (failed(writeGateOutput(output, *converted, bank)))
           return failure();
     }
     deferDriverResolution = false;
@@ -4735,9 +4734,28 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
   if (failed(converted))
     return failure();
   for (Operation *output : outputs)
-    if (failed(writeLValue(output, *converted, false, false,
-                           getSemanticLocation(output))))
+    if (failed(writeGateOutput(output, *converted, std::nullopt)))
       return failure();
+  return success();
+}
+
+LogicalResult UnitLowering::writeGateOutput(Operation *output, Value value,
+                                            std::optional<uint32_t> bank) {
+  Location location = getSemanticLocation(output);
+  // IEEE 1800-2023 38.32: VPI may give a gate without a delay specification
+  // delays. Its drive stays plain; mark it so its bytecode drives through
+  // the gate's inertial site once VPI does.
+  bool writable = sim::has<sim::metadata::VpiPrimitiveDelaySource>(function);
+  if (writable)
+    gateOutputSite = sim::VPIDelaySiteAttr::get(function.getContext(), bank);
+  gateOutputDrives = 0;
+  LogicalResult written = writeLValue(output, value, false, false, location);
+  gateOutputSite = {};
+  if (failed(written))
+    return failure();
+  if (writable && !gateOutputDrives)
+    return emitError(location) << "VPI-writable gate output has no plain "
+                                  "net driver";
   return success();
 }
 LogicalResult UnitLowering::lowerStatement(Operation *op) {
@@ -6971,7 +6989,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // Every path plan schedules with the path's delays, so it would never
     // read the cells of delays VPI may write (IEEE 1800-2023 38.32); such a
     // primitive is never writable.
-    if (sim::has<sim::metadata::VpiDelayCells>(function))
+    if (sim::has<sim::metadata::VpiDelayCells>(function) ||
+        sim::has<sim::metadata::VpiPrimitiveDelaySource>(function))
       return function.emitError(
           "VPI-writable primitive delays cannot follow path timing");
     bool keyed = allTimingPathRules.front().driverNodeID.has_value();

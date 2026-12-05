@@ -825,6 +825,14 @@ inline constexpr llvm::StringLiteral vpiDelayCellsGlobalName =
     "__talos_vpi_delay_cells";
 inline constexpr llvm::StringLiteral vpiDelayCellOwnersGlobalName =
     "__talos_vpi_delay_cell_owners";
+/// The generated --vpi=full gate-site table: the output drivers of each
+/// VPI-writable gate without delays and the bytecode bodies that drive them,
+/// which the generated main binds with talos_rt_v1_vpi_bind_gate_sites.
+/// Neither exists without such a gate.
+inline constexpr llvm::StringLiteral vpiGateSitesGlobalName =
+    "__talos_vpi_gate_sites";
+inline constexpr llvm::StringLiteral vpiGateFunctionsGlobalName =
+    "__talos_vpi_gate_functions";
 mlir::LogicalResult
 materializeVPIDelayCells(mlir::ModuleOp module,
                          const NativeStateLayout &stateLayout);

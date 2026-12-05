@@ -551,6 +551,108 @@ mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
   return table;
 }
 
+namespace {
+
+/// The driver descriptor a drive's driver operand addresses: a captured
+/// driver or a context driver, possibly narrowed by extracts and
+/// subelements.
+std::optional<uint64_t> driverDescriptor(mlir::Value value) {
+  while (value) {
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+      auto function =
+          mlir::dyn_cast<SimFuncOp>(argument.getOwner()->getParentOp());
+      if (!function || argument.getOwner() != &function.getBody().front())
+        return std::nullopt;
+      auto descriptor = function.getArgAttrOfType<mlir::IntegerAttr>(
+          argument.getArgNumber(), metadata::DescriptorId::getNameStr());
+      auto kind = function.getArgAttrOfType<CaptureKindAttr>(
+          argument.getArgNumber(), metadata::CaptureKind::getNameStr());
+      if (!descriptor || !kind || kind.getValue() != CaptureKind::Driver ||
+          descriptor.getValue().isNegative())
+        return std::nullopt;
+      return descriptor.getValue().getZExtValue();
+    }
+    mlir::Operation *definition = value.getDefiningOp();
+    if (auto context = mlir::dyn_cast<SimContextDriverOp>(definition))
+      return context.getId();
+    if (auto extract = mlir::dyn_cast<SimDriverExtractOp>(definition))
+      value = extract.getInput();
+    else if (auto subelement =
+                 mlir::dyn_cast<SimDriverSubelementOp>(definition))
+      value = subelement.getInput();
+    else
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+mlir::FailureOr<VPIGateSiteTable> buildVPIGateSiteTable(SimDesignOp design) {
+  VPIGateSiteTable table;
+  llvm::DenseMap<uint64_t, uint32_t> siteOfDriver;
+  for (auto anchor : design.getOps<SimVPIObjectAnchorOp>()) {
+    auto drivers = sim::get<metadata::VpiDelaySiteDrivers>(anchor);
+    if (!drivers)
+      continue;
+    auto owner = getVPIDelayCellOwner(anchor);
+    if (!owner || owner->kind != TALOS_RT_VPI_DELAY_CELL_PRIMITIVE ||
+        sim::has<metadata::VpiDelayCells>(anchor))
+      return anchor.emitOpError(
+          "delay sites require a VPI-writable primitive without delay cells");
+    if (drivers.size() % 2 != 0)
+      return anchor.emitOpError("requires {driver, component} delay sites");
+    for (size_t index = 0; index != drivers.size(); index += 2) {
+      int64_t driver = drivers[index], component = drivers[index + 1];
+      if (driver < 0 || component < 0 || component > UINT32_MAX ||
+          table.sites.size() == UINT32_MAX ||
+          !siteOfDriver.try_emplace(driver, table.sites.size()).second)
+        return anchor.emitOpError("has an invalid or shared delay site");
+      table.sites.push_back({static_cast<uint64_t>(driver), owner->identity,
+                             static_cast<uint32_t>(component)});
+    }
+  }
+  llvm::SmallVector<bool> reached(table.sites.size(), false);
+  bool failed = false;
+  for (auto function : design.getOps<SimFuncOp>()) {
+    llvm::SmallVector<uint32_t, 2> driven;
+    function.walk([&](mlir::Operation *drive) {
+      if (!sim::has<metadata::VpiDelaySite>(drive))
+        return;
+      mlir::Value driver;
+      if (auto plain = mlir::dyn_cast<SimDriverDriveOp>(drive))
+        driver = plain.getDriver();
+      else if (auto changed = mlir::dyn_cast<SimDriverDriveChangedOp>(drive))
+        driver = changed.getDriver();
+      else if (auto delayed = mlir::dyn_cast<SimDriverDriveDelayedNetOp>(drive))
+        driver = delayed.getDriver();
+      std::optional<uint64_t> descriptor =
+          driver ? driverDescriptor(driver) : std::nullopt;
+      auto site =
+          descriptor ? siteOfDriver.find(*descriptor) : siteOfDriver.end();
+      if (site == siteOfDriver.end()) {
+        drive->emitOpError("VPI delay site drive does not resolve to a "
+                           "writable gate's output driver");
+        failed = true;
+        return;
+      }
+      reached[site->second] = true;
+      table.siteOfDrive[drive] = site->second;
+      if (!llvm::is_contained(driven, site->second))
+        driven.push_back(site->second);
+    });
+    for (uint32_t site : driven)
+      table.drives.push_back({site, function});
+  }
+  if (failed)
+    return mlir::failure();
+  for (auto [site, covered] : llvm::zip(table.sites, reached))
+    if (!covered)
+      return design.emitOpError("VPI-writable gate output driver ")
+             << site.driver << " has no drive marked with its delay site";
+  return table;
+}
+
 llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design) {
   llvm::DenseSet<uint64_t> storages;
   for (auto anchor : design.getOps<SimVPIObjectAnchorOp>())

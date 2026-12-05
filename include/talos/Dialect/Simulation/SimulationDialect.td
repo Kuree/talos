@@ -634,11 +634,19 @@ def TalosSimulationDialect : Dialect {
     // vpi_put_delays stores; on a code unit, the words that unit loads instead
     // of constant delays.
     "::mlir::DenseI64ArrayAttr":$vpi_delay_cells,
+    // An output drive of a VPI-writable gate without delays: the site its
+    // bytecode schedules through once VPI gives the gate delays.
+    "::talos::sim::VPIDelaySiteAttr":$vpi_delay_site,
+    // On the anchor of such a gate: (driver ID, inertial component) pairs of
+    // its output drivers. The polarity banks of an output share a component.
+    "::mlir::DenseI64ArrayAttr":$vpi_delay_site_drivers,
     // A gate's one to three effective delays in design-precision ticks.
     "::mlir::DenseI64ArrayAttr":$vpi_primitive_delays,
     // The continuous code unit that drives a VPI-writable gate's outputs.
     "::mlir::IntegerAttr":$vpi_primitive_delay_code_unit,
-    // The gate anchor whose delays a continuous code unit reads.
+    // The gate anchor whose delays a continuous code unit reads. On the
+    // function of a gate without delays: the gate whose drives it marks with
+    // vpi_delay_site.
     "::mlir::FlatSymbolRefAttr":$vpi_primitive_delay_source,
     // A gate's active corner index followed by its min, typ, and max delays.
     "::mlir::DenseI64ArrayAttr":$vpi_primitive_delay_corners,

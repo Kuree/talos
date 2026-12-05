@@ -99,7 +99,7 @@ set(_talos_macos_runtime_sources
   ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
   ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
   DPIExportBytecode EventSnapshot DPIOpenArray DPIAggregate StaticSpecializationGuard
-  OwnerRevocation LegacyPLI)
+  OwnerRevocation LegacyPLI VPIGateDelays)
 set(_talos_macos_runtime_headers
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/DesignReflectionLayout.h.inc"
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/VPIObjectModel.h.inc"

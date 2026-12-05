@@ -20,6 +20,7 @@
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
 #include "StaticSpecializationGuard.h"
+#include "VPIGateDelays.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/PromotionRangeIndex.h"
 #include "talos/Runtime/StableHandle.h"
@@ -3735,6 +3736,9 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
       return TALOS_RT_INVALID_LIFECYCLE;
     if (context->nativeScheduleDeoptimized)
       return runScheduler(context);
+    // VPI gave a gate without delays delays before this plan was installed.
+    if (context->vpiGateDelays)
+      talos_rt_vpi_gate_route_unlocked(context);
     guardedFanout =
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT) != 0 &&
         !context->vpiObservationDemand &&
@@ -3928,6 +3932,16 @@ retryNativeSchedule:;
         *plan->specialization_fast = specializationFast ? 1 : 0;
       context->nativeScheduleGuardedFanoutActive = guardedFanout;
       context->nativeScheduleRunning = true;
+    }
+  }
+  // A requested deoptimization (VPIGateDelays.cpp) leaves the plan here,
+  // from the entry, a checkpoint or a transient handoff alike.
+  {
+    ContextMutexLock lock(context);
+    if (context->nativeScheduleDeoptRequested) {
+      context->nativeScheduleRunning = false;
+      status = TALOS_RT_TIER_UNAVAILABLE;
+      goto deoptimizeNativeSchedule;
     }
   }
   {
@@ -4252,6 +4266,7 @@ nativeCheckpoint:
   if (status != TALOS_RT_TIER_UNAVAILABLE)
     return status;
 
+deoptimizeNativeSchedule:
   {
     ContextMutexLock lock(context);
     if (plan->state_bit_count != 0 &&
@@ -4402,6 +4417,7 @@ nativeCheckpoint:
       }
     }
     context->nativeScheduleDeoptimized = true;
+    context->nativeScheduleDeoptRequested = false;
     talos_rt_owner_revocation_refresh_unlocked(context, "deoptimize");
     refreshStateSlowRootsUnlocked(context);
     invalidateNativeStaticSpecializationFastUnlocked(context);
@@ -4616,6 +4632,16 @@ static void disturbNativeScheduleUnlocked(talos_rt_context *context,
   // that transition and subsequent clocks are visible during fine execution.
   if (!alreadyPending || restoreAll || context->nativeScopedWrite)
     restoreFannedOutSubscriptionsUnlocked(context);
+}
+
+void talos_rt_request_native_deopt_unlocked(talos_rt_context *context) {
+  if (!context->nativeSchedulePlan || context->nativeScheduleDeoptimized ||
+      context->nativeScheduleDeoptRequested)
+    return;
+  context->nativeScheduleDeoptRequested = true;
+  // The plan returns at its next runtime boundary; run_aot then
+  // deoptimizes instead of handing back.
+  disturbNativeScheduleUnlocked(context);
 }
 
 talos_rt_status talos_rt_bind_observed_net_writer_unlocked(

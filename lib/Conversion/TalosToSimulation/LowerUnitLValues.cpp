@@ -1894,12 +1894,14 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           sim::mark<sim::metadata::UserNetRawDrive>(drive);
         return success();
       }
+      Operation *driveSite = nullptr;
       if (drivesDelayedNet(function, destination.reference)) {
         auto drive = sim::SimDriverDriveDelayedNetOp::create(
             builder, location, destination.reference, published,
             builder.getBoolAttr(deferDriverResolution || userRaw));
         if (userRaw)
           sim::mark<sim::metadata::UserNetRawDrive>(drive);
+        driveSite = drive;
       } else {
         auto drive = sim::SimDriverDriveOp::create(
             builder, location, destination.reference, published);
@@ -1908,6 +1910,11 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
               drive, builder.getUnitAttr());
         if (userRaw)
           sim::mark<sim::metadata::UserNetRawDrive>(drive);
+        driveSite = drive;
+      }
+      if (gateOutputSite) {
+        sim::set<sim::metadata::VpiDelaySite>(driveSite, gateOutputSite);
+        ++gateOutputDrives;
       }
     } else {
       return failure();

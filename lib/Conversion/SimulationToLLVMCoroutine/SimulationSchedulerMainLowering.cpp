@@ -393,6 +393,37 @@ LogicalResult makeSchedulerMain(ModuleOp module,
       runtimeContext);
   LLVM::ReturnOp::create(builder, location, initialized.getResult());
   builder.setInsertionPointToStart(initializedReady);
+  auto gateSites = module.lookupSymbol<LLVM::GlobalOp>(vpiGateSitesGlobalName);
+  if (gateSites) {
+    // Bind the gate-site table before VPI startup, so vpi_put_delays finds
+    // the bytecode bodies that drive a gate without delays.
+    auto functions =
+        module.lookupSymbol<LLVM::GlobalOp>(vpiGateFunctionsGlobalName);
+    if (!functions)
+      return module.emitError("VPI gate sites have no function records");
+    auto count = [](LLVM::GlobalOp global) {
+      return cast<LLVM::LLVMArrayType>(global.getGlobalType()).getNumElements();
+    };
+    Value status =
+        LLVM::CallOp::create(
+            builder, location, TypeRange{i32},
+            getNativeRuntimeCallee(context,
+                                   NativeRuntimeEntry::VpiBindGateSites),
+            ValueRange{
+                runtimeContext,
+                LLVM::AddressOfOp::create(builder, location, gateSites),
+                llvmConstant(builder, location, i64,
+                             count(gateSites) / TALOS_RT_VPI_GATE_SITE_WORDS),
+                LLVM::AddressOfOp::create(builder, location, functions),
+                llvmConstant(builder, location, i64,
+                             count(functions) /
+                                 TALOS_RT_VPI_GATE_FUNCTION_WORDS)})
+            .getResult();
+    LLVM::CallOp::create(
+        builder, location, TypeRange{},
+        getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+        ValueRange{runtimeContext, status});
+  }
   auto delayCells =
       module.lookupSymbol<LLVM::GlobalOp>(vpiDelayCellsGlobalName);
   if (delayCells) {
@@ -1298,6 +1329,8 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     declareNativeRuntime(module, NativeRuntimeEntry::NativeStateBindShared);
   if (module.lookupSymbol(vpiDelayCellsGlobalName))
     declareNativeRuntime(module, NativeRuntimeEntry::VpiBindDelayCells);
+  if (module.lookupSymbol(vpiGateSitesGlobalName))
+    declareNativeRuntime(module, NativeRuntimeEntry::VpiBindGateSites);
   if (bindStateSpecialization)
     declareNativeRuntime(module,
                          NativeRuntimeEntry::NativeStateBindSpecialization);

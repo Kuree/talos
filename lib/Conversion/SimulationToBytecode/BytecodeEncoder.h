@@ -147,6 +147,10 @@ private:
   encodeStringOperation(FunctionPlan &plan, mlir::Operation *operation);
   std::optional<mlir::LogicalResult>
   encodeStateOperation(FunctionPlan &plan, mlir::Operation *operation);
+  /// Emit a driver store, marked to go through its gate's inertial site for
+  /// a drive with a VPI delay site (`vpi_delay_site`).
+  mlir::LogicalResult emitDrive(FunctionPlan &plan, mlir::Operation *drive,
+                                Instruction store);
   std::optional<mlir::LogicalResult>
   encodeSuspensionOperation(FunctionPlan &plan, mlir::Operation *operation);
   mlir::LogicalResult encodeCall(FunctionPlan &plan, sim::SimCallOp call);
@@ -231,6 +235,9 @@ private:
   StateLayout state;
   llvm::DenseSet<mlir::Value> twoStateLogicRegisters;
   llvm::DenseSet<uint64_t> staticNBASites;
+  /// The site index of each drive of a VPI-writable gate without delays
+  /// (sim::buildVPIGateSiteTable).
+  llvm::DenseMap<mlir::Operation *, uint32_t> vpiGateSiteOfDrive;
   llvm::SmallVector<FunctionPlan, 0> plans;
   llvm::StringMap<uint32_t> indices;
   llvm::StringMap<uint64_t> classIDs;

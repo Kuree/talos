@@ -112,6 +112,27 @@ llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design);
 mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
 getVPIDelayCellArguments(SimFuncOp function);
 
+/// The VPI-writable gates without a delay specification, which have no
+/// delay cells (`vpi_delay_site_drivers`): one site per output driver, in
+/// anchor order, with the driver's descriptor ID, the gate actor's code unit
+/// and the inertial site component the output takes. A site's index is its
+/// position: the bytecode stores of its drives carry it, and the generated
+/// site table keeps this order. Also each drive marked with a site
+/// (`vpi_delay_site`) and each function with such drives, once per site, in
+/// walk order. Fails, with a diagnostic, when a marked drive does not resolve
+/// to a site driver or a site driver has no marked drive.
+struct VPIGateSiteTable {
+  struct Site {
+    uint64_t driver;
+    uint64_t codeUnit;
+    uint32_t component;
+  };
+  llvm::SmallVector<Site> sites;
+  llvm::DenseMap<mlir::Operation *, uint32_t> siteOfDrive;
+  llvm::SmallVector<std::pair<uint32_t, SimFuncOp>> drives;
+};
+mlir::FailureOr<VPIGateSiteTable> buildVPIGateSiteTable(SimDesignOp design);
+
 /// Check the delay table, that each cell is its own design-lifetime i64
 /// storage starting at its owner's compiled delay, and that each code unit
 /// reading cells is the actor or coordinator of the object that owns them.

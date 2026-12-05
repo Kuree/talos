@@ -1409,6 +1409,9 @@ ABI_FUNCTION(talos_rt_v1_vpi_startup,
 ABI_FUNCTION(talos_rt_v1_vpi_bind_delay_cells,
              talos_rt_status (*)(talos_rt_context *, const uint64_t *,
                                  uint64_t, const uint64_t *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_vpi_bind_gate_sites,
+             talos_rt_status (*)(talos_rt_context *, const uint64_t *, uint64_t,
+                                 const uint64_t *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_vpi_end_compile,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_user_system_task,

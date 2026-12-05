@@ -108,7 +108,7 @@ set(_talos_target_runtime_cold_tail_sources
     ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
     ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
     DPIExportBytecode EventSnapshot StaticSpecializationGuard
-    OwnerRevocation LegacyPLI)
+    OwnerRevocation LegacyPLI VPIGateDelays)
 set(_talos_target_runtime_check_sources
     DesignReflectionABI VPIObjectModelABI)
 set(_talos_target_runtime_objects)

@@ -3821,6 +3821,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
                 ::talos::schedule::Field::DeferNetResolution>(drive))
           ::talos::schedule::set<::talos::schedule::Field::DeferNetResolution>(
               replacement, defer);
+        if (auto site = sim::get<sim::metadata::VpiDelaySite>(drive))
+          sim::set<sim::metadata::VpiDelaySite>(replacement, site);
       }
     }
     cf::BranchOp::create(builder, kernel.getLoc(), wait);

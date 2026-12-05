@@ -908,6 +908,23 @@ def SimVirtualInterfaceEventAttr
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
+def SimVPIDelaySiteAttr : SimAttr<"VPIDelaySite", "vpi_delay_site"> {
+  let summary = "an output drive of a VPI-writable gate without delays";
+  let description = [{
+    Marks an output drive of a gate that has no delay specification, so its
+    delays are zero (IEEE 1800-2023 28.16), but whose delays VPI may set
+    (38.32). Native code drives plainly. Bytecode drives through the gate's
+    inertial site with the delays VPI set, and plainly while the gate has none
+    and no transition of the site is pending. Bytecode encoding names the
+    site in each marked store (sim::buildVPIGateSiteTable), so members of a
+    shared primitive helper carry equal marks. `bank` is the polarity bank
+    (0 low, 1 high) of a conditional gate's output (28.6); both banks are one
+    site.
+  }];
+  let parameters = (ins OptionalParameter<"std::optional<uint32_t>">:$bank);
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
 // Symbolic attributes for closed executable classifications.
 class SimEnumAttr<EnumAttrInfo info, string mnemonic>
     : EnumAttr<TalosSimulationDialect, info, mnemonic> {

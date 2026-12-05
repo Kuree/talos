@@ -14,6 +14,7 @@
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
 #include "StaticSpecializationGuard.h"
+#include "VPIGateDelays.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -2405,6 +2406,12 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
       }
       instance->tier = TALOS_RT_TIER_BYTECODE;
     }
+    if (talos_rt_status status =
+            talos_rt_vpi_gate_bind_process_unlocked(context, process);
+        status != TALOS_RT_OK) {
+      context->schedulerStatus = status;
+      return status;
+    }
     process.continuationRanks.reserve(continuationCount);
     for (uint32_t index = 0; index != continuationCount; ++index)
       process.continuationRanks.emplace_back(continuations[index],
@@ -3628,6 +3635,8 @@ addAOTProcess(talos_rt_context *context, talos_rt_process_instance_v1 *instance,
       if (status == TALOS_RT_OK)
         status = talos_rt_bind_observed_net_writer_unlocked(
             context, actorSlot, *found, *instance);
+      if (status == TALOS_RT_OK)
+        status = talos_rt_vpi_gate_bind_process_unlocked(context, *found);
     }
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
@@ -8646,6 +8655,11 @@ static talos_rt_status executeSelectedDescriptor(
     // External writes fracture the fused Tier-1 schedule, but supported
     // fragments remain native while the fine scheduler converges them.
     // Only an explicitly bytecode-only continuation enters Tier 3.
+  } else if (std::binary_search(scheduled.bytecodeContinuations.begin(),
+                                scheduled.bytecodeContinuations.end(),
+                                selected->continuation)) {
+    // A process VPI moved to bytecode (VPIGateDelays.cpp).
+    tier = TALOS_RT_TIER_BYTECODE;
   }
   if (tier != TALOS_RT_TIER_NATIVE && tier != TALOS_RT_TIER_BYTECODE)
     tier = (selected->descriptor->available_tiers & TALOS_RT_TIER_MASK_NATIVE)
@@ -9048,6 +9062,11 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
               scheduled.bytecodeContinuations.end(), instance->continuation);
           tier =
               bytecodeFragment ? TALOS_RT_TIER_BYTECODE : TALOS_RT_TIER_NATIVE;
+        } else if (std::binary_search(scheduled.bytecodeContinuations.begin(),
+                                      scheduled.bytecodeContinuations.end(),
+                                      instance->continuation)) {
+          // A process VPI moved to bytecode (VPIGateDelays.cpp).
+          tier = TALOS_RT_TIER_BYTECODE;
         } else if (instance->tier == TALOS_RT_TIER_NATIVE ||
                    instance->tier == TALOS_RT_TIER_BYTECODE)
           tier = static_cast<talos_rt_execution_tier>(instance->tier);

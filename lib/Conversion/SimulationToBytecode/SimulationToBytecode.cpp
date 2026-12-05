@@ -14,6 +14,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -256,6 +257,11 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
     return failure();
   if (failed(prepareStaticSpecializationSites()))
     return failure();
+  FailureOr<sim::VPIGateSiteTable> gateSites =
+      sim::buildVPIGateSiteTable(design);
+  if (failed(gateSites))
+    return failure();
+  vpiGateSiteOfDrive = std::move(gateSites->siteOfDrive);
   auto sampleUses = collectSampledAccesses(design);
   if (failed(sampleUses))
     return failure();

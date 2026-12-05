@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-plugin.c -I%resource_dir/include -o %t.plugin.so
+// RUN: talos -O1 --vpi=full --native-scheduler=aot %S/vpi-gate-delays-deopt.sv %t.plugin.so -o %t.sim
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-deopt.sv < %t.out
+// RUN: FileCheck %s < %t.diag
+
+// The AOT plan runs every actor through the runtime's tier selection, and no
+// plan code drives g, so moving g to bytecode is enough: the plan stays
+// installed and produces the transitions vpi-gate-delays-deopt.sv checks.
+// CHECK: talos-vpi-gate-delays sites=1 route=pin written=1 moved_functions=1 deoptimized=0
