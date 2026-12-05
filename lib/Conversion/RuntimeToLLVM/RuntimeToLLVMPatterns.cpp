@@ -933,9 +933,14 @@ public:
       return replaceStatus(operands);
     case runtime::RuntimeCall::TerminationRequested:
     case runtime::RuntimeCall::ProgramOwned: {
-      Value requested = emitCall(operands).getResult();
+      auto query = emitCall(operands);
+      if (auto poll = dyn_cast<runtime::RTTerminationRequestedOp>(operation);
+          poll && poll.getLiveContext())
+        query.setArgAttrsAttr(rewriter.getArrayAttr({rewriter.getDictionaryAttr(
+            {rewriter.getNamedAttr(LLVM::LLVMDialect::getNonNullAttrName(),
+                                   rewriter.getUnitAttr())})}));
       rewriter.replaceOpWithNewOp<LLVM::TruncOp>(
-          operation, rewriter.getI1Type(), requested);
+          operation, rewriter.getI1Type(), query.getResult());
       return success();
     }
     case runtime::RuntimeCall::SchedulerTime:

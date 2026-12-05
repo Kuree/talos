@@ -372,7 +372,11 @@ def RTTerminationRequestedOp : RTOp<"termination.requested", [
   MemoryEffects<[MemRead<RTRuntimeResource>]>
 ]> {
   let summary = "test whether simulation termination was requested";
-  let arguments = (ins RTContextType:$execution_context);
+  let description = [{
+    A live_context certificate permits a direct atomic load from a non-null
+    execution context whose lifetime covers the query.
+  }];
+  let arguments = (ins RTContextType:$execution_context, UnitAttr:$live_context);
   let results = (outs I1:$result);
 }
 

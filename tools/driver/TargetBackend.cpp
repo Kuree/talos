@@ -11,6 +11,7 @@
 #include "talos/Conversion/SimulationToSchedule.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Native/NativeRuntimeEntries.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -67,6 +68,7 @@
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -1177,6 +1179,57 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
   return addMinimalMain(module);
 }
 
+// Lower the live-context query after partition sizing. Its expansion should
+// not move unrelated generated bodies between partitions.
+LogicalResult inlineLiveTerminationQueries(llvm::Module &module) {
+  auto *query = module.getFunction(getNativeRuntimeSymbol(
+      NativeRuntimeEntry::SchedulerTerminationRequested));
+  if (!query)
+    return success();
+
+  SmallVector<llvm::CallInst *> calls;
+  for (llvm::User *user : query->users())
+    if (auto *call = dyn_cast<llvm::CallInst>(user);
+        call && call->getCalledFunction() == query &&
+        call->getAttributes().hasParamAttr(0, llvm::Attribute::NonNull))
+      calls.push_back(call);
+  if (calls.empty())
+    return success();
+
+  constexpr StringLiteral offsetName = "talos_rt_v1_scheduler_finish_offset";
+  llvm::Type *wordType = llvm::Type::getInt32Ty(module.getContext());
+  llvm::GlobalVariable *offset = module.getNamedGlobal(offsetName);
+  if (module.getNamedValue(offsetName) &&
+      (!offset || !offset->isDeclaration() || !offset->isConstant() ||
+       offset->getValueType() != wordType)) {
+    errs() << "talos: error: expected a runtime offset declaration for "
+           << offsetName << '\n';
+    return failure();
+  }
+  Align alignment = module.getDataLayout().getABITypeAlign(wordType);
+  if (!offset) {
+    offset = new llvm::GlobalVariable(module, wordType, /*isConstant=*/true,
+                                      llvm::GlobalValue::ExternalLinkage,
+                                      /*Initializer=*/nullptr, offsetName);
+    offset->setDSOLocal(true);
+    offset->setAlignment(alignment);
+  }
+  for (llvm::CallInst *call : calls) {
+    llvm::IRBuilder<> builder(call);
+    auto *displacement = builder.CreateAlignedLoad(wordType, offset, alignment);
+    auto *address =
+        builder.CreateGEP(builder.getInt8Ty(), call->getArgOperand(0),
+                          displacement);
+    auto *word = builder.CreateAlignedLoad(wordType, address, alignment);
+    word->setAtomic(llvm::AtomicOrdering::Monotonic);
+    // Entering the Final region consumes the pending bit of the latch.
+    constexpr uint32_t pendingBit = 1;
+    call->replaceAllUsesWith(builder.CreateAnd(word, pendingBit));
+    call->eraseFromParent();
+  }
+  return success();
+}
+
 LogicalResult optimizeLLVMModule(llvm::Module &module,
                                  TargetMachine &targetMachine,
                                  uint32_t optLevel) {
@@ -1707,6 +1760,19 @@ LogicalResult emitTargetOutput(ModuleOp module,
   bool splitModule = nativePartitionPlan &&
                      shouldSplitNativeModule(*llvmModule, *nativePartitionPlan);
   bool thinLTO = splitModule && options.optLevel != 0 && !options.noLTO;
+  std::optional<NativeModuleSplitPlan> splitPlan;
+  if (splitModule) {
+    auto plan = planNativeModuleSplit(*llvmModule, *nativePartitionPlan,
+                                      keepPrivateReadDefinitions,
+                                      hostOptLevel != 0, thinLTO);
+    if (!plan) {
+      logAllUnhandledErrors(plan.takeError(), errs(), "talos: error: ");
+      return failure();
+    }
+    splitPlan = std::move(*plan);
+  }
+  if (failed(inlineLiveTerminationQueries(*llvmModule)))
+    return failure();
   if (!splitModule &&
       failed(optimizeLLVMModule(*llvmModule, *targetMachine, hostOptLevel)))
     return failure();
@@ -1748,13 +1814,6 @@ LogicalResult emitTargetOutput(ModuleOp module,
       sys::fs::remove(path);
   };
   if (splitModule) {
-    Expected<NativeModuleSplitPlan> splitPlan = planNativeModuleSplit(
-        *llvmModule, *nativePartitionPlan, keepPrivateReadDefinitions,
-        hostOptLevel != 0, thinLTO);
-    if (!splitPlan) {
-      logAllUnhandledErrors(splitPlan.takeError(), errs(), "talos: error: ");
-      return failure();
-    }
     if (thinLTO) {
       std::vector<std::string> partitionBitcode(splitPlan->groups.size());
       std::vector<double> partitionPreLinkSeconds(splitPlan->groups.size(),

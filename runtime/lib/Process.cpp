@@ -4190,6 +4190,20 @@ talos_rt_v1_scheduler_error(talos_rt_context *context) {
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+// Generated publication fences load the same word as the runtime query.
+// Link the offset from the target runtime so generated code need not know
+// the C++ context layout or the layout selected by the compiler host.
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t));
+static_assert(alignof(std::atomic<uint32_t>) >= alignof(uint32_t));
+static_assert(sizeof(talos_rt_context) <= INT32_MAX);
+// Clang and GCC support offsetof for this non-standard-layout context.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+extern "C" const uint32_t talos_rt_v1_scheduler_finish_offset =
+    offsetof(talos_rt_context, schedulerFinishRequested);
+#pragma GCC diagnostic pop
+
 extern "C" uint32_t
 talos_rt_v1_scheduler_termination_requested(talos_rt_context *context) {
   // IEEE 1800-2023 20.2/20.10/24.7: observe the finish/stop/fatal/program

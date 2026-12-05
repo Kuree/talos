@@ -1,0 +1,16 @@
+# REQUIRES: native-elf
+# RUN: %split-file %S/vpi-finish-on-publication.sv %t
+# RUN: timeout 600 talos -O3 --vpi=full -emit-llvm %t/top.sv -o %t.ll
+# RUN: FileCheck %s < %t.ll
+
+# A source coroutine checks the scheduler latch inline after publication.
+# CHECK: @talos_rt_v1_scheduler_finish_offset = external {{.*}}constant i32
+# CHECK-LABEL: define internal void @unit_1.__talos_coro_ramp.resume(
+# CHECK: call void @talos_rt_v1_scheduler_signal_transition(
+# CHECK-NOT: call i32 @talos_rt_v1_scheduler_termination_requested(
+# CHECK: [[OFFSET:%[^ ]+]] = load i32, ptr @talos_rt_v1_scheduler_finish_offset
+# CHECK-NEXT: [[INDEX:%[^ ]+]] = sext i32 [[OFFSET]] to i64
+# CHECK-NEXT: [[ADDR:%[^ ]+]] = getelementptr i8, ptr {{%[^,]+}}, i64 [[INDEX]]
+# CHECK-NEXT: [[WORD:%[^ ]+]] = load atomic i32, ptr [[ADDR]] monotonic
+# CHECK-NEXT: [[PENDING:%[^ ]+]] = trunc i32 [[WORD]] to i1
+# CHECK-NEXT: br i1 [[PENDING]],

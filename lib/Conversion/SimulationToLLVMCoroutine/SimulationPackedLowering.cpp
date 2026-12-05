@@ -480,8 +480,9 @@ static void fenceSourcePublications(ModuleOp module) {
       Value ctx = sim::SimContextRuntimeOp::create(
           builder, op->getLoc(), runtime::ContextType::get(module.getContext()),
           function.getArgument(0));
-      Value finish = runtime::RTTerminationRequestedOp::create(
+      auto finish = runtime::RTTerminationRequestedOp::create(
           builder, op->getLoc(), builder.getI1Type(), ctx);
+      finish.setLiveContext(true);
       cf::CondBranchOp::create(builder, op->getLoc(), finish, stop, resume);
     }
   }
