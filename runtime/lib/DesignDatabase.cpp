@@ -15739,15 +15739,19 @@ talos_rt_status talos_rt_initialize_design_database(
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     Database database;
-    // A closed read executable embeds the checksum of the image validated
-    // by its compiler. parseHeader checks the actual bytes, profile and
-    // table bounds. Host-provided descriptors take the full validator.
-    bool embedded = validatedChecksum && parseHeader(execution, database) &&
-                    read64(database.data + offsetof(DatabaseHeader, checksum)) ==
-                        validatedChecksum;
-    talos_rt_status status = embedded ? TALOS_RT_OK : loadValidatedDatabase(execution, database);
-    if (status != TALOS_RT_OK)
+    if (validatedChecksum) {
+      // The compiler checked the complete immutable image. Verify its bytes,
+      // profile and table bounds before publishing the same view as a host
+      // descriptor that passed full validation.
+      if (!parseHeader(execution, database) ||
+          read64(database.data + offsetof(DatabaseHeader, checksum)) !=
+              validatedChecksum)
+        return TALOS_RT_INVALID_DESIGN;
+    } else if (talos_rt_status status =
+                   loadValidatedDatabase(execution, database);
+               status != TALOS_RT_OK) {
       return status;
+    }
     database.validated = true;
     cache = database;
     return TALOS_RT_OK;

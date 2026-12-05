@@ -10,12 +10,11 @@ struct talos_rt_execution_descriptor_v1;
 
 namespace talos::native {
 
-/// Validates a closed native executable's embedded design database at compile
-/// time with the runtime's own loader, so the executable can create its
-/// context without validating it again. The compiler libraries do not link
-/// the runtime: a driver that builds native executables registers an
-/// implementation on the native dialect. Without one, the scheduler main keeps
-/// the context creation that validates at run time.
+/// Validates a native executable's embedded design database at compile
+/// time with the runtime's own loader. The executable checks the serialized
+/// image and its layout at startup. The compiler libraries do not link the
+/// runtime, so the driver registers this interface only when linking a native
+/// executable with the matching runtime.
 class EmbeddedDesignValidator
     : public mlir::DialectInterface::Base<EmbeddedDesignValidator> {
 public:

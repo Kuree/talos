@@ -198,7 +198,8 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   constexpr StringLiteral executionName = "__talos_execution_descriptor_v1";
   bool hasExecution = module.lookupSymbol(executionName) != nullptr;
   NativeRuntimeEntry createDesign = NativeRuntimeEntry::ContextCreateForDesign;
-  uint64_t validatedChecksum = 0, validatedBits = 0;
+  uint64_t validatedChecksum = 0;
+  auto executionFlags = runtime::getExecutionFlags(module);
   auto *nativeDialect = context->getLoadedDialect<native::NativeDialect>();
   const auto *validator =
       nativeDialect
@@ -206,34 +207,30 @@ LogicalResult makeSchedulerMain(ModuleOp module,
                 ->getRegisteredInterface<native::EmbeddedDesignValidator>()
           : nullptr;
   if (validator && hasExecution &&
-      native::has<native::ClosedExecutable>(module) &&
-      native::has<native::ReadableEvalState>(module)) {
+      runtime::bitEnumContainsAll(executionFlags,
+                                  runtime::ExecutionFlags::HasDesignDatabase)) {
     auto blob =
         module.lookupSymbol<LLVM::GlobalOp>("__talos_design_database_v1");
     auto bytes = blob && blob.getConstant()
                      ? dyn_cast_or_null<StringAttr>(blob.getValueOrNull())
                      : StringAttr{};
-    if (bytes) {
-      talos_rt_execution_descriptor_v1 descriptor{};
-      descriptor.version = TALOS_RT_VERSION;
-      descriptor.flags =
-          static_cast<uint32_t>(runtime::getExecutionFlags(module));
-      if (auto bits = runtime::get<runtime::StateBits>(module))
-        descriptor.state_bit_count = bits.getUInt();
-      descriptor.design_database =
-          reinterpret_cast<const uint8_t *>(bytes.getValue().data());
-      descriptor.design_database_size = bytes.getValue().size();
-      // Validate the final serialized bytes and physical bounds with the
-      // runtime validator. All names, relations and range checks are retained.
-      if (!validator->validate(descriptor))
-        return module.emitError(
-            "embedded read-only design database failed validation");
-      validatedBits = descriptor.state_bit_count;
-      validatedChecksum = llvm::support::endian::read64le(
-          descriptor.design_database +
-          offsetof(talos_rt_design_database_header_v1, checksum));
-      createDesign = NativeRuntimeEntry::ContextCreateEmbeddedRead;
-    }
+    if (!bytes)
+      return module.emitError("embedded design database must be immutable");
+
+    talos_rt_execution_descriptor_v1 descriptor{};
+    descriptor.version = TALOS_RT_VERSION;
+    descriptor.flags = static_cast<uint32_t>(executionFlags);
+    descriptor.state_bit_count = stateLayout.bitCount;
+    descriptor.design_database =
+        reinterpret_cast<const uint8_t *>(bytes.getValue().data());
+    descriptor.design_database_size = bytes.getValue().size();
+    // Run the full validator on the final image and its physical layout.
+    if (!validator->validate(descriptor))
+      return module.emitError("embedded design database failed validation");
+    validatedChecksum = llvm::support::endian::read64le(
+        descriptor.design_database +
+        offsetof(talos_rt_design_database_header_v1, checksum));
+    createDesign = NativeRuntimeEntry::ContextCreateEmbeddedDesign;
   }
   bool hasCoverage = runtime::has<runtime::CoverageSchemaBlob>(module);
   bool hasSAIF = saif::has<saif::Output>(module);
@@ -259,12 +256,8 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     }
   }
   bool shouldDumpCoverage = hasCoverage && coveragePersistenceMask != 0;
-  bool hasDesignBytecode = false;
-  if (runtime::has<runtime::ExecutionFlagSet>(module)) {
-    runtime::ExecutionFlags flags = runtime::getExecutionFlags(module);
-    hasDesignBytecode = runtime::bitEnumContainsAll(
-        flags, runtime::ExecutionFlags::HasBytecode);
-  }
+  bool hasDesignBytecode = runtime::bitEnumContainsAll(
+      executionFlags, runtime::ExecutionFlags::HasBytecode);
   // Observer capability is a source-level scheduling fact retained by the
   // plan even after evaluator functions acquire their native signatures.
   // IEEE 1800-2023 4.6(a), 9.4.2: observers may require the canonical
@@ -303,9 +296,14 @@ LogicalResult makeSchedulerMain(ModuleOp module,
         LLVM::AddressOfOp::create(builder, location, pointer, executionName);
     SmallVector<Value> args{execution, outContext};
     if (validatedChecksum) {
+      bool bindsNativeReadPlanes =
+          sharedNativeState && native::has<native::ClosedExecutable>(module) &&
+          native::has<native::ReadableEvalState>(module);
       args.push_back(llvmConstant(builder, location, i64, validatedChecksum));
-      args.push_back(llvmConstant(builder, location, i64, validatedBits));
-      args.push_back(llvmConstant(builder, location, i32, sharedNativeState));
+      args.push_back(
+          llvmConstant(builder, location, i64, stateLayout.bitCount));
+      args.push_back(
+          llvmConstant(builder, location, i32, bindsNativeReadPlanes));
     }
     auto create = LLVM::CallOp::create(
         builder, location, TypeRange{i32},

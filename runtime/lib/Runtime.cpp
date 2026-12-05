@@ -1380,8 +1380,8 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
           (execution->design_database || execution->design_database_size != 0))
         return TALOS_RT_INVALID_DESIGN;
       if ((execution->flags & TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE) != 0) {
-        talos_rt_status status =
-            talos_rt_initialize_design_database(execution, designDatabase, validatedChecksum);
+        talos_rt_status status = talos_rt_initialize_design_database(
+            execution, designDatabase, validatedChecksum);
         if (status != TALOS_RT_OK)
           return status;
       }
@@ -1489,17 +1489,24 @@ extern "C" talos_rt_status talos_rt_v1_context_create_for_design(
   return createContextForDesign(execution, outContext, 0, false);
 }
 
-extern "C" talos_rt_status talos_rt_v1_context_create_embedded_read(
+extern "C" talos_rt_status talos_rt_v1_context_create_embedded_design(
     const talos_rt_execution_descriptor_v1 *execution,
     talos_rt_context **outContext, uint64_t validatedChecksum,
-    uint64_t validatedBits, uint32_t bindsNativePlanes) {
-  bool sameLayout = execution && execution->state_bit_count == validatedBits &&
-                    (execution->flags & (TALOS_RT_EXECUTION_VPI_READ |
-                                         TALOS_RT_EXECUTION_VPI_WRITE)) ==
-                        TALOS_RT_EXECUTION_VPI_READ;
-  return createContextForDesign(execution, outContext,
-                                sameLayout ? validatedChecksum : 0,
-                                sameLayout && bindsNativePlanes);
+    uint64_t validatedBits, uint32_t bindsNativeReadPlanes) {
+  if (!outContext)
+    return TALOS_RT_INVALID_ARGUMENT;
+  constexpr uint32_t vpiFlags =
+      TALOS_RT_EXECUTION_VPI_READ | TALOS_RT_EXECUTION_VPI_WRITE;
+  if (!execution ||
+      !(execution->flags & TALOS_RT_EXECUTION_HAS_DESIGN_DATABASE) ||
+      !validatedChecksum || execution->state_bit_count != validatedBits ||
+      (bindsNativeReadPlanes &&
+       (execution->flags & vpiFlags) != TALOS_RT_EXECUTION_VPI_READ)) {
+    *outContext = nullptr;
+    return TALOS_RT_INVALID_DESIGN;
+  }
+  return createContextForDesign(execution, outContext, validatedChecksum,
+                                bindsNativeReadPlanes != 0);
 }
 
 extern "C" void talos_rt_v1_context_destroy(talos_rt_context *context) {

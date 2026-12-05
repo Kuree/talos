@@ -3,6 +3,7 @@
 #include "../lib/DesignBytecodeExecution.h"
 #include "../lib/DesignBytecodeLogic.h"
 #include "../lib/DesignBytecodeNets.h"
+#include "../lib/PrivateEntries.h"
 #include "../lib/ProcessShared.h"
 #include "../lib/ProcessSignals.h"
 #include "../lib/RuntimeInternal.h"
@@ -19472,6 +19473,68 @@ TEST(DesignDatabase, ValidatedCacheTracksContextLifetime) {
   fixture.database[224 + 16] ^= 1;
   EXPECT_EQ(talos_rt_v1_design_validate(&fixture.execution),
             TALOS_RT_INVALID_DESIGN);
+}
+
+TEST(DesignDatabase, RejectsCorruptedEmbeddedFullVPIImage) {
+  Fixture fixture;
+  const uint64_t validatedChecksum = imageChecksum(fixture.database);
+  ASSERT_EQ(talos_rt_v1_design_validate(&fixture.execution), TALOS_RT_OK);
+
+  fixture.database.back() ^= 1;
+  talos_rt_context *context = nullptr;
+  EXPECT_EQ(talos_rt_v1_context_create_embedded_design(
+                &fixture.execution, &context, validatedChecksum,
+                fixture.execution.state_bit_count, false),
+            TALOS_RT_INVALID_DESIGN);
+  EXPECT_EQ(context, nullptr);
+  talos_rt_v1_context_destroy(context);
+
+  // Even a valid replacement with its own checksum differs from the bytes
+  // the compiler certified.
+  auto replacement = makeDatabase(/*writable=*/true, /*withSource=*/false);
+  fixture.execution.design_database = replacement.data();
+  fixture.execution.design_database_size = replacement.size();
+  ASSERT_NE(imageChecksum(replacement), validatedChecksum);
+  ASSERT_EQ(talos_rt_v1_design_validate(&fixture.execution), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_context_create_embedded_design(
+                &fixture.execution, &context, validatedChecksum,
+                fixture.execution.state_bit_count, false),
+            TALOS_RT_INVALID_DESIGN);
+  EXPECT_EQ(context, nullptr);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignDatabase, UsesCompilerValidationForEmbeddedFullVPIImage) {
+  using Header = talos_rt_design_database_header_v1;
+  Fixture fixture;
+  ASSERT_EQ(talos_rt_v1_design_validate(&fixture.execution), TALOS_RT_OK);
+
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_embedded_design(
+                &fixture.execution, &context, imageChecksum(fixture.database),
+                fixture.execution.state_bit_count, false),
+            TALOS_RT_OK);
+  talos_rt_design_cursor_v1 root{};
+  EXPECT_EQ(talos_rt_v1_design_root(&fixture.execution, &root), TALOS_RT_OK);
+  EXPECT_EQ(root.offset,
+            get64(fixture.database, offsetof(Header, root_offset)));
+  talos_rt_v1_context_destroy(context);
+
+  // Supply a synthetic compiler proof for an image with a bad name-index
+  // hash. Only the full validator checks that hash. The host entry must still
+  // reject this image, while the embedded entry relies on the compiler check.
+  const uint64_t index =
+      get64(fixture.database, offsetof(Header, index_offset));
+  put64(fixture.database, index, 0);
+  const uint64_t checksum = imageChecksum(fixture.database);
+  put64(fixture.database, offsetof(Header, checksum), checksum);
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_INVALID_DESIGN);
+  EXPECT_EQ(talos_rt_v1_context_create_embedded_design(
+                &fixture.execution, &context, checksum,
+                fixture.execution.state_bit_count, false),
+            TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
 }
 
 TEST(DesignDatabase, TraversesStableProcessAndFunctionRecords) {

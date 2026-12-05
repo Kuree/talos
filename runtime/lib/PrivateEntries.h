@@ -34,11 +34,12 @@ talos_rt_status talos_rt_v1_process_instance_create_for_context(
     talos_rt_context *context, const talos_rt_process_descriptor_v1 *descriptor,
     talos_rt_process_instance_v1 **outInstance);
 
-// Generated startup has validated its immutable reflection image.
-talos_rt_status talos_rt_v1_context_create_embedded_read(
+// Generated startup supplies the checksum and layout the compiler validated.
+// Read-only native plane bootstrap is a separate opt-in.
+talos_rt_status talos_rt_v1_context_create_embedded_design(
     const talos_rt_execution_descriptor_v1 *execution,
     talos_rt_context **outContext, uint64_t validatedChecksum,
-    uint64_t validatedBits, uint32_t bindsNativePlanes);
+    uint64_t validatedBits, uint32_t bindsNativeReadPlanes);
 
 // Only the generated closed executable's zero-initialized private planes.
 talos_rt_status talos_rt_v1_native_state_initialize_bss(

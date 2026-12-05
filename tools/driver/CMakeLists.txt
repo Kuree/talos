@@ -178,8 +178,8 @@ function(talos_configure_driver target)
     target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
   endif()
   if(TALOS_HAS_NATIVE_BACKEND)
-    # Validates closed native executables' embedded design databases at
-    # compile time (registerTargetBackendServices).
+    # Validates native executables' embedded design databases at compile
+    # time (registerTargetBackendServices).
     target_link_libraries(${target} PRIVATE talos_rt)
   endif()
   if(WIN32)

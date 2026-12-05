@@ -5,8 +5,8 @@
 // database. The compiler libraries do not link the runtime: the native driver
 // registers the runtime's validator, so the database is validated at compile
 // time and the scheduler main creates its context from the embedded copy.
-// CHECK: llvm.func @talos_rt_v1_context_create_embedded_read(
-// CHECK: llvm.call @talos_rt_v1_context_create_embedded_read(
+// CHECK: llvm.func @talos_rt_v1_context_create_embedded_design(
+// CHECK: llvm.call @talos_rt_v1_context_create_embedded_design(
 module native_embedded_design_validation;
   bit clk = 0;
   bit [7:0] count = 0;

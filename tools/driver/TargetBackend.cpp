@@ -253,9 +253,8 @@ std::unique_ptr<TargetBackend> createTargetBackend(TargetKind target) {
 
 #if TALOS_HAS_NATIVE_BACKEND
 namespace {
-/// Validates with the runtime that native executables link. A closed
-/// executable targets this host, so the compiler and the executable accept
-/// the same design databases.
+/// Native executables statically link the same runtime implementation the
+/// compiler uses to validate embedded databases.
 struct RuntimeDesignValidator final : native::EmbeddedDesignValidator {
   using EmbeddedDesignValidator::EmbeddedDesignValidator;
 
