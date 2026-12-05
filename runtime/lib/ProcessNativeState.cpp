@@ -622,13 +622,10 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     return true;
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)
-  // The tracker vouches for the stale words only while it counts the
-  // generated writers (nativeWriterTracker).
   NativeRangeSync *sync = context->nativeRangeSync.get();
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-  if (sync && context->nativeWriterTracker && plan &&
-      value == plan->state_value && unknown == plan->state_unknown &&
-      bitCount == sync->bitCount()) {
+  if (sync && plan && value == plan->state_value &&
+      unknown == plan->state_unknown && bitCount == sync->bitCount()) {
     sync->import(context->stateValue, context->stateUnknown, value, unknown);
     return true;
   }
@@ -668,6 +665,10 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
 
 void installNativeRangeSyncUnlocked(talos_rt_context *context,
                                     const talos_rt_native_schedule_plan *plan) {
+  // Nothing counts the generated writers before a VPI application can run
+  // (talos_rt_vpi_applications_may_run_unlocked), so no footprint is needed.
+  if (!context->vpiApplicationsMayRun)
+    return;
   const talos_rt_static_actor_root *rows = plan ? plan->actor_roots : nullptr;
   uint64_t rowCount = rows ? plan->actor_root_count : 0;
   // Without scope records the rows are no complete write footprints. The
@@ -684,8 +685,6 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
     context->nativeRangeSync = std::make_unique<NativeRangeSync>();
   NativeRangeSync &sync = *context->nativeRangeSync;
   sync.configure(plan->state_bit_count);
-  if (context->vpiApplicationsMayRun)
-    context->nativeWriterTracker = &sync;
   using WordRange = NativeRangeSync::WordRange;
   auto addRoot = [&](std::vector<WordRange> &words, uint32_t id) {
     // The root's container lies in the words of its bits: a container of at
@@ -725,11 +724,10 @@ void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context) {
   if (!context || context->vpiApplicationsMayRun)
     return;
   context->vpiApplicationsMayRun = true;
-  if (NativeRangeSync *sync = context->nativeRangeSync.get()) {
-    // The writers so far went uncounted: the next import copies everything.
-    sync->invalidate();
-    context->nativeWriterTracker = sync;
-  }
+  // The writers so far went uncounted: its first import copies everything
+  // (NativeRangeSync::configure).
+  if (context->nativeSchedulePlan)
+    installNativeRangeSyncUnlocked(context, context->nativeSchedulePlan);
 }
 
 bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {

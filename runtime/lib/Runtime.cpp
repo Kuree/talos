@@ -397,13 +397,12 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
     const NativeRangeSync::Statistics &counts = sync->statistics();
     std::fprintf(stderr,
                  "talos-range-sync ranged=%llu whole=%llu open=%llu "
-                 "overflow=%llu words=%llu counted=%u\n",
+                 "overflow=%llu words=%llu\n",
                  static_cast<unsigned long long>(counts.rangedImports),
                  static_cast<unsigned long long>(counts.wholeImports),
                  static_cast<unsigned long long>(counts.openFootprintImports),
                  static_cast<unsigned long long>(counts.overflowImports),
-                 static_cast<unsigned long long>(counts.copiedWords),
-                 static_cast<unsigned>(context->nativeWriterTracker != nullptr));
+                 static_cast<unsigned long long>(counts.copiedWords));
   }
   if (context->signalDiagnostics.observedBatchActivations)
     std::fprintf(stderr, "talos-observed-batch activations=%llu\n",

@@ -17,7 +17,7 @@
 inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
                                         uint64_t bitOffset, uint64_t bitWidth) {
   if (!context->stateValue.shared())
-    if (NativeRangeSync *sync = context->nativeWriterTracker)
+    if (NativeRangeSync *sync = context->nativeRangeSync.get())
       sync->markBits(bitOffset, bitWidth);
 }
 // Brackets a call into generated code that may store into the generated
@@ -25,7 +25,7 @@ inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
 // (open), the coordinator's included. The runtime may run while the call is
 // in progress, as in a callback, and import then. While the planes are one
 // image the writer is only counted, and while no VPI application can run
-// (nativeWriterTracker is null) not even that: the planes stay one image
+// (nativeRangeSync is null) not even that: the planes stay one image
 // until an application's VPI call separates them. The context mutex is not
 // required, as for the call.
 enum class NativeWriter { Actor, NBACommit, Open };
@@ -37,7 +37,7 @@ public:
   NativeWriterScope(talos_rt_context *context, NativeWriter writer,
                     uint32_t actorSlot = UINT32_MAX)
       : context(context),
-        sync(context ? context->nativeWriterTracker : nullptr) {
+        sync(context ? context->nativeRangeSync.get() : nullptr) {
     if (__builtin_expect(sync != nullptr, 0))
       tracked = enter(context, sync, writer, actorSlot);
   }
@@ -87,7 +87,7 @@ class NativeWritersSuspended {
 public:
   explicit NativeWritersSuspended(talos_rt_context *context)
       : sync(context && !context->stateValue.shared()
-                 ? context->nativeWriterTracker
+                 ? context->nativeRangeSync.get()
                  : nullptr) {
     if (sync)
       previous = sync->suspend(true);

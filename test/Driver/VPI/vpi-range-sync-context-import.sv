@@ -12,7 +12,7 @@
 // from the start.
 // CHECK: probe count=01
 // CHECK: probe count=04
-// COUNTED: talos-range-sync {{.*}} counted=1
+// COUNTED: talos-range-sync ranged=
 
 //--- tb.sv
 module tb;

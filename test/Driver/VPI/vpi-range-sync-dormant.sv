@@ -2,7 +2,7 @@
 // RUN: %split-file %s %t
 // RUN: %target_clang -fPIC -shared -nostdlib %t/app.c -I%resource_dir/include -o %t/app.so
 // RUN: talos -O3 --vpi=full %t/tb.sv %t/app.so -o %t/sim
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim 2>&1 | FileCheck %s --check-prefix=DORMANT
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim 2>&1 | FileCheck %s --check-prefix=DORMANT --implicit-check-not=talos-range-sync
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim +callback 2>&1 | FileCheck %s --check-prefix=COUNTED
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/sim +systf 2>&1 | FileCheck %s --check-prefix=COUNTED
 
@@ -12,9 +12,9 @@
 // lrm-2023.txt:65102-65105) or a context import (35.5.3,
 // lrm-2023.txt:64303-64308). Until it registers one, or the design calls a
 // context import, nothing can separate the planes and the generated writers
-// go uncounted.
-// DORMANT: talos-range-sync {{.*}} counted=0
-// COUNTED: talos-range-sync {{.*}} counted=1
+// go uncounted: the runtime builds no range sync.
+// DORMANT: end count=05
+// COUNTED: talos-range-sync ranged=
 
 //--- tb.sv
 module tb;
@@ -24,7 +24,10 @@ module tb;
   logic [7:0] count = 0;
   always #5 clk = !clk;
   always @(posedge clk) count <= count + 1;
-  initial #50 $finish;
+  initial #50 begin
+    $display("end count=%h", count);
+    $finish;
+  end
 endmodule
 
 //--- app.c
