@@ -8,13 +8,14 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 EVERY=1 STOP=298 %t/sim 2> %t/toggle2.diag | FileCheck %s --check-prefix=TOGGLE2
 // RUN: cat %t/short.diag %t/long.diag %t/toggle1.diag %t/toggle2.diag | FileCheck %s --check-prefix=DIAG
 
-// While a VPI client observes the running design (here a cbNBASynch, and a
-// zero-delay put from a cbAfterDelay until it lands, IEEE 1800-2023 38.34,
-// 38.36.2), every suspended process also waits through a runtime
-// subscription. Once the client is gone, the next time slot drops those
-// that the generated code's static fanout wakes again. The always @(inc)
-// process is woken by the put while the observation still holds, so it
-// keeps its subscription until it has run: w follows the put.
+// While a VPI client observes the running design (here a cbNBASynch,
+// IEEE 1800-2023 38.36.2), every suspended process also waits through a
+// runtime subscription. Once the client is gone, the next time slot drops
+// those that the generated code's static fanout wakes again. A zero-delay
+// put from a cbAfterDelay observes nothing (38.34): it lands at its slot's
+// Pre-NBA point, which the runtime reaches without a lease
+// (vpi-put-pre-active-clock.sv). The always @(inc) process, woken by the
+// put at 33 after the subscriptions are gone, still runs: w follows the put.
 // SHORT: nba t=15 q=1 r=1
 // SHORT-NEXT: final q=17 inc=2 r=17 s=18 w=6 acc=5.0
 // LONG: nba t=15 q=1 r=1

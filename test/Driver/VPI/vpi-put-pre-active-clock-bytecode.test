@@ -1,0 +1,7 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-pre-active-clock.c -I%resource_dir/include -o %t.so
+// RUN: talos -O1 --vpi=full --execution-tier=bytecode %S/vpi-put-pre-active-clock.sv %t.so -o %t
+// RUN: %t | FileCheck %S/vpi-put-pre-active-clock.sv
+
+// The bytecode tier lands the zero-delay puts of a Pre-Active clock callback
+// as the native tier does (see vpi-put-pre-active-clock.sv).

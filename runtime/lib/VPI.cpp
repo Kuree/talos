@@ -9425,35 +9425,56 @@ void eraseScheduledPut(VPIState *state, uint64_t id) {
 
 // A pending put lands where the Pre-NBA callbacks (cbNBASynch) run
 // (applyScheduledPuts), a point generated code passes by when it runs a
-// slot's NBA region itself. A put due in a later slot, or made from anywhere
-// else (cbAfterDelay, cbValueChange, cbNBASynch, a DPI import), needs the
+// slot's NBA region itself. A put due in a later slot, or made from inside
+// the running slot (cbValueChange, cbNBASynch, a DPI import), needs the
 // observation demand a cbNBASynch callback holds (observesRunningState), so
 // that the runtime reaches that point and the put lands in the same
 // execution state as a cbNBASynch callback's vpiNoDelay put would.
 //
-// A zero-delay put made from a cbReadWriteSynch callback (Post-NBA here) or a
-// cbAtEndOfSimTime callback (Pre-Postponed) does not need it. Such a callback
-// runs only from the runtime scheduler's own region selection, once the
-// slot's NBA region and the work it woke are done and generated code has
-// handed the slot back (IEEE 1800-2023 4.4.3.4, 4.4.3.9, 4.5). The put makes
-// the slot's Pre-NBA point due at once: the scheduler neither ends the slot
-// nor advances time while it is due (4.5: "while (any region in [Active ...
-// Pre-Postponed] is nonempty)"), and it selects that point ahead of every
-// NBA update. So the runtime lands the put on the slot's next pass, before
-// that pass's NBA updates. An immediate write from the same callback can
-// wake generated clocked code, whose coordinator then runs that pass's
-// Active work; it stops before committing its NBA updates while the Pre-NBA
-// point is due (talos_rt_v1_scheduler_runtime_work_pending), or, on a
-// runtime-calendar plan, hands them back to the runtime at its NBA cut
-// (runScheduler with stopBeforeNBA), which ends generated eval for the rest
-// of the run. Either way the put still lands first. A worker thread acting
-// for the simulation inside such a callback (docs/vpi.md) makes its put from
-// the same point, which activeTimeReason records.
+// A zero-delay put made from a callback that runs at a region boundary of
+// the slot does not need it: a time callback (cbAfterDelay, cbNextSimTime,
+// cbAtStartOfSimTime) in Pre-Active, before the slot's Active events, a
+// cbReadWriteSynch callback in Post-NBA here, or a cbAtEndOfSimTime callback
+// in Pre-Postponed (IEEE 1800-2023 Table 4-1, 4.4.3.2, 4.4.3.4, 4.4.3.9).
+// The put makes the slot's Pre-NBA point due at once (4.4.3.3: Pre-NBA
+// callbacks run "before the events in the NBA region are evaluated"), and
+// every way the slot can reach its NBA updates from such a callback passes
+// that point first:
+// - The runtime scheduler runs the callback from its own region selection
+//   (runScheduler), with no generated continuation on the stack. It neither
+//   ends the slot nor advances time while the point is due (4.5: "while (any
+//   region in [Active ... Pre-Postponed] is nonempty)"), and selects it ahead
+//   of every NBA update.
+// - The generated clock loop of a runtime-calendar plan runs a time callback
+//   when it enters the slot of a clock edge (runPreActiveVPIUnlocked) and
+//   keeps the edge. Each NBA commit of its coordinator follows a runtime cut
+//   (prepareEvalNBALocal; prepareQuietEvalNBA reuses no cut under
+//   write-capable VPI, see vpiQuietBeforeNBA), and the slot ends in a runtime
+//   drain (talos_rt_v1_scheduler_drain_periodic_aot).
+// - A coordinator stops before committing its NBA updates while the point is
+//   due: one the runtime runs asks at its cut
+//   (talos_rt_v1_scheduler_runtime_work_pending), and a runtime-calendar cut
+//   hands the continuation back (evalCutHandoffUnlocked). The runtime then
+//   lands the put and resumes it (resumeAbortedCoordinatorUnlocked).
+// So the put lands first, through the external write a vpiNoDelay put takes
+// (applyScheduledPuts), and the restore a lease would force (every
+// fanned-out wait, talos_rt_aot_observation_demand_changed_unlocked) would
+// serve nothing. A worker thread acting for the simulation inside such a
+// callback (docs/vpi.md) makes its put from the same point, which
+// activeTimeReason records.
 bool scheduledPutNeedsLease(const VPIState *state, uint64_t dueTime) {
   if (dueTime != state->context->schedulerTime)
     return true;
-  return state->activeTimeReason != cbReadWriteSynch &&
-         state->activeTimeReason != cbAtEndOfSimTime;
+  switch (state->activeTimeReason) {
+  case cbAfterDelay:
+  case cbNextSimTime:
+  case cbAtStartOfSimTime:
+  case cbReadWriteSynch:
+  case cbAtEndOfSimTime:
+    return false;
+  default:
+    return true;
+  }
 }
 
 // Holds the observation demand while any pending put needs it
