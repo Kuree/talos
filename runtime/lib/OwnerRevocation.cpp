@@ -213,13 +213,6 @@ void talos_rt_owner_revocation_release_unlocked(talos_rt_context *context) {
   context->nativeOwnerRevocation.reset();
 }
 
-bool talos_rt_owner_revocation_any_transferred(
-    const talos_rt_context *context) {
-  const NativeOwnerRevocationState *state =
-      context ? context->nativeOwnerRevocation.get() : nullptr;
-  return state && state->transferredOwners != 0;
-}
-
 void talos_rt_owner_revocation_report_unlocked(
     const talos_rt_context *context) {
   const NativeOwnerRevocationState *state =

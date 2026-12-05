@@ -3613,6 +3613,15 @@ talos_rt_status
 talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
                                               uint32_t stage);
 
+// Whether any owner runs its source route now (OwnerRevocation.cpp). Inline:
+// every clock-loop preparation asks.
+inline bool
+talos_rt_owner_revocation_any_transferred(const talos_rt_context *context) {
+  const NativeOwnerRevocationState *state =
+      context->nativeOwnerRevocation.get();
+  return state && state->transferredOwners != 0;
+}
+
 inline ReplaceableEventFeatureState *
 talos_rt_replaceable_events(talos_rt_context *context) {
   return context && context->clockOccurrences
