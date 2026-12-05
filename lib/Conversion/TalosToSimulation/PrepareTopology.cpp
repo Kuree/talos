@@ -1950,11 +1950,26 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           builder.getI32IntegerAttr(value)));
       addBoolean(645, isMethod);
     };
-    if (auto definition =
-            dyn_cast<semantic::SVSourceClassDefinitionSymbolOp>(source))
-      properties.push_back(sim::VPIPropertyAttr::get(
-          builder.getContext(), builder.getI32IntegerAttr(635),
-          builder.getBoolAttr(definition.getIsAbstract())));
+    // IEEE 1800-2023 37.31 (LRM lines 68468–68478): vpiVirtual belongs to
+    // the lexical definition, including an unspecialized generic class.
+    if (sourceKind == VPIKind::ClassDefn) {
+      BoolAttr virtuality;
+      if (auto definition = dyn_cast<semantic::SVClassTypeOp>(source))
+        virtuality = definition.getIsAbstractAttr();
+      else if (auto definition =
+                   dyn_cast<semantic::SVGenericClassDefSymbolOp>(source))
+        virtuality = definition.getIsAbstractAttr();
+      else
+        virtuality =
+            cast<semantic::SVSourceClassDefinitionSymbolOp>(source)
+                .getIsAbstractAttr();
+      if (virtuality) {
+        constexpr uint32_t virtualProperty = 635;
+        properties.push_back(sim::VPIPropertyAttr::get(
+            builder.getContext(), builder.getI32IntegerAttr(virtualProperty),
+            virtuality));
+      }
+    }
     if (auto method = dyn_cast<semantic::SVSourceClassMethodSymbolOp>(source)) {
       addMethodProperties(method.getMemberVisibility(), true);
       BoolAttr virtuality = method.getSourceVirtualityAttr();

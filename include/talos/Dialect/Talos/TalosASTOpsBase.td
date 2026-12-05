@@ -394,6 +394,7 @@ class TalosGenericClassDefASTNodeOp<string mnemonic>
     : TalosSymbolTableASTNodeOp<
           mnemonic,
           (ins BoolAttr:$is_interface,
+              OptionalAttr<BoolAttr>:$is_abstract,
               OptionalAttr<SymbolRefAttr>:$lexical_definition,
               I64Attr:$specialization_count,
               OptionalAttr<SymbolRefAttr>:$first_forward_declaration_symbol,

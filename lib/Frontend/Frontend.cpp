@@ -7605,6 +7605,14 @@ private:
             {source, builder.getStringAttr("assertion_local_source")});
     } else if constexpr (std::same_as<T, slang::ast::GenericClassDefSymbol>) {
       SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
+      if (const slang::syntax::SyntaxNode *syntax = node.getSyntax();
+          collectVPIReflection && syntax) {
+        const auto &declaration =
+            syntax->as<slang::syntax::ClassDeclarationSyntax>();
+        SET_OP_ATTR(IsAbstract, builder.getBoolAttr(
+                                    declaration.virtualOrInterface.kind ==
+                                    slang::parsing::TokenKind::VirtualKeyword));
+      }
       SET_OP_ATTR(SpecializationCount,
                   builder.getI64IntegerAttr(node.numSpecializations()));
       if (const auto *forwardDeclaration = node.getFirstForwardDecl())
