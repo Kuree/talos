@@ -5521,19 +5521,29 @@ drainClockedActiveProcesses(talos_rt_context *context, bool *drainedIdle) {
   return std::nullopt;
 }
 
+// The generated code that runs the schedule, through any runtime entry,
+// waits beneath this call: it stores nothing until the call returns.
+__attribute__((noinline, cold)) static talos_rt_status
+runSchedulerSuspendingWriters(talos_rt_context *context,
+                              SchedulerRunOptions options, bool *drainedIdle) {
+  NativeWritersSuspended suspended(context);
+  options.writersSuspended = true;
+  return runScheduler(context, options, drainedIdle);
+}
+
 talos_rt_status runScheduler(talos_rt_context *context,
                              SchedulerRunOptions options, bool *drainedIdle) {
   if (drainedIdle)
     *drainedIdle = false;
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (__builtin_expect(!context->stateValue.shared(), 0) &&
+      !options.writersSuspended && context->nativeRangeSync)
+    return runSchedulerSuspendingWriters(context, options, drainedIdle);
   if (options.nativePlan &&
       (!context->nativeSchedulePlan || activeNativeAOTContext != context ||
        lockedNativeAOTContext != context))
     return TALOS_RT_INVALID_LIFECYCLE;
-  // The generated code that runs the schedule, through any runtime entry,
-  // waits beneath this call: it stores nothing until the call returns.
-  NativeWritersSuspended suspended(context);
   if (std::optional<talos_rt_status> idle =
           idleCurrentSlotResult(context, options)) {
     if (drainedIdle)

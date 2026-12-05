@@ -16,9 +16,9 @@
 // planes without the canonical planes.
 inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
                                         uint64_t bitOffset, uint64_t bitWidth) {
-  if (NativeRangeSync *sync = context->nativeRangeSync.get();
-      sync && !context->stateValue.shared())
-    sync->markBits(bitOffset, bitWidth);
+  if (!context->stateValue.shared())
+    if (NativeRangeSync *sync = context->nativeRangeSync.get())
+      sync->markBits(bitOffset, bitWidth);
 }
 // Brackets a call into generated code that may store into the generated
 // planes: an actor's entries, the NBA commit, or any other generated entry
@@ -29,6 +29,7 @@ inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
 enum class NativeWriter { Actor, NBACommit, Open };
 class NativeWriterScope {
 public:
+  __attribute__((always_inline))
   NativeWriterScope(talos_rt_context *context, NativeWriter writer,
                     uint32_t actorSlot = UINT32_MAX)
       : context(context),
@@ -43,7 +44,7 @@ public:
   }
   NativeWriterScope(const NativeWriterScope &) = delete;
   NativeWriterScope &operator=(const NativeWriterScope &) = delete;
-  ~NativeWriterScope() {
+  __attribute__((always_inline)) ~NativeWriterScope() {
     if (!sync)
       return;
     bool separated = !context->stateValue.shared();

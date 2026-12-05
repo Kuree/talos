@@ -359,6 +359,8 @@ struct SchedulerRunOptions {
   // Use trailing padding: exceeding 16 bytes makes AArch64 pass the whole
   // options argument indirectly, taxing off/read calls as well.
   bool stopBeforeUnscopedActors = false;
+  // The running native writers are suspended for this run (NativeRangeSync.h).
+  bool writersSuspended = false;
 };
 static_assert(sizeof(SchedulerRunOptions) <= 16);
 talos_rt_status runScheduler(talos_rt_context *context,
