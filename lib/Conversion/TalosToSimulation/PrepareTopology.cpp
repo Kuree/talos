@@ -1424,7 +1424,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     if (!isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
              semantic::SVClassTypeOp, semantic::SVGenericClassDefSymbolOp,
              semantic::SVSourceClassDefinitionSymbolOp,
-             semantic::SVSubroutineSymbolOp,
+             semantic::SVSubroutineSymbolOp, semantic::SVMethodPrototypeSymbolOp,
              semantic::SVSourceClassMethodSymbolOp,
              semantic::SVSourceClassConstraintSymbolOp,
              semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
@@ -1578,12 +1578,20 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       return VPIKind::Constraint;
     }
     if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(operation)) {
-      if (subroutine.getIsBuiltin().value_or(false))
+      if (subroutine.getIsBuiltin().value_or(false) ||
+          (preserveVPIMethodBindings &&
+           subroutine.getIsInterfaceExtern().value_or(false)))
         return std::nullopt;
       return subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task
                  ? VPIKind::Task
                  : VPIKind::Function;
     }
+    if (auto prototype = dyn_cast<semantic::SVMethodPrototypeSymbolOp>(operation))
+      return preserveVPIMethodBindings &&
+                     prototype.getIsInterfaceExtern().value_or(false) &&
+                     isa<semantic::SVInstanceBodySymbolOp>(prototype->getParentOp())
+                 ? std::optional(VPIKind::InterfaceTfDecl)
+                 : std::nullopt;
     if (isa<semantic::SVPropertySymbolOp>(operation))
       return VPIKind::PropertyDecl;
     if (isa<semantic::SVSequenceSymbolOp>(operation))
@@ -2042,6 +2050,18 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     if (auto parameter =
             dyn_cast<semantic::SVSourceTypeParameterSymbolOp>(source))
       addBoolean(70, static_cast<bool>(parameter.getIsLocalParamAttr()));
+    if (sourceKind == VPIKind::InterfaceTfDecl) {
+      auto prototype = cast<semantic::SVMethodPrototypeSymbolOp>(source);
+      constexpr uint32_t accessTypeProperty = 604;
+      constexpr uint32_t forkJoinAccess = 1;
+      constexpr uint32_t externAccess = 2;
+      uint32_t access = prototype.getIsForkJoin().value_or(false)
+                            ? forkJoinAccess
+                            : externAccess;
+      properties.push_back(sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(accessTypeProperty),
+          builder.getI32IntegerAttr(access)));
+    }
     if (auto constraint = dyn_cast<semantic::SVConstraintBlockSymbolOp>(source))
       properties.push_back(sim::VPIPropertyAttr::get(
           builder.getContext(), builder.getI32IntegerAttr(604), // vpiAccessType
@@ -2318,9 +2338,15 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         isa<semantic::SVConcurrentAssertionStatementOp>(source);
     const bool unnamedClocking =
         sourceKind == VPIKind::ClockingBlock && debugName.empty();
-    // IO views carry a local source name (LRM 66727–66732).
+    // IO views carry a local source name (LRM 66727–66732). Interface
+    // task/function declarations expose only access and implementation
+    // relations (LRM 66408–66421).
+    bool interfacePrototype = sourceKind == VPIKind::InterfaceTfDecl;
+    if (interfacePrototype)
+      debugName = {};
     const bool localDeclaration = sourceKind == VPIKind::ClockingIODecl ||
-                                  sourceKind == VPIKind::IODecl;
+                                  sourceKind == VPIKind::IODecl ||
+                                  interfacePrototype;
     if (unnamedPrimitive || unnamedAssertion || unnamedClocking ||
         localDeclaration)
       hierarchy = {};
@@ -6716,6 +6742,50 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       sim::set<sim::metadata::VpiDeclaredType>(conversion, *converted);
   });
   VPIExpressionMaterializer expressions(design, descriptors, builder);
+  if (preserveVPIMethodBindings) {
+    // Slang supplies exact provider symbols after elaborating all modport
+    // exports. A synthetic dispatch stub is never a provider (LRM 66408–66421).
+    llvm::DenseMap<StringAttr, Operation *> providerSymbols;
+    llvm::DenseMap<Operation *, SmallVector<sim::SimVPIObjectAnchorOp>>
+        prototypesByProvider;
+    for (Operation *source : anchorSources)
+      if (auto routine = dyn_cast<semantic::SVSubroutineSymbolOp>(source))
+        providerSymbols.try_emplace(routine.getSymNameAttr(), source);
+    for (Operation *source : anchorSources) {
+      auto owner = anchorDeclarations.lookup(source);
+      if (owner.getVpiKind() != uint32_t(VPIKind::InterfaceTfDecl))
+        continue;
+      auto prototype = cast<semantic::SVMethodPrototypeSymbolOp>(source);
+      for (Attribute attribute : prototype.getExternImplementationSymbols()) {
+        auto reference = cast<SymbolRefAttr>(attribute);
+        Operation *provider = providerSymbols.lookup(reference.getLeafReference());
+        if (!provider) {
+          prototype.emitOpError("VPI interface prototype has no exact implementation ")
+              << reference;
+          return failure();
+        }
+        prototypesByProvider[provider].push_back(owner);
+      }
+    }
+    // The LRM leaves this order unspecified. Follow elaborated declaration
+    // order, independent of Slang's linked-list order.
+    llvm::DenseMap<Operation *, uint32_t> nextProvider;
+    for (Operation *source : anchorSources) {
+      auto found = prototypesByProvider.find(source);
+      if (found == prototypesByProvider.end())
+        continue;
+      auto provider = anchorDeclarations.lookup(source);
+      auto target = sim::VPIObjectRefAttr::get(
+          builder.getContext(), FlatSymbolRefAttr::get(provider));
+      for (auto prototype : found->second)
+        sim::SimVPIRelationDeclOp::create(
+            builder, prototype.getLoc(),
+            sim::VPIObjectRefAttr::get(builder.getContext(),
+                                       FlatSymbolRefAttr::get(prototype)),
+            provider.getVpiKind(), sim::VPIRelationMode::Iterate,
+            nextProvider[prototype]++, target);
+    }
+  }
   auto connectClockingBlock = [&](sim::SimVPIObjectAnchorOp owner,
                                   sim::SimVPIObjectAnchorOp clock,
                                   reflection::VPIRelationKind selector) {

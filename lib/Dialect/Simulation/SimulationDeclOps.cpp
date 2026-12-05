@@ -1288,9 +1288,9 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       }
     if (requiredProperties != (path ? 3u : 2u))
       return emitOpError("specify path inventory is missing fixed properties");
-  } else if (anchorKind == Kind::IODecl) {
+  } else if (anchorKind == Kind::IODecl || anchorKind == Kind::InterfaceTfDecl) {
     if (!getHierarchicalName().empty() || !getParentAttr() || getBackingAttr() ||
-        getDebugName().empty())
+        (anchorKind == Kind::IODecl) == getDebugName().empty())
       return emitOpError("requires a lexical declaration with its public name only");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
@@ -1353,6 +1353,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::ClockingBlock:
   case Kind::ClockingIODecl:
   case Kind::IODecl:
+  case Kind::InterfaceTfDecl:
   case Kind::GenScope:
   case Kind::PropertyDecl:
   case Kind::PropertySpec:
@@ -1857,6 +1858,9 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::IODecl:
       legal = parentKind == Kind::Modport;
+      break;
+    case Kind::InterfaceTfDecl:
+      legal = parentKind == Kind::Interface;
       break;
     // IEEE 1800-2023 39.3.1: a named concurrent assertion belongs to the
     // module, interface, program or generate scope that declares it.
