@@ -2711,6 +2711,8 @@ struct NativeOwnerRevocationState {
   std::vector<uint8_t> rootHeld;
   std::vector<uint32_t> ownerHolds;
   std::vector<uint32_t> unitHolds;
+  // Owners with a nonzero hold.
+  uint32_t transferredOwners = 0;
   bool unscopedHeld = false;
   bool allHeld = false;
   uint64_t transfers = 0;

@@ -135,6 +135,7 @@ void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
   if (hold ? holds++ != 0 : --holds != 0)
     return;
   setBit(table.revoked, owner, hold);
+  state.transferredOwners += hold ? 1 : -1;
   for (uint32_t index = table.unit_starts[owner];
        index != table.unit_starts[owner + 1]; ++index) {
     uint32_t unit = table.units[index];
@@ -212,21 +213,26 @@ void talos_rt_owner_revocation_release_unlocked(talos_rt_context *context) {
   context->nativeOwnerRevocation.reset();
 }
 
+bool talos_rt_owner_revocation_any_transferred(
+    const talos_rt_context *context) {
+  const NativeOwnerRevocationState *state =
+      context ? context->nativeOwnerRevocation.get() : nullptr;
+  return state && state->transferredOwners != 0;
+}
+
 void talos_rt_owner_revocation_report_unlocked(
     const talos_rt_context *context) {
   const NativeOwnerRevocationState *state =
       context ? context->nativeOwnerRevocation.get() : nullptr;
   if (!state)
     return;
-  uint32_t revoked = 0;
-  for (uint32_t holds : state->ownerHolds)
-    revoked += holds != 0;
   // Owners with an incomplete source summary (UNSCOPED rows) leave native
   // execution on any disturbance, not just one of their own roots.
   std::fprintf(stderr,
                "talos-owner-revocation owners=%u unscoped=%zu revoked=%u "
                "transfers=%" PRIu64 " rejoins=%" PRIu64 "\n",
-               state->table->owner_count, state->unscopedOwners.size(), revoked,
+               state->table->owner_count, state->unscopedOwners.size(),
+               state->transferredOwners,
                state->transfers, state->rejoins);
 }
 

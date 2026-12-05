@@ -11,18 +11,18 @@
 // after the slot's NBA region has run, so the slot takes another pass:
 // "while (any region in [Active ... Pre-Postponed] is nonempty)" (4.5,
 // lrm-2023.txt:3774). It lands in that pass (4.4.3.3, lrm-2023.txt:3629), and
-// the rising edge at 25 samples the new d. The design's clock runs in a
-// generated clock loop that does not share the runtime's calendar: after the
-// step that committed q, it hands the slot back while the put is due, and is
-// prepared again (DIAG). The bytecode twin is
-// vpi-put-value-change-periodic-bytecode.test.
+// the rising edge at 25 samples the new d. The watch transfers s's writer to
+// its source route, so the runtime runs each slot instead of the design's
+// generated clock loop (DIAG; see vpi-owner-revocation-periodic.sv). The
+// bytecode twin is vpi-put-value-change-periodic-bytecode.test.
 // CHECK: s t=0 s=100
 // CHECK-NEXT: s t=5 s=101
 // CHECK-NEXT: s t=15 s=102
 // CHECK-NEXT: s t=25 s=103
 // CHECK-NEXT: s t=35 s=104
 // CHECK-NEXT: final d=20 q=4 seen='{5, 5, 20, 20}
-// DIAG: periodic_preparations=2 periodic_clocks_high_water=
+// DIAG: talos-owner-transfer owner=0 reason=watch time=0
+// DIAG-NEXT: talos-periodic-reject=dirty-environment
 
 //--- design.sv
 module top;

@@ -24,6 +24,8 @@ void talos_rt_owner_revocation_roots_cleared_unlocked(
     const char *reason);
 // Unbind at plan release, clearing the generated bitsets for a later install.
 void talos_rt_owner_revocation_release_unlocked(talos_rt_context *context);
+// Whether any owner runs its source route now.
+bool talos_rt_owner_revocation_any_transferred(const talos_rt_context *context);
 // One summary line for the signal diagnostics report.
 void talos_rt_owner_revocation_report_unlocked(const talos_rt_context *context);
 

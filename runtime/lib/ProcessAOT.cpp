@@ -111,14 +111,24 @@ bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
       !context->nativeConditionalSignalWaiters.empty() ||
       !context->designConditionalSignalWaiters.empty())
     return false;
+  // A transferred owner runs its source route, which queues its NBA updates
+  // with the runtime (OwnerRevocation.cpp). An exclusive loop commits only
+  // generated updates, so the runtime runs each slot while an owner is
+  // transferred. A shared loop completes each NBA barrier with the runtime
+  // (talos_rt_v1_scheduler_complete_eval_nba), which commits those updates in
+  // the same batch (IEEE 1800-2023 4.5, lrm-2023.txt:3774).
+  const auto *plan = context->nativeSchedulePlan;
+  bool shared =
+      plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC);
+  if (!shared && talos_rt_owner_revocation_any_transferred(context))
+    return false;
   if (!context->activeComputedObserverWaiterCount)
     return true;
   // Shared periodic execution enters Preponed before every edge and drains
   // the runtime regions before advancing time. Its certified, individually
   // published disable inputs therefore keep their ordinary subscriptions
   // throughout the clock loop (1800-2023 4.4.2, 16.5.1, 16.12).
-  const auto *plan = context->nativeSchedulePlan;
-  return plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
+  return shared &&
          (plan->flags & TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS) &&
          context->stateValue.shared() && nativeFanoutEnvironmentClean(context);
 }
