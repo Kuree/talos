@@ -832,12 +832,28 @@ struct VPIState {
   std::atomic<bool> acting{false};
   const void *simulationThread = nullptr;
   VPILiveState live{this};
+  // The roots on which a first native value-change watch was registered in
+  // the time slot watchHandoffTime, until the slot's Post-NBA point, from
+  // code that may run beneath generated code (not at a region boundary, see
+  // callbackAtRegionBoundary). That generated code may hold NBA updates of
+  // such a root that it staged before the root's writers began to publish,
+  // and its NBA commit stores them without publishing them. The point
+  // delivers any such change (deliverWatchHandoffs).
+  std::vector<uint64_t> watchHandoffRoots;
+  uint64_t watchHandoffTime = 0;
 };
 
 vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data);
 PLI_INT32 removeValueChangeCallback(VPIState *state, __vpiHandle *handle);
 vpiHandle valueChangeObject(VPIState *state, VPIValueChangeBinding &binding);
 bool deliverValueChanges(VPIState *state, bool applicationReturned);
+/// Whether the running callback runs at a region boundary of the time slot,
+/// with no generated continuation on the stack: a time callback
+/// (cbAfterDelay, cbNextSimTime, cbAtStartOfSimTime) in Pre-Active, before
+/// the slot's Active events, a cbReadWriteSynch callback in Post-NBA, or a
+/// cbAtEndOfSimTime callback in Pre-Postponed (IEEE 1800-2023 Table 4-1,
+/// 4.4.3.2, 4.4.3.4, 4.4.3.9).
+bool callbackAtRegionBoundary(const VPIState *state);
 void shutdownValueChangeCallbacks(VPIState *state);
 
 // Share the existing cold reset/signal gates. Ordinary timer callbacks with
@@ -2096,9 +2112,16 @@ bool scheduledPutDue(const VPIState *state, uint64_t now) {
          state->scheduledPutQueue.begin()->first <= now;
 }
 
-/// The earliest synchronization point: a synchronization callback, or a
-/// scheduled put, which lands where the Pre-NBA callbacks run (see
-/// applyScheduledPuts).
+/// Whether the new watches' hand-off (VPIState::watchHandoffRoots) is due by
+/// `now`.
+bool watchHandoffDue(const VPIState *state, uint64_t now) {
+  return !state->watchHandoffRoots.empty() && state->watchHandoffTime <= now;
+}
+
+/// The earliest synchronization point: a synchronization callback, a
+/// scheduled put, due where the Pre-NBA callbacks run (see
+/// applyScheduledPuts), or the new watches' hand-off, due where the Post-NBA
+/// callbacks run.
 void refreshSyncCallbackDeadline(VPIState *state) {
   std::optional<uint64_t> next;
   if (!state->syncCallbacks.empty())
@@ -2106,8 +2129,29 @@ void refreshSyncCallbackDeadline(VPIState *state) {
   if (!state->scheduledPutQueue.empty() &&
       (!next || state->scheduledPutQueue.begin()->first < *next))
     next = state->scheduledPutQueue.begin()->first;
+  if (!state->watchHandoffRoots.empty() &&
+      (!next || state->watchHandoffTime < *next))
+    next = state->watchHandoffTime;
   state->context->nextVPISyncCallback = next;
   refreshVPIHandoffHook(state->context);
+}
+
+/// Delivers to the watches of VPIState::watchHandoffRoots the change of their
+/// roots since each was registered or last delivered: a watch was registered
+/// before the slot's NBA updates, so it receives their changes (IEEE
+/// 1800-2023 38.36.1, cbValueChange "After value change on some variables").
+/// The runtime imported the generated planes on its way to this point.
+talos_rt_status deliverWatchHandoffs(VPIState *state) {
+  auto *context = state->context;
+  std::vector<uint64_t> roots;
+  roots.swap(state->watchHandoffRoots);
+  refreshSyncCallbackDeadline(state);
+  for (uint64_t root : roots)
+    if (!talos_rt_vpi_capture_change_unlocked(context, root))
+      return context->schedulerStatus;
+  if (!deliverValueChanges(state, false))
+    return context->schedulerStatus;
+  return TALOS_RT_OK;
 }
 
 void acquireObservationDemand(VPIState *state, PLI_INT32 reason) {
@@ -9487,19 +9531,22 @@ void eraseScheduledPut(VPIState *state, uint64_t id) {
 // serve nothing. A worker thread acting for the simulation inside such a
 // callback (docs/vpi.md) makes its put from the same point, which
 // activeTimeReason records.
-bool scheduledPutNeedsLease(const VPIState *state, uint64_t dueTime) {
-  if (dueTime != state->context->schedulerTime)
-    return true;
+bool callbackAtRegionBoundary(const VPIState *state) {
   switch (state->activeTimeReason) {
   case cbAfterDelay:
   case cbNextSimTime:
   case cbAtStartOfSimTime:
   case cbReadWriteSynch:
   case cbAtEndOfSimTime:
-    return false;
-  default:
     return true;
+  default:
+    return false;
   }
+}
+
+bool scheduledPutNeedsLease(const VPIState *state, uint64_t dueTime) {
+  return dueTime != state->context->schedulerTime ||
+         !callbackAtRegionBoundary(state);
 }
 
 // Holds the observation demand while any pending put needs it
@@ -11394,6 +11441,8 @@ bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage) {
   const uint64_t now = context->schedulerTime;
   if (stage == TALOS_RT_VPI_SYNC_PRE_NBA && scheduledPutDue(state, now))
     return true;
+  if (stage == TALOS_RT_VPI_SYNC_POST_NBA && watchHandoffDue(state, now))
+    return true;
   const auto &callbacks = state->syncCallbacks;
   if (callbacks.empty() || std::get<0>(*callbacks.begin()) > now)
     return false;
@@ -11432,6 +11481,15 @@ talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
   if (stage == TALOS_RT_VPI_SYNC_READ_ONLY &&
       talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_END_TIME))
     stage = TALOS_RT_VPI_SYNC_END_TIME;
+  // The slot's NBA updates are done (4.4.3.4): the new watches receive the
+  // changes generated code made without publishing them, before the Post-NBA
+  // callbacks run.
+  if (stage == TALOS_RT_VPI_SYNC_POST_NBA &&
+      watchHandoffDue(state, context->schedulerTime))
+    if (talos_rt_status status = deliverWatchHandoffs(state);
+        status != TALOS_RT_OK || context->destroyPending ||
+        context->schedulerFinishRequested.load(std::memory_order_relaxed))
+      return status;
   std::vector<uint64_t> due;
   TALOS_RT_TRY {
     for (const auto &[dueTime, entryStage, id] : state->syncCallbacks) {
@@ -22194,6 +22252,11 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     if (!result)
       return nullptr;
     rollback.token = stored->publicToken = reinterpret_cast<uintptr_t>(result);
+    const bool handsOff = observedRun && root.registrations == 1 &&
+                          state->phase == VPIPhase::Running &&
+                          !callbackAtRegionBoundary(state);
+    if (handsOff)
+      state->watchHandoffRoots.reserve(state->watchHandoffRoots.size() + 1);
     if (observedRun && root.registrations == 1) {
       std::vector<uint32_t> roots, actors;
       auto status = talos_rt_observe_writers_unlocked(
@@ -22208,6 +22271,17 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       root.watchedRoots = std::move(roots);
       root.watchedActors = std::move(actors);
       root.resolvedNet = target.isNet;
+      // From now on the writers publish each change, but an update that
+      // generated code beneath this registration staged before it still
+      // commits unpublished (VPIState::watchHandoffRoots).
+      if (handsOff) {
+        const uint64_t now = state->context->schedulerTime;
+        if (state->watchHandoffTime != now)
+          state->watchHandoffRoots.clear();
+        state->watchHandoffRoots.push_back(root.offset);
+        state->watchHandoffTime = now;
+        refreshSyncCallbackDeadline(state);
+      }
     }
     rollback.demand = true;
     acquireObservationDemand(state, cbValueChange);
