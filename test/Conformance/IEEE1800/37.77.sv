@@ -1,6 +1,5 @@
 // CLAUSE: Disables: vpiDisable names its task or named block through vpiExpr, disable fork is vpiDisableFork, and each stopped its target
-// XFAIL: *
-// vpiExpr is null on vpiDisable: the disabled task or block is not retained; the statement kinds and their execution work.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.77/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

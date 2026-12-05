@@ -1,6 +1,5 @@
 // CLAUSE: Assignment: vpiBlocking, vpiOpType (vpiAssignmentOp or the combined operator), vpiLhs, vpiRhs, and delay, event or repeat control
-// XFAIL: *
-// vpiRhs is null on a compound assignment such as a += 2; vpiOpType and every other assignment's vpiRhs and control are right.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.64/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

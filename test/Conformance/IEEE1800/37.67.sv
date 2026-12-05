@@ -1,6 +1,5 @@
 // CLAUSE: Waits: wait has vpiCondition and vpiStmt, wait_order lists events through vpiCondition with vpiStmt and vpiElseStmt, wait fork
-// XFAIL: *
-// vpiCondition on vpiOrderedWait returns nothing: the events of wait_order are not retained; wait, wait fork and the actions work.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.67/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

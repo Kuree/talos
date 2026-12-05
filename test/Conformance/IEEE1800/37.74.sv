@@ -1,6 +1,5 @@
 // CLAUSE: For: vpiForInitStmt and vpiForIncStmt lists, vpiCondition, vpiStmt and vpiLocalVarDecls, with and without a declared loop variable
-// XFAIL: *
-// vpiCondition is null on a for loop that declares its variable, for (int j = 0; j < 2; ...); a loop over module variables is right.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.74/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
