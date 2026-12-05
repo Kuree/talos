@@ -7067,6 +7067,20 @@ SmallVector<uint8_t> serializeDesignDatabase(
       }
       resolvedNetRuns.push_back({objectIndex, *netType, firstBit, bitCount});
     };
+    constexpr uint32_t interconnectNetType = 16;
+    auto commonTypedNetType =
+        [&](ArrayRef<analysis::NetBit> bits) -> std::optional<uint32_t> {
+      std::optional<uint32_t> type;
+      for (analysis::NetBit bit : bits) {
+        std::optional<uint32_t> candidate = declaredNetType(bit.net);
+        if (candidate == interconnectNetType)
+          continue;
+        if (!candidate || (type && type != candidate))
+          return std::nullopt;
+        type = candidate;
+      }
+      return type;
+    };
     ArrayRef<analysis::NetBit> connected = connectivity.getConnectedBits();
     for (const auto &[netID, entry] : netObjects) {
       sim::SimNetDeclOp net = entry.first;
@@ -7075,6 +7089,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       if (!width)
         continue;
       std::optional<uint32_t> ownType = declaredNetType(netID);
+      if (ownType == interconnectNetType)
+        ownType.reset();
       auto bit = std::lower_bound(connected.begin(), connected.end(),
                                   analysis::NetBit{netID, 0});
       uint64_t position = 0;
@@ -7093,14 +7109,18 @@ SmallVector<uint8_t> serializeDesignDatabase(
                    dominance.kind == analysis::NetDominanceKind::Ambiguous) {
           ArrayRef<analysis::NetBit> dominators =
               connectivity.getDominatingBits(*bit);
-          for (analysis::NetBit dominator : dominators) {
-            std::optional<uint32_t> candidate = declaredNetType(dominator.net);
-            if (!candidate || (resolvedType && resolvedType != candidate)) {
-              resolvedType.reset();
-              break;
-            }
-            resolvedType = candidate;
-          }
+          // A generic interconnect contributes connectivity but cannot
+          // supply the post-elaboration type (LRM lines 49364–49373). The
+          // execution graph can terminate at its wire-shaped descriptor.
+          // If all sinks are generic, use the component's common typed
+          // declaration. A component without a unique family has no run.
+          bool genericSinks =
+              !dominators.empty() &&
+              llvm::all_of(dominators, [&](auto dominator) {
+                return declaredNetType(dominator.net) == interconnectNetType;
+              });
+          resolvedType = commonTypedNetType(
+              genericSinks ? connectivity.getComponent(*bit) : dominators);
         }
         appendResolvedRun(objectIndex, bit->offset, 1, resolvedType);
         position = bit->offset + 1;
