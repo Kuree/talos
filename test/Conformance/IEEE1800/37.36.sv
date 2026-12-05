@@ -1,6 +1,5 @@
 // CLAUSE: UDP: a UDP instance and its definition give the comb or sequential type, input count, table entries, initial statement and output value
-// XFAIL: *
-// UDP definitions and instances report def=null and value=z
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.36/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe
