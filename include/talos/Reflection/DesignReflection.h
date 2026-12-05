@@ -110,6 +110,9 @@ inline constexpr bool processMatchesGenerateScope(std::string_view process,
   return !process.empty();
 }
 
+// Static IO declarations store their exact vpiDirection in the low bits.
+inline constexpr uint16_t staticIODirectionMask = UINT16_C(7);
+
 // Assertion formals and clocking IO encode IEEE 1800-2023 37.48, 37.51 and
 // 37.53 directions in StaticObject.Flags. The property-formal input bit is
 // unchanged.

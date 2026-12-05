@@ -998,6 +998,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
                 staticFlags |= bits.value;
             }
           }
+      if (auto direction = sim::get<sim::metadata::VpiIODirection>(anchor))
+        staticFlags |= static_cast<uint16_t>(direction.getValue());
+      if (compact && anchor.getVpiKind() == uint32_t(VPIObjectKind::IODecl))
+        name = anchor.getDebugName().str();
       if (compact && localDirection) {
         // Formal and clocking IO names are local to their declarations.
         name = anchor.getDebugName().str();
@@ -1542,10 +1546,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
   }
   // Preserve ambiguous hierarchy names in the full object table, where
   // relation-only objects retain a display name independently of the index.
-  // Assertion formals and locals store unqualified source identifiers.
+  // Local declaration names do not participate in hierarchy lookup.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
     return !object.name.empty() && !isVPICompilationUnitName(object.name) &&
            object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
+           object.vpiKind != uint32_t(VPIObjectKind::IODecl) &&
            !hasVPILocalDeclarationDirection(object.vpiKind) &&
            !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
   };
@@ -6816,7 +6821,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return failure();
       if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation);
           anchor &&
-          (exactKind == static_cast<uint32_t>(VPIObjectKind::Parameter) ||
+          (exactKind == static_cast<uint32_t>(VPIObjectKind::IODecl) ||
+           exactKind == static_cast<uint32_t>(VPIObjectKind::Parameter) ||
            exactKind == static_cast<uint32_t>(VPIObjectKind::SpecParam) ||
            exactKind == static_cast<uint32_t>(VPIObjectKind::Task) ||
            exactKind == static_cast<uint32_t>(VPIObjectKind::Function) ||

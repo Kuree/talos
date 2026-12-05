@@ -730,6 +730,7 @@ using VpiTimingCheckWritePolicy =
     TalosSimulationDialect::VpiTimingCheckWritePolicyAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;
 using VpiDeclaredType = TalosSimulationDialect::VpiDeclaredTypeAttrHelper;
+using VpiIODirection = TalosSimulationDialect::VpiIoDirectionAttrHelper;
 using VpiEnumTypespec = TalosSimulationDialect::VpiEnumTypespecAttrHelper;
 using VpiStringConstant = TalosSimulationDialect::VpiStringConstantAttrHelper;
 using VpiExpressionMemberIndex =

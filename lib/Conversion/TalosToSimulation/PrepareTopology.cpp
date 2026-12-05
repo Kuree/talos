@@ -1430,7 +1430,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
              semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
              semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
              semantic::SVClockingBlockSymbolOp, semantic::SVClockVarSymbolOp,
-             semantic::SVModportSymbolOp, semantic::SVVariableSymbolOp,
+             semantic::SVModportSymbolOp, semantic::SVModportPortSymbolOp,
+             semantic::SVVariableSymbolOp,
              semantic::SVParameterSymbolOp, semantic::SVSpecparamSymbolOp,
              semantic::SVTypeParameterSymbolOp,
              semantic::SVSourceTypeParameterSymbolOp,
@@ -1602,6 +1603,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     if (isa<semantic::SVClockVarSymbolOp>(operation))
       return preserveVPIMethodBindings ? std::optional(VPIKind::ClockingIODecl)
                                        : std::nullopt;
+    if (isa<semantic::SVModportPortSymbolOp>(operation))
+      return preserveVPIMethodBindings ? std::optional(VPIKind::IODecl)
+                                       : std::nullopt;
     if (isa<semantic::SVModportSymbolOp>(operation))
       return VPIKind::Modport;
     if (isa<semantic::SVVariableSymbolOp>(operation)) {
@@ -1661,7 +1665,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<std::pair<Operation *, ArrayAttr>> importSources;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
-      clockingExpressions;
+      clockingExpressions, modportExpressions;
   SmallVector<std::tuple<Operation *, sim::SimVPIObjectAnchorOp,
                          reflection::VPIRelationKind>>
       clockingSkews;
@@ -2314,13 +2318,16 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         isa<semantic::SVConcurrentAssertionStatementOp>(source);
     const bool unnamedClocking =
         sourceKind == VPIKind::ClockingBlock && debugName.empty();
-    bool clockingIO = sourceKind == VPIKind::ClockingIODecl;
-    if (unnamedPrimitive || unnamedAssertion || unnamedClocking || clockingIO)
+    // IO views carry a local source name (LRM 66727–66732).
+    const bool localDeclaration = sourceKind == VPIKind::ClockingIODecl ||
+                                  sourceKind == VPIKind::IODecl;
+    if (unnamedPrimitive || unnamedAssertion || unnamedClocking ||
+        localDeclaration)
       hierarchy = {};
     else if (hierarchy.empty() && parent)
       hierarchy = getHierarchyName(parent);
     if (hierarchy.empty() && !unnamedPrimitive && !unnamedAssertion &&
-        !unnamedClocking && !clockingIO) {
+        !unnamedClocking && !localDeclaration) {
       emitError(getSemanticLocation(source))
           << "VPI source object is missing a hierarchy name";
       invalid = true;
@@ -2357,6 +2364,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         if (parameter.getHasExplicitRangeAttr())
           hasExplicitParameterRange = builder.getUnitAttr();
     }
+    auto modportPort = dyn_cast<semantic::SVModportPortSymbolOp>(source);
     sim::SimVPIObjectAnchorOp anchor = sim::SimVPIObjectAnchorOp::create(
         builder, getSemanticLocation(source),
         anchorSymbols.lookup(source).getValue(), inventoryId,
@@ -2411,6 +2419,44 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             source))
       addParameterView(source, anchor);
     anchorDeclarations[source] = anchor;
+    if (modportPort) {
+      // The modport view owns its own IO name and direction (LRM 66400–66404,
+      // 66727–66732 and 66745–66753).
+      auto direction =
+          modportPort->getAttrOfType<semantic::SVArgumentDirectionAttr>(
+              "direction");
+      if (!direction) {
+        modportPort.emitOpError("has no source direction for VPI reflection");
+        invalid = true;
+        continue;
+      }
+      auto ioDirection = sim::VPIIODirection::Undefined;
+      switch (direction.getValue()) {
+      case semantic::SVArgumentDirection::In:
+        ioDirection = sim::VPIIODirection::Input;
+        break;
+      case semantic::SVArgumentDirection::Out:
+        ioDirection = sim::VPIIODirection::Output;
+        break;
+      case semantic::SVArgumentDirection::InOut:
+        ioDirection = sim::VPIIODirection::InOut;
+        break;
+      case semantic::SVArgumentDirection::Ref:
+        ioDirection = sim::VPIIODirection::Ref;
+        break;
+      }
+      sim::set<sim::metadata::VpiIODirection>(
+          anchor, sim::VPIIODirectionAttr::get(builder.getContext(), ioDirection));
+      sim::SimVPIRelationDeclOp::create(
+          builder, anchor.getLoc(),
+          sim::VPIObjectRefAttr::get(builder.getContext(),
+                                     FlatSymbolRefAttr::get(anchor)),
+          uint32_t(VPIKind::Modport), sim::VPIRelationMode::Handle, 0,
+          sim::VPIObjectRefAttr::get(
+              builder.getContext(), anchorSymbols.lookup(parent)));
+      if (Operation *expression = getSingleRegionRoot(modportPort.getBody()))
+        modportExpressions.emplace_back(expression, anchor);
+    }
     if (preserveVPIMethodBindings)
       if (auto clock = sim::get<sim::metadata::VpiDefaultClocking>(source))
         defaultClocks.push_back({anchor, clock});
@@ -3230,6 +3276,23 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     }
     return *layers;
   };
+
+  for (Operation *source : anchorSources) {
+    if (!isa<semantic::SVModportPortSymbolOp>(source))
+      continue;
+    // The semantic type still carries authored integral flavors under
+    // two-state projection. Normalized storage types have erased them.
+    auto type = source->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type)
+      return source->emitError("modport IO declaration has no source type"),
+             failure();
+    auto semantic = makeVPITypeSemantics(
+        type.getValue(), getSemanticLocation(source), typedefLayersFor(source),
+        source);
+    if (failed(semantic))
+      return failure();
+    anchorDeclarations.lookup(source).setVpiTypeAttr(*semantic);
+  }
 
   // Preserve canonical types and typedef aliases on assertion declarations.
   auto recordAssertionDeclarationTypes = [&](Operation *declaration) {
@@ -6626,7 +6689,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   for (auto [owner, clock] : globalClocks)
     connectClockingBlock(owner, clock,
                          reflection::VPIRelationKind::GlobalClockingRel);
-  auto emitClockingExpression = [&](Operation *source,
+  auto emitAnchorExpression = [&](Operation *source,
                                     sim::SimVPIObjectAnchorOp anchor,
                                     reflection::VPIRelationKind selector) {
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
@@ -6644,15 +6707,17 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
           sim::VPIRelationMode::Handle, 0, (*resolved)->reference);
   };
   for (auto [event, anchor] : clockingEvents)
-    emitClockingExpression(event, anchor,
+    emitAnchorExpression(event, anchor,
                            reflection::VPIRelationKind::ClockingEventRel);
   // IEEE 1800-2023 37.48 detail 4. The bound expression can refer to a
   // signal whose name differs from the clocking IO declaration.
   for (auto [expression, anchor] : clockingExpressions)
-    emitClockingExpression(expression, anchor,
+    emitAnchorExpression(expression, anchor,
                            reflection::VPIRelationKind::ExprRel);
   for (auto [delay, anchor, selector] : clockingSkews)
-    emitClockingExpression(delay, anchor, selector);
+    emitAnchorExpression(delay, anchor, selector);
+  for (auto [expression, anchor] : modportExpressions)
+    emitAnchorExpression(expression, anchor, reflection::VPIRelationKind::ExprRel);
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),

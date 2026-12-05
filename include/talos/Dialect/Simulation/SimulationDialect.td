@@ -655,6 +655,7 @@ def TalosSimulationDialect : Dialect {
     // Exact declaration and remapped source type retained until unit lowering.
     "::mlir::FlatSymbolRefAttr":$vpi_local,
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,
+    "::talos::sim::VPIIODirectionAttr":$vpi_io_direction,
     // Exact owning enum typespec for a constant expression occurrence.
     "::mlir::FlatSymbolRefAttr":$vpi_enum_typespec,
     // A constant expression occurrence written as a string literal (IEEE

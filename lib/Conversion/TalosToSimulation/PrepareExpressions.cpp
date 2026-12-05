@@ -2192,7 +2192,8 @@ VPIExpressionMaterializer::resolveImpl(
   auto legal = [lexicalAssertion](uint32_t sourceKind, uint32_t selector,
                                   sim::VPIRelationMode mode,
                                   uint32_t targetKind, bool lexical,
-                                  bool projectedMatch = false) {
+                                  bool projectedMatch = false,
+                                  bool staticIO = false) {
     if (lexicalAssertion && projectedMatch &&
         reflection::isVPIFormalMatchItemSlot(
             sourceKind, selector, mode == sim::VPIRelationMode::Iterate,
@@ -2203,8 +2204,10 @@ VPIExpressionMaterializer::resolveImpl(
         mode == sim::VPIRelationMode::Handle
             ? reflection::VPITraversalMode::Handle
             : reflection::VPITraversalMode::Iterate);
+    using Automatic = reflection::VPIAutomaticRelation;
     return edge && !edge->statementContainment &&
-           edge->automaticRelation == reflection::VPIAutomaticRelation::None &&
+           (edge->automaticRelation == Automatic::None ||
+            (staticIO && edge->automaticRelation == Automatic::DefinitionMemberExpr)) &&
            (reflection::vpiObjectSetContains(edge->targets, targetKind) ||
             (lexicalAssertion &&
              reflection::isVPIAssertionFormalOperandSlot(
@@ -2256,8 +2259,11 @@ VPIExpressionMaterializer::resolveImpl(
                       : sim::VPIRelationMode::Handle,
             operation ? child : 0};
   };
+  const bool staticIO =
+      ownerKind == uint32_t(Kind::IODecl) &&
+      owner.getKind() == sim::VPIObjectRefKind::Symbol;
   if (!legal(ownerKind, selector, mode, plan[rootIndex].kind,
-             plan[rootIndex].letTemplate))
+             plan[rootIndex].letTemplate, false, staticIO))
     return unsupported();
   auto shape = [&](const Planned &node)
       -> std::optional<reflection::VPIIntegralExpressionShape> {

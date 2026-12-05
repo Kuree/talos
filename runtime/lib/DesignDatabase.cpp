@@ -208,6 +208,8 @@ uint32_t compactStaticCapabilities(const uint8_t *record) {
     return 0;
   if (isVPIClockingObject(kind))
     privateFlags |= clockingEdgeMask;
+  if (kind == uint16_t(VPIObjectKind::IODecl))
+    privateFlags |= staticIODirectionMask;
   if (kind == uint16_t(VPIObjectKind::Attribute))
     privateFlags |= attributeOnDefinition;
   if (kind == uint16_t(VPIObjectKind::ModPath))
@@ -9542,6 +9544,12 @@ bool validateDatabaseImpl(const Database &database) {
         return false;
       supportedFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
     }
+    if (vpiKind == uint32_t(VPIObjectKind::IODecl)) {
+      supportedFlags |= staticIODirectionMask;
+      if (!name || scopeIndex == UINT32_MAX ||
+          !staticObjectSemanticRoots[index] || flags > kVPIIODirectionRef)
+        return false;
+    }
     if (assertionFormal) {
       supportedFlags |= assertionFormalDirectionMask;
       if (name == 0 || !isVPIAssertionFormalDirection(
@@ -11851,9 +11859,14 @@ bool validateDatabaseImpl(const Database &database) {
           !relationBacked(target))
         return false;
       break;
+    case talos::reflection::VPIAutomaticRelation::DefinitionMemberExpr:
+      // Standalone declarations have explicit endpoints. Only virtual
+      // definition-member cursors reconstruct this relation from a binding.
+      if (sourceTable != talos::reflection::TableKind::StaticObject)
+        return false;
+      break;
     case talos::reflection::VPIAutomaticRelation::DefinitionMember:
     case talos::reflection::VPIAutomaticRelation::DefinitionMemberParent:
-    case talos::reflection::VPIAutomaticRelation::DefinitionMemberExpr:
     case talos::reflection::VPIAutomaticRelation::
         DefinitionMemberInstanceRelation:
     case talos::reflection::VPIAutomaticRelation::IndexedContainerLookup:
@@ -12970,6 +12983,8 @@ bool validateDatabaseImpl(const Database &database) {
             read16(database.data + offset + 28)) ||
         read16(database.data + offset + 28) ==
             uint32_t(talos::reflection::VPIObjectKind::Attribute) ||
+        read16(database.data + offset + 28) ==
+            uint32_t(talos::reflection::VPIObjectKind::IODecl) ||
         (read16(database.data + offset + 30) &
          TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
     // A compilation-unit name can be shared by multiple objects. New images
@@ -13788,6 +13803,22 @@ talos_rt_status designInfo(const Database &database,
     outInfo->kind = TALOS_RT_DESIGN_RECORD_STATIC_OBJECT;
     outInfo->capabilities = compactStaticCapabilities(record);
     uint16_t exactKind = read16(record + 28);
+    if (exactKind == uint16_t(talos::reflection::VPIObjectKind::IODecl)) {
+      // Both standalone and shared IO declaration views expose port shape.
+      outInfo->kind = TALOS_RT_DESIGN_RECORD_PORT;
+      outInfo->capabilities |=
+          uint32_t(read16(record + 30) & talos::reflection::staticIODirectionMask)
+          << TALOS_RT_DESIGN_CAP_IO_DIRECTION_SHIFT;
+      uint32_t packed = 0, root = 0;
+      if (!packedObjectReferenceForCursor(database, cursor.offset, packed) ||
+          !findSemanticRootBinding(database, packed, root))
+        return TALOS_RT_INVALID_DESIGN;
+      const uint8_t *type =
+          database.data + database.semanticTypes + uint64_t{root} * kSemanticTypeSize;
+      outInfo->range_left = readI64(type + 32);
+      outInfo->range_right = readI64(type + 40);
+      semanticPackedBitWidth(database, root, &outInfo->bit_width);
+    }
     const auto *descriptor = talos::reflection::findVPIObjectKind(exactKind);
     if (read32(record + 16) != 0 && descriptor &&
         (descriptor->families &

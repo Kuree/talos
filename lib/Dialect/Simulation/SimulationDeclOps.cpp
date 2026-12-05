@@ -1288,6 +1288,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       }
     if (requiredProperties != (path ? 3u : 2u))
       return emitOpError("specify path inventory is missing fixed properties");
+  } else if (anchorKind == Kind::IODecl) {
+    if (!getHierarchicalName().empty() || !getParentAttr() || getBackingAttr() ||
+        getDebugName().empty())
+      return emitOpError("requires a lexical declaration with its public name only");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
@@ -1348,6 +1352,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::Function:
   case Kind::ClockingBlock:
   case Kind::ClockingIODecl:
+  case Kind::IODecl:
   case Kind::GenScope:
   case Kind::PropertyDecl:
   case Kind::PropertySpec:
@@ -1536,8 +1541,17 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     if (!variable || variable->resultType != getVpiKind() || hasImmutableValue)
       return emitOpError("assertion local requires its exact declared type");
   }
-  if (anchorKind != Kind::TypeParameter && !assertionFormal &&
-      !assertionLocal && hasVPIType != hasImmutableValue)
+  auto ioDirection = get<metadata::VpiIODirection>(*this);
+  if (anchorKind == Kind::IODecl) {
+    if (!ioDirection || !getParentAttr() || !hasVPIType || hasImmutableValue ||
+        getBackingAttr())
+      return emitOpError("IO declaration requires its owner, source type, "
+                         "and direction");
+  } else if (ioDirection) {
+    return emitOpError("IO direction requires an IO declaration anchor");
+  }
+  if (anchorKind != Kind::TypeParameter && anchorKind != Kind::IODecl &&
+      !assertionFormal && !assertionLocal && hasVPIType != hasImmutableValue)
     return emitOpError(
         "immutable source type and value must be present together");
   if (getHasExplicitParameterRangeAttr() && anchorKind != Kind::Parameter)
@@ -1840,6 +1854,9 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::ClockingIODecl:
       legal = parentKind == Kind::ClockingBlock;
+      break;
+    case Kind::IODecl:
+      legal = parentKind == Kind::Modport;
       break;
     // IEEE 1800-2023 39.3.1: a named concurrent assertion belongs to the
     // module, interface, program or generate scope that declares it.
@@ -6745,9 +6762,15 @@ LogicalResult SimDesignOp::verifyRegions() {
       if (auto projection = dyn_cast_if_present<SimVPIExpressionDeclOp>(
               symbolDeclaration(relation.getSource())))
         formalMatchItem = bool(projection.getMatchedSubjectAttr());
+    auto sourceAnchor = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+        symbolDeclaration(relation.getSource()));
+    bool staticMemberExpression = sourceAnchor && !sourceAnchor.getBackingAttr() &&
+        edge && edge->automaticRelation ==
+                    reflection::VPIAutomaticRelation::DefinitionMemberExpr;
     if (!formalMatchItem &&
         (!edge || edge->statementContainment ||
          (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
+          !staticMemberExpression &&
           !(declaredNetConnection &&
             edge->automaticRelation ==
                 reflection::VPIAutomaticRelation::DirectPortConnection) &&
