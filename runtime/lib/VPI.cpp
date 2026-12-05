@@ -481,6 +481,7 @@ struct VPIScheduledPut {
   talos_rt_design_cursor_v1 storage{};
   talos_rt_design_info_v1 info{};
   std::vector<uint64_t> value, unknown;
+  std::optional<std::string> stringValue;
 };
 
 struct VPISystemTf {
@@ -9317,6 +9318,35 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
     reportWriteFailure(handle->owner, info, status);
 }
 
+void writeStringValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
+                      const talos_rt_design_info_v1 &info,
+                      uint64_t bitOffset, std::string_view bytes) {
+  talos_rt_context *context = handle->owner->context;
+  ContextTransaction transaction(context);
+  ManagedExecutionScope managed(context);
+  if (managed.getStatus() != TALOS_RT_OK || !managed.getLane()) {
+    setError(handle->owner, "managed string VPI write cannot enter GC scope",
+             vpiInternal);
+    return;
+  }
+  talos_rt_string_v1 value = 0;
+  ScopedManagedWordRoot root(managed.getLane(), &value);
+  talos_rt_status status = root.getStatus();
+  if (status == TALOS_RT_OK)
+    status = talos_rt_v1_string_create(managed.getLane(), bytes.data(),
+                                       bytes.size(), &value);
+  if (status == TALOS_RT_OK) {
+    {
+      ContextMutexLock lock(context);
+      if (!prepareVPIMutationUnlocked(handle->owner))
+        return;
+    }
+    status = talos_rt_write_design_string(context, storage, bitOffset, value);
+  }
+  if (status != TALOS_RT_OK)
+    reportWriteFailure(handle->owner, info, status);
+}
+
 // The time slot of a put with a delay mode: now plus the delay in `time`.
 // IEEE 1800-2023 38.34: "The delay time before the value is set shall be
 // stored in an s_vpi_time structure". A vpiSimTime delay counts simulation
@@ -9606,6 +9636,9 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
       VPICallScope vpiCallScope;
       if (put.target.namedEvent)
         (void)triggerNamedEvent(&put.object, vpiNoDelay);
+      else if (put.stringValue)
+        writeStringValue(&put.object, put.storage, put.info,
+                         put.target.bitOffset, *put.stringValue);
       else
         writeDecodedValue(&put.object, put.storage, put.info,
                           put.target.selection, put.target.bitOffset,
@@ -18517,14 +18550,6 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
              vpiNotice);
     return nullptr;
   }
-  // A string variable's storage holds a managed reference; storing a new
-  // string through VPI is not implemented, and decoding any value format into
-  // that slot would corrupt it.
-  if (writtenType == vpiStringVar) {
-    setError(handle->owner, "writes to string variables are not supported",
-             vpiNotice);
-    return nullptr;
-  }
   const bool sourceSelection = isSourceSelection(handle);
   const bool selection =
       handle->form == VPIObjectForm::Indexed || sourceSelection;
@@ -18598,6 +18623,51 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
                vpiNotice);
       return nullptr;
     }
+  }
+  if (writtenType == vpiStringVar) {
+    if ((classMember && !member.isStatic) ||
+        std::any_of(handle->selectionSteps.begin(),
+                    handle->selectionSteps.end(),
+                    [](const VPISelectionStep &step) {
+                      return step.managedContainer;
+                    })) {
+      setError(handle->owner,
+               "VPI string writes require a statically backed variable",
+               vpiNotice);
+      return nullptr;
+    }
+    if (!delayed && flags != vpiNoDelay) {
+      setError(handle->owner, "VPI string force and release are unsupported",
+               vpiNotice);
+      return nullptr;
+    }
+    if (!source || source->format != vpiStringVal || !source->value.str) {
+      setError(handle->owner, "VPI string writes require a vpiStringVal value");
+      return nullptr;
+    }
+    if (!delayed) {
+      writeStringValue(handle, storage, info, selectionOffset,
+                       source->value.str);
+      return nullptr;
+    }
+    VPIScheduledPut put;
+    if (!scheduledPutDueTime(handle, time, put.dueTime))
+      return nullptr;
+    put.target.storage = storage.offset;
+    put.target.selection = selection;
+    put.target.bitOffset = selectionOffset;
+    put.target.bitWidth = info.bit_width;
+    put.storage = storage;
+    put.info = info;
+    TALOS_RT_TRY {
+      put.object = *handle;
+      put.stringValue.emplace(source->value.str);
+    }
+    TALOS_RT_CATCH_ALL {
+      setError(handle->owner, "VPI scheduled event is out of memory", vpiSystem);
+      return nullptr;
+    }
+    return schedulePut(handle->owner, flags, std::move(put), returnEvent);
   }
   if (classMember && !member.isStatic && flags != vpiNoDelay) {
     setError(handle->owner, "class member writes require vpiNoDelay",

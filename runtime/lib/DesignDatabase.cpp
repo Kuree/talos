@@ -18318,6 +18318,63 @@ extern "C" talos_rt_status talos_rt_v1_design_write(
                      const_cast<uint64_t *>(unknown), bitWidth, true);
 }
 
+talos_rt_status talos_rt_write_design_string(talos_rt_context *context,
+                                             talos_rt_design_cursor_v1 cursor,
+                                             uint64_t bitOffset,
+                                             talos_rt_string_v1 value) {
+  constexpr uint64_t width = sizeof(value) * 8;
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  const Database *database = cachedDatabase(context);
+  const uint8_t *record = nullptr;
+  uint32_t kind = 0;
+  if (!database || !getRecord(*database, cursor.offset, record, kind) ||
+      kind != TALOS_RT_DESIGN_RECORD_STORAGE ||
+      (read32(record + 4) & TALOS_RT_DESIGN_CAP_WRITE) == 0)
+    return TALOS_RT_PERMISSION_DENIED;
+  uint64_t rootWidth = read64(record + 56);
+  if (bitOffset > rootWidth || width > rootWidth - bitOffset)
+    return TALOS_RT_INVALID_HANDLE;
+
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    uint64_t stateOffset = read64(record + 80) + bitOffset;
+    uint64_t handle =
+        talos_rt_canonical_state_handle_unlocked(context, stateOffset, width);
+    if (handle == UINT64_MAX)
+      return TALOS_RT_INVALID_HANDLE;
+    refreshCleanRootsFromGeneratedPlanesUnlocked(context, stateOffset, width);
+    talos_rt_aot_external_write_handle_unlocked(context, handle, stateOffset,
+                                                width, false);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
+    uint64_t stateBits = context->execution->state_bit_count;
+    uint8_t *plane =
+        context->nativeStateValue && context->nativeStateBitCount >= stateBits
+            ? context->nativeStateValue
+            : reinterpret_cast<uint8_t *>(context->stateValue.data());
+    // HDL assignments through a string ref already store a managed word
+    // and publish a transition only when the string contents change.
+    talos_rt_status status = talos_rt_v1_argument_ref_store(
+        context, plane, nullptr, stateBits, nullptr, handle, /*managed=*/0,
+        width, sizeof(value), /*four_state=*/0, TALOS_RT_ARGUMENT_VALUE_STRING,
+        &value, nullptr);
+    if (status != TALOS_RT_OK)
+      return status;
+    auto *feature = context->exactEvents.get();
+    if (feature && !feature->snapshots.empty()) {
+      auto flush = feature->snapshotFlush;
+      status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
+      if (status != TALOS_RT_OK)
+        context->schedulerStatus = status;
+    }
+    return context->schedulerStatus;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
+}
+
 extern "C" talos_rt_status talos_rt_v1_design_force(
     talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth) {

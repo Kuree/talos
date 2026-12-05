@@ -4882,6 +4882,10 @@ talos_rt_status talos_rt_read_state_word(talos_rt_context *context,
                                          uint64_t stateOffset, uint64_t width,
                                          bool fourState, uint64_t *value,
                                          uint64_t *unknown);
+talos_rt_status talos_rt_write_design_string(talos_rt_context *context,
+                                             talos_rt_design_cursor_v1 cursor,
+                                             uint64_t bitOffset,
+                                             talos_rt_string_v1 value);
 // Normalize a flat design-plane range to the stable identity used by native
 // waits and publications. The caller holds context->mutex.
 uint64_t

@@ -10,8 +10,9 @@
 // not. A 2-state target, even inside a 4-state variable, stores x and z as 0
 // (6.11.2). Writes Talos does not support yet (a tagged union member, which
 // would bypass its tag (7.3.2), forcing a selection, a selection of a class
-// member, and a string, whose storage is a managed reference) give a notice
-// and leave the object unchanged. vpiReturnEvent without a delay still writes
+// member) give a notice and leave the object unchanged. String puts assign
+// the string value while keeping neighboring array elements intact.
+// vpiReturnEvent without a delay still writes
 // and returns NULL. A bit put on a driven net holds while its driver is
 // re-evaluated to the same value (vec & f0 stays 00 when vec becomes 06) and
 // gives way when the driver changes (38.34).
@@ -72,8 +73,10 @@ endmodule
 // CHECK-NEXT: top.mixed.a=zx1: written
 // CHECK-NEXT: top.mixed_p.a=x1z0: written
 // CHECK-NEXT: top.whole_int=1z: written
-// CHECK-NEXT: top.names[0]=1: writes to string variables are not supported
-// CHECK-NEXT: top.name=1: writes to string variables are not supported
+// CHECK-NEXT: top.names[0]=xy: written
+// CHECK-NEXT: top.name=gh: written
+// CHECK-NEXT: top.names[0]=1: VPI string writes require a vpiStringVal value
+// CHECK-NEXT: top.name=1: VPI string writes require a vpiStringVal value
 // CHECK-NEXT: top.driven[3]=1: written
 // CHECK-NEXT: top.vec[1]=1: written
 // CHECK-NEXT: woke on ints[1]=42
@@ -81,5 +84,5 @@ endmodule
 // CHECK-NEXT: packed_s=f2 unpacked_s=7,6 obj.items[0]=0
 // CHECK-NEXT: tagged_u is still none
 // CHECK-NEXT: wide=xxxxxxxxxx,8000000001,xxxxxxxxxx mixed=1,0101 mixed_p=01001111 whole_int=2
-// CHECK-NEXT: names=ab,cd name=ef driven=08
+// CHECK-NEXT: names=xy,cd name=gh driven=08
 // CHECK-NEXT: driver changed: driven=10
