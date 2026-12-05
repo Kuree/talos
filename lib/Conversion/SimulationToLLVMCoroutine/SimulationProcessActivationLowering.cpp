@@ -387,7 +387,10 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
                  field.flags == ProcessFrameFieldFlags::CandidateRoot;
         });
     bool readable = native::has<native::ReadableEvalState>(module);
-    if (readable && !managedRoots &&
+    bool publishingWriters =
+        runtime::bitEnumContainsAny(runtime::getExecutionFlags(module),
+                                    runtime::ExecutionFlags::PublishingWriters);
+    if (readable && publishingWriters && !managedRoots &&
         (entryKind == sim::EntryKind::Continuous ||
          entryKind == sim::EntryKind::PortInput ||
          entryKind == sim::EntryKind::PortOutput)) {
