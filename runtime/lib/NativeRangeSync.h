@@ -62,8 +62,9 @@ public:
   /// Adds the next footprint, the words that cover `bits` ([offset, width)
   /// pairs). Footprints are numbered from 1 in the order they are added.
   Footprint addFootprint(const std::vector<WordRange> &words);
-  static std::vector<WordRange> wordsOfBits(uint64_t bitOffset,
-                                            uint64_t bitWidth);
+  /// The words that cover [bitOffset, bitOffset + bitWidth); empty (begin ==
+  /// end) for no bits.
+  static WordRange wordsOfBits(uint64_t bitOffset, uint64_t bitWidth);
   size_t footprintCount() const { return offsets.size() - 1; }
 
   /// The footprints of the generated writers the runtime calls: each
@@ -173,6 +174,8 @@ private:
   enum : uint8_t { open = 1, overflow = 2, otherwise = 4 };
   uint8_t stale = otherwise;
   Statistics counts;
+  /// addFootprint's sorted copy, kept to reuse its storage.
+  std::vector<WordRange> sorted;
 };
 
 #endif

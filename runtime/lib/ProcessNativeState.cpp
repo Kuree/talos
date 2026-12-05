@@ -690,9 +690,8 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
     // The root's container lies in the words of its bits: a container of at
     // most 64 bits is aligned to its size, and a wider root is its own.
     if (const NativeStaticState *state = findNativeStaticState(context, id))
-      for (WordRange range :
-           NativeRangeSync::wordsOfBits(state->bitOffset, state->bitWidth))
-        words.push_back(range);
+      words.push_back(
+          NativeRangeSync::wordsOfBits(state->bitOffset, state->bitWidth));
   };
   // verify-native-write-footprints checks each footprint against the
   // generated stores: the WRITE rows of an actor whose writes are complete

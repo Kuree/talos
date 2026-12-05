@@ -19,17 +19,16 @@ void NativeRangeSync::configure(uint64_t bitCount) {
   stale = otherwise;
 }
 
-std::vector<NativeRangeSync::WordRange>
-NativeRangeSync::wordsOfBits(uint64_t bitOffset, uint64_t bitWidth) {
+NativeRangeSync::WordRange NativeRangeSync::wordsOfBits(uint64_t bitOffset,
+                                                        uint64_t bitWidth) {
   if (bitWidth == 0 || bitOffset > UINT64_MAX - bitWidth)
-    return {};
-  return {{bitOffset / 64, (bitOffset + bitWidth + 63) / 64}};
+    return {0, 0};
+  return {bitOffset / 64, (bitOffset + bitWidth + 63) / 64};
 }
 
 NativeRangeSync::Footprint
 NativeRangeSync::addFootprint(const std::vector<WordRange> &words) {
-  std::vector<WordRange> sorted;
-  sorted.reserve(words.size());
+  sorted.clear();
   for (WordRange range : words) {
     range.end = std::min(range.end, this->words);
     if (range.begin < range.end)

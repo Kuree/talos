@@ -194,7 +194,7 @@ TEST(NativeRangeSync, WideFootprintAndTailWord) {
   Planes planes(3608 + 64);
   NativeRangeSync sync(planes.bits);
   NativeRangeSync::Footprint footprint =
-      sync.addFootprint(NativeRangeSync::wordsOfBits(64, 3608));
+      sync.addFootprint({NativeRangeSync::wordsOfBits(64, 3608)});
   planes.import(sync);
   for (uint64_t word = 1; word != planes.words; ++word)
     planes.write(word, 0x3c);
