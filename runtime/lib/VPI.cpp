@@ -8790,6 +8790,10 @@ selectedNetConnections(__vpiHandle *handle, uint32_t selector,
     if (first >= queryOffset + query.width || queryOffset >= first + span.width)
       continue;
     derivedOwners.insert(candidate.owner.offset);
+    if (candidate.ownerKind == vpiPort) {
+      append({candidate.owner, vpiPort, false, UINT64_MAX});
+      continue;
+    }
     if (!bitQuery && query.width > 1 &&
         (candidate.expressionKind == vpiPartSelect ||
          candidate.expressionKind == vpiIndexedPartSelect) &&

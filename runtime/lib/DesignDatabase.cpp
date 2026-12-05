@@ -18980,6 +18980,7 @@ talos_rt_status talos_rt_cached_vpi_net_connection_candidates(
       VPINetConnectionCandidate candidate;
       candidate.owner = {offset};
       candidate.ownerKind = kind;
+      uint32_t selector = uint32_t(Rel::ExprRel);
       if (kind == uint32_t(Kind::PrimTerm)) {
         VPIFixedPropertyValue direction{};
         if (designVPIFixedProperty(*database, candidate.owner, 20,
@@ -18990,16 +18991,56 @@ talos_rt_status talos_rt_cached_vpi_net_connection_candidates(
         // An output terminal's address may read nets even though its data
         // expression drives them. Input/inout reads include their addresses.
         candidate.addressOnly = !drivers && direction.payload == 2;
+      } else if (kind == uint32_t(Kind::ContAssign)) {
+        selector = uint32_t(drivers ? Rel::LhsRel : Rel::RhsRel);
+      } else if (kind == uint32_t(Kind::Port)) {
+        uint32_t caps = read32(database->data + offset + 4);
+        if ((caps & TALOS_RT_DESIGN_CAP_PORT_REF) ||
+            !(caps & (drivers ? TALOS_RT_DESIGN_CAP_PORT_OUTPUT
+                              : TALOS_RT_DESIGN_CAP_PORT_INPUT)))
+          return TALOS_RT_OK;
+        selector = uint32_t(Rel::HighConnRel);
+        if (drivers) {
+          // A port driven by a non-net low connection is itself a driver
+          // of the externally connected net (LRM lines 67132–67133).
+          uint32_t lowKind = 0;
+          talos_rt_design_cursor_v1 low{};
+          auto status = relation(candidate.owner, uint32_t(Rel::LowConnRel),
+                                 low, lowKind);
+          if (status == TALOS_RT_EOF)
+            return TALOS_RT_OK;
+          if (status != TALOS_RT_OK)
+            return status;
+          if (talos::reflection::vpiObjectSetContains(
+                  talos::reflection::VPIObjectSetID::NetObjects, lowKind) ||
+              lowKind == uint32_t(Kind::NetBit))
+            return TALOS_RT_OK;
+        }
+        if (isScopeOffset(*database, scope))
+          scope = read64(database->data + scope + 16);
       }
-      uint32_t selector = kind == uint32_t(Kind::ContAssign)
-                              ? uint32_t(drivers ? Rel::LhsRel : Rel::RhsRel)
-                              : uint32_t(Rel::ExprRel);
       auto status = relation(candidate.owner, selector, candidate.expression,
                              candidate.expressionKind);
       if (status == TALOS_RT_EOF)
         return TALOS_RT_OK;
       if (status != TALOS_RT_OK)
         return status;
+      if (kind == uint32_t(Kind::Port) && !drivers) {
+        // A complex input is a load of its read operands (LRM lines
+        // 69387–69395). Directly connected nets already have a structural
+        // connection and the ordinary collapse rules apply to them.
+        uint32_t rootIndex = 0, ordinal = 0;
+        const uint8_t *root = nullptr, *recipe = nullptr, *node = nullptr;
+        if (!expressionForCursor(*database, candidate.expression.offset,
+                                 rootIndex, ordinal, root, recipe, node) ||
+            read16(node) != uint32_t(Kind::Operation))
+          return TALOS_RT_OK;
+        constexpr uint32_t concatOp = 33;
+        constexpr uint32_t multiConcatOp = 34;
+        uint32_t op = read16(node + 2);
+        if (op == concatOp || op == multiConcatOp)
+          return TALOS_RT_OK;
+      }
       if (kind == uint32_t(Kind::ContAssign)) {
         status = relation(candidate.owner,
                           uint32_t(drivers ? Rel::RhsRel : Rel::LhsRel),
@@ -19042,8 +19083,9 @@ talos_rt_status talos_rt_cached_vpi_net_connection_candidates(
     for (uint64_t index = 0; index != database->objectCount; ++index) {
       uint64_t offset = database->objects + index * kObjectSize;
       const uint8_t *row = database->data + offset;
-      if (recordVPIKind(row) == uint32_t(Kind::PrimTerm)) {
-        auto status = add(offset, uint32_t(Kind::PrimTerm), read64(row + 16));
+      uint32_t kind = recordVPIKind(row);
+      if (kind == uint32_t(Kind::PrimTerm) || kind == uint32_t(Kind::Port)) {
+        auto status = add(offset, kind, read64(row + 16));
         if (status != TALOS_RT_OK)
           return status;
       }
