@@ -3480,6 +3480,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     }
 
     DenseMap<Operation *, uint32_t> classSpecializationOrdinals;
+    DenseMap<Operation *, sim::SimVPITypespecDeclOp> enumAliasTargets;
     for (sim::SimVPITypespecDeclOp typespec : typespecs) {
       Operation *owner = nullptr;
       ImageObjectRef ownerRef;
@@ -3566,6 +3567,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
         return {};
       }
       ImageObjectRef targetRef = typespecRefs.lookup(target->second);
+      if (typespecRef.vpiKind == uint32_t(VPIObjectKind::EnumTypespec))
+        enumAliasTargets[typespec] = target->second;
       if (failed(addRelation(
               typespec, typespecRef.table, typespecRef.index,
               typespecRef.vpiKind,
@@ -3753,23 +3756,57 @@ SmallVector<uint8_t> serializeDesignDatabase(
              std::tuple(right.getEnumTypespecAttr().getValue(),
                         right.getOrdinal(), right.getId());
     });
+    DenseMap<Operation *, SmallVector<sim::SimVPIEnumConstDeclOp>>
+        membersByEnum;
+    auto addEnumMember = [&](sim::SimVPITypespecDeclOp owner,
+                             sim::SimVPIEnumConstDeclOp member) {
+      ImageObjectRef ownerRef = typespecRefs.lookup(owner);
+      uint32_t targetIndex = objectIndices.lookup(member);
+      return addRelation(owner, ownerRef.table, ownerRef.index,
+                         ownerRef.vpiKind, uint32_t(VPIObjectKind::EnumConst),
+                         VPITraversalMode::Iterate, TableKind::Object,
+                         targetIndex, objects[targetIndex].vpiKind,
+                         member.getOrdinal());
+    };
     for (sim::SimVPIEnumConstDeclOp enumConstant : enumConstants) {
       auto owner =
           typespecsBySymbol.find(enumConstant.getEnumTypespecAttr().getValue());
       ImageObjectRef ownerRef = typespecRefs.lookup(owner->second);
       uint32_t targetIndex = objectIndices.lookup(enumConstant);
       uint32_t targetKind = objects[targetIndex].vpiKind;
-      if (failed(addRelation(
-              owner->second, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-              static_cast<uint32_t>(VPIObjectKind::EnumConst),
-              VPITraversalMode::Iterate, TableKind::Object, targetIndex,
-              targetKind, static_cast<uint32_t>(enumConstant.getOrdinal()))) ||
+      membersByEnum[owner->second].push_back(enumConstant);
+      if (failed(addEnumMember(owner->second, enumConstant)) ||
           failed(addRelation(enumConstant, TableKind::Object, targetIndex,
                              targetKind,
                              static_cast<uint32_t>(VPIObjectKind::EnumTypespec),
                              VPITraversalMode::Handle, ownerRef.table,
                              ownerRef.index, ownerRef.vpiKind)))
         return {};
+    }
+    // The alias retains its declaration identity. Its enumerators are the
+    // same objects as those of the aliased type (LRM lines 67945–67950 and
+    // 67998–68009).
+    for (auto owner : typespecs) {
+      auto target = enumAliasTargets.lookup(owner);
+      if (!target)
+        continue;
+      llvm::SmallDenseSet<Operation *, 4> visited{owner};
+      while (!membersByEnum.contains(target)) {
+        if (!visited.insert(target).second) {
+          owner.emitOpError("cyclic enum typedef alias");
+          return {};
+        }
+        auto next = enumAliasTargets.find(target);
+        if (next == enumAliasTargets.end())
+          break;
+        target = next->second;
+      }
+      auto members = membersByEnum.find(target);
+      if (members == membersByEnum.end())
+        continue;
+      for (auto member : members->second)
+        if (failed(addEnumMember(owner, member)))
+          return {};
     }
 
     auto addDeclaredTypespec = [&](Operation *identity,

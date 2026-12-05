@@ -13633,6 +13633,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       return makeSimulatedNetHandle(handle->cursor, rootType);
   }
   if ((type == vpiLeftRange || type == vpiRightRange) &&
+      !isTypespecVPIKind(sourceType) &&
       (handle->form == VPIObjectForm::Design ||
        handle->form == VPIObjectForm::Indexed)) {
     const auto *edge = talos::reflection::findVPITraversal(
@@ -15392,22 +15393,11 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
     if (objectType == vpiNetBit || objectType == vpiRegBit)
       return 0;
     talos_rt_design_cursor_v1 semanticCursor{};
-    bool usesSemanticSignedness =
-        handle->form != VPIObjectForm::Design || objectType == vpiIODecl ||
-        objectType == vpiRefObj || objectType == vpiConstant ||
-        objectType == vpiParameter || objectType == vpiSpecParam ||
-        isTypespecVPIKind(objectType);
-    if (!usesSemanticSignedness) {
-      talos_rt_design_info_v1 info{};
-      usesSemanticSignedness =
-          infoFor(handle, info) &&
-          (isSourceClassProperty(info) || isAssertionLocal(info));
-    }
-    if (usesSemanticSignedness && semanticCursorFor(handle, semanticCursor)) {
+    if (semanticCursorFor(handle, semanticCursor)) {
       talos_rt_design_semantic_type_info_v1 semantic{};
-      if (talos_rt_cached_design_semantic_type_info(
-              handle->owner->context, semanticCursor, &semantic) == TALOS_RT_OK)
-        return (semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) != 0;
+      if (!semanticTypeInfo(handle, semanticCursor, semantic))
+        return vpiUndefined;
+      return (semantic.flags & TALOS_RT_DESIGN_SEMANTIC_SIGNED) != 0;
     }
     talos_rt_design_info_v1 info{};
     if (!infoFor(handle, info) || info.type_offset == 0)

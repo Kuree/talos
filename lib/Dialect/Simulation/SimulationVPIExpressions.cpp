@@ -1392,13 +1392,14 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         owner->second.kind == uint32_t(Kind::PropertyInst) &&
         expression.getSelector() == uint32_t(Relation::ArgumentRel);
     bool declarationExpression =
-        isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
-        (reflection::isVPIAssertionFormal(owner->second.kind) ||
-         owner->second.kind == uint32_t(Kind::SequenceDecl) ||
-         owner->second.kind == uint32_t(Kind::LetDecl) ||
-         owner->second.kind == uint32_t(Kind::ClockingIODecl) ||
-         owner->second.kind == uint32_t(Kind::PathTerm)) &&
-        expression.getSelector() == uint32_t(Relation::ExprRel);
+        expression.getSelector() == uint32_t(Relation::ExprRel) &&
+        (isa<SimStorageDeclOp>(owner->second.operation) ||
+         (isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+          (reflection::isVPIAssertionFormal(owner->second.kind) ||
+           owner->second.kind == uint32_t(Kind::SequenceDecl) ||
+           owner->second.kind == uint32_t(Kind::LetDecl) ||
+           owner->second.kind == uint32_t(Kind::ClockingIODecl) ||
+           owner->second.kind == uint32_t(Kind::PathTerm))));
     bool pathCondition =
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         owner->second.kind == uint32_t(Kind::ModPath) &&
@@ -1478,7 +1479,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         !timingCheckArgument && !timingCheckEvent)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
-                                    "assertion clock, or property");
+                                    "assertion clock, property, or declaration");
     uint64_t scope = owner->second.scope;
     if (ownerPort &&
         expression.getSelector() == uint32_t(Relation::HighConnRel)) {

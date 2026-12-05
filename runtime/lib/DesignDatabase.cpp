@@ -5466,6 +5466,10 @@ bool validateExpressions(
                                 71, read16(database.data + owner + 30))) ||
                            (ownerKind == uint32_t(Kind::PathTerm) &&
                             selector == uint16_t(Rel::ExprRel)));
+    bool variableInitializer =
+        table == talos::reflection::TableKind::Object &&
+        recordKind(database.data + owner) == TALOS_RT_DESIGN_RECORD_STORAGE &&
+        selector == uint16_t(Rel::ExprRel);
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
@@ -5473,6 +5477,7 @@ bool validateExpressions(
         !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !pathExpression && !pathDelay &&
         !timingCheckDelay && !primitiveDelay && !timingCheckEvent &&
+        !variableInitializer &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::LetDecl) ||
@@ -10476,7 +10481,8 @@ bool validateDatabaseImpl(const Database &database) {
   std::unordered_map<uint64_t, uint32_t> typedefOwners;
   std::unordered_set<uint64_t> multipleTypedefOwners;
   std::unordered_map<uint32_t, uint32_t> frozenEnumOwners;
-  std::unordered_map<uint32_t, uint32_t> frozenEnumInventories;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> frozenEnumInventories;
+  std::unordered_map<uint32_t, uint32_t> enumAliasTargets;
   std::unordered_set<uint32_t> importTargets, importedEnumConstants;
   std::unordered_set<uint32_t> transientImports;
   auto *currentImports = &transientImports;
@@ -10970,6 +10976,11 @@ bool validateDatabaseImpl(const Database &database) {
                                               sourceReference))
       return false;
     if (!iterate &&
+        sourceKind == uint32_t(talos::reflection::VPIObjectKind::EnumTypespec) &&
+        targetKind == uint32_t(talos::reflection::VPIObjectKind::EnumTypespec) &&
+        selector == uint32_t(talos::reflection::VPIRelationKind::TypedefAliasRel))
+      enumAliasTargets.emplace(sourceReference, packedTarget);
+    if (!iterate &&
         sourceKind == static_cast<uint32_t>(
                           talos::reflection::VPIObjectKind::EnumConst) &&
         selector == static_cast<uint32_t>(
@@ -10988,8 +10999,10 @@ bool validateDatabaseImpl(const Database &database) {
         selector == static_cast<uint32_t>(
                         talos::reflection::VPIObjectKind::EnumConst) &&
         frozenEnumConstants.count(packedTarget)) {
-      if (!frozenEnumInventories.emplace(packedTarget, sourceReference).second)
+      auto &inventory = frozenEnumInventories[sourceReference];
+      if (ordinal != inventory.size())
         return false;
+      inventory.push_back(packedTarget);
     }
     if (targetTable == talos::reflection::TableKind::StaticObject) {
       if (sourceTable == talos::reflection::TableKind::StaticObject) {
@@ -13074,8 +13087,36 @@ bool validateDatabaseImpl(const Database &database) {
   for (uint64_t target : statementTypedefObjects)
     if (multipleTypedefOwners.count(target))
       return false;
-  if (frozenEnumOwners.size() != frozenEnumConstants.size() ||
-      frozenEnumInventories != frozenEnumOwners)
+  if (frozenEnumOwners.size() != frozenEnumConstants.size())
+    return false;
+  std::unordered_set<uint32_t> inventoriedEnumConstants;
+  for (const auto &[owner, members] : frozenEnumInventories) {
+    auto declaration = frozenEnumOwners.find(members.front());
+    if (declaration == frozenEnumOwners.end())
+      return false;
+    uint32_t canonical = declaration->second;
+    if (owner == canonical) {
+      for (uint32_t member : members) {
+        auto memberOwner = frozenEnumOwners.find(member);
+        if (memberOwner == frozenEnumOwners.end() ||
+            memberOwner->second != canonical ||
+            !inventoriedEnumConstants.insert(member).second)
+          return false;
+      }
+      continue;
+    }
+    uint32_t target = owner;
+    for (size_t depth = 0; target != canonical; ++depth) {
+      auto alias = enumAliasTargets.find(target);
+      if (alias == enumAliasTargets.end() || depth == enumAliasTargets.size())
+        return false;
+      target = alias->second;
+    }
+    auto inventory = frozenEnumInventories.find(canonical);
+    if (inventory == frozenEnumInventories.end() || inventory->second != members)
+      return false;
+  }
+  if (inventoriedEnumConstants.size() != frozenEnumConstants.size())
     return false;
   // Whole-source ports require an exact generated vpiLowConn relation.
   // A same-name port is omitted from the index. Explicitly renamed whole

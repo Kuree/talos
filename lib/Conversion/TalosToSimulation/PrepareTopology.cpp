@@ -6749,6 +6749,40 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     return directEndpointForPath(view->path);
   };
 
+  // The initializer is a source relation of the variable, regardless of
+  // whether lowering uses an executable helper (LRM lines 67437–67438).
+  if (preserveVPIMethodBindings)
+    for (Operation *source : designObjects) {
+      if (!isa<semantic::SVVariableSymbolOp>(source))
+        continue;
+      auto initializer = getChildren(source);
+      if (initializer.size() != 1)
+        continue;
+      StringRef path = getHierarchyName(source);
+      if (portAliases.aliases.contains(path))
+        continue;
+      auto variable = directEndpointForPath(path);
+      if (!variable || variable->descriptor->kind != DescriptorInfo::Kind::Storage)
+        continue;
+      const auto selector = uint32_t(reflection::VPIRelationKind::ExprRel);
+      if (!reflection::findVPITraversal(
+              variable->vpiKind, selector,
+              reflection::VPITraversalMode::Handle))
+        continue;
+      auto resolved = expressions.resolve(initializer.front(), variable->reference,
+                                          variable->vpiKind, variable->scopeId,
+                                          selector);
+      if (failed(resolved)) {
+        invalid = true;
+        continue;
+      }
+      if (*resolved)
+        sim::SimVPIRelationDeclOp::create(
+            builder, getSemanticLocation(initializer.front()),
+            variable->reference, selector, sim::VPIRelationMode::Handle, 0,
+            (*resolved)->reference);
+    }
+
   // IEEE 1800-2023 37.12 detail 4. Each import exposes the original package
   // declaration, including its ownership and any live storage.
   SymbolTableCollection importTargets;
