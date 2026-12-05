@@ -60,6 +60,11 @@ uint64_t nextVPISourceInventoryID(SimDesignOp design);
 uint32_t vpiKindForClassMember(VPITypeSemanticsAttr type);
 uint32_t vpiKindForNet(VPITypeSemanticsAttr type);
 std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type);
+/// Whether an explicit iterator can reference a declaration at several
+/// source positions. Every position still has its own ordinal.
+bool vpiIteratorHasSharedDeclarationSlots(uint32_t sourceKind,
+                                          uint32_t selector,
+                                          uint32_t targetKind);
 /// Compare SystemVerilog ref-port type identity while ignoring typedef
 /// spelling layers retained only for VPI traversal.
 bool areEquivalentVPIRefTypes(VPITypeSemanticsAttr left,

@@ -145,7 +145,7 @@ endmodule
 // CHECK-NEXT: vpiLogicTypespec objects=11 properties=6/7 relations=5/6 answers=89
 // CHECK-NEXT: vpiArrayTypespec objects=1 properties=6/7 relations=5/7 answers=11
 // CHECK-NEXT: vpiDoWhile objects=1 properties=5/6 relations=2/5 answers=7
-// CHECK-NEXT: vpiOrderedWait objects=1 properties=5/6 relations=2/6 answers=7
+// CHECK-NEXT: vpiOrderedWait objects=1 properties=5/6 relations=3/6 answers=8
 // CHECK-NEXT: vpiWaitFork objects=1 properties=5/6 relations=1/3 answers=6
 // CHECK-NEXT: vpiForeachStmt objects=1 properties=5/7 relations=2/14 answers=7
 // CHECK-NEXT: vpiBreak objects=1 properties=5/6 relations=1/3 answers=6

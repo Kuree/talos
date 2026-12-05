@@ -2124,19 +2124,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
     if (!tryPackRelationSource(sourceTable, sourceKind, iterate, packedSource))
       return sourceOperation->emitError(
           "preserved VPI relation source kind cannot be packed");
-    // Explicit operands are ordered occurrences. Repeated parameter uses
-    // share their declaration identity, but each position must survive in
-    // the expression (for example, both operands of P + P).
-    const bool sharedParameterOperand =
+    const bool sharedDeclarationSlot =
         isa<sim::SimVPIRelationDeclOp>(sourceOperation) && iterate &&
-        sourceKind == static_cast<uint32_t>(VPIObjectKind::Operation) &&
-        selector == static_cast<uint32_t>(VPIRelationKind::OperandRel) &&
-        targetKind == static_cast<uint32_t>(VPIObjectKind::Parameter);
+        sim::vpiIteratorHasSharedDeclarationSlots(sourceKind, selector,
+                                                  targetKind);
     if (!relationIdentities
              .insert(relationIdentity(sourceIndex, selector, packedSource,
                                       packedTarget))
              .second &&
-        !sharedParameterOperand)
+        !sharedDeclarationSlot)
       return success();
     if (relations.size() == UINT32_MAX)
       return sourceOperation->emitError(

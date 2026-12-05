@@ -172,7 +172,7 @@ def LateOrderedWaitConditionTargets : VPIObjectSet<
   [RefObj, VarSelect, BitSelect, IndexedPartSelect, PartSelect, Operation,
    Constant, FuncCall, MethodFuncCall, SysFuncCall, LetExpr, SequenceInst],
   [NetFamily, VariableFamily],
-  [NamedEvent, NamedEventArray, VirtualInterfaceVar]>;
+  [NamedEventArray, VirtualInterfaceVar]>;
 def LateDelayControlSource : VPIObjectSet<"LateDelayControlSource",
   [DelayControl]>;
 def LateRepeatControlSource : VPIObjectSet<"LateRepeatControlSource",
@@ -416,7 +416,7 @@ def LateWaitCondition : VPITraversalEdge<LateWaitSource, ConditionRel,
 def LateWaitStmt : VPITraversalEdge<LateWaitSource, StmtRel, HandleMode,
   StatementObjects, NoOrder, "37.67", 1>;
 def LateOrderedWaitConditions : VPITraversalEdge<LateOrderedWaitSource,
-  ConditionRel, IterateMode, LateOrderedWaitConditionTargets, NoOrder,
+  ConditionRel, IterateMode, LateOrderedWaitConditionTargets, SourceOrder,
   "37.67">;
 def LateOrderedWaitStmt : VPITraversalEdge<LateOrderedWaitSource, StmtRel,
   HandleMode, StatementObjects, NoOrder, "37.67", 1>;

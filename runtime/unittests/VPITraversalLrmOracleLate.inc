@@ -499,10 +499,14 @@ add("37.78", S({vpiReturnStmt}), vpiCondition, Mode::Handle,
        vpiPackedArrayNet,
        vpiLetExpr}),
     Order::None);
+// The conditions are named event expressions (LRM 70426–70428,
+// 24601–24612). The VPI diagram leaves iterator order implicit; preserve the
+// authored left-to-right event sequence.
 add("37.67", S({vpiOrderedWait}), vpiCondition, Mode::Iterate,
     S({vpiConstant,
        vpiFuncCall,
        vpiIntegerVar,
+       vpiNamedEvent,
        vpiNet,
        vpiNetBit,
        vpiOperation,
@@ -551,7 +555,7 @@ add("37.67", S({vpiOrderedWait}), vpiCondition, Mode::Iterate,
        vpiStructNet,
        vpiPackedArrayNet,
        vpiLetExpr}),
-    Order::None);
+    Order::Source);
 add("37.68", S({vpiDelayControl}), vpiDelay, Mode::Handle,
     S({vpiConstant,
        vpiFuncCall,

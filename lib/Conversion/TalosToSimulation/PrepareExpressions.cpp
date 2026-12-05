@@ -850,8 +850,11 @@ VPIExpressionMaterializer::resolveImpl(
   auto unsupported = []() -> std::optional<VPIExpressionEndpoint> {
     return std::nullopt;
   };
-  if (ownerKind == uint32_t(Kind::EventStmt) &&
-      selector == uint32_t(Kind::NamedEvent) &&
+  bool namedEventSlot = (ownerKind == uint32_t(Kind::EventStmt) &&
+                         selector == uint32_t(Kind::NamedEvent)) ||
+                        (ownerKind == uint32_t(Kind::OrderedWait) &&
+                         selector == uint32_t(Rel::ConditionRel));
+  if (namedEventSlot &&
       isa<semantic::SVElementSelectExpressionOp>(expression))
     return declarations.resolveNamedEventElement(expression);
   // User-defined system functions are not lowered here.
@@ -4016,6 +4019,29 @@ LogicalResult materializeProceduralExpressionRelations(
         if (!children.empty())
           emit(static_cast<Relation>(reflection::VPIObjectKind::NamedEvent),
                children.front());
+      } else if (auto wait = dyn_cast<semantic::SVWaitOrderStatementOp>(source)) {
+        // IEEE 1800-2023 37.67 (LRM 70422–70431) exposes the conditions
+        // separately from the actions. Keep the sequence order used for
+        // execution (LRM 24601–24605), including repeated events.
+        auto events = ArrayRef(children).take_front(wait.getEventCount());
+        uint32_t selector = uint32_t(Relation::ConditionRel);
+        size_t unavailable = 0;
+        auto group = materializer.resolveGroup(
+            events, sourceRef, statementKind, statement.getScopeId(), selector,
+            {}, &unavailable);
+        if (failed(group)) {
+          invalid = true;
+        } else if (!*group) {
+          emitError(getSemanticLocation(events[unavailable]))
+              << "wait_order event has no VPI representation";
+          invalid = true;
+        } else {
+          for (auto [ordinal, target] : llvm::enumerate(**group))
+            sim::SimVPIRelationDeclOp::create(
+                builder, getSemanticLocation(events[ordinal]), sourceRef,
+                selector, sim::VPIRelationMode::Iterate, ordinal,
+                target.reference);
+        }
       } else if (isa<semantic::SVCaseStatementOp,
                      semantic::SVPatternCaseStatementOp,
                      semantic::SVWhileLoopStatementOp,

@@ -7081,14 +7081,10 @@ LogicalResult SimDesignOp::verifyRegions() {
          static_cast<uint32_t>(relation.getTarget().getKind()), targetId,
          repeatedCaseDeclaration || repeatedCallDeclaration ||
              repeatedPropertyActual || repeatedCompactDeclaration ||
-             (*sourceKind ==
-                  static_cast<uint32_t>(reflection::VPIObjectKind::Operation) &&
-              *targetKind ==
-                  static_cast<uint32_t>(reflection::VPIObjectKind::Parameter) &&
-              relation.getSelector() ==
-                  static_cast<uint32_t>(
-                      reflection::VPIRelationKind::OperandRel) &&
-              mode == reflection::VPITraversalMode::Iterate),
+             (mode == reflection::VPITraversalMode::Iterate &&
+              vpiIteratorHasSharedDeclarationSlots(*sourceKind,
+                                                   relation.getSelector(),
+                                                   *targetKind)),
          relation});
   }
   for (auto anchor : vpiAnchors) {

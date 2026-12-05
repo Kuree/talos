@@ -56,6 +56,21 @@ bool equivalentRefType(VPITypeSemanticsAttr left, VPITypeSemanticsAttr right) {
 
 } // namespace
 
+bool vpiIteratorHasSharedDeclarationSlots(uint32_t sourceKind,
+                                          uint32_t selector,
+                                          uint32_t targetKind) {
+  using Kind = reflection::VPIObjectKind;
+  using Relation = reflection::VPIRelationKind;
+  // An operation can read a parameter twice. An ordered wait likewise owns
+  // one condition per source position (LRM 24610–24612, 70426–70428).
+  return (sourceKind == uint32_t(Kind::Operation) &&
+          selector == uint32_t(Relation::OperandRel) &&
+          targetKind == uint32_t(Kind::Parameter)) ||
+         (sourceKind == uint32_t(Kind::OrderedWait) &&
+          selector == uint32_t(Relation::ConditionRel) &&
+          targetKind == uint32_t(Kind::NamedEvent));
+}
+
 bool isVPIVisibleCodeUnit(SimCodeUnitDeclOp codeUnit) {
   // A DPI import declaration is represented by a source-inventory anchor.
   // Its code unit is only the executable ABI thunk and must not become a
