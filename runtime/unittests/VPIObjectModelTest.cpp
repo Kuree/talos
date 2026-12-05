@@ -2425,6 +2425,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
          descriptor.property == vpiTimeUnit ||
          descriptor.property == vpiTimePrecision))
       expected = PropertyRealization::FixedImage;
+    if (descriptor.sourceType == vpiInterfaceTypespec &&
+        descriptor.property == vpiDefName)
+      expected = PropertyRealization::FixedImage;
     const bool instance = descriptor.sourceType == vpiPackage ||
                           descriptor.sourceType == vpiModule ||
                           descriptor.sourceType == vpiInterface ||

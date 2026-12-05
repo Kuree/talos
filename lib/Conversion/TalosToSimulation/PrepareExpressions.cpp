@@ -876,45 +876,81 @@ VPIExpressionMaterializer::resolveImpl(
   }
   // IEEE 1800-2023 37.42: a system task or function argument may also be an
   // omitted argument, null, or a scope.
-  if (systemCallArgument) {
-    if (isa<semantic::SVEmptyArgumentExpressionOp>(expression)) {
-      // Detail 8: vpiOperation with vpiOpType vpiNullOp.
-      plan.front().kind = uint32_t(Kind::Operation);
-      plan.front().code = reflection::vpiNullOperation;
-      plan.front().sourceOnly = true;
-    } else if (isa<semantic::SVNullLiteralOp>(expression)) {
-      // Detail 8: vpiConstant with vpiConstType vpiNullConst.
-      plan.front().kind = uint32_t(Kind::Constant);
-      plan.front().sourceOnly = true;
-      plan.front().sourceFlags = reflection::expressionNullConstant;
-    } else if (isa<semantic::SVArbitrarySymbolExpressionOp>(expression)) {
-      // A scope argument is the scope object itself; an instance's is the
-      // object of its body.
-      auto reference =
-          expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-      Operation *scope = reference && module
-                             ? sourceSymbols.lookupSymbolIn(module, reference)
-                             : nullptr;
-      if (isa_and_nonnull<semantic::SVInstanceSymbolOp>(scope)) {
-        auto bodies = getChildren(scope);
-        auto body = llvm::find_if(bodies, [](Operation *child) {
-          return isa<semantic::SVInstanceBodySymbolOp>(child);
-        });
-        scope = body == bodies.end() ? nullptr : *body;
-      }
-      auto anchor = scope ? sim::get<sim::metadata::VpiAnchor>(scope)
-                          : FlatSymbolRefAttr{};
-      auto object =
-          anchor ? sourceSymbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(
-                       design, anchor)
-                 : sim::SimVPIObjectAnchorOp{};
-      if (!object)
-        return unsupported();
-      plan.front().endpoint = VPIExpressionEndpoint{
-          sim::VPIObjectRefAttr::get(builder.getContext(), anchor),
-          object.getVpiKind()};
-      plan.front().kind = object.getVpiKind();
+  const bool interfaceInitializer =
+      ownerKind == uint32_t(Kind::VirtualInterfaceVar) &&
+      selector == uint32_t(Rel::ExprRel);
+  Operation *authored = expression;
+  if (interfaceInitializer)
+    while (auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(authored)) {
+      if (!conversion->hasAttr("is_implicit"))
+        break;
+      auto operands = getChildren(conversion);
+      authored = operands.size() == 1 ? operands.front() : nullptr;
+      if (!authored)
+        return conversion.emitOpError("interface initializer has no operand"),
+               failure();
     }
+  if (systemCallArgument && isa<semantic::SVEmptyArgumentExpressionOp>(authored)) {
+    // Detail 8: vpiOperation with vpiOpType vpiNullOp.
+    plan.front().kind = uint32_t(Kind::Operation);
+    plan.front().code = reflection::vpiNullOperation;
+    plan.front().sourceOnly = true;
+  } else if ((systemCallArgument || interfaceInitializer) &&
+             isa<semantic::SVNullLiteralOp>(authored)) {
+    // Explicit null is a constant; an absent virtual-interface initializer
+    // has no expression (LRM 68293–68296).
+    plan.front().source = authored;
+    plan.front().kind = uint32_t(Kind::Constant);
+    plan.front().sourceOnly = true;
+    plan.front().sourceFlags = reflection::expressionNullConstant;
+  } else if ((systemCallArgument || interfaceInitializer) &&
+             isa<semantic::SVArbitrarySymbolExpressionOp>(authored)) {
+    auto reference =
+        authored->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    Operation *scope = reference && module
+                           ? sourceSymbols.lookupSymbolIn(module, reference)
+                           : nullptr;
+    if (isa_and_nonnull<semantic::SVInstanceSymbolOp>(scope)) {
+      auto bodies = getChildren(scope);
+      auto body = llvm::find_if(bodies, [](Operation *child) {
+        return isa<semantic::SVInstanceBodySymbolOp>(child);
+      });
+      scope = body == bodies.end() ? nullptr : *body;
+    }
+    if (interfaceInitializer && scope &&
+        isa<semantic::SVInstanceBodySymbolOp>(scope)) {
+      auto type = authored->getAttrOfType<TypeAttr>("semantic_type");
+      auto interface = type
+                           ? dyn_cast<semantic::VirtualInterfaceType>(type.getValue())
+                           : semantic::VirtualInterfaceType{};
+      if (interface && !interface.getModport().getValue().empty()) {
+        auto members = getChildren(scope);
+        auto selected = llvm::find_if(members, [&](Operation *member) {
+          return isa<semantic::SVModportSymbolOp>(member) &&
+                 getDebugName(member) == interface.getModport().getValue();
+        });
+        scope = selected == members.end() ? nullptr : *selected;
+      }
+    }
+    auto anchor = scope ? sim::get<sim::metadata::VpiAnchor>(scope)
+                        : FlatSymbolRefAttr{};
+    auto object =
+        anchor ? sourceSymbols.lookupSymbolIn<sim::SimVPIObjectAnchorOp>(
+                     design, anchor)
+               : sim::SimVPIObjectAnchorOp{};
+    if (!object) {
+      if (interfaceInitializer)
+        return authored->emitError("cannot resolve interface initializer for VPI"),
+               failure();
+      return unsupported();
+    }
+    plan.front().source = authored;
+    plan.front().endpoint = VPIExpressionEndpoint{
+        sim::VPIObjectRefAttr::get(builder.getContext(), anchor),
+        object.getVpiKind()};
+    plan.front().kind = object.getVpiKind();
+  } else if (interfaceInitializer) {
+    plan.front().source = authored;
   }
   bool proceduralEvent = ownerKind == uint32_t(Kind::EventControl) &&
                          selector == uint32_t(Rel::ConditionRel);

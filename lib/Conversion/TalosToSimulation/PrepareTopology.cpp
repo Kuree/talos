@@ -4950,6 +4950,11 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     }
     return nullptr;
   };
+  struct InterfaceTypespecView {
+    StringAttr definitionName;
+    FlatSymbolRefAttr parent;
+  };
+  llvm::DenseMap<Attribute, InterfaceTypespecView> interfaceViewsByType;
   for (const InterfaceTypespec &entry : interfaceTypespecs) {
     Type type = semantic::VirtualInterfaceType::get(
         builder.getContext(), entry.identity, entry.modport);
@@ -4982,6 +4987,49 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         anchorSymbols.lookup(owner), identity, debug, *target,
         sim::VPITypespecOrigin::Interface, IntegerAttr{}, TypeAttr{},
         IntegerAttr{});
+    const bool qualified = !entry.modport.getValue().empty();
+    auto parent = qualified
+                      ? FlatSymbolRefAttr::get(
+                            getSimulationVirtualInterfaceTypespecSymbol(
+                                entry.identity, builder.getStringAttr("")))
+                      : FlatSymbolRefAttr{};
+    auto name = qualified
+                    ? entry.modport
+                    : sim::get<sim::metadata::VpiDefinitionName>(entry.representative);
+    if (!name)
+      name = builder.getStringAttr(debug);
+    interfaceViewsByType.try_emplace(FlatSymbolRefAttr::get(symbolName),
+                                     InterfaceTypespecView{name, parent});
+  }
+  // Interface typespec aliases retain their own names while exposing the
+  // definition and modport parent of the resolved specialization
+  // (LRM 68414–68423). An array's element uses its canonical typespec.
+  SmallVector<sim::SimVPITypespecDeclOp> typespecInventory;
+  if (preserveVPIMethodBindings)
+    llvm::append_range(typespecInventory, design.getOps<sim::SimVPITypespecDeclOp>());
+  for (auto declaration : typespecInventory) {
+    auto target = declaration.getTargetType();
+    if (target.getKind() != sim::VPITypeKind::VirtualInterface)
+      continue;
+    auto view = interfaceViewsByType.find(target.getSymbol());
+    if (view == interfaceViewsByType.end()) {
+      declaration.emitOpError("has no canonical VPI interface typespec");
+      invalid = true;
+      continue;
+    }
+    constexpr uint32_t definitionNameProperty = 9;
+    declaration->setAttr("vpi_properties", sim::VPIPropertySetAttr::get(
+        builder.getContext(), builder.getArrayAttr({sim::VPIPropertyAttr::get(
+            builder.getContext(), builder.getI32IntegerAttr(definitionNameProperty),
+            view->second.definitionName)})));
+    if (auto parent = view->second.parent)
+      sim::SimVPIRelationDeclOp::create(
+          builder, declaration.getLoc(),
+          sim::VPIObjectRefAttr::get(builder.getContext(),
+                                     FlatSymbolRefAttr::get(declaration)),
+          uint32_t(reflection::VPIRelationKind::ParentRel),
+          sim::VPIRelationMode::Handle, 0,
+          sim::VPIObjectRefAttr::get(builder.getContext(), parent));
   }
 
   // Materialize a standalone enum typespec when no typedef declaration names

@@ -818,8 +818,9 @@ def CellInstanceProperty : VPIProperty<"vpiCellInstance", 8,
 def DefNameProperty : VPIProperty<"vpiDefName", 9, StringProperty,
   DefinitionNameObjects, "37.10; 37.15; 37.30; 37.35; 37.36",
   StaticProperty, DeniedWhenProtected, 0, NoPropertyObjects,
-  NoPropertyObjects, DerivedProperty, PackageSource, NoPropertyObjects,
-  VPIObjectSet<"SharedDefinitionNameObjects",
+  NoPropertyObjects, DerivedProperty,
+  VPIObjectSet<"FixedDefinitionNameObjects", [Package, InterfaceTypespec]>,
+  NoPropertyObjects, VPIObjectSet<"SharedDefinitionNameObjects",
                [Module, Interface, Program, Gate, Switch]>>;
 def ProtectedProperty : VPIProperty<"vpiProtected", 10, BooleanProperty,
   ProtectedLegacyObjects, "37.10; 37.36; 37.85">;
