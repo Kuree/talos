@@ -1236,7 +1236,7 @@ static void buildTalosToSimulationPipelineImpl(
       designManager.addPass(createTalosSimBuildCurrentComputeGraphPass(
           std::move(clockedGraphOptions)));
     }
-    if ((vpiMode == "off" || vpiMode == "read") && observedKernels) {
+    if (observedKernels) {
       // IEEE 1800-2023 4.4.2.5, 4.7: resume every Observed waiter of one
       // clock edge, such as the concurrent assertions on that clock, once.
       designManager.addPass(createTalosSimFuseObservedProcessesPass());

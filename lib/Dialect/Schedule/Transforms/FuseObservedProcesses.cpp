@@ -263,8 +263,7 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
   ModuleOp module = design->getParentOfType<ModuleOp>();
   bool report = module && native::has<native::DebugTiming>(module);
   schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
-  if (graph && graph.getVpi() == schedule::ComputeVPIMode::Full)
-    return;
+  bool writable = graph && graph.getVpi() == schedule::ComputeVPIMode::Full;
   // A VPI callback nested in a context import can still call a DPI export
   // under VPI read (IEEE 1800-2023 35.5.3, lines 64228-64232). The clock
   // and phase proofs include reachable export writers from this route.
@@ -278,8 +277,9 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
   // actions are detached, with parent zero in both tiers, so an action's
   // thread cannot lead back to a member.
   // Revisit reachability if thread callbacks (38.36.1, lines 74069-74076)
-  // or Clause 39 assertion callbacks/control (lines 75094-75112 and
-  // 75304-75309) expose member lifetimes or attempts.
+  // expose member lifetimes. Clause 39 assertion callbacks and controls
+  // (lines 75094-75112 and 75304-75309) are unimplemented. Once supported,
+  // a fused kernel must deliver each member's events and honor its controls.
 
   sim::SimFuncOp root;
   for (sim::SimFuncOp function :
@@ -326,7 +326,7 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
         // A child has its own identity, but it is seeded from its parent's
         // random number generator (18.14.1).
         sim::SimFuncOp child = calleeOf(spawn.getCalleeAttr());
-        if (readable && child &&
+        if ((readable || writable) && child &&
             !schedule::has<schedule::Field::DetachedControls>(child))
           traits.processDependent = true;
         traits.randomOrOpaque |= !child || child.isExternal() ||
@@ -518,7 +518,10 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
     groups[key].push_back(std::move(member));
   }
 
-  if (risingClocks.size() > 1 && design.getComputeGraphAttr() && module &&
+  // A full VPI put or force can change one copy after the origin has
+  // published and before Active propagation settles. Keep each actual wait
+  // root under full VPI (IEEE 1800-2023 38.34, lines 73564-73570).
+  if (!writable && risingClocks.size() > 1 && graph && module &&
       !sim::has<sim::metadata::SnapshotPublications>(module)) {
     auto startsOnce = [&](StringAttr name) {
       auto it = spawns.find(name);
