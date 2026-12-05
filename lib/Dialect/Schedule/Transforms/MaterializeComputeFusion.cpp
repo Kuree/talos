@@ -6188,7 +6188,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
     // ordinary activation, so keep its general straight-line region fusion in
     // the actor scheduler.  A primitive-only cohort is different: replacing
     // a bounded cohort of independent coroutines and eval bodies with one
-    // exact union-wait kernel is the forced-native compile-space bound. Its
+    // exact union-wait kernel bounds native code growth. Its
     // typed source owners preserve the original fine identities for eval
     // handoff.
     if (failed(fused) &&

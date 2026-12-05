@@ -6,9 +6,8 @@
 // RUN: talos -O3 --vpi=off --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.auto.out -
 
-// A large cohort of scalar built-in primitives stays compact under the
-// default native auto policy. The executable selects bytecode execution
-// instead of materializing one LLVM coroutine per instance.
+// A large cohort of scalar built-in primitives produces the same output
+// under auto, explicit eval and explicit bytecode execution.
 module primitive_large_cohort;
   parameter int N = 128;
   logic [N-1:0] data;

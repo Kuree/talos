@@ -101,14 +101,6 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
     return signalPassFailure();
   }
   ModuleOp module = design->getParentOfType<ModuleOp>();
-  // The default auto request has its own large-primitive bytecode guard.
-  // Preserve that representation instead of rewriting those actors before
-  // the graph's final tier partition is selected. Explicit native execution
-  // and scheduler requests do not carry this marker.
-  if (primitiveOnly &&
-      ::talos::schedule::has<
-          ::talos::schedule::Field::NativeSchedulerAutoRequested>(module))
-    return;
   auto scheduler =
       ::talos::schedule::get<::talos::schedule::Field::NativeScheduler>(module);
   bool evalBodyFusion =
@@ -150,8 +142,7 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
   // Partition planning may assign different blocks of one process body to
   // different tiers. Physical body fusion removes the entire original
   // function, so primitive-only fusion is legal only when every fragment of
-  // that actor remains native. In particular, preserve the auto policy's
-  // bytecode demotion even when a small entry fragment was promoted.
+  // that actor remains native.
   DenseMap<Operation *, bool> entirelyNative;
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);

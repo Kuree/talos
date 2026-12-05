@@ -1163,12 +1163,8 @@ static void buildTalosToSimulationPipelineImpl(
   graphOptions.pruneEffectFree = optLevel > 0;
   designManager.addPass(
       createTalosSimBuildComputeGraphPass(std::move(graphOptions)));
-  // Forced-native generated gate cohorts must not materialize one LLVM
-  // coroutine per primitive.  This is a structural compile-space bound rather
-  // than an optimization-level choice, so form fixed i64-mask kernels even at
-  // O0.  The default auto policy marks large primitive fragments bytecode;
-  // the native-tier filter in the fusion planner deliberately leaves those
-  // compact actors unchanged.
+  // Bound code growth in generated gate cohorts by forming fixed i64-mask
+  // kernels even at O0.
   {
     TalosSimFuseComputeFragmentsPassOptions primitiveFusionOptions;
     primitiveFusionOptions.bodyFusion = true;

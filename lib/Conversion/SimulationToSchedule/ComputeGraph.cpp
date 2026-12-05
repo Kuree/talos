@@ -2460,32 +2460,6 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
   if (failed(buildSites(result)))
     return failure();
 
-  // Dozens of scalar built-in primitive actors are substantially more
-  // compact in the bytecode image than as independent LLVM coroutines. Keep
-  // small cohorts native, but demote a large cohort under the default auto
-  // policy so the backend can select a compact bytecode executable. This is a
-  // compile-space guard, not a semantic distinction: both tiers consume the
-  // same graph and exact descriptor-range subscriptions.
-  constexpr uint64_t primitiveBytecodeThreshold = 32;
-  uint64_t primitiveActors =
-      llvm::count_if(analysis.functions, [](const FunctionInfo &info) {
-        return info.getFunction().getEntryKind() ==
-                   sim::EntryKind::Continuous &&
-               ::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
-                   info.getFunction());
-      });
-  ModuleOp module = design->getParentOfType<ModuleOp>();
-  auto scheduler =
-      module
-          ? ::talos::schedule::get<::talos::schedule::Field::NativeScheduler>(
-                module)
-          : schedule::NativeSchedulerModeAttr{};
-  bool demotePrimitiveActors =
-      primitiveActors >= primitiveBytecodeThreshold && scheduler &&
-      scheduler.getValue() == schedule::NativeSchedulerMode::Eval && module &&
-      ::talos::schedule::has<
-          ::talos::schedule::Field::NativeSchedulerAutoRequested>(module);
-
   SmallVector<Attribute> nodes;
   DenseMap<Operation *, SmallVector<int64_t>> functionFragments;
   for (Fragment &fragment : fragments) {
@@ -2500,20 +2474,14 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
       region = schedule::ComputeRegionKind::Observed;
     else if (fragment.function.getHomeRegion() == sim::EventRegion::Reactive)
       region = schedule::ComputeRegionKind::Reactive;
-    schedule::ComputeTierKind tier =
-        demotePrimitiveActors &&
-                ::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
-                    fragment.function)
-            ? schedule::ComputeTierKind::Bytecode
-            : schedule::ComputeTierKind::Native;
     nodes.push_back(schedule::ComputeFragmentAttr::get(
         design.getContext(), fragment.id,
         FlatSymbolRefAttr::get(design.getContext(),
                                fragment.function.getSymName()),
         fragment.ordinal, region,
-        getFragmentActionKind(fragment.block->getTerminator()), tier,
-        fragment.cost, fragment.lane, fragment.twoState,
-        getEffectArrayAttr(builder, fragment.effects)));
+        getFragmentActionKind(fragment.block->getTerminator()),
+        schedule::ComputeTierKind::Native, fragment.cost, fragment.lane,
+        fragment.twoState, getEffectArrayAttr(builder, fragment.effects)));
     functionFragments[fragment.function.getOperation()].push_back(fragment.id);
   }
   for (auto [index, root] : llvm::enumerate(nbaRoots))
