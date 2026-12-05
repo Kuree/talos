@@ -64,8 +64,8 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
              DisableTwoStateSpecialization, TwoState, SampledPlacement,
              DebugTiming, FallbackReport, ProcessesMaterialized,
              ClosedExecutable, StartupStateSync, StartupResolveInitialDrivers,
-             StartupVpi, ReadableEvalState, RuntimeEntry, Partition,
-             PartitionManifest, PartitionManifests, ElementDefaults,
+             StartupVpi, ReadableEvalState, NoVPIApplication, RuntimeEntry,
+             Partition, PartitionManifest, PartitionManifests, ElementDefaults,
              PhysicalPartitionManifest, Frame, FrameInputs, FrameCheckpoint,
              EntryKind, ScratchSize, ObserverWidth, ObserverFourState,
              SpawnCaptureOffsets, SpawnCaptureSize, VirtualOwner,
@@ -100,6 +100,7 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
                       name == StartupResolveInitialDrivers::getNameStr() ||
                       name == StartupVpi::getNameStr() ||
                       name == ReadableEvalState::getNameStr() ||
+                      name == NoVPIApplication::getNameStr() ||
                       name == PartitionManifests::getNameStr() ||
                       name == ElementDefaults::getNameStr() ||
                       name == PhysicalPartitionManifest::getNameStr() ||

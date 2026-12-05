@@ -275,10 +275,12 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   // including ordered NBA publications (4.6, build/lrm-2023.txt:3826).
   // Full VPI already retains guarded state and source dependencies for writes
   // (38.34, build/lrm-2023.txt:73564). ReadableEvalState supplies that proof
-  // for read-only images.
+  // for read-only images. A closed link without a VPI application has no
+  // callback to fence at each source publication.
   // The application-return fence of an impure export is a separate contract.
   const bool publishingWriters =
       !options.requireBytecode && !hasClassBitstream &&
+      !native::has<native::NoVPIApplication>(module) &&
       ((vpiProfile & kDatabaseProfileWrite) ||
        (vpiProfile == TALOS_RT_DESIGN_PROFILE_READ &&
         native::has<native::ReadableEvalState>(module))) &&

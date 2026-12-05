@@ -1,0 +1,11 @@
+# REQUIRES: native-elf
+# RUN: %split-file %S/vpi-read-link-demand.sv %t
+# RUN: timeout 600 %target_clang -O2 -fPIC -c %t/leaf.c -o %t/leaf.o
+# RUN: timeout 600 talos -O3 --mlir-timing --vpi=full --top=top %t/design.sv %t/leaf.o -o %t/sim 2> %t/plan
+# RUN: FileCheck %s --check-prefix=PLAN < %t/plan
+# RUN: llvm-readelf -sW %t/sim | FileCheck %s --check-prefix=REFLECTION
+# RUN: timeout 300 %t/sim | FileCheck %s --check-prefix=RESULT
+
+# PLAN: talos VPI: no reachable callback application in native link
+# REFLECTION: __talos_design_database_v1
+# RESULT: result=17

@@ -1512,11 +1512,23 @@ static int executeCompilation(const InputArgList &args,
                               targetName == "native" && optLevel &&
                               executionTier == "native" && !irDump.enabled() &&
                               classifiedInputs.sharedLibraries.empty();
+  const bool checkFullVPIApplication =
+      vpiMode == "full" && linkingExecutable && executionTier == "native" &&
+      !irDump.enabled() && classifiedInputs.sharedLibraries.empty();
+  bool noVPIApplication = false;
   // Reader reachability is a final-link fact. Preserve the requested contract
   // for reusable outputs and hosts that can attach a client later. VCD/EVCD
   // are independent HDL consumers (IEEE 1800-2023 21.7).
-  auto hasVPIReader = [&](const llvm::StringSet<> &dpiImports) {
-    if (talos::driver::mayHaveVPIReader(classifiedInputs, dpiImports))
+  auto collectVPIReflection = [&](const llvm::StringSet<> &dpiImports) {
+    const bool reachable =
+        talos::driver::mayHaveVPIReader(classifiedInputs, dpiImports);
+    if (checkFullVPIApplication) {
+      noVPIApplication = !reachable;
+      if (noVPIApplication && args.hasArg(OPT_mlir_timing))
+        errs() << "talos VPI: no reachable callback application in native link\n";
+      return true;
+    }
+    if (reachable)
       return true;
     if (args.hasArg(OPT_mlir_timing))
       errs() << "talos VPI: no reachable reader in native link\n";
@@ -1524,14 +1536,16 @@ static int executeCompilation(const InputArgList &args,
     return false;
   };
   llvm::function_ref<bool(const llvm::StringSet<> &)> readerCheck;
-  if (specializeRead)
-    readerCheck = hasVPIReader;
+  if (specializeRead || checkFullVPIApplication)
+    readerCheck = collectVPIReflection;
   auto importedModule = talos::frontend::importSystemVerilog(
       inputs, context, frontendOptions, args.hasArg(OPT_mlir_verify_each),
       readerCheck);
   if (failed(importedModule))
     return 1;
   OwningOpRef<ModuleOp> module = std::move(*importedModule);
+  if (noVPIApplication)
+    talos::native::mark<talos::native::NoVPIApplication>(*module);
   if (!action && targetName == "native" && executionTier == "native" &&
       vpiMode == "read")
     talos::native::mark<talos::native::ReadableEvalState>(*module);

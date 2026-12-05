@@ -36,6 +36,7 @@ using StartupResolveInitialDrivers =
     NativeDialect::StartupResolveInitialDriversAttrHelper;
 using StartupVpi = NativeDialect::StartupVpiAttrHelper;
 using ReadableEvalState = NativeDialect::ReadableEvalStateAttrHelper;
+using NoVPIApplication = NativeDialect::NoVpiApplicationAttrHelper;
 using Partition = NativeDialect::PartitionAttrHelper;
 using PartitionManifest = NativeDialect::PartitionManifestAttrHelper;
 using PartitionManifests = NativeDialect::PartitionManifestsAttrHelper;
