@@ -1331,12 +1331,14 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       if (subscription->target == SignalSubscription::NativeDirectWait &&
           subscription->latch && !subscription->latch->triggered &&
           context->nativeSchedulePlan &&
-          (context->nativeSchedulePlan->flags &
-           TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
-          canUseStaticAOTFanout(context)) {
-        // IEEE 1800-2023 9.4.2: deliver this publication to both generated
-        // and runtime waiters. Route only a certified native continuation
-        // into generated ingress; leave every other subscription below.
+          ((StaticFanoutPublished && !subscription->outsideStaticFanout) ||
+           ((context->nativeSchedulePlan->flags &
+             TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
+            canUseStaticAOTFanout(context)))) {
+        // IEEE 1800-2023 9.4.2 (build/lrm-2023.txt:14750): a restored
+        // direct wait whose static fanout has published uses that same
+        // ingress bit. The walker still delivers independent subscriptions,
+        // including any VPI observers of the edge.
         ScheduledProcess *scheduled =
             findScheduledProcess(context, subscription->waiterToken);
         if (!subscription->outsideStaticFanout &&

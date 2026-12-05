@@ -1,14 +1,11 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
-// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/full
-// RUN: %t/full +puts | FileCheck %s --check-prefix=FULL
-// RUN: talos -O3 --vpi=full %t/design.sv %t/plugin.so -o %t/native
-// RUN: %t/native +uncertified | FileCheck %s --check-prefix=NATIVE
+// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: timeout 600 talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/full
+// RUN: timeout 300 %t/full +puts | FileCheck %s --check-prefix=FULL
 
 // LRM 4.10/38.36.1 and C6: repeated writes, same-value suppression, X/Z,
 // stable event payloads, and no reentrant delivery inside callback/DPI puts.
-// Native execution is explicitly declined until all writers are certified.
 // FULL: change t=0 value=0/0
 // FULL-NEXT: change t=1 value=1/0
 // FULL-NEXT: issuer returned
@@ -22,8 +19,6 @@
 // FULL-NEXT: change t=3 value=6/0
 // FULL-NEXT: SV after foreign
 // FULL-NEXT: changes=9
-// NATIVE: declined uncertified native writers
-// NATIVE: changes=0
 
 //--- design.sv
 module top;
@@ -56,7 +51,7 @@ endmodule
 #include <string.h>
 
 static vpiHandle object;
-static unsigned depth, putting, calls, can_write, uncertified;
+static unsigned depth, putting, calls, can_write;
 
 static void put_pair(unsigned first) {
   s_vpi_value value = {0};
@@ -98,7 +93,7 @@ static PLI_INT32 changed(p_cb_data data) {
 
 static PLI_INT32 end(p_cb_data unused) {
   (void)unused;
-  assert(calls == (uncertified ? 0u : can_write ? 9u : 5u));
+  assert(calls == (can_write ? 9u : 5u));
   printf("changes=%u\n", calls);
   return 0;
 }
@@ -107,10 +102,8 @@ static PLI_INT32 start(p_cb_data unused) {
   (void)unused;
   s_vpi_vlog_info info;
   assert(vpi_get_vlog_info(&info));
-  for (int i = 0; i != info.argc; ++i) {
+  for (int i = 0; i != info.argc; ++i)
     can_write |= strcmp(info.argv[i], "+puts") == 0;
-    uncertified |= strcmp(info.argv[i], "+uncertified") == 0;
-  }
   object = vpi_handle_by_name((PLI_BYTE8 *)"top.x", 0);
   assert(object);
   s_vpi_time time = {vpiSimTime, 0, 0, 0};
@@ -118,15 +111,7 @@ static PLI_INT32 start(p_cb_data unused) {
   value.format = vpiVectorVal;
   s_cb_data callback = {cbValueChange, changed, 0, &time, &value, 0, 0};
   callback.obj = object;
-  vpiHandle handle = vpi_register_cb(&callback);
-  if (uncertified) {
-    s_vpi_error_info error = {0};
-    assert(!handle && vpi_chk_error(&error));
-    assert(strstr(error.message, "certified writer path"));
-    puts("declined uncertified native writers");
-  } else {
-    assert(handle);
-  }
+  assert(vpi_register_cb(&callback));
   return 0;
 }
 

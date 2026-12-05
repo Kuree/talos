@@ -270,11 +270,18 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
     return failure();
   if (failed(planTwoStateRegisters()))
     return failure();
-  // A read-side subscriber may select the publishing path of a writer.
+  // IEEE 1800-2023 38.36.1 (build/lrm-2023.txt:74040) requires a callback
+  // after each change. A subscriber selects the retained source writer,
+  // including ordered NBA publications (4.6, build/lrm-2023.txt:3826).
+  // Full VPI already retains guarded state and source dependencies for writes
+  // (38.34, build/lrm-2023.txt:73564). ReadableEvalState supplies that proof
+  // for read-only images.
   // The application-return fence of an impure export is a separate contract.
   const bool publishingWriters =
-      !options.requireBytecode && vpiProfile == TALOS_RT_DESIGN_PROFILE_READ &&
-      !hasClassBitstream && native::has<native::ReadableEvalState>(module) &&
+      !options.requireBytecode && !hasClassBitstream &&
+      ((vpiProfile & kDatabaseProfileWrite) ||
+       (vpiProfile == TALOS_RT_DESIGN_PROFILE_READ &&
+        native::has<native::ReadableEvalState>(module))) &&
       analysis::DPIEffectAnalysis(design).exportsAreTransparent();
   if (failed(planFunctions()))
     return failure();

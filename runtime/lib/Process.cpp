@@ -3232,8 +3232,11 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context) {
       // 1800-2023 35.5.3), has already published its ingress. The enclosing
       // scheduler must settle it after that code returns; recursively
       // entering run_until here can replay that actor or spin on its
-      // still-active handoff. This also preserves statement order for
-      // multiple writes in one VPI callback.
+      // still-active handoff. A value-change callback uses the same path:
+      // vpiNoDelay makes the new value visible immediately (38.34,
+      // build/lrm-2023.txt:73564), and the enclosing scheduler consumes the
+      // published ingress after the callback returns (4.5, 4.10, 38.36.1,
+      // build/lrm-2023.txt:3759,4002,74040).
       if (context->nativeScheduleRunning || context->activeNativeProcess ||
           context->vpiTimeCallbackActive ||
           activeNativeAOTContext == context)

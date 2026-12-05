@@ -1353,8 +1353,7 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
           (execution->flags & ~validFlags) != 0 ||
           ((execution->flags & TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS) &&
            (!(execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE) ||
-            !(execution->flags & TALOS_RT_EXECUTION_VPI_READ) ||
-            (execution->flags & TALOS_RT_EXECUTION_VPI_WRITE))) ||
+            !(execution->flags & TALOS_RT_EXECUTION_VPI_READ))) ||
           ((execution->flags & TALOS_RT_EXECUTION_VPI_WRITE) != 0 &&
            (execution->flags & TALOS_RT_EXECUTION_VPI_READ) == 0) ||
           ((execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0 &&
