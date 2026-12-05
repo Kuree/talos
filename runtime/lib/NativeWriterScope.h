@@ -62,8 +62,8 @@ private:
   bool tracked;
 };
 
-// Brackets a runtime entry, called by generated code, that runs the
-// schedule: the generated callers are suspended until it returns.
+// Brackets a scheduler run: the running writers, the generated code that
+// reached the run through a runtime entry, are suspended until it returns.
 class NativeWritersSuspended {
 public:
   explicit NativeWritersSuspended(talos_rt_context *context)

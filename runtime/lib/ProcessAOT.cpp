@@ -3531,8 +3531,6 @@ talos_rt_v1_scheduler_run_aot_nodes(talos_rt_context *context,
   // driver arbitrates plan nodes together with runtime processes and updates.
   NativeAOTContextScope aotScope(context);
   NativeAOTMutexScope mutexScope(context);
-  // The generated schedule runner waits here for the whole schedule.
-  NativeWritersSuspended suspended(context);
   return runScheduler(context, {/*nativePlan=*/true});
 }
 

@@ -5531,6 +5531,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
       (!context->nativeSchedulePlan || activeNativeAOTContext != context ||
        lockedNativeAOTContext != context))
     return TALOS_RT_INVALID_LIFECYCLE;
+  // The generated code that runs the schedule, through any runtime entry,
+  // waits beneath this call: it stores nothing until the call returns.
+  NativeWritersSuspended suspended(context);
   if (std::optional<talos_rt_status> idle =
           idleCurrentSlotResult(context, options)) {
     if (drainedIdle)
