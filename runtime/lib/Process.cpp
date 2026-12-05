@@ -2434,14 +2434,19 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
 
 /// Whether VPI work must run before a generated clock loop's next step. A
 /// watched signal hands control back so its cbSignal callbacks run at the next
-/// slot (IEEE 1800-2023 38.36.3). A VPI Pre-NBA point still due once the step
-/// has committed its NBA updates (a put or a cbNBASynch made by a callback of
-/// those updates, such as a cbValueChange) keeps the slot going: "while (any
-/// region in [Active ... Pre-Postponed] is nonempty)" (4.5,
-/// lrm-2023.txt:3774), so the runtime runs its next pass before time
-/// advances.
+/// slot (IEEE 1800-2023 38.36.3). A VPI synchronization point still due once
+/// the step has committed its NBA updates (a put, a cbNBASynch, a
+/// cbReadWriteSynch or a cbReadOnlySynch made by a callback of those updates,
+/// such as a cbValueChange) belongs to this slot: a Pre-NBA point keeps it
+/// going, "while (any region in [Active ... Pre-Postponed] is nonempty)" (4.5,
+/// lrm-2023.txt:3774), and the Post-NBA and Postponed points run after the NBA
+/// events (4.4.3.4, lrm-2023.txt:3634-3635; 4.4.3.10, lrm-2023.txt:3666-3668).
+/// The runtime runs them before time advances.
 [[gnu::cold]] static bool vpiHandoffPendingUnlocked(talos_rt_context *context) {
-  return talos_rt_vpi_signals_pending() || vpiPreNBASyncDueUnlocked(context);
+  return talos_rt_vpi_signals_pending() ||
+         (context->nextVPISyncCallback &&
+          *context->nextVPISyncCallback <= context->schedulerTime &&
+          !context->vpiTimeCallbackActive && !context->schedulerRunningFinals);
 }
 
 extern "C" uint32_t
