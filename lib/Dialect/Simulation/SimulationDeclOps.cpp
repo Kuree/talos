@@ -1354,6 +1354,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::ClockingIODecl:
   case Kind::IODecl:
   case Kind::InterfaceTfDecl:
+  case Kind::RefObj:
   case Kind::GenScope:
   case Kind::PropertyDecl:
   case Kind::PropertySpec:
@@ -1857,10 +1858,14 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       legal = parentKind == Kind::ClockingBlock;
       break;
     case Kind::IODecl:
-      legal = parentKind == Kind::Modport;
+      legal = parentKind == Kind::Modport || parentKind == Kind::Task ||
+              parentKind == Kind::Function;
       break;
     case Kind::InterfaceTfDecl:
       legal = parentKind == Kind::Interface;
+      break;
+    case Kind::RefObj:
+      legal = parentKind == Kind::IODecl;
       break;
     // IEEE 1800-2023 39.3.1: a named concurrent assertion belongs to the
     // module, interface, program or generate scope that declares it.

@@ -3,8 +3,14 @@
 // Formal declaration order is source order, independent of reordered call ABI
 // arguments and output-copy destinations.
 // CHECK: simulation.code_unit.decl [[TASK:[0-9]+]] in 1 task hierarchy "automatic_formals.step"
-// CHECK: simulation.vpi_local.decl @{{.*}} id 1 in [[TASK]] scope 1 ordinal 0 hierarchy "automatic_formals.step.produced" debug "produced" : i32
-// CHECK-NEXT: simulation.vpi_local.decl @{{.*}} id 2 in [[TASK]] scope 1 ordinal 1 hierarchy "automatic_formals.step.added" debug "added" : i32
+// CHECK: simulation.vpi_local.decl @[[PRODUCED:[^ ]+]] id 1 in [[TASK]] scope 1 ordinal 0 hierarchy "automatic_formals.step.produced" debug "produced" : i32
+// CHECK-NEXT: simulation.vpi_object.anchor @[[PRODUCED_IO:[^ ]+]] {{.*}} debug "produced" {{.*}}simulation.vpi_io_direction = 2 : i32
+// CHECK-NEXT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[PRODUCED_IO]]> selector 102 handle ordinal 0 to <kind = symbol, symbol = @[[PRODUCED]]>
+// CHECK-NEXT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[PRODUCED_IO]]> selector 127 handle ordinal 0 to <kind = symbol, symbol = @[[OWNER:[^ >]+]]>
+// CHECK-NEXT: simulation.vpi_local.decl @[[ADDED:[^ ]+]] id 2 in [[TASK]] scope 1 ordinal 1 hierarchy "automatic_formals.step.added" debug "added" : i32
+// CHECK-NEXT: simulation.vpi_object.anchor @[[ADDED_IO:[^ ]+]] {{.*}} debug "added" {{.*}}simulation.vpi_io_direction = 1 : i32
+// CHECK-NEXT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[ADDED_IO]]> selector 102 handle ordinal 0 to <kind = symbol, symbol = @[[ADDED]]>
+// CHECK-NEXT: simulation.vpi_relation.decl <kind = symbol, symbol = @[[ADDED_IO]]> selector 127 handle ordinal 0 to <kind = symbol, symbol = @[[OWNER]]>
 // CHECK-NEXT: simulation.vpi_local.decl @{{.*}} id 3 in [[TASK]] scope 1 ordinal 2 hierarchy "automatic_formals.step.reference" debug "reference" : i32
 // CHECK-NOT: simulation.vpi_local.decl
 // The ref formal keeps source identity, but it is not a new owned automatic

@@ -945,6 +945,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
               static_cast<uint32_t>(VPIObjectKind::Operation);
       bool primitiveTerminal =
           anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
+      // A standalone RefObj has reference identity and no value of its own.
+      bool reference = anchor.getVpiKind() == uint32_t(VPIObjectKind::RefObj);
       bool attribute =
           anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
       bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
@@ -953,7 +955,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
           (!sourceExpression &&
            hasVPIObjectRepresentation(anchor.getVpiKind(),
                                       VPIObjectRepresentation::StaticImage) &&
-           (primitiveTerminal || !findVPIValuePolicy(anchor.getVpiKind()) ||
+           (primitiveTerminal || reference ||
+            !findVPIValuePolicy(anchor.getVpiKind()) ||
             anchor.getImmutableValueAttr()) &&
            !indexed && !hasSemanticShape && !semanticIdentity &&
            !specializedOwner);
@@ -1546,11 +1549,13 @@ SmallVector<uint8_t> serializeDesignDatabase(
   }
   // Preserve ambiguous hierarchy names in the full object table, where
   // relation-only objects retain a display name independently of the index.
-  // Local declaration names do not participate in hierarchy lookup.
+  // Local declaration names and reference expressions do not participate
+  // in lookup. A reference's displayed name can also name a variable.
   auto hasStaticLookupName = [](const StaticObjectRecord &object) {
     return !object.name.empty() && !isVPICompilationUnitName(object.name) &&
            object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
            object.vpiKind != uint32_t(VPIObjectKind::IODecl) &&
+           object.vpiKind != uint32_t(VPIObjectKind::RefObj) &&
            !hasVPILocalDeclarationDirection(object.vpiKind) &&
            !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
   };

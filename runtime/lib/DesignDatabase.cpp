@@ -9091,6 +9091,8 @@ bool validateDatabaseImpl(const Database &database) {
         read16(object + 28) ==
             static_cast<uint32_t>(
                 talos::reflection::VPIObjectKind::Operation) ||
+        read16(object + 28) ==
+            static_cast<uint32_t>(talos::reflection::VPIObjectKind::RefObj) ||
         !talos::reflection::findVPIValuePolicy(read16(object + 28)) ||
         (read16(object + 30) & (TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER |
                                 TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL)) != 0)
@@ -12985,6 +12987,8 @@ bool validateDatabaseImpl(const Database &database) {
             uint32_t(talos::reflection::VPIObjectKind::Attribute) ||
         read16(database.data + offset + 28) ==
             uint32_t(talos::reflection::VPIObjectKind::IODecl) ||
+        read16(database.data + offset + 28) ==
+            uint32_t(talos::reflection::VPIObjectKind::RefObj) ||
         (read16(database.data + offset + 30) &
          TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
     // A compilation-unit name can be shared by multiple objects. New images

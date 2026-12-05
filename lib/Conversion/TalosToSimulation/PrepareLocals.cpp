@@ -39,6 +39,23 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
   SymbolTableCollection sourceSymbols;
   auto module = design->getParentOfType<ModuleOp>();
   uint64_t nextID = 1;
+  uint64_t nextAnchorID = sim::nextVPISourceInventoryID(design);
+  llvm::DenseMap<FlatSymbolRefAttr, uint64_t> nextChildOrdinal;
+  for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
+    if (auto parent = anchor.getParentAttr()) {
+      auto &next = nextChildOrdinal[parent];
+      next = std::max(next, uint64_t(anchor.getOwnerOrdinal()) + 1);
+    }
+  using Kind = reflection::VPIObjectKind;
+  using Rel = reflection::VPIRelationKind;
+  auto emitRelation = [&](sim::SimVPIObjectAnchorOp source, Rel selector,
+                          sim::VPIObjectRefAttr target) {
+    sim::SimVPIRelationDeclOp::create(
+        builder, source.getLoc(), sim::VPIObjectRefAttr::get(
+            builder.getContext(), FlatSymbolRefAttr::get(source)),
+        uint32_t(selector), sim::VPIRelationMode::Handle, 0, target);
+  };
+
   for (const PreparedUnit &unit : units.units) {
     auto owner = units.declarations.lookup(unit.source);
     if (!owner || owner.getId() != unit.id || owner.getInternal())
@@ -48,6 +65,60 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
     bool subroutine = isa<semantic::SVSubroutineSymbolOp>(unit.source);
     if (!subroutine && !isa<semantic::SVProceduralBlockSymbolOp>(unit.source))
       continue;
+    auto routineAnchor = sim::get<sim::metadata::VpiAnchor>(unit.source);
+    auto emitFormalIO = [&](Operation *source, sim::VPITypeSemanticsAttr type,
+                            sim::VPIObjectRefAttr variable) {
+      auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(source);
+      if (!formal || !routineAnchor)
+        return;
+      auto direction = sim::VPIIODirection::Undefined;
+      if (type.getKind() != sim::VPITypeKind::VirtualInterface)
+        switch (formal.getDirection()) {
+        case semantic::SVArgumentDirection::In:
+          direction = sim::VPIIODirection::Input;
+          break;
+        case semantic::SVArgumentDirection::Out:
+          direction = sim::VPIIODirection::Output;
+          break;
+        case semantic::SVArgumentDirection::InOut:
+          direction = sim::VPIIODirection::InOut;
+          break;
+        case semantic::SVArgumentDirection::Ref:
+          direction = sim::VPIIODirection::Ref;
+          break;
+        }
+      auto create = [&](Kind kind, FlatSymbolRefAttr parent, uint64_t ordinal,
+                        StringRef hierarchy, sim::VPITypeSemanticsAttr declared) {
+        uint64_t id = nextAnchorID++;
+        return sim::SimVPIObjectAnchorOp::create(
+            builder, getSemanticLocation(source),
+            "__talos_vpi_formal_" + std::to_string(id), id, uint32_t(kind),
+            owner.getScopeId(), parent, ordinal, builder.getStringAttr(hierarchy),
+            builder.getStringAttr(getDebugName(source)), UnitAttr{},
+            sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+            DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{}, declared,
+            sim::FrozenConstantAttr{}, UnitAttr{}, FlatSymbolRefAttr{},
+            UnitAttr{}, StringAttr{}, UnitAttr{});
+      };
+      auto io = create(Kind::IODecl, routineAnchor,
+                       nextChildOrdinal[routineAnchor]++, "", type);
+      // A declaration query has no live activation for a ref formal.
+      // Retain the formal identity and the task/function relation
+      // regardless of whether a caller is active (LRM 66745–66753, 66863–66875).
+      if (direction == sim::VPIIODirection::Ref) {
+        auto ref = create(Kind::RefObj, FlatSymbolRefAttr::get(io), 0,
+                          getHierarchyName(source), {});
+        emitRelation(ref, Rel::TaskFuncRel, sim::VPIObjectRefAttr::get(
+            builder.getContext(), routineAnchor));
+        variable = sim::VPIObjectRefAttr::get(builder.getContext(),
+                                               FlatSymbolRefAttr::get(ref));
+      }
+      sim::set<sim::metadata::VpiIODirection>(
+          io, sim::VPIIODirectionAttr::get(builder.getContext(), direction));
+      emitRelation(io, Rel::ExprRel, variable);
+      emitRelation(io, Rel::TaskFuncRel, sim::VPIObjectRefAttr::get(
+          builder.getContext(), routineAnchor));
+    };
     struct Candidate {
       Operation *source;
       IntegerAttr scope;
@@ -188,6 +259,9 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
             builder.getI32IntegerAttr(sourceOrdinals[scope]++));
         if (!candidate.scope)
           unscopedStaticBindings.insert({owner.getId(), storage.getId()});
+        emitFormalIO(candidate.source, semantic, sim::VPIObjectRefAttr::get(
+            builder.getContext(), sim::VPIObjectRefKind::Storage,
+            storage.getIdAttr()));
         return success();
       }
       const uint32_t kind = sim::vpiKindForClassMember(semantic);
@@ -210,6 +284,8 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       sim::set<sim::metadata::VpiLocal>(
           candidate.source,
           FlatSymbolRefAttr::get(declaration.getSymNameAttr()));
+      emitFormalIO(candidate.source, semantic, sim::VPIObjectRefAttr::get(
+          builder.getContext(), FlatSymbolRefAttr::get(declaration)));
       if (auto identity = candidate.source->getAttrOfType<IntegerAttr>(
               vpiSourceTypeIdentityAttrName))
         sim::set<sim::metadata::VpiSourceTypeIdentity>(declaration, identity);

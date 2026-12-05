@@ -110,10 +110,11 @@ endmodule
 // CHECK-NEXT: vpiForever objects=1 properties=5/6 relations=2/4 answers=7
 // CHECK-NEXT: vpiFork objects=1 properties=6/8 relations=2/21 answers=8
 // CHECK-NEXT: vpiFuncCall objects=3 properties=8/11 relations=4/8 answers=31
-// CHECK-NEXT: vpiFunction objects=2 properties=18/19 relations=6/27 answers=41
+// CHECK-NEXT: vpiFunction objects=2 properties=18/19 relations=7/27 answers=42
 // CHECK-NEXT: vpiIf objects=1 properties=6/7 relations=3/5 answers=9
 // CHECK-NEXT: vpiIfElse objects=1 properties=6/7 relations=2/6 answers=8
 // CHECK-NEXT: vpiInitial objects=3 properties=5/5 relations=4/5 answers=27
+// CHECK-NEXT: vpiIODecl objects=5 properties=11/11 relations=4/10 answers=75
 // CHECK-NEXT: vpiModule objects=1 properties=23/27 relations=8/52 answers=31
 // CHECK-NEXT: vpiNamedBegin objects=1 properties=7/7 relations=5/21 answers=12
 // CHECK-NEXT: vpiNamedEvent objects=4 properties=12/12 relations=6/10 answers=68
@@ -128,7 +129,7 @@ endmodule
 // CHECK-NEXT: vpiRepeat objects=2 properties=5/6 relations=3/5 answers=15
 // CHECK-NEXT: vpiRepeatControl objects=1 properties=5/5 relations=3/5 answers=8
 // CHECK-NEXT: vpiSysTaskCall objects=2 properties=8/9 relations=1/6 answers=18
-// CHECK-NEXT: vpiTask objects=1 properties=13/16 relations=5/23 answers=18
+// CHECK-NEXT: vpiTask objects=1 properties=13/16 relations=6/23 answers=19
 // CHECK-NEXT: vpiTaskCall objects=1 properties=7/8 relations=2/6 answers=9
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
 // CHECK-NEXT: vpiWait objects=2 properties=5/6 relations=3/5 answers=16
@@ -136,9 +137,10 @@ endmodule
 // CHECK-NEXT: vpiRange objects=5 properties=6/6 relations=2/2 answers=38
 // CHECK-NEXT: vpiNamedEventArray objects=1 properties=10/10 relations=5/8 answers=15
 // CHECK-NEXT: vpiPackage objects=1 properties=19/23 relations=0/28 answers=19
+// CHECK-NEXT: vpiRefObj objects=1 properties=9/15 relations=1/11 answers=10
 // CHECK-NEXT: vpiIntVar objects=10 properties=21/24 relations=5/19 answers=240
 // CHECK-NEXT: vpiBitVar objects=1 properties=21/24 relations=7/23 answers=28
-// CHECK-NEXT: vpiIntTypespec objects=40 properties=5/6 relations=1/2 answers=184
+// CHECK-NEXT: vpiIntTypespec objects=45 properties=5/6 relations=1/2 answers=214
 // CHECK-NEXT: vpiBitTypespec objects=6 properties=6/7 relations=1/6 answers=32
 // CHECK-NEXT: vpiLogicTypespec objects=11 properties=6/7 relations=5/6 answers=89
 // CHECK-NEXT: vpiArrayTypespec objects=1 properties=6/7 relations=5/7 answers=11
