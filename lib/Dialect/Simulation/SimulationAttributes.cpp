@@ -1240,6 +1240,10 @@ verifyVPITypeSemantics(llvm::function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+bool isVPIFrozenNumericType(Type type) {
+  return type.isF32() || type.isF64() || getPackedWidth(type).has_value();
+}
+
 std::optional<unsigned> getPackedWidth(Type type) {
   if (auto integer = dyn_cast<IntegerType>(type))
     return integer.isSignless() ? std::optional<unsigned>(integer.getWidth())

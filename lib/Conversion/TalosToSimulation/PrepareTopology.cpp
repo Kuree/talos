@@ -2617,8 +2617,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<DefinitionInstancePlan> definitionInstancePlans;
   uint64_t nextDefinitionMemberId = 0;
   uint64_t nextDefinitionSpecializationId = 0;
-  // The packed-value slice must not change declaration shape across instances
-  // when an untyped parameter specializes to an unsupported value category.
+  // Keep the declaration shape independent of whether an untyped parameter
+  // specializes to a value that the numeric payload can represent.
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> unsupportedParameters;
   semanticRoot.walk<WalkOrder::PreOrder>(
       [&](semantic::SVInstanceBodySymbolOp body) {
@@ -2643,7 +2643,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
               return;
             }
             auto value = child.getAttrOfType<StringAttr>("constant_value");
-            if (!sim::getPackedScalarType(*type) ||
+            if (!sim::isVPIFrozenNumericType(*type) ||
                 (value && value.getValue() == "$"))
               unsupportedParameters[definition].insert(parameterOrdinal);
           }

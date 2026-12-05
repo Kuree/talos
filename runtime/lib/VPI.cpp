@@ -7594,11 +7594,8 @@ bool readValue(__vpiHandle *handle, const VPIValueSource &source,
     talos_rt_status frozenStatus = talos_rt_cached_vpi_frozen_value(
         handle->owner->context, source.cursor, &frozen);
     if (frozenStatus == TALOS_RT_OK) {
-      bool immutableReal =
-          (source.exactType == vpiAttribute ||
-           source.exactType == vpiSpecParam) &&
-          frozen.kindAndFlags ==
-              uint32_t(talos::reflection::FrozenValueKind::Real);
+      bool immutableReal = frozen.kindAndFlags ==
+                           uint32_t(talos::reflection::FrozenValueKind::Real);
       if ((!immutableReal &&
            (frozen.kindAndFlags & talos::reflection::frozenValueKindMask) !=
                static_cast<uint32_t>(
@@ -15524,6 +15521,12 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
   }
   if (handle->kind == VPIHandleKind::Object && property == vpiConstType &&
       (objectType == vpiParameter || objectType == vpiSpecParam)) {
+    VPIFrozenValue frozen{};
+    if (talos_rt_cached_vpi_frozen_value(handle->owner->context,
+                                         handle->cursor, &frozen) ==
+            TALOS_RT_OK &&
+        frozen.kindAndFlags == uint32_t(talos::reflection::FrozenValueKind::Real))
+      return vpiRealConst;
     // Frozen packed parameters are normalized binary planes in the image.
     // Their closest scalar VPI constant representation is an integer; source
     // literal radix is intentionally not guessed after elaboration.

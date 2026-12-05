@@ -9860,7 +9860,14 @@ bool validateDatabaseImpl(const Database &database) {
              TALOS_RT_DESIGN_SEMANTIC_PACKED_ARRAY ||
          !(semanticFlags & TALOS_RT_DESIGN_SEMANTIC_HAS_RANGE)))
       return false;
+    using talos::reflection::FrozenValueKind;
+    auto expectedKind = FrozenValueKind::Packed;
     switch (semanticFlags & UINT32_C(0xff)) {
+    case TALOS_RT_DESIGN_SEMANTIC_SHORT_REAL:
+    case TALOS_RT_DESIGN_SEMANTIC_REAL:
+    case TALOS_RT_DESIGN_SEMANTIC_REALTIME:
+      expectedKind = FrozenValueKind::Real;
+      break;
     case TALOS_RT_DESIGN_SEMANTIC_GENERIC_INTEGRAL:
     case TALOS_RT_DESIGN_SEMANTIC_BIT:
     case TALOS_RT_DESIGN_SEMANTIC_LOGIC:
@@ -9883,7 +9890,7 @@ bool validateDatabaseImpl(const Database &database) {
                            uint64_t{valueIndex} * kFrozenValueSize;
     uint64_t width = 0;
     if ((read32(value) & talos::reflection::frozenValueKindMask) !=
-            uint32_t(talos::reflection::FrozenValueKind::Packed) ||
+            uint32_t(expectedKind) ||
         semanticPackedBitWidth(database, semanticIndex, &width) !=
             TALOS_RT_OK ||
         width != read64(value + 8) ||

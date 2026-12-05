@@ -32,6 +32,9 @@ std::optional<unsigned> getPackedWidth(::mlir::Type type);
 /// unpacked values have no scalar representation.
 ::mlir::Type getPackedScalarType(::mlir::Type type);
 
+/// Whether a normalized value has a packed or floating VPI numeric payload.
+bool isVPIFrozenNumericType(::mlir::Type type);
+
 /// Whether two normalized types can share an argument-reference alias. Exact
 /// types always can. Distinct packed types can when source signedness was
 /// checked before normalization and the remaining IEEE 1800 6.22.2(c)

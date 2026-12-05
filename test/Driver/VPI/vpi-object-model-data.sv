@@ -16,7 +16,7 @@
 // to see which query moved.
 
 // Today: selects and operations inside expressions, defparam,
-// param assigns and the real localparam are not reachable, and one
+// param assigns are not reachable, and one
 // assignment's lhs/rhs are empty (IEEE 1800-2023 37.19, 37.28, 37.58-37.59).
 
 // IEEE 1800-2023 37.17-37.26, 37.28, 37.58-37.59: variables of every kind,
@@ -93,7 +93,7 @@ endmodule
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=18
 // CHECK-NEXT: vpiIntegerVar objects=1 properties=21/24 relations=4/19 answers=25
 // CHECK-NEXT: vpiModule objects=2 properties=23/27 relations=14/52 answers=61
-// CHECK-NEXT: vpiParameter objects=2 properties=15/15 relations=4/12 answers=38
+// CHECK-NEXT: vpiParameter objects=3 properties=15/15 relations=4/12 answers=57
 // CHECK-NEXT: vpiRealVar objects=3 properties=21/24 relations=5/19 answers=76
 // CHECK-NEXT: vpiReg objects=15 properties=21/24 relations=12/24 answers=452
 // CHECK-NEXT: vpiRegBit objects=85 properties=21/24 relations=8/20 answers=2388
@@ -126,7 +126,7 @@ endmodule
 // CHECK-NEXT: vpiEnumConst objects=3 properties=6/6 relations=1/1 answers=21
 // CHECK-NEXT: vpiIntegerTypespec objects=1 properties=5/6 relations=1/2 answers=6
 // CHECK-NEXT: vpiTimeTypespec objects=3 properties=6/6 relations=2/2 answers=20
-// CHECK-NEXT: vpiRealTypespec objects=4 properties=5/6 relations=1/2 answers=24
+// CHECK-NEXT: vpiRealTypespec objects=5 properties=5/6 relations=1/2 answers=30
 // CHECK-NEXT: vpiStructTypespec objects=2 properties=8/8 relations=2/3 answers=20
 // CHECK-NEXT: vpiUnionTypespec objects=2 properties=8/8 relations=2/3 answers=20
 // CHECK-NEXT: vpiBitTypespec objects=5 properties=6/7 relations=5/6 answers=39

@@ -5828,10 +5828,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                             : FrozenValueKind::RealLiteral);
         width = 64;
         appendPlane(payload, value.getValue().bitcastToAPInt(), 8);
-      } else if ((attribute || specparam) &&
-                 isa<FloatAttr>(frozen.getValue())) {
-        auto bits =
-            cast<FloatAttr>(frozen.getValue()).getValue().bitcastToAPInt();
+      } else if (auto value = dyn_cast<FloatAttr>(frozen.getValue())) {
+        auto bits = value.getValue().bitcastToAPInt();
         width = bits.getBitWidth();
         kindAndFlags = uint32_t(FrozenValueKind::Real);
         appendPlane(payload, bits, width / 8);

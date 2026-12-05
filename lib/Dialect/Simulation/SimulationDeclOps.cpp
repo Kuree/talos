@@ -547,9 +547,8 @@ LogicalResult SimVPIDefinitionMemberSpecializationOp::verifySymbolUses(
   if (static_cast<bool>(value) != parameter)
     return emitOpError("exactly value parameters require an immutable value");
   if (value) {
-    auto width = getPackedWidth(value.getType());
-    if (!width || !*width)
-      return emitOpError("parameter requires a fixed packed immutable value");
+    if (!isVPIFrozenNumericType(value.getType()))
+      return emitOpError("parameter requires an immutable numeric value");
     if (member.getHasExplicitParameterRangeAttr() &&
         getEffectiveType().getKind() != VPITypeKind::PackedArray)
       return emitOpError(
