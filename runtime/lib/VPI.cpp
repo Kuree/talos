@@ -17682,20 +17682,29 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
       vpiHandle parent = vpi_handle(vpiParent, opaque);
       if (!parent)
         return nullptr;
+      // Build the name in its own string: the parent's name may live in this
+      // context's string buffer, which the result then replaces.
       const char *base = vpi_get_str(property, parent);
+      std::string name;
+      bool built = false;
+      TALOS_RT_TRY {
+        if (base) {
+          name = base;
+          name += "[" + std::to_string(index) + "]";
+          built = true;
+        }
+      }
+      TALOS_RT_CATCH_ALL {}
       vpi_release_handle(parent);
       if (!base)
         return nullptr;
-      TALOS_RT_TRY {
-        // The parent's name is already in this context's string buffer.
-        scratch += "[" + std::to_string(index) + "]";
-        return scratch.data();
-      }
-      TALOS_RT_CATCH_ALL {
+      if (!built) {
         setError(handle->owner, "could not materialize selection name",
                  vpiSystem);
         return nullptr;
       }
+      scratch = std::move(name);
+      return scratch.data();
     }
     if ((objectType == vpiNetBit || objectType == vpiRegBit) &&
         isSourceSelection(handle)) {
