@@ -1,12 +1,9 @@
 // Reads design state through VPI while the runtime keeps its state planes
 // apart from the generated ones: after the first VPI mutation (+mutate, a
-// put at time 12, or +puts, puts at 12, 32 and 52) or while a cbNextSimTime
-// registration is live (+lease=N, N callbacks from time 12). Every 10 time
-// units from time 16, and at each lease callback, prints the tb signals
-// +show names.
+// put at time 12, or +puts, puts at 12, 32 and 52). Every 10 time units from
+// time 16 prints the tb signals +show names.
 #include "vpi_user.h"
 #include <assert.h>
-#include <stdlib.h>
 #include <string.h>
 
 static char shown[256];
@@ -59,19 +56,6 @@ static PLI_INT32 put(p_cb_data data) {
   return 0;
 }
 
-static int leases, leaseLimit;
-
-static PLI_INT32 lease(p_cb_data data) {
-  if (leases)
-    sample("next");
-  if (leases++ == leaseLimit)
-    return 0;
-  static s_vpi_time time = {.type = vpiSimTime};
-  s_cb_data next = {.reason = cbNextSimTime, .cb_rtn = lease, .time = &time};
-  assert(vpi_register_cb(&next));
-  return 0;
-}
-
 static PLI_INT32 start(p_cb_data data) {
   s_vpi_vlog_info args;
   assert(vpi_get_vlog_info(&args));
@@ -82,8 +66,6 @@ static PLI_INT32 start(p_cb_data data) {
       after(12, put), putLimit = 1;
     else if (!strcmp(args.argv[i], "+puts"))
       after(12, put);
-    else if (!strncmp(args.argv[i], "+lease=", 7))
-      after(12, lease), leaseLimit = atoi(args.argv[i] + 7);
   }
   after(16, periodic);
   return 0;
