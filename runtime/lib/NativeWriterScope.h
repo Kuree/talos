@@ -31,39 +31,41 @@ inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
 enum class NativeWriter { Actor, NBACommit, Open };
 class NativeWriterScope {
 public:
+  // Inline, only the switch: the counting runs out of line, so that it adds
+  // nothing (no spills, no hoisted addresses) around the bracketed call.
   __attribute__((always_inline))
   NativeWriterScope(talos_rt_context *context, NativeWriter writer,
                     uint32_t actorSlot = UINT32_MAX)
       : context(context),
         sync(context ? context->nativeWriterTracker : nullptr) {
-    if (!sync)
-      return;
-    tracked = !context->stateValue.shared();
-    if (__builtin_expect(tracked, 0))
-      enter(writer, actorSlot);
-    else
-      sync->enterShared();
+    if (__builtin_expect(sync != nullptr, 0))
+      tracked = enter(context, sync, writer, actorSlot);
   }
   NativeWriterScope(const NativeWriterScope &) = delete;
   NativeWriterScope &operator=(const NativeWriterScope &) = delete;
   __attribute__((always_inline)) ~NativeWriterScope() {
-    if (!sync)
-      return;
-    bool separated = !context->stateValue.shared();
-    if (__builtin_expect(tracked || separated, 0))
-      leave(separated);
-    else
-      sync->leaveShared(false);
+    if (__builtin_expect(sync != nullptr, 0))
+      leave(context, sync, tracked);
   }
 
 private:
-  __attribute__((noinline, cold)) void enter(NativeWriter writer,
-                                             uint32_t actorSlot) {
+  // Returns whether the writer is tracked: the planes are apart.
+  __attribute__((noinline)) static bool enter(talos_rt_context *context,
+                                              NativeRangeSync *sync,
+                                              NativeWriter writer,
+                                              uint32_t actorSlot) {
+    if (context->stateValue.shared()) {
+      sync->enterShared();
+      return false;
+    }
     sync->enter(writer == NativeWriter::Actor       ? sync->actor(actorSlot)
                 : writer == NativeWriter::NBACommit ? sync->nbaCommit
                                                     : NativeRangeSync::whole);
+    return true;
   }
-  __attribute__((noinline, cold)) void leave(bool separated) {
+  __attribute__((noinline)) static void
+  leave(talos_rt_context *context, NativeRangeSync *sync, bool tracked) {
+    bool separated = !context->stateValue.shared();
     if (tracked)
       sync->leave(separated);
     else
@@ -72,7 +74,8 @@ private:
 
   talos_rt_context *context;
   NativeRangeSync *sync;
-  bool tracked = false;
+  // Set and read only with sync.
+  bool tracked;
 };
 
 // Brackets a scheduler run: the running writers, the generated code that
