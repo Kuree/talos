@@ -66,7 +66,7 @@ endmodule
 // CHECK-NEXT: vpiInitial objects=1 properties=5/5 relations=4/5 answers=9
 // CHECK-NEXT: vpiIODecl objects=8 properties=11/11 relations=4/10 answers=120
 // CHECK-NEXT: vpiModPath objects=3 properties=9/9 relations=7/8 answers=44
-// CHECK-NEXT: vpiModule objects=2 properties=23/27 relations=15/52 answers=65
+// CHECK-NEXT: vpiModule objects=2 properties=23/28 relations=15/52 answers=65
 // CHECK-NEXT: vpiNet objects=11 properties=25/28 relations=15/24 answers=382
 // CHECK-NEXT: vpiOperation objects=3 properties=7/11 relations=4/7 answers=27
 // CHECK-NEXT: vpiPathTerm objects=7 properties=7/7 relations=2/3 answers=63

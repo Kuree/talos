@@ -15023,6 +15023,16 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property,
              vpiNotice);
     return vpiUndefined;
   }
+  if (property == vpiFsmStateCoverage) {
+    auto *context = handle->owner->context;
+    auto scope = talos_rt_cached_vpi_coverage_scope(context, handle->cursor);
+    if (scope)
+      if (auto count = talos_rt_coverage_fsm_instance_count(context, *scope))
+        return *count;
+    setError(handle->owner, "FSM coverage is unavailable for this VPI query",
+             vpiNotice);
+    return vpiUndefined;
+  }
   // IEEE 1800-2023 38.34: "The scheduled event can be tested by calling
   // vpi_get() with the flag vpiScheduled." An event that occurred, or that
   // a later put with a delay mode removed, is no longer scheduled.

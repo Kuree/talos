@@ -15838,6 +15838,26 @@ extern "C" talos_rt_status talos_rt_v1_coverage_query_instance(
   }
 }
 
+std::optional<int32_t>
+talos_rt_coverage_fsm_instance_count(talos_rt_context *context,
+                                     uint64_t coverageScopeID) {
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    CoverageState *coverage = coverageState(context, false);
+    if (!coverage || !coverage->finalized ||
+        !(coverage->persistedRunFlags & talos::coverage::RunContainsFSM) ||
+        !coverage->scopeParents.count(coverageScopeID))
+      return std::nullopt;
+    int32_t count = querySelectedCoverage(*coverage, SVCovFSM, SVCovModule,
+                                          {coverageScopeID}, false);
+    if (count >= 0)
+      return count;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {}
+  TALOS_RT_CATCH(const std::length_error &) {}
+  return std::nullopt;
+}
+
 extern "C" talos_rt_status talos_rt_v1_coverage_database_save(
     talos_rt_context *context, int32_t coverageType, talos_rt_string_v1 name,
     int32_t *outStatus) {

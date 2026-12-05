@@ -329,6 +329,7 @@ inline constexpr unsigned pathTimingCornerIndex(uint64_t map, unsigned bank,
 // occupy the ordinary compact record fields, with one bit for provenance.
 inline constexpr uint16_t attributeOnDefinition = UINT16_C(1) << 0;
 inline constexpr uint32_t expressionAttributeProfile = UINT32_C(1) << 2;
+inline constexpr uint32_t coverageScopeProfile = UINT32_C(1) << 3;
 
 inline constexpr uint16_t vpiRealConstant = 2;
 inline constexpr uint16_t vpiTimeConstant = 8;

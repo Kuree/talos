@@ -319,6 +319,37 @@ talos_rt_status designVPIRelationRange(const Database &database,
                                        uint32_t selector, bool iterate,
                                        VPIRelationRange *outRange);
 
+uint64_t semanticDirectoryBaseSize(uint32_t profile) {
+  using namespace talos::reflection;
+  return SemanticDirectoryLayout.size +
+         ((profile & expressionAttributeProfile)
+              ? ExpressionAttributeDirectoryLayout.size
+              : 0);
+}
+
+struct CoverageScopeTable {
+  const uint8_t *rows = nullptr;
+  uint64_t count = 0;
+
+  talos::reflection::CoverageScopeBindingView row(uint64_t index) const {
+    return talos::reflection::CoverageScopeBindingView(
+        rows + index * talos::reflection::CoverageScopeBindingLayout.size);
+  }
+};
+
+// The optional extension needs no per-context storage. Its extent was checked
+// by parseHeader, and the row identities are validated with the other tables.
+CoverageScopeTable coverageScopeTable(const Database &database) {
+  using namespace talos::reflection;
+  if (!(database.profile & coverageScopeProfile))
+    return {};
+  const uint8_t *directory = database.data +
+      HeaderView(database.data).getReserved() +
+      semanticDirectoryBaseSize(database.profile);
+  return {directory + CoverageScopeDirectoryLayout.size,
+          CoverageScopeDirectoryView(directory).getCount()};
+}
+
 bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
                  Database &database) {
   if (!execution || execution->version != TALOS_RT_VERSION ||
@@ -342,13 +373,28 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
   uint32_t profile = read32(data + offsetof(DatabaseHeader, profile));
   bool hasExpressionAttributes =
       (profile & talos::reflection::expressionAttributeProfile) != 0;
-  uint64_t semanticDirectorySize =
-      talos::reflection::SemanticDirectoryLayout.size +
-      (hasExpressionAttributes
-           ? talos::reflection::ExpressionAttributeDirectoryLayout.size
-           : 0);
-  if (hasExpressionAttributes && !semanticDirectory)
+  bool hasCoverageScopes =
+      (profile & talos::reflection::coverageScopeProfile) != 0;
+  uint64_t semanticDirectorySize = semanticDirectoryBaseSize(profile);
+  if ((hasExpressionAttributes || hasCoverageScopes) && !semanticDirectory)
     return false;
+  if (hasCoverageScopes) {
+    using namespace talos::reflection;
+    uint64_t directory = semanticDirectory + semanticDirectorySize;
+    if (!validRange(directory, 1, CoverageScopeDirectoryLayout.size,
+                    execution->design_database_size))
+      return false;
+    uint64_t count =
+        CoverageScopeDirectoryView(data + directory).getCount();
+    uint64_t rows = directory + CoverageScopeDirectoryLayout.size;
+    if (!count ||
+        !validRange(rows, count,
+                    CoverageScopeBindingLayout.size,
+                    execution->design_database_size))
+      return false;
+    semanticDirectorySize += CoverageScopeDirectoryLayout.size +
+                             count * CoverageScopeBindingLayout.size;
+  }
   uint64_t semanticTypeOffset = 0, semanticTypeCount = 0;
   uint64_t semanticTypeEdgeOffset = 0, semanticTypeEdgeCount = 0;
   uint64_t semanticRootBindingOffset = 0, semanticRootBindingCount = 0;
@@ -829,7 +875,8 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
   }
   uint32_t supportedProfile = TALOS_RT_DESIGN_PROFILE_READ |
                               TALOS_RT_DESIGN_PROFILE_WRITE |
-                              talos::reflection::expressionAttributeProfile;
+                              talos::reflection::expressionAttributeProfile |
+                              talos::reflection::coverageScopeProfile;
   if ((database.profile & ~supportedProfile) != 0 ||
       (database.profile & TALOS_RT_DESIGN_PROFILE_READ) == 0 ||
       ((database.profile & TALOS_RT_DESIGN_PROFILE_WRITE) != 0 &&
@@ -6306,6 +6353,23 @@ auto traversalRange(uint32_t kind) {
 bool validateDatabaseImpl(const Database &database) {
   if (database.scopeCount == 0 || !isScopeOffset(database, database.root))
     return false;
+  if (auto bindings = coverageScopeTable(database); bindings.count) {
+    using namespace talos::reflection;
+    std::unordered_set<uint64_t> coverageIDs;
+    uint64_t previousIndex = 0;
+    for (uint64_t i = 0; i < bindings.count; ++i) {
+      auto row = bindings.row(i);
+      uint64_t index = row.getScopeIndex();
+      if (index >= database.scopeCount || (i && index <= previousIndex) ||
+          !row.getCoverageID() ||
+          !coverageIDs.insert(row.getCoverageID()).second ||
+          !vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
+                                recordVPIKind(database.data + database.scopes +
+                                              index * kScopeSize)))
+        return false;
+      previousIndex = index;
+    }
+  }
   std::array<std::unordered_set<uint64_t>,
              TALOS_RT_DESIGN_RECORD_STATIC_OBJECT + 1>
       stableIDs;
@@ -16069,6 +16133,27 @@ talos_rt_cached_vpi_scope(const talos_rt_context *context, uint64_t scopeID,
     }
   }
   return TALOS_RT_EOF;
+}
+
+std::optional<uint64_t> talos_rt_cached_vpi_coverage_scope(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 instance) noexcept {
+  const Database *database = cachedDatabase(context);
+  if (!database || !isScopeOffset(*database, instance.offset))
+    return std::nullopt;
+  uint64_t scopeIndex = (instance.offset - database->scopes) / kScopeSize;
+  auto bindings = coverageScopeTable(*database);
+  uint64_t first = 0, last = bindings.count;
+  while (first < last) {
+    uint64_t middle = first + (last - first) / 2;
+    auto row = bindings.row(middle);
+    if (row.getScopeIndex() == scopeIndex)
+      return row.getCoverageID();
+    if (row.getScopeIndex() < scopeIndex)
+      first = middle + 1;
+    else
+      last = middle;
+  }
+  return std::nullopt;
 }
 
 std::optional<int32_t> talos_rt_cached_vpi_module_time_precision(

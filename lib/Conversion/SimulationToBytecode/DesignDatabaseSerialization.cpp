@@ -7418,12 +7418,25 @@ SmallVector<uint8_t> serializeDesignDatabase(
     design.emitOpError("reflection extension directory exceeds 32-bit offset");
     return {};
   }
-  uint64_t semanticTypeOffset =
+  SmallVector<std::pair<uint64_t, uint64_t>> coverageScopeBindings;
+  if (includeStatements)
+    for (auto [index, scope] : llvm::enumerate(scopes))
+      if (auto id = scope.getCoverageId();
+          id && vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
+                                     sim::vpiKindForScope(scope)))
+        coverageScopeBindings.emplace_back(index, *id);
+  uint64_t coverageScopeDirectoryOffset =
       relationOffset + relations.size() * RelationLayout.size +
       (includeStatements ? SemanticDirectoryLayout.size : 0) +
       (expressionAttributeRecords.empty()
            ? 0
            : ExpressionAttributeDirectoryLayout.size);
+  uint64_t semanticTypeOffset =
+      coverageScopeDirectoryOffset +
+      (coverageScopeBindings.empty()
+           ? 0
+           : CoverageScopeDirectoryLayout.size +
+                 coverageScopeBindings.size() * CoverageScopeBindingLayout.size);
   uint64_t semanticTypeEdgeOffset =
       semanticTypeOffset + semanticTypes.size() * SemanticTypeLayout.size;
   uint64_t semanticRootBindingOffset =
@@ -7960,6 +7973,19 @@ SmallVector<uint8_t> serializeDesignDatabase(
       extension.setOffset(expressionAttributeOffset);
       extension.setCount(expressionAttributeRecords.size());
       extension.setReverseOffset(expressionAttributeReverseOffset);
+    }
+    if (!coverageScopeBindings.empty()) {
+      CoverageScopeDirectoryWriter directory(output.data() +
+                                              coverageScopeDirectoryOffset);
+      directory.setCount(coverageScopeBindings.size());
+      uint8_t *rows = output.data() + coverageScopeDirectoryOffset +
+                      CoverageScopeDirectoryLayout.size;
+      for (auto [index, binding] : llvm::enumerate(coverageScopeBindings)) {
+        CoverageScopeBindingWriter row(rows +
+                                       index * CoverageScopeBindingLayout.size);
+        row.setScopeIndex(binding.first);
+        row.setCoverageID(binding.second);
+      }
     }
 
     writer.setRelationIndexOffset(relationIndexOffset);
@@ -8657,7 +8683,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
   writer.setReserved(static_cast<uint32_t>(semanticDirectoryOffset));
   writer.setProfile(
       profile |
-      (expressionAttributeRecords.empty() ? 0 : expressionAttributeProfile));
+      (expressionAttributeRecords.empty() ? 0 : expressionAttributeProfile) |
+      (coverageScopeBindings.empty() ? 0 : coverageScopeProfile));
   writer.setHeaderSize(HeaderLayout.size);
   writer.setImageSize(output.size());
   writer.setRoot(scopeOffsets.lookup(root.getId()));

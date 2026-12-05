@@ -642,6 +642,15 @@ def ExpressionAttributeDirectory : ReflectionLayout<"ExpressionAttributeDirector
   [ExpressionAttributeDirectoryOffset, ExpressionAttributeDirectoryCount,
    ExpressionAttributeDirectoryReverse]>;
 
+// Optional directory extension followed by its rows in scope-index order.
+def CoverageScopeDirectoryCount : ReflectionField<"Count", 0, U64LE>;
+def CoverageScopeDirectory : ReflectionLayout<"CoverageScopeDirectory", 8,
+  [CoverageScopeDirectoryCount]>;
+def CoverageScopeIndex : ReflectionField<"ScopeIndex", 0, U64LE>;
+def CoverageScopeID : ReflectionField<"CoverageID", 8, U64LE>;
+def CoverageScopeBinding : ReflectionLayout<"CoverageScopeBinding", 16,
+  [CoverageScopeIndex, CoverageScopeID]>;
+
 // Per-bit immutable resolved-net subtypes. Runs are sorted by object index and
 // first bit, nonoverlapping, and maximally coalesced. Missing bits deliberately
 // mean that the exact dominating subtype is unavailable.

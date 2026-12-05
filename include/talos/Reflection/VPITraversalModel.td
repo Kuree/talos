@@ -811,6 +811,11 @@ def FullNameProperty : VPIProperty<"vpiFullName", 3, StringProperty,
 def TopModuleProperty : VPIProperty<"vpiTopModule", 7, BooleanProperty,
   ModuleSource, "37.5", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
+// IEEE 1800-2023 40.5.2 (build/lrm-2023.txt:76129-76137).
+def FsmStateCoverageProperty : VPIProperty<"vpiFsmStateCoverage", 761,
+  IntegerProperty, DefinitionInstanceObjects, "40.5.2", DynamicProperty,
+  DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,
+  RuntimeProperty>;
 def CellInstanceProperty : VPIProperty<"vpiCellInstance", 8,
   BooleanProperty, ModuleSource, "37.10", StaticProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,

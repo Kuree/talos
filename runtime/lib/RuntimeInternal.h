@@ -2582,6 +2582,10 @@ talos_rt_status talos_rt_coverage_scope_for_path(talos_rt_context *context,
                                                  std::string_view path,
                                                  uint64_t &scopeID);
 
+std::optional<int32_t>
+talos_rt_coverage_fsm_instance_count(talos_rt_context *context,
+                                     uint64_t coverageScopeID);
+
 // Query immutable resolved covergroup type policy while the context mutex is
 // held. This is internal runtime state, not a second public ABI surface.
 talos_rt_status talos_rt_covergroup_strobe_unlocked(talos_rt_context *context,
@@ -5030,6 +5034,8 @@ talos_rt_status talos_rt_cached_vpi_class_typespec(
 talos_rt_status
 talos_rt_cached_vpi_scope(const talos_rt_context *context, uint64_t scopeID,
                           talos_rt_design_cursor_v1 *outCursor) noexcept;
+std::optional<uint64_t> talos_rt_cached_vpi_coverage_scope(
+    const talos_rt_context *context, talos_rt_design_cursor_v1 instance) noexcept;
 std::optional<int32_t> talos_rt_cached_vpi_module_time_precision(
     const talos_rt_context *context) noexcept;
 talos_rt_status talos_rt_cached_vpi_lexical_instance(

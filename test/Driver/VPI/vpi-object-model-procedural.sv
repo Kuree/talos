@@ -115,7 +115,7 @@ endmodule
 // CHECK-NEXT: vpiIfElse objects=1 properties=6/7 relations=2/6 answers=8
 // CHECK-NEXT: vpiInitial objects=3 properties=5/5 relations=4/5 answers=27
 // CHECK-NEXT: vpiIODecl objects=5 properties=11/11 relations=4/10 answers=75
-// CHECK-NEXT: vpiModule objects=1 properties=23/27 relations=8/52 answers=31
+// CHECK-NEXT: vpiModule objects=1 properties=23/28 relations=8/52 answers=31
 // CHECK-NEXT: vpiNamedBegin objects=1 properties=7/7 relations=5/21 answers=12
 // CHECK-NEXT: vpiNamedEvent objects=4 properties=12/12 relations=6/10 answers=68
 // CHECK-NEXT: vpiNamedFork objects=1 properties=8/8 relations=2/21 answers=10

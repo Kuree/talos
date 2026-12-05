@@ -79,7 +79,7 @@ TEST(VPIObjectModel, RefObjectTypespecRequiresNetVariableOrPartSelectActual) {
 constexpr size_t kExpectedTraversalCount = 1964;
 static_assert(sizeof(vpiTraversals) / sizeof(vpiTraversals[0]) ==
               kExpectedTraversalCount);
-constexpr size_t kExpectedPropertyCount = 2347;
+constexpr size_t kExpectedPropertyCount = 2350;
 static_assert(sizeof(vpiProperties) / sizeof(vpiProperties[0]) ==
               kExpectedPropertyCount);
 constexpr size_t kExpectedValuePolicyCount = 57;
@@ -263,6 +263,8 @@ std::map<uint32_t, KindSet> buildReadPropertyApplicabilityOracle() {
   add(sourceLocated, {vpiFile, vpiLineNo});
 
   const KindSet instances{vpiPackage, vpiModule, vpiInterface, vpiProgram};
+  // IEEE 1800-2023 40.5.2 (build/lrm-2023.txt:76129-76137).
+  add({vpiModule, vpiInterface, vpiProgram}, {vpiFsmStateCoverage});
   auto instancesAndRoot = instances;
   instancesAndRoot.insert(0);
   add(instancesAndRoot, {vpiTimeUnit, vpiTimePrecision});
@@ -1243,7 +1245,7 @@ TEST(VPIObjectModel, ReadPropertySelectorInventoryIsExhaustive) {
     NAME, #NAME, PropertyKind::Integer, PropertyStability::Static,             \
         ProtectedAccess::Allowed, true, CLAUSE                                 \
   }
-  const std::array<Expected, 114> expected{{
+  const std::array<Expected, 115> expected{{
       PROTECTED_SYMBOLIC_PROPERTY(vpiType, "37.3.2"),
       STATIC_PROPERTY(vpiName, String, "37.4-37.85"),
       STATIC_PROPERTY(vpiFullName, String, "37.10-37.85"),
@@ -1368,6 +1370,7 @@ TEST(VPIObjectModel, ReadPropertySelectorInventoryIsExhaustive) {
       STATIC_PROPERTY(vpiDPICIdentifier, String, "37.41"),
       STATIC_PROPERTY(vpiIsModPort, Boolean, "37.29; 37.30"),
       STATIC_PROPERTY(vpiIsFinal, Integer, "37.55"),
+      DYNAMIC_PROPERTY(vpiFsmStateCoverage, Integer, "40.5.2"),
   }};
 #undef STATIC_PROPERTY
 #undef DYNAMIC_PROPERTY
