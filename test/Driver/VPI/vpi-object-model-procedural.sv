@@ -109,7 +109,7 @@ endmodule
 // CHECK-NEXT: vpiForce objects=1 properties=5/6 relations=1/5 answers=6
 // CHECK-NEXT: vpiForever objects=1 properties=5/6 relations=2/4 answers=7
 // CHECK-NEXT: vpiFork objects=1 properties=6/8 relations=2/21 answers=8
-// CHECK-NEXT: vpiFuncCall objects=3 properties=7/11 relations=4/8 answers=29
+// CHECK-NEXT: vpiFuncCall objects=3 properties=8/11 relations=4/8 answers=31
 // CHECK-NEXT: vpiFunction objects=2 properties=18/19 relations=6/27 answers=41
 // CHECK-NEXT: vpiIf objects=1 properties=6/7 relations=3/5 answers=9
 // CHECK-NEXT: vpiIfElse objects=1 properties=6/7 relations=2/6 answers=8
