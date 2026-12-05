@@ -83,14 +83,19 @@ bool isTransparentOperation(Operation *operation) {
   });
 }
 
+SmallVector<sim::SimFuncOp, 0> getExports(sim::SimDesignOp design) {
+  SmallVector<sim::SimFuncOp, 0> exports;
+  for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>())
+    if (dpi::has<dpi::Export>(function))
+      exports.push_back(function);
+  return exports;
+}
+
 /// Whether every export closure of `design` is transparent, judged from the
 /// compute graph's effect summaries.
 bool exportClosuresAreTransparent(sim::SimDesignOp design) {
   SymbolTable symbols(design);
-  SmallVector<sim::SimFuncOp> pending;
-  for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>())
-    if (dpi::has<dpi::Export>(function))
-      pending.push_back(function);
+  auto pending = getExports(design);
   llvm::DenseSet<Operation *> visited;
   bool transparent = true;
   while (transparent && !pending.empty()) {
@@ -121,6 +126,47 @@ bool exportClosuresAreTransparent(sim::SimDesignOp design) {
 }
 
 } // namespace
+
+SmallVector<sim::SimFuncOp, 0>
+DPIEffectAnalysis::getReachableExports(sim::SimDesignOp design) {
+  auto exports = getExports(design);
+  if (exports.empty() ||
+      !anyNested<sim::SimDPICallOp>(
+          design, [](sim::SimDPICallOp call) { return call.getIsContext(); }))
+    return {};
+  // C can select any instantiated export scope with svGetScopeFromName and
+  // svSetScope (IEEE 1800-2023 35.5.3, lines 64220-64226).
+  return exports;
+}
+
+ArrayAttr
+DPIEffectAnalysis::getExportWrites(sim::SimDesignOp design,
+                                   ArrayRef<sim::SimFuncOp> reachableExports) {
+  // The transparency certificate survives rewrites that discard summaries.
+  if (auto recorded = dpi::get<dpi::TransparentExports>(design);
+      recorded && recorded.getValue())
+    return ArrayAttr::get(design.getContext(), {});
+  SmallVector<Attribute> writes;
+  for (sim::SimFuncOp function : reachableExports) {
+    ArrayAttr summary = function.getEffectSummaryAttr();
+    if (!summary)
+      return {};
+    for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
+      using Kind = schedule::ComputeEffectKind;
+      using Target = schedule::ComputeTargetKind;
+      if (effect.getEffect() != Kind::Write &&
+          effect.getEffect() != Kind::Drive && effect.getEffect() != Kind::NBA)
+        continue;
+      if (effect.getTarget() == Target::Unknown)
+        return {};
+      // The export's formals live in its DPI argument frame. An import's
+      // copy-outs to design storage are already ordinary HDL writes.
+      if (effect.getTarget() == Target::Descriptor)
+        writes.push_back(effect);
+    }
+  }
+  return ArrayAttr::get(design.getContext(), writes);
+}
 
 void DPIEffectAnalysis::record(sim::SimDesignOp design) {
   dpi::set<dpi::TransparentExports>(

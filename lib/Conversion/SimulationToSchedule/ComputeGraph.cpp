@@ -14,16 +14,19 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationResources.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -315,6 +318,7 @@ struct FunctionInfo {
   SmallVector<ComputeEffect> summary;
   SmallVector<sim::SimCallOp> calls;
   SmallVector<sim::SimTaskCallOp> taskCalls;
+  bool inExportClosure = false;
   SmallVector<sim::SimObserverBindOp> observerBindings;
   /// Functions this one starts as an independent process, directly or through
   /// a zero-time call. Indices into `ProgramAnalysis::functions`.
@@ -559,6 +563,30 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         .Case<sim::SimEventTriggeredOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read, op.getEvent(),
                        effects);
+        })
+        .Default([&](Operation *op) {
+          if (!info.inExportClosure ||
+              isa<sim::SimFuncOp, sim::SimCallOp, sim::SimDPICallOp>(op))
+            return;
+          // A fork can execute design writes independently of the export
+          // activation. The export summary has no capture substitution for
+          // its descendants.
+          if (isa<sim::SimSpawnOp>(op)) {
+            effects.push_back({schedule::ComputeEffectKind::Write});
+            return;
+          }
+          // Conservatively inventory writes that have no specialized graph
+          // rule when they can be reached through a foreign call.
+          if (auto memory = dyn_cast<MemoryEffectOpInterface>(op)) {
+            SmallVector<MemoryEffects::EffectInstance> direct;
+            memory.getEffects(direct);
+            for (const auto &effect : direct)
+              if (isa<MemoryEffects::Write>(effect.getEffect()) &&
+                  isa<sim::StorageResource, sim::NetResource>(
+                      effect.getResource()))
+                appendEffect(info, schedule::ComputeEffectKind::Write,
+                             effect.getValue(), effects);
+          }
         });
   };
   if (onlyBlock)
@@ -951,6 +979,23 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design) {
   llvm::sort(functions, [](sim::SimFuncOp lhs, sim::SimFuncOp rhs) {
     return lhs.getSymName() < rhs.getSymName();
   });
+  auto exports = analysis::DPIEffectAnalysis::getReachableExports(design);
+  DenseSet<Operation *> exportClosure;
+  if (!exports.empty()) {
+    // Inventory direct writes of exports and their synchronous callees.
+    // Task and virtual call effects without a synchronous summary are opaque.
+    SymbolTable symbols(design);
+    auto pending = exports;
+    while (!pending.empty()) {
+      sim::SimFuncOp function = pending.pop_back_val();
+      if (!exportClosure.insert(function).second)
+        continue;
+      function.walk([&](sim::SimCallOp call) {
+        if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee()))
+          pending.push_back(callee);
+      });
+    }
+  }
   DenseMap<Operation *, SmallVector<unsigned>> pendingTargets =
       resolvePendingTargets(design, functions, analysis);
   // Handle facts are read-only per-function solves. Compute them
@@ -967,6 +1012,7 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design) {
         analysis.functions.size();
     analysis.functions.emplace_back(function);
     FunctionInfo &info = analysis.functions.back();
+    info.inExportClosure = exportClosure.contains(function);
     if (function.getBody().empty()) {
       // A declaration may touch anything.
       info.baseEffects = {{schedule::ComputeEffectKind::Read},

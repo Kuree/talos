@@ -4,13 +4,17 @@
 #ifndef TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 #define TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 
+#include "llvm/ADT/SmallVector.h"
+
 namespace mlir {
+class ArrayAttr;
 class Operation;
 }
 
 namespace talos::sim {
 class SimDesignOp;
 class SimDPICallOp;
+class SimFuncOp;
 } // namespace talos::sim
 
 namespace talos::analysis {
@@ -33,6 +37,16 @@ bool mayRunForeignDesignCode(mlir::Operation *operation,
 class DPIEffectAnalysis {
 public:
   explicit DPIEffectAnalysis(sim::SimDesignOp design);
+
+  /// The exported instances a context import can enter through C.
+  static llvm::SmallVector<sim::SimFuncOp, 0>
+  getReachableExports(sim::SimDesignOp design);
+
+  /// Design writes in the reachable export summaries. A null array denotes
+  /// a write whose target cannot be bounded.
+  static mlir::ArrayAttr
+  getExportWrites(sim::SimDesignOp design,
+                  llvm::ArrayRef<sim::SimFuncOp> reachableExports);
 
   /// Record export transparency on `design` from its current summaries.
   static void record(sim::SimDesignOp design);

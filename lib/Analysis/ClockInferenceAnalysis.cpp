@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ClockInferenceAnalysis.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -238,6 +239,8 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     : layout(layout) {
   SmallVector<Transfer> transfers;
   DenseMap<uint32_t, SmallVector<Writer>> writers;
+  DenseMap<uint32_t, SmallVector<std::pair<uint64_t, uint64_t>>> exportWriters;
+  bool unknownExportWriter = false;
   DenseMap<ClockBit, ClockFact> initialConstants;
   for (const auto &bound : layout.bounds)
     if (bound.width)
@@ -272,6 +275,35 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     }
     DenseMap<Operation *, SmallVector<Operation *>> callees;
     SmallVector<Operation *> initialEntries, runtimeEntries;
+    auto exports = DPIEffectAnalysis::getReachableExports(design);
+    for (sim::SimFuncOp function : exports)
+      runtimeEntries.push_back(function);
+    if (ArrayAttr writes =
+            DPIEffectAnalysis::getExportWrites(design, exports)) {
+      for (auto effect : writes.getAsRange<schedule::ComputeEffectAttr>()) {
+        using Resource = schedule::ComputeResourceKind;
+        if (effect.getResource() != Resource::Storage &&
+            effect.getResource() != Resource::Net)
+          continue;
+        const auto &offsets = effect.getResource() == Resource::Net
+                                  ? layout.netOffsets
+                                  : layout.storageOffsets;
+        auto offset = offsets.find(effect.getDescriptor());
+        if (offset == offsets.end())
+          continue;
+        const Bound *bound = boundAt(boundsByOffset, offset->second);
+        if (!bound)
+          continue;
+        uint64_t low = effect.getDynamic() ? 0 : effect.getLow();
+        uint64_t width = effect.getDynamic()
+                             ? bound->width - (offset->second - bound->offset)
+                             : effect.getWidth();
+        exportWriters[bound->handleID].emplace_back(offset->second + low,
+                                                    width);
+      }
+    } else {
+      unknownExportWriter = true;
+    }
     for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>()) {
       if (function.getEntryKind() == sim::EntryKind::RootInitializer)
         initialEntries.push_back(function);
@@ -551,10 +583,20 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   auto overlaps = [](ClockBit bit, const Writer &writer) {
     return bit.second >= writer.low && bit.second - writer.low < writer.width;
   };
+  auto mayWriteThroughDPI = [&](ClockBit bit) {
+    auto found = exportWriters.find(bit.first);
+    return unknownExportWriter ||
+           (found != exportWriters.end() &&
+            llvm::any_of(found->second, [&](auto range) {
+              return bit.second >= range.first &&
+                     bit.second - range.first < range.second;
+            }));
+  };
   auto exclusive = [&](ClockBit bit, Operation *owner) {
-    return llvm::all_of(writers[bit.first], [&](const Writer &writer) {
-      return !overlaps(bit, writer) || writer.owner == owner;
-    });
+    return !mayWriteThroughDPI(bit) &&
+           llvm::all_of(writers[bit.first], [&](const Writer &writer) {
+             return !overlaps(bit, writer) || writer.owner == owner;
+           });
   };
   if (native::has<native::DebugTiming>(module))
     for (const auto &seed : seeds)
@@ -582,7 +624,8 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     facts.try_emplace(transfer.target);
     if (!exclusive(transfer.target, transfer.owner))
       join(transfer.target, {ClockFact::Kind::Unknown});
-    else if (!transfer.cadence && transfer.exact)
+    else if (!transfer.cadence && transfer.exact &&
+             !mayWriteThroughDPI(transfer.source))
       copies.try_emplace(transfer.target,
                          ClockOrigin{transfer.source, transfer.inverted});
   }
@@ -594,7 +637,8 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
              : ClockFact{ClockFact::Kind::Unknown});
   }
   for (auto [bit, constant] : initialConstants)
-    if (llvm::none_of(writers[bit.first],
+    if (!mayWriteThroughDPI(bit) &&
+        llvm::none_of(writers[bit.first],
                       [&, &bit = bit](const Writer &writer) {
                         return overlaps(bit, writer);
                       })) {

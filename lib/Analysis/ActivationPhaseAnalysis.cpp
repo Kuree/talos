@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ActivationPhaseAnalysis.h"
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 
@@ -87,6 +88,7 @@ struct ActivationPhaseAnalysis::Shared {
   /// Functions entered only through spawns and task calls this analysis
   /// models; every other entry may occur in any phase.
   DenseSet<StringAttr> modeledStarts;
+  DenseSet<uint64_t> exportWriters;
   DenseMap<StringAttr, SmallVector<sim::SimTaskCallOp>> taskCalls;
   /// All direct entries supplying reference formals, including fork captures.
   /// A spawned process keeps the supplied reference; it does not turn a
@@ -253,6 +255,12 @@ public:
   }
 
   LogicalResult initialize(Operation *) override {
+    // The context import can arrive in any slot phase. This also covers a
+    // context import reached through a call with no modeled graph edge.
+    for (uint64_t root : shared.exportWriters) {
+      PhaseState *state = rootState(root);
+      propagateIfChanged(state, state->merge(Phases::any()));
+    }
     for (auto &[block, summary] : shared.summaries)
       visitBlock(block, summary);
     return success();
@@ -597,6 +605,8 @@ matchCopy(sim::SimFuncOp function, const HandleFacts &facts) {
 } // namespace
 
 void ActivationPhaseAnalysis::findCopies(Shared &facts) {
+  if (facts.exportWriters.contains(anyRoot))
+    return;
   // Every writer of every root; an unresolved write could reach any root.
   DenseMap<uint64_t, DenseSet<StringAttr>> writers;
   for (auto &[key, effects] : facts.fragmentEffects) {
@@ -629,6 +639,11 @@ void ActivationPhaseAnalysis::findCopies(Shared &facts) {
     if (!copy)
       continue;
     auto [source, destination] = *copy;
+    // A foreign write to either endpoint invalidates the edge proof. Its
+    // activation is outside the HDL writer inventory below.
+    if (facts.exportWriters.contains(source) ||
+        facts.exportWriters.contains(destination))
+      continue;
     const DenseSet<StringAttr> &destinationWriters = writers[destination];
     bool initialized =
         facts.rootInitializer &&
@@ -689,6 +704,19 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
   for (auto &[name, modeled] : starts)
     if (modeled)
       facts.modeledStarts.insert(name);
+  // A DPI export task can enter without a modeled HDL task-call edge.
+  auto exports = DPIEffectAnalysis::getReachableExports(design);
+  for (sim::SimFuncOp function : exports)
+    facts.modeledStarts.erase(function.getSymNameAttr());
+  if (ArrayAttr writes = DPIEffectAnalysis::getExportWrites(design, exports)) {
+    for (auto effect : writes.getAsRange<schedule::ComputeEffectAttr>()) {
+      auto root = ActivationMemoryAnalysis::getRoot(effect.getResource(),
+                                                    effect.getDescriptor());
+      facts.exportWriters.insert(root.value_or(anyRoot));
+    }
+  } else {
+    facts.exportWriters.insert(anyRoot);
+  }
 
   // Each function's blocks summarize from its own body; the solve below
   // joins them across processes through roots, starts and returns.
