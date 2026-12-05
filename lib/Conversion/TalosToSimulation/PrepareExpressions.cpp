@@ -2693,7 +2693,8 @@ static LogicalResult materializeAssertionExpressions(
     OpBuilder &builder) {
   using Kind = reflection::VPIObjectKind;
   using Rel = reflection::VPIRelationKind;
-  if (assertions.entries.empty() && assertions.propertyDeclarations.empty() &&
+  if (assertions.entries.empty() && assertions.expectStatements.empty() &&
+      assertions.propertyDeclarations.empty() &&
       assertions.sequenceDeclarations.empty() &&
       assertions.letDeclarations.empty())
     return success();
@@ -2722,18 +2723,24 @@ static LogicalResult materializeAssertionExpressions(
     return sim::VPIObjectRefAttr::get(builder.getContext(),
                                       FlatSymbolRefAttr::get(anchor));
   };
-  auto create = [&](Operation *source, Kind kind,
-                    sim::SimVPIObjectAnchorOp owner, uint64_t ordinal = 0,
-                    StringRef name = {}) {
+  auto createAnchor = [&](Operation *source, Kind kind, uint64_t scope,
+                          FlatSymbolRefAttr parent, uint64_t ordinal,
+                          StringRef name) {
     uint64_t id = nextID++;
     std::string symbol = (Twine("__talos_vpi_anchor_") + Twine(id)).str();
     return sim::SimVPIObjectAnchorOp::create(
         builder, getSemanticLocation(source), symbol, id, uint32_t(kind),
-        owner.getEnclosingScopeId(), FlatSymbolRefAttr::get(owner), ordinal, "",
-        name, UnitAttr{}, sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{},
+        scope, parent, ordinal, "", name, UnitAttr{},
+        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{},
         DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
         IntegerAttr{}, sim::VPITypeSemanticsAttr{}, sim::FrozenConstantAttr{},
         UnitAttr{}, FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
+  };
+  auto create = [&](Operation *source, Kind kind,
+                    sim::SimVPIObjectAnchorOp owner, uint64_t ordinal = 0,
+                    StringRef name = {}) {
+    return createAnchor(source, kind, owner.getEnclosingScopeId(),
+                        FlatSymbolRefAttr::get(owner), ordinal, name);
   };
   auto emitExpression = [&](sim::SimVPIObjectAnchorOp owner, uint32_t selector,
                             Operation *expression, bool sequenceOnly = false,
@@ -2817,11 +2824,10 @@ static LogicalResult materializeAssertionExpressions(
             sim::VPIRelationMode::Iterate, ordinal, target.reference);
     return success();
   };
-  auto emitSpec = [&](Operation *source, sim::SimVPIObjectAnchorOp owner,
-                      PropertySpecParts parts, Operation *disable,
+  auto bindSpec = [&](sim::SimVPIObjectAnchorOp spec, PropertySpecParts parts,
+                      Operation *disable,
                       bool sequenceOnly = false,
                       Operation *inferredClock = nullptr) -> LogicalResult {
-    auto spec = create(source, Kind::PropertySpec, owner);
     if (failed(emitExpression(spec, uint32_t(Rel::ClockingEventRel),
                               parts.clock)) ||
         failed(
@@ -2983,8 +2989,9 @@ static LogicalResult materializeAssertionExpressions(
             parts.clock = member;
             break;
           }
-    if (failed(emitSpec(body ? body : source.getOperation(), anchor, parts,
-                        parts.disable)))
+    auto spec =
+        create(body ? body : source.getOperation(), Kind::PropertySpec, anchor);
+    if (failed(bindSpec(spec, parts, parts.disable)))
       return failure();
   }
 
@@ -3005,12 +3012,30 @@ static LogicalResult materializeAssertionExpressions(
       if (failed(
               emitInstance(expression, occurrence.owner, declaration, disable)))
         return failure();
-    } else if (failed(emitSpec(property, occurrence.owner, parts, disable,
-                               assertion.getAssertionKind() ==
-                                   semantic::SVAssertionKind::CoverSequence,
-                               occurrence.clock))) {
-      return failure();
+    } else {
+      auto spec = create(property, Kind::PropertySpec, occurrence.owner);
+      if (failed(bindSpec(spec, parts, disable,
+                          assertion.getAssertionKind() ==
+                              semantic::SVAssertionKind::CoverSequence,
+                          occurrence.clock)))
+        return failure();
     }
+  }
+  for (auto [expect, statement] : assertions.expectStatements) {
+    auto children = getChildren(expect);
+    size_t index = assertionPropertyIndex(expect);
+    if (index + expect.getHasPassAction() + expect.getHasFailAction() + 1 !=
+        children.size())
+      return expect.emitError("malformed expect property and actions");
+    Operation *property = children[index];
+    auto spec = createAnchor(property, Kind::PropertySpec,
+                             statement.getScopeId(), {}, 0, {});
+    // IEEE 1800-2023 37.73, lines 70554–70560. The statement owns a
+    // specification even when its body is a bare property instance.
+    sim::set<sim::metadata::VpiStatementOwner>(spec, statement.getIdAttr());
+    auto parts = splitPropertySpec(property);
+    if (failed(bindSpec(spec, parts, parts.disable)))
+      return failure();
   }
   return success();
 }

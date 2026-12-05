@@ -3104,6 +3104,21 @@ SmallVector<uint8_t> serializeDesignDatabase(
     for (sim::SimVPIObjectAnchorOp anchor : anchors) {
       auto parentSymbol = anchor.getParentAttr();
       ImageObjectRef target = anchorRefs.lookup(anchor);
+      if (auto owner = sim::get<sim::metadata::VpiStatementOwner>(anchor)) {
+        auto statement = statementIndices.find(owner.getUInt());
+        if (statement == statementIndices.end()) {
+          anchor.emitOpError("property specification owner was not serialized");
+          return {};
+        }
+        auto source = statements[statement->second].declaration;
+        if (failed(addRelation(
+                anchor, TableKind::Statement, statement->second,
+                source.getVpiKind(), uint32_t(VPIObjectKind::PropertySpec),
+                VPITraversalMode::Handle, target.table, target.index,
+                target.vpiKind)))
+          return {};
+        continue;
+      }
       const bool propertyInstance =
           target.vpiKind == uint32_t(VPIObjectKind::PropertyInst);
       const bool assertion =

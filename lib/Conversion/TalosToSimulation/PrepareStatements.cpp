@@ -573,7 +573,7 @@ void appendAssertionEndLocation(Operation *source,
 LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<Operation *> &semanticSymbols,
-    const PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
+    PreparedConcurrentAssertions &assertions, OpBuilder &builder) {
   uint64_t nextID = 1;
   for (auto existing :
        design.getBody().front().getOps<sim::SimStatementDeclOp>())
@@ -725,16 +725,22 @@ LogicalResult materializeProceduralStatements(
           scope ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{});
       if (generateScope)
         sim::set<sim::metadata::VpiAnchor>(declaration, generateScope);
-      // A physical instance ID does not identify a generate or package
-      // scope. Keep the exact lexical anchor for the assertion inventory.
-      if (reflection::vpiObjectSetContains(
-              reflection::VPIObjectSetID::ImmediateAssertionObjects,
-              targetKind)) {
+      if (shape->kind == Kind::ExpectStmt)
+        assertions.expectStatements.emplace_back(
+            cast<semantic::SVConcurrentAssertionStatementOp>(work.source),
+            declaration);
+      bool immediate = reflection::vpiObjectSetContains(
+          reflection::VPIObjectSetID::ImmediateAssertionObjects, targetKind);
+      if (immediate || shape->kind == Kind::ExpectStmt) {
         appendAssertionEndLocation(work.source, shape->properties);
         llvm::sort(shape->properties, [](Attribute a, Attribute b) {
           return cast<sim::VPIPropertyAttr>(a).getSelector().getInt() <
                  cast<sim::VPIPropertyAttr>(b).getSelector().getInt();
         });
+      }
+      // A physical instance ID does not identify a generate or package
+      // scope. Keep the exact lexical anchor for the assertion inventory.
+      if (immediate) {
         for (Operation *parent = work.source->getParentOp(); parent;
              parent = parent->getParentOp()) {
           if (isa<semantic::SVInstanceBodySymbolOp>(parent))

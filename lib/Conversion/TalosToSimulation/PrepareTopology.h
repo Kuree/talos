@@ -143,6 +143,10 @@ struct PreparedConcurrentAssertion {
 };
 struct PreparedConcurrentAssertions {
   mlir::SmallVector<PreparedConcurrentAssertion> entries;
+  // Expect is a procedural statement, with no concurrent assertion anchor.
+  mlir::SmallVector<
+      std::pair<ir::SVConcurrentAssertionStatementOp, sim::SimStatementDeclOp>>
+      expectStatements;
   mlir::SmallVector<std::pair<ir::SVPropertySymbolOp, sim::SimVPIObjectAnchorOp>>
       propertyDeclarations;
   mlir::SmallVector<std::pair<ir::SVSequenceSymbolOp, sim::SimVPIObjectAnchorOp>>

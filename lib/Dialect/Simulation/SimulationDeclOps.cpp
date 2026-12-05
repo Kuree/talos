@@ -1109,6 +1109,13 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     return emitOpError("VPI kind is not a concrete object");
   using Kind = reflection::VPIObjectKind;
   Kind anchorKind = static_cast<Kind>(getVpiKind());
+  auto statementOwner = get<metadata::VpiStatementOwner>(*this);
+  if (statementOwner &&
+      (anchorKind != Kind::PropertySpec || getParentAttr() ||
+       getOwnerOrdinal() != 0 || !statementOwner.getType().isSignlessInteger(64) ||
+       statementOwner.getValue().isNegative()))
+    return emitOpError("statement ownership requires a single property "
+                       "specification with a nonnegative statement ID");
   if (Attribute pathTiming = (*this)->getAttr("vpi_path_timing");
       pathTiming &&
       (anchorKind != Kind::ModPath || !isa<VPIPathTimingAttr>(pathTiming)))
@@ -1299,7 +1306,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
-        !getParentAttr() || getBackingAttr())
+        (!getParentAttr() && !statementOwner) || getBackingAttr())
       return emitOpError(
           propertyOccurrence
               ? "property requires unnamed immutable ownership"
@@ -1986,7 +1993,7 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     Kind kind = static_cast<Kind>(getVpiKind());
     if (kind != Kind::Package && kind != Kind::Module &&
         kind != Kind::Interface && kind != Kind::Program &&
-        kind != Kind::Attribute)
+        kind != Kind::Attribute && !get<metadata::VpiStatementOwner>(*this))
       return emitOpError("kind requires a lexical parent anchor");
     if (getMemberIndicesAttr())
       return emitOpError(
@@ -7482,6 +7489,16 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (anchor.getVpiKind() == uint32_t(reflection::VPIObjectKind::Attribute))
       continue; // The exact Attribute relation supplies the owner's ordinals.
     Attribute parent = anchor.getParentAttr();
+    if (auto id = get<metadata::VpiStatementOwner>(anchor)) {
+      auto statement = statements.lookup(id.getUInt());
+      if (!statement ||
+          statement.getVpiKind() !=
+              uint32_t(reflection::VPIObjectKind::ExpectStmt) ||
+          statement.getScopeId() != anchor.getEnclosingScopeId())
+        return anchor.emitOpError("property specification requires an exact "
+                                  "expect statement in the same instance");
+      parent = id;
+    }
     if (!parent)
       parent = UnitAttr::get(getContext());
     if (!anchorOrdinals[parent].insert(anchor.getOwnerOrdinal()).second)

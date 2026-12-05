@@ -621,6 +621,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::FlatSymbolRefAttr":$vpi_anchor,
     // Exact immutable statement occurrence retained across fork outlining.
     "::mlir::IntegerAttr":$vpi_statement_id,
+    // Exact procedural owner of a property specification.
+    "::mlir::IntegerAttr":$vpi_statement_owner,
     // Exact source call declaration, including calls nested in expressions.
     "::mlir::FlatSymbolRefAttr":$vpi_call_site,
     // Exact net whose generated call invokes its retained resolution function.

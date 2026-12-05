@@ -726,7 +726,7 @@ def ImmediateAssertionPropertyObjects : VPIObjectSet<
 def AssertionLocationPropertyObjects : VPIObjectSet<
   "AssertionLocationPropertyObjects",
   [SequenceInst, Assert, Assume, Cover, Restrict, PropertyInst,
-   ImmediateAssert, ImmediateAssume, ImmediateCover]>;
+   ImmediateAssert, ImmediateAssume, ImmediateCover, ExpectStmt]>;
 def ConstraintExpressionPropertyObjects : VPIObjectSet<
   "ConstraintExpressionPropertyObjects",
   [Implication, ConstrIf, ConstrIfElse, ConstrForEach, Distribution,

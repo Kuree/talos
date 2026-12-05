@@ -1,6 +1,5 @@
 // CLAUSE: Expect: vpiExpectStmt gives vpiPropertySpec, the pass action through vpiStmt and the fail action through vpiElseStmt
-// XFAIL: *
-// vpiPropertySpec is null on vpiExpectStmt; vpiStmt and vpiElseStmt work.
+// SINCE: 0.3.0
 // RUN: %clang -c -fPIC %S/Inputs/37.73/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

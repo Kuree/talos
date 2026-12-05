@@ -16,7 +16,7 @@ void appendAssertionEndLocation(mlir::Operation *source,
 mlir::LogicalResult materializeProceduralStatements(
     sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
-    const PreparedConcurrentAssertions &assertions, mlir::OpBuilder &builder);
+    PreparedConcurrentAssertions &assertions, mlir::OpBuilder &builder);
 /// Preserve every source call occurrence, independently of statement shape.
 mlir::LogicalResult materializeProceduralCalls(
     sim::SimDesignOp design, const PreparedUnits &units,

@@ -706,6 +706,7 @@ using VpiDefinitionMember =
 using VpiExpressionIdentifier =
     TalosSimulationDialect::VpiExpressionIdentifierAttrHelper;
 using VpiStatementId = TalosSimulationDialect::VpiStatementIdAttrHelper;
+using VpiStatementOwner = TalosSimulationDialect::VpiStatementOwnerAttrHelper;
 using VpiCallSite = TalosSimulationDialect::VpiCallSiteAttrHelper;
 using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
 using VpiDelayCells = TalosSimulationDialect::VpiDelayCellsAttrHelper;
