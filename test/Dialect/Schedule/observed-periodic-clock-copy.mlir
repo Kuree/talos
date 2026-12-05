@@ -4,6 +4,8 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-edit-attributes{has=test.period set={value = 0 : i64}},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph),simulation.design(talos-sim-fuse-observed-processes))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SPLIT
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{simulation.snapshot_publications}"},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph),simulation.design(talos-sim-fuse-observed-processes))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SPLIT
 // RUN: talos-opt %t.fused --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=off},talos-sim-materialize-graph-regions,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' -o %t.lowered && FileCheck %s --check-prefix=VIEW < %t.lowered
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=read},talos-sim-verify-compute-graph),simulation.design(talos-sim-fuse-observed-processes))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=FUSED
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph),simulation.design(talos-sim-fuse-observed-processes))' | FileCheck %s --check-prefix=FULL --implicit-check-not=__talos_observed_
 
 // The copy starts at X. X -> 0 at startup is a negedge, so only posedge
 // waits share a wake. After each positive delay both samples occur in
@@ -37,6 +39,9 @@
 // FUSED: talos observed kernel: __talos_observed_0_1_0 members=2
 // FUSED: talos observed kernels: kernels=1 members=2
 // SPLIT: talos observed kernels: kernels=0 members=0
+// FULL-LABEL: simulation.design @periodic_copy
+// FULL: simulation.func private @direct(
+// FULL: simulation.func private @copy(
 
 !bit4 = !simulation.logic<1>
 !clock = !simulation.ref<!bit4>

@@ -24,8 +24,7 @@
 // share one stream. Operations with unknown effects are treated as using
 // both. Members write only private state, so none can change the clock that
 // the shared wait observes. The root must spawn each member exactly once and
-// drop the handle. Requires VPI off, since a VPI client can distinguish the
-// processes.
+// drop the handle.
 //
 //===----------------------------------------------------------------------===//
 
@@ -263,9 +262,24 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
   ModuleOp module = design->getParentOfType<ModuleOp>();
   bool report = module && native::has<native::DebugTiming>(module);
-  if (schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
-      graph && graph.getVpi() != schedule::ComputeVPIMode::Off)
+  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  if (graph && graph.getVpi() == schedule::ComputeVPIMode::Full)
     return;
+  // A VPI callback nested in a context import can still call a DPI export
+  // under VPI read (IEEE 1800-2023 35.5.3, lines 64228-64232). The clock
+  // and phase proofs include reachable export writers from this route.
+  bool readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read;
+
+  // PLI callbacks cannot run in Observed (IEEE 1800-2023 4.4.2.5, lines
+  // 3553-3557). Members with process-dependent or opaque operations are
+  // rejected below. Live VPI threads come from frames or other threads,
+  // and vpi_handle(vpiThread, NULL) is unimplemented. Static initialization
+  // calls finish before the startup root spawns the members. Their Reactive
+  // actions are detached, with parent zero in both tiers, so an action's
+  // thread cannot lead back to a member.
+  // Revisit reachability if thread callbacks (38.36.1, lines 74069-74076)
+  // or Clause 39 assertion callbacks/control (lines 75094-75112 and
+  // 75304-75309) expose member lifetimes or attempts.
 
   sim::SimFuncOp root;
   for (sim::SimFuncOp function :
@@ -312,6 +326,9 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
         // A child has its own identity, but it is seeded from its parent's
         // random number generator (18.14.1).
         sim::SimFuncOp child = calleeOf(spawn.getCalleeAttr());
+        if (readable && child &&
+            !schedule::has<schedule::Field::DetachedControls>(child))
+          traits.processDependent = true;
         traits.randomOrOpaque |= !child || child.isExternal() ||
                                  traitsOf(child, false).randomOrOpaque;
         return;
