@@ -2699,6 +2699,24 @@ struct NativeScopedWriteState {
   uint32_t aliasCount = 0;
 };
 
+// Bound owner revocation table of a write-capable eval plan (see
+// OwnerRevocation.cpp). The reverse index lists, for each static root, the
+// owners with a row on it; holds count the reasons that keep an owner on its
+// source route, and units the revoked owners each dispatch unit consults.
+struct NativeOwnerRevocationState {
+  const talos_rt_native_owner_revocation *table = nullptr;
+  std::vector<uint32_t> rootOwnerStarts;
+  std::vector<uint32_t> rootOwners;
+  std::vector<uint32_t> unscopedOwners;
+  std::vector<uint8_t> rootHeld;
+  std::vector<uint32_t> ownerHolds;
+  std::vector<uint32_t> unitHolds;
+  bool unscopedHeld = false;
+  bool allHeld = false;
+  uint64_t transfers = 0;
+  uint64_t rejoins = 0;
+};
+
 // schedulerFinishRequested after the Final phase consumed a pending request.
 inline constexpr uint32_t kSchedulerFinishConsumedByFinals = 2;
 
@@ -3564,6 +3582,9 @@ struct talos_rt_context {
   }
   std::unordered_map<uint64_t, std::vector<uint64_t>> netDepositWatchers;
   std::vector<uint64_t> netDepositWatchMask;
+  // Bound by talos_rt_v1_scheduler_bind_owner_revocation for write-capable
+  // eval plans only.
+  std::unique_ptr<NativeOwnerRevocationState> nativeOwnerRevocation;
   talos_rt_context();
   ~talos_rt_context();
 };

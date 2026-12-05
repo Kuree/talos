@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "OwnerRevocation.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -288,6 +289,9 @@ void markNativeDirtyRootUnlocked(talos_rt_context *context, uint32_t id,
   context->nativeScheduleDirtyRootsPresent = true;
   if (context->observedWriters)
     context->observedWriters->revokeOwnerGuard();
+  // The root's owners leave native execution before the write is published.
+  talos_rt_owner_revocation_root_changed_unlocked(context, id, "dirty");
+  talos_rt_owner_revocation_refresh_unlocked(context, "dirty");
   if (canUseScopedGeneratedEval(context))
     restoreNativeRootSubscriptionsUnlocked(context, id);
 }
@@ -302,12 +306,13 @@ void clearNativeDirtyRootUnlocked(talos_rt_context *context, uint32_t id,
                              : context->nativeScheduleTransientDirtySummary;
   dirty.erase(id);
   uint32_t word = id / 64;
-  if (word >= mask.size())
-    return;
-  mask[word] &= ~(uint64_t{1} << (id % 64));
-  uint32_t summaryWord = word / 64;
-  if (mask[word] == 0 && summaryWord < summary.size())
-    summary[summaryWord] &= ~(uint64_t{1} << (word % 64));
+  if (word < mask.size()) {
+    mask[word] &= ~(uint64_t{1} << (id % 64));
+    uint32_t summaryWord = word / 64;
+    if (mask[word] == 0 && summaryWord < summary.size())
+      summary[summaryWord] &= ~(uint64_t{1} << (word % 64));
+  }
+  talos_rt_owner_revocation_root_changed_unlocked(context, id, "clean");
 }
 
 void invalidateNativeStaticSpecializationFastUnlocked(
@@ -739,6 +744,8 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   if (!context || context->vpiObservationDemand == active)
     return;
   context->vpiObservationDemand = active;
+  talos_rt_owner_revocation_refresh_unlocked(context,
+                                             active ? "observe" : "unobserve");
   if (!active)
     return;
   splitNativePublicationImageUnlocked(context);
@@ -4300,6 +4307,7 @@ nativeCheckpoint:
       }
     }
     context->nativeScheduleDeoptimized = true;
+    talos_rt_owner_revocation_refresh_unlocked(context, "deoptimize");
     invalidateNativeStaticSpecializationFastUnlocked(context);
     rebuildNativeSchedulerIndexUnlocked(context);
     ++context->signalDiagnostics.aotFallbacks;
@@ -4312,6 +4320,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
     talos_rt_release_eval_nba_queues(context);
   if (!context || !context->nativeSchedulePlan)
     return;
+  talos_rt_owner_revocation_release_unlocked(context);
   TALOS_RT_TRY {
     invalidateNativeStaticSpecializationFastUnlocked(context);
     if (context->nativeSchedulePlan->promotion_invalidate)
@@ -4495,6 +4504,7 @@ static void disturbNativeScheduleUnlocked(talos_rt_context *context,
     *context->nativeSchedulePlan->specialization_fast = 0;
   bool alreadyPending = context->nativeScheduleExternalWritePending;
   context->nativeScheduleExternalWritePending = true;
+  talos_rt_owner_revocation_refresh_unlocked(context, "unscoped-write");
   if (canUseScopedGeneratedEval(context)) {
     // Root-specific dependents were restored when each dirty root was marked.
     // Incomplete source summaries have explicit slots, so they remain safe
@@ -4612,7 +4622,11 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
       ++acquired;
       if (!context->nativeScopedWrite)
         markNativeDirtyRootUnlocked(context, root, true);
+      // A watched writer must publish each change (IEEE 1800-2023 38.36.1,
+      // lrm-2023.txt:74046).
+      talos_rt_owner_revocation_root_changed_unlocked(context, root, "watch");
     }
+    talos_rt_owner_revocation_refresh_unlocked(context, "watch");
     invalidateNativeStaticSpecializationFastUnlocked(context);
     if (!context->nativeScopedWrite)
       disturbNativeScheduleUnlocked(context);
@@ -4691,6 +4705,7 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
     if (--it->second != 0)
       continue;
     observed.rootUsers.erase(it);
+    talos_rt_owner_revocation_root_changed_unlocked(context, root, "unwatch");
     if (context->nativeScopedWrite)
       continue;
     // An override keeps the root dirty: a force, a procedural assign, or a
@@ -4725,6 +4740,7 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
   context->nativeScheduleDirtyRootsPresent =
       !context->nativeScheduleTransientDirtyRoots.empty() ||
       !context->nativeSchedulePersistentDirtyRoots.empty();
+  talos_rt_owner_revocation_refresh_unlocked(context, "unwatch");
   refreshNativeStaticSpecializationFastUnlocked(context);
 }
 
@@ -4888,6 +4904,7 @@ void talos_rt_aot_release_range_unlocked(talos_rt_context *context,
   context->nativeScheduleDirtyRootsPresent =
       !context->nativeScheduleTransientDirtyRoots.empty() ||
       !context->nativeSchedulePersistentDirtyRoots.empty();
+  talos_rt_owner_revocation_refresh_unlocked(context, "release");
   refreshNativeStaticSpecializationFastUnlocked(context);
 }
 

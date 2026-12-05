@@ -2,6 +2,7 @@
 
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeNets.h"
+#include "OwnerRevocation.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -8154,6 +8155,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
             return context->schedulerStatus;
           }
           context->nativeScheduleExternalWritePending = false;
+          std::vector<uint32_t> released;
+          if (context->nativeOwnerRevocation)
+            released.assign(context->nativeScheduleTransientDirtyRoots.begin(),
+                            context->nativeScheduleTransientDirtyRoots.end());
           std::fill(context->nativeScheduleTransientDirtyMask.begin(),
                     context->nativeScheduleTransientDirtyMask.end(),
                     uint64_t{0});
@@ -8163,6 +8168,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
           context->nativeScheduleTransientDirtyRoots.clear();
           context->nativeScheduleDirtyRootsPresent =
               !context->nativeSchedulePersistentDirtyRoots.empty();
+          // The slot's writes are reconciled: their owners rejoin native
+          // execution at this quiescent boundary.
+          talos_rt_owner_revocation_roots_cleared_unlocked(context, released,
+                                                           "slot-end");
         }
         refreshNativeStaticSpecializationFastUnlocked(context);
         // Runtime intervention only needs to reach a canonical, quiescent

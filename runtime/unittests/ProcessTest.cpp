@@ -11,6 +11,7 @@
 #include "../lib/DesignBytecodeExecution.h"
 #include "../lib/DesignBytecodeImage.h"
 #include "../lib/DesignBytecodeNets.h"
+#include "../lib/OwnerRevocation.h"
 #include "../lib/ProcessObservers.h"
 #include "../lib/ProcessPacking.h"
 #include "../lib/ProcessSchedulerScope.h"
@@ -6149,6 +6150,151 @@ TEST(Scheduler, OrdinaryScalarCaptureSurvivesReleasingItsLayout) {
   EXPECT_EQ(pending.inlineValue, 0x81u);
   EXPECT_EQ(pending.inlineUnknown, 2u);
   talos_rt_v1_context_destroy(context);
+}
+
+// Two owners on disjoint static roots, each dispatched by its own unit.
+struct OwnerRevocationFixture {
+  AOTTestState state;
+  uint64_t ingress = 0, active = 1, value = 0, unknown = 0;
+  talos_rt_native_clock_kernel clock{
+      1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1, &ingress, 1, 0, &active};
+  talos_rt_native_merged_fragment owners[2] = {
+      {0, 1, 0, 0, 0, 0, generatedCheckpointCallback},
+      {1, 1, 0, 1, 0, 0, generatedCheckpointCallback}};
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state);
+  talos_rt_context *context = nullptr;
+  talos_rt_native_owner_root rows[2] = {
+      {0, 1, TALOS_RT_STATIC_ROOT_READ, 0},
+      {1, 2, TALOS_RT_STATIC_ROOT_READ | TALOS_RT_STATIC_ROOT_WRITE, 0}};
+  uint32_t unitStarts[3] = {0, 1, 2};
+  uint32_t units[2] = {0, 1};
+  uint64_t revoked[1] = {0};
+  uint64_t mixed[1] = {0};
+  talos_rt_native_owner_revocation table{
+      sizeof(talos_rt_native_owner_revocation),
+      2,
+      rows,
+      2,
+      unitStarts,
+      units,
+      2,
+      0,
+      revoked,
+      mixed};
+
+  void install() {
+    plan.clock_kernels = &clock;
+    plan.clock_kernel_count = 1;
+    plan.merged_fragments = owners;
+    plan.merged_fragment_count = 2;
+    plan.timeslot_coordinator = clockCoordinator;
+    plan.promotion_invalidate = schedulerInvalidatePromotion;
+    plan.promotion_ready = schedulerPromotionReady;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
+                 TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                 TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    plan.state_value = reinterpret_cast<uint8_t *>(&value);
+    plan.state_unknown = reinterpret_cast<uint8_t *>(&unknown);
+    plan.state_bit_count = 64;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 64;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 8, 8),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  }
+  ~OwnerRevocationFixture() {
+    if (context)
+      talos_rt_v1_context_destroy(context);
+  }
+};
+
+TEST(Scheduler, OwnerRevocationRejectsMalformedRows) {
+  OwnerRevocationFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.install());
+  talos_rt_context *context = fixture.context;
+  auto &table = fixture.table;
+  auto rejects = [&] {
+    return talos_rt_v1_scheduler_bind_owner_revocation(context, &table) ==
+               TALOS_RT_INVALID_DESIGN &&
+           !context->nativeOwnerRevocation;
+  };
+  // Rows out of (owner, root) order.
+  std::swap(fixture.rows[0], fixture.rows[1]);
+  EXPECT_TRUE(rejects());
+  std::swap(fixture.rows[0], fixture.rows[1]);
+  // A root that names no registered static state.
+  fixture.rows[1].static_state = 7;
+  EXPECT_TRUE(rejects());
+  fixture.rows[1].static_state = 2;
+  // An owner the plan does not have.
+  fixture.rows[1].owner = 2;
+  EXPECT_TRUE(rejects());
+  fixture.rows[1].owner = 1;
+  // A zero-state row that is not UNSCOPED, and an UNSCOPED row with a root.
+  fixture.rows[1] = {1, 0, TALOS_RT_STATIC_ROOT_READ, 0};
+  EXPECT_TRUE(rejects());
+  fixture.rows[1] = {1, 2, TALOS_RT_STATIC_ROOT_UNSCOPED, 0};
+  EXPECT_TRUE(rejects());
+  fixture.rows[1] = {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0};
+  // An owner with no dispatch unit, and a unit out of range.
+  fixture.unitStarts[2] = 1;
+  EXPECT_TRUE(rejects());
+  fixture.unitStarts[2] = 2;
+  fixture.units[1] = 2;
+  EXPECT_TRUE(rejects());
+  fixture.units[1] = 1;
+  // A count that disagrees with the installed plan.
+  table.owner_count = 1;
+  EXPECT_TRUE(rejects());
+  table.owner_count = 2;
+  // Bitsets that do not start clear.
+  fixture.revoked[0] = 1;
+  EXPECT_TRUE(rejects());
+  fixture.revoked[0] = 0;
+  EXPECT_EQ(talos_rt_v1_scheduler_bind_owner_revocation(context, &table),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_bind_owner_revocation(context, &table),
+            TALOS_RT_INVALID_LIFECYCLE);
+}
+
+TEST(Scheduler, OwnerRevocationTransfersOnlyAffectedOwners) {
+  OwnerRevocationFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.install());
+  talos_rt_context *context = fixture.context;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_bind_owner_revocation(context, &fixture.table),
+      TALOS_RT_OK);
+  NativeAOTMutexScope locked(context);
+  // A deposit on root 2 transfers owner 1 and marks its unit mixed. Owner 0
+  // stays native in its quiet unit.
+  markNativeDirtyRootUnlocked(context, 2, false);
+  EXPECT_EQ(fixture.revoked[0], 2u);
+  EXPECT_EQ(fixture.mixed[0], 2u);
+  // Reconciling the deposit lets owner 1 rejoin.
+  clearNativeDirtyRootUnlocked(context, 2, false);
+  context->nativeScheduleDirtyRootsPresent = false;
+  talos_rt_owner_revocation_refresh_unlocked(context, "test");
+  EXPECT_EQ(fixture.revoked[0], 0u);
+  EXPECT_EQ(fixture.mixed[0], 0u);
+  // Deoptimization revokes every owner.
+  context->nativeScheduleDeoptimized = true;
+  talos_rt_owner_revocation_refresh_unlocked(context, "test");
+  EXPECT_EQ(fixture.revoked[0], 3u);
+  EXPECT_EQ(fixture.mixed[0], 3u);
+  EXPECT_EQ(context->nativeOwnerRevocation->transfers, 3u);
+  EXPECT_EQ(context->nativeOwnerRevocation->rejoins, 1u);
+  // Releasing the plan clears the generated bitsets.
+  talos_rt_owner_revocation_release_unlocked(context);
+  EXPECT_EQ(fixture.revoked[0], 0u);
+  EXPECT_EQ(fixture.mixed[0], 0u);
 }
 
 TEST(Scheduler, AOTStaticEvalIslandIsDistinctFromFullyStatic) {

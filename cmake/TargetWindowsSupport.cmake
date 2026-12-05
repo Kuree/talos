@@ -17,7 +17,8 @@ set(_talos_windows_runtime_sources
   RandReal RandSolveWide Runtime Sampled StochasticQueue System VCD VPI VPIValueLayout
   ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
   ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
-  DPIExportBytecode EventSnapshot DPIOpenArray DPIAggregate StaticSpecializationGuard)
+  DPIExportBytecode EventSnapshot DPIOpenArray DPIAggregate StaticSpecializationGuard
+  OwnerRevocation)
 set(_talos_windows_runtime_headers
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/DesignReflectionLayout.h.inc"
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/VPIObjectModel.h.inc"

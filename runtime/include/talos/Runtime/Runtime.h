@@ -3971,6 +3971,37 @@ typedef struct talos_rt_static_actor_root {
   uint32_t reserved;
 } talos_rt_static_actor_root;
 
+// Immutable membership of a write-capable eval plan: one row per generated
+// owner (merged fragment index) and static root its actors and subsumed
+// members read or write, sorted by (owner, static_state) without duplicates.
+// An owner whose source summary is incomplete carries one zero-state
+// TALOS_RT_STATIC_ROOT_UNSCOPED row instead of a root list.
+typedef struct talos_rt_native_owner_root {
+  uint32_t owner;
+  uint32_t static_state;
+  uint32_t flags;
+  uint32_t reserved;
+} talos_rt_native_owner_root;
+
+// Owner revocation for --vpi=full. The generated coordinator runs a dispatch
+// unit without any VPI test while its mixed bit is clear; a unit whose bit is
+// set tests each owner's revoked bit and sends a revoked owner to its source
+// route. The runtime alone writes both bitsets, at ingress, before the
+// affected occurrence is published. units[unit_starts[o]..unit_starts[o+1])
+// names every unit whose code consults owner o's revoked bit.
+typedef struct talos_rt_native_owner_revocation {
+  uint32_t size;
+  uint32_t owner_count;
+  const talos_rt_native_owner_root *roots;
+  uint64_t root_count;
+  const uint32_t *unit_starts;
+  const uint32_t *units;
+  uint32_t unit_count;
+  uint32_t reserved;
+  uint64_t *revoked;
+  uint64_t *mixed;
+} talos_rt_native_owner_revocation;
+
 typedef talos_rt_status (*talos_rt_native_schedule_bind)(
     void *mutable_state, talos_rt_context *context, uint32_t actor_slot,
     talos_rt_process_instance_v1 *instance);
@@ -4230,6 +4261,13 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
 talos_rt_status
 talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                                   const talos_rt_native_schedule_plan *plan);
+// Bind the owner revocation table of the installed write-capable eval plan.
+// It is validated whole before any state changes. A malformed table fails
+// with TALOS_RT_INVALID_DESIGN, and the generated simulator stops before
+// simulation starts.
+talos_rt_status talos_rt_v1_scheduler_bind_owner_revocation(
+    talos_rt_context *context,
+    const talos_rt_native_owner_revocation *revocation);
 // OR one stable merged-fragment bit into a generated kernel's ingress.  The
 // operation is idempotent until the generated coordinator drains the mask.
 talos_rt_status talos_rt_v1_scheduler_activate_clock_kernel(

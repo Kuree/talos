@@ -705,6 +705,22 @@ ABI_OFFSET(talos_rt_static_actor_root, actor_slot, 0);
 ABI_OFFSET(talos_rt_static_actor_root, static_state, 4);
 ABI_OFFSET(talos_rt_static_actor_root, flags, 8);
 ABI_OFFSET(talos_rt_static_actor_root, reserved, 12);
+ABI_SIZE_ALIGN(talos_rt_native_owner_root, 16, 4);
+ABI_OFFSET(talos_rt_native_owner_root, owner, 0);
+ABI_OFFSET(talos_rt_native_owner_root, static_state, 4);
+ABI_OFFSET(talos_rt_native_owner_root, flags, 8);
+ABI_OFFSET(talos_rt_native_owner_root, reserved, 12);
+ABI_SIZE_ALIGN(talos_rt_native_owner_revocation, ABI_PTR(64, 48), 8);
+ABI_OFFSET(talos_rt_native_owner_revocation, size, 0);
+ABI_OFFSET(talos_rt_native_owner_revocation, owner_count, 4);
+ABI_OFFSET(talos_rt_native_owner_revocation, roots, 8);
+ABI_OFFSET(talos_rt_native_owner_revocation, root_count, 16);
+ABI_OFFSET(talos_rt_native_owner_revocation, unit_starts, 24);
+ABI_OFFSET(talos_rt_native_owner_revocation, units, ABI_PTR(32, 28));
+ABI_OFFSET(talos_rt_native_owner_revocation, unit_count, ABI_PTR(40, 32));
+ABI_OFFSET(talos_rt_native_owner_revocation, reserved, ABI_PTR(44, 36));
+ABI_OFFSET(talos_rt_native_owner_revocation, revoked, ABI_PTR(48, 40));
+ABI_OFFSET(talos_rt_native_owner_revocation, mixed, ABI_PTR(56, 44));
 ABI_SIZE_ALIGN(talos_rt_native_promotion_dependency, 32, 8);
 ABI_OFFSET(talos_rt_native_promotion_dependency, begin, 0);
 ABI_OFFSET(talos_rt_native_promotion_dependency, end, 8);
@@ -1683,6 +1699,9 @@ ABI_FUNCTION(talos_rt_v1_native_promotion_slices_recount,
 ABI_FUNCTION(talos_rt_v1_scheduler_install_aot,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_native_schedule_plan *));
+ABI_FUNCTION(talos_rt_v1_scheduler_bind_owner_revocation,
+             talos_rt_status (*)(talos_rt_context *,
+                                 const talos_rt_native_owner_revocation *));
 ABI_FUNCTION(talos_rt_v1_scheduler_activate_clock_kernel,
              talos_rt_status (*)(talos_rt_context *, uint32_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_run_clock_coordinator,
