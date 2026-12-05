@@ -1746,11 +1746,11 @@ talos_rt_v1_process_instance_frame(talos_rt_process_instance_v1 *instance,
   return TALOS_RT_OK;
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
-                                     talos_rt_context *context,
-                                     talos_rt_execution_tier requestedTier,
-                                     talos_rt_fragment_action_v1 *outAction) {
+// `actorSlot` names the static actor whose bound instance this is, if any.
+static talos_rt_status executeProcessInstance(
+    talos_rt_process_instance_v1 *instance, talos_rt_context *context,
+    talos_rt_execution_tier requestedTier,
+    talos_rt_fragment_action_v1 *outAction, uint32_t actorSlot) {
   if (!outAction)
     return TALOS_RT_INVALID_ARGUMENT;
   *outAction = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
@@ -1863,8 +1863,12 @@ talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
 
   talos_rt_status status;
   if (requestedTier == TALOS_RT_TIER_NATIVE) {
-    // Not an actor's verified entry: an actor runs through executeAOTNode.
-    NativeWriterScope writer(context, NativeWriter::Open);
+    // An actor's descriptor entry stays in its footprint, whichever
+    // scheduler runs it; any other process's is open.
+    NativeWriterScope writer(context,
+                             actorSlot == UINT32_MAX ? NativeWriter::Open
+                                                     : NativeWriter::Actor,
+                             actorSlot);
     TALOS_RT_TRY { status = instance->descriptor->native_execute(instance); }
     TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
     TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
@@ -1934,6 +1938,15 @@ talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
     releaseOwnedNativeStates(instance->ownership_context, instance);
   }
   return TALOS_RT_OK;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
+                                     talos_rt_context *context,
+                                     talos_rt_execution_tier requestedTier,
+                                     talos_rt_fragment_action_v1 *outAction) {
+  return executeProcessInstance(instance, context, requestedTier, outAction,
+                                UINT32_MAX);
 }
 
 extern "C" talos_rt_status
@@ -8442,6 +8455,12 @@ static talos_rt_status executeSelectedDescriptor(
   const ScheduledProcess &scheduled =
       context->scheduledProcesses[selectedIndex];
   const uint64_t selectedToken = scheduled.token;
+  // The instance bound to a static actor slot runs that actor's descriptor
+  // entries, as executeAOTNode runs them.
+  uint32_t actorSlot = scheduled.aotActorSlot;
+  if (actorSlot >= context->nativeScheduleActors.size() ||
+      context->nativeScheduleActors[actorSlot] != selected)
+    actorSlot = UINT32_MAX;
   bool requireBytecode =
       context->execution &&
       (context->execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0;
@@ -8463,9 +8482,9 @@ static talos_rt_status executeSelectedDescriptor(
                : TALOS_RT_TIER_BYTECODE;
   // A waiter its own event expression killed (9.7) ends without running.
   talos_rt_status status =
-      killedWaiting ? TALOS_RT_OK
-                    : talos_rt_v1_process_instance_execute(selected, context,
-                                                           tier, &action);
+      killedWaiting
+          ? TALOS_RT_OK
+          : executeProcessInstance(selected, context, tier, &action, actorSlot);
   if (killedWaiting)
     action = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
   uint64_t preparedCallID = 0;
