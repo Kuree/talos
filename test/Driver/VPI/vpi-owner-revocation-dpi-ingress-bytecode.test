@@ -1,0 +1,9 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-owner-revocation-dpi-ingress.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-owner-revocation-dpi-ingress.sv
+
+// The bytecode tier produces the values the native eval tier produces while
+// owners of one dispatch unit change hands inside it (see
+// vpi-owner-revocation-dpi-ingress.sv).

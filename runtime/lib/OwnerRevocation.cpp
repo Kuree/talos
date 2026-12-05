@@ -143,10 +143,16 @@ void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
       setBit(table.mixed, unit, hold);
   }
   ++(hold ? state.transfers : state.rejoins);
-  if (context->signalDiagnosticsEnabled)
-    std::fprintf(stderr, "talos-owner-%s owner=%u reason=%s time=%" PRIu64 "\n",
-                 hold ? "transfer" : "rejoin", owner, reason,
-                 context->schedulerTime);
+  if (!context->signalDiagnosticsEnabled)
+    return;
+  std::fprintf(
+      stderr, "talos-owner-%s owner=%u reason=%s time=%" PRIu64 " units=",
+      hold ? "transfer" : "rejoin", owner, reason, context->schedulerTime);
+  for (uint32_t index = table.unit_starts[owner];
+       index != table.unit_starts[owner + 1]; ++index)
+    std::fprintf(stderr, "%s%u", index == table.unit_starts[owner] ? "" : ",",
+                 table.units[index]);
+  std::fputc('\n', stderr);
 }
 
 } // namespace
