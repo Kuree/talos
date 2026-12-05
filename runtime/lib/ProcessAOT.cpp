@@ -3805,9 +3805,11 @@ retryNativeSchedule:;
   if (needsTransientHandoff()) {
     bool reachedBoundary = false;
     status = runTransientHandoff(reachedBoundary);
-    // IEEE 1800-2023 4.5, 38.34: intervention can reach another cold
-    // branch before convergence. Resume its exact checkpoint continuation.
-    if (status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
+    // Priority work and generated continuations both retain the current
+    // slot (IEEE 1800-2023 4.5, build/lrm-2023.txt:3759). A checkpoint from
+    // the fine scheduler needs the same dispatch as one from the plan.
+    if (status == TALOS_RT_AOT_CHECKPOINT ||
+        status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
       goto nativeCheckpoint;
     // A transient handoff's runtime scheduler can call the coordinator, whose
     // owner may request termination inline.
