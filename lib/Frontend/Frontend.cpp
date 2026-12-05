@@ -10745,6 +10745,20 @@ private:
                              slangir::CoverageOptionOwnerKind::Cross);
       for (const slang::ast::Symbol &member : node.members())
         member.visit(*this);
+    } else if constexpr (std::same_as<T, slang::ast::DefParamSymbol>) {
+      const auto *target = collectVPIReflection ? node.getTarget() : nullptr;
+      if (target) {
+        pendingReferences.push_back(
+            {operation, target, Op::getTargetAttrName(operationName)});
+        const slang::ast::Expression *rhs = &node.getInitializer();
+        while (const auto *conversion =
+                   rhs->as_if<slang::ast::ConversionExpression>()) {
+          if (!conversion->isImplicit())
+            break;
+          rhs = &conversion->operand();
+        }
+        rhs->visit(*this);
+      }
     } else if constexpr (std::same_as<T, slang::ast::ParameterSymbol> ||
                          std::same_as<T, slang::ast::TypeParameterSymbol>) {
       this->visitDefault(node);

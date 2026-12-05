@@ -1292,6 +1292,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
     if (!getHierarchicalName().empty() || !getParentAttr() || getBackingAttr() ||
         (anchorKind == Kind::IODecl) == getDebugName().empty())
       return emitOpError("requires a lexical declaration with its public name only");
+  } else if (anchorKind == Kind::DefParam) {
+    if (!getHierarchicalName().empty() || !getDebugName().empty() ||
+        !getParentAttr() || getBackingAttr())
+      return emitOpError("defparam requires an unnamed lexical occurrence");
   } else if (sourceExpression || anchorKind == Kind::PrimTerm ||
              propertyOccurrence) {
     if (!getHierarchicalName().empty() || !getDebugName().empty() ||
@@ -1383,6 +1387,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::TchkTerm:
   case Kind::NamedEvent:
   case Kind::Parameter:
+  case Kind::DefParam:
   case Kind::SpecParam:
   case Kind::Attribute:
   case Kind::TypeParameter:
@@ -1849,6 +1854,10 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::SpecParam:
       legal = (parentKind == Kind::Module || parentKind == Kind::Interface) &&
+              getEnclosingScopeId() == getVPILexicalOwnerScope(owner);
+      break;
+    case Kind::DefParam:
+      legal = (isDesignScope(parentKind) || parentKind == Kind::GenScope) &&
               getEnclosingScopeId() == getVPILexicalOwnerScope(owner);
       break;
     case Kind::ClockingBlock:

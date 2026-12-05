@@ -15,9 +15,8 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: selects and operations inside expressions, defparam,
-// param assigns are not reachable, and one
-// assignment's lhs/rhs are empty (IEEE 1800-2023 37.19, 37.28, 37.58-37.59).
+// Today: some selects and operations inside expressions are unreachable,
+// and one assignment has empty lhs/rhs relations.
 
 // IEEE 1800-2023 37.17-37.26, 37.28, 37.58-37.59: variables of every kind,
 // typespecs, aggregates, fixed and dynamic arrays, queues, associative arrays,
@@ -86,13 +85,14 @@ endmodule
 // CHECK: null objects=1 properties=3/5 relations=3/12 answers=6
 // CHECK-NEXT: vpiAssignment objects=4 properties=7/8 relations=3/8 answers=37
 // CHECK-NEXT: vpiBegin objects=1 properties=5/7 relations=3/21 answers=8
-// CHECK-NEXT: vpiConstant objects=156 properties=8/10 relations=3/5 answers=1122
+// CHECK-NEXT: vpiConstant objects=157 properties=8/10 relations=3/5 answers=1132
+// CHECK-NEXT: vpiDefParam objects=1 properties=5/5 relations=3/3 answers=8
 // CHECK-NEXT: vpiDelayControl objects=1 properties=5/6 relations=3/5 answers=8
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=18
 // CHECK-NEXT: vpiIntegerVar objects=1 properties=21/24 relations=5/19 answers=26
-// CHECK-NEXT: vpiModule objects=2 properties=23/27 relations=14/52 answers=61
+// CHECK-NEXT: vpiModule objects=2 properties=23/27 relations=15/52 answers=62
 // CHECK-NEXT: vpiOperation objects=1 properties=7/11 relations=4/7 answers=11
 // CHECK-NEXT: vpiParameter objects=3 properties=15/15 relations=5/12 answers=60
 // CHECK-NEXT: vpiRealVar objects=3 properties=21/24 relations=6/19 answers=78
@@ -121,7 +121,7 @@ endmodule
 // CHECK-NEXT: vpiShortRealTypespec objects=1 properties=5/6 relations=1/2 answers=6
 // CHECK-NEXT: vpiByteTypespec objects=3 properties=5/6 relations=1/2 answers=18
 // CHECK-NEXT: vpiShortIntTypespec objects=1 properties=5/6 relations=1/2 answers=6
-// CHECK-NEXT: vpiIntTypespec objects=23 properties=5/6 relations=1/2 answers=116
+// CHECK-NEXT: vpiIntTypespec objects=24 properties=5/6 relations=1/2 answers=120
 // CHECK-NEXT: vpiStringTypespec objects=2 properties=5/6 relations=1/2 answers=12
 // CHECK-NEXT: vpiChandleTypespec objects=1 properties=5/6 relations=1/2 answers=6
 // CHECK-NEXT: vpiEnumTypespec objects=2 properties=6/6 relations=4/4 answers=19

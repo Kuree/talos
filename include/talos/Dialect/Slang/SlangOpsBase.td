@@ -168,6 +168,10 @@ class SlangParameterSymbolASTNodeOp<string mnemonic>
         OptionalAttr<UnitAttr>:$is_local_param,
         OptionalAttr<UnitAttr>:$has_explicit_range)>;
 
+class SlangDefParamSymbolASTNodeOp<string mnemonic>
+    : SlangSymbolASTNodeOp<mnemonic, [],
+        (ins OptionalAttr<SymbolRefAttr>:$target)>;
+
 class SlangTypeParameterSymbolASTNodeOp<string mnemonic>
     : SlangSymbolASTNodeOp<mnemonic, [],
         (ins OptionalAttr<UnitAttr>:$is_local_param)>;

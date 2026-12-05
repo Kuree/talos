@@ -5473,6 +5473,10 @@ bool validateExpressions(
         table == talos::reflection::TableKind::Object &&
         recordKind(database.data + owner) == TALOS_RT_DESIGN_RECORD_STORAGE &&
         selector == uint16_t(Rel::ExprRel);
+    bool defparam = table == talos::reflection::TableKind::StaticObject &&
+                    ownerKind == uint32_t(Kind::DefParam);
+    bool defparamLhs = defparam && selector == uint16_t(Rel::LhsRel);
+    bool defparamRhs = defparam && selector == uint16_t(Rel::RhsRel);
     if (!definitionDefault &&
         table != talos::reflection::TableKind::Statement &&
         ownerKind != uint32_t(Kind::Port) &&
@@ -5480,7 +5484,7 @@ bool validateExpressions(
         !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !pathExpression && !pathDelay &&
         !timingCheckDelay && !primitiveDelay && !timingCheckEvent &&
-        !variableInitializer &&
+        !variableInitializer && !defparamLhs && !defparamRhs &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::LetDecl) ||
@@ -5565,6 +5569,8 @@ bool validateExpressions(
       } else if (!expressionLeaf(database, root, leafIndex, leaf)) {
         return false;
       }
+      if (defparamLhs && (recipe || leaf.kind != uint32_t(Kind::Parameter)))
+        return false;
       using Set = talos::reflection::VPIObjectSetID;
       if ((talos::reflection::vpiObjectSetContains(Set::InstanceObjects,
                                                    leaf.kind) ||

@@ -166,6 +166,10 @@ class TalosParameterSymbolASTNodeOp<string mnemonic>
         OptionalAttr<UnitAttr>:$is_local_param,
         OptionalAttr<UnitAttr>:$has_explicit_range)>;
 
+class TalosDefParamSymbolASTNodeOp<string mnemonic>
+    : TalosSymbolASTNodeOp<mnemonic, [],
+        (ins OptionalAttr<SymbolRefAttr>:$target)>;
+
 class TalosTypeParameterSymbolASTNodeOp<string mnemonic>
     : TalosSymbolASTNodeOp<mnemonic, [],
         (ins OptionalAttr<UnitAttr>:$is_local_param)>;

@@ -1391,6 +1391,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
         owner->second.kind == uint32_t(Kind::PropertyInst) &&
         expression.getSelector() == uint32_t(Relation::ArgumentRel);
+    bool defparamRhs = isa<SimVPIObjectAnchorOp>(owner->second.operation) &&
+                       owner->second.kind == uint32_t(Kind::DefParam) &&
+                       expression.getSelector() == uint32_t(Relation::RhsRel);
     bool declarationExpression =
         expression.getSelector() == uint32_t(Relation::ExprRel) &&
         (isa<SimStorageDeclOp>(owner->second.operation) ||
@@ -1476,7 +1479,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         !callArgument && !assertionClock && !clockingEvent && !clockingSkew &&
         !propertyExpression && !propertyArgument && !declarationExpression &&
         !pathCondition && !pathDelay && !timingCheckDelay && !primitiveDelay &&
-        !timingCheckArgument && !timingCheckEvent)
+        !timingCheckArgument && !timingCheckEvent && !defparamRhs)
       return expression.emitOpError("owner must be an expression, statement, "
                                     "port, terminal, ordinary call, "
                                     "assertion clock, property, or declaration");

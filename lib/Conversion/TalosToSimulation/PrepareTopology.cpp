@@ -1421,6 +1421,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         return std::nullopt;
       return concurrentAssertionKind(assertion.getAssertionKind());
     }
+    if (auto assignment = dyn_cast<semantic::SVDefParamSymbolOp>(operation)) {
+      if (preserveVPIMethodBindings && assignment.getTargetAttr() &&
+          !isCompileTimeOnlyInstanceMember(assignment))
+        return VPIKind::DefParam;
+      return std::nullopt;
+    }
     if (!isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
              semantic::SVClassTypeOp, semantic::SVGenericClassDefSymbolOp,
              semantic::SVSourceClassDefinitionSymbolOp,
@@ -1674,6 +1680,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
   SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
       clockingExpressions, modportExpressions;
+  SmallVector<
+      std::pair<semantic::SVDefParamSymbolOp, sim::SimVPIObjectAnchorOp>>
+      defparams;
   SmallVector<std::tuple<Operation *, sim::SimVPIObjectAnchorOp,
                          reflection::VPIRelationKind>>
       clockingSkews;
@@ -2346,7 +2355,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       debugName = {};
     const bool localDeclaration = sourceKind == VPIKind::ClockingIODecl ||
                                   sourceKind == VPIKind::IODecl ||
-                                  interfacePrototype;
+                                  interfacePrototype ||
+                                  sourceKind == VPIKind::DefParam;
     if (unnamedPrimitive || unnamedAssertion || unnamedClocking ||
         localDeclaration)
       hierarchy = {};
@@ -2445,6 +2455,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
             source))
       addParameterView(source, anchor);
     anchorDeclarations[source] = anchor;
+    if (auto assignment = dyn_cast<semantic::SVDefParamSymbolOp>(source))
+      defparams.emplace_back(assignment, anchor);
     if (modportPort) {
       // The modport view owns its own IO name and direction (LRM 66400–66404,
       // 66727–66732 and 66745–66753).
@@ -6845,6 +6857,44 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
     emitAnchorExpression(delay, anchor, selector);
   for (auto [expression, anchor] : modportExpressions)
     emitAnchorExpression(expression, anchor, reflection::VPIRelationKind::ExprRel);
+  // Lexical anchors supply module and generate-scope iteration (LRM 66344,
+  // 70948). Bind each side separately (68226–68231).
+  SymbolTableCollection defparamSymbols;
+  for (auto [assignment, anchor] : defparams) {
+    auto occurrence = sim::VPIObjectRefAttr::get(
+        builder.getContext(), FlatSymbolRefAttr::get(anchor));
+    auto *parameter =
+        defparamSymbols.lookupSymbolIn(module, assignment.getTargetAttr());
+    auto lhs = parameter
+                   ? sim::get<sim::metadata::VpiDefinitionMember>(parameter)
+                   : sim::VPIObjectRefAttr{};
+    if (lhs)
+      sim::SimVPIRelationDeclOp::create(
+          builder, anchor.getLoc(), occurrence,
+          uint32_t(reflection::VPIRelationKind::LhsRel),
+          sim::VPIRelationMode::Handle, 0, lhs);
+    else
+      assignment.emitWarning(
+          "defparam target has no VPI parameter representation");
+    auto children = getChildren(assignment);
+    if (children.size() != 1)
+      return assignment.emitOpError("requires one source RHS expression"),
+             failure();
+    auto *rhs = children.front();
+    uint32_t rhsSelector = uint32_t(reflection::VPIRelationKind::RhsRel);
+    auto resolved =
+        expressions.resolve(rhs, occurrence, anchor.getVpiKind(),
+                            anchor.getEnclosingScopeId(), rhsSelector);
+    if (failed(resolved))
+      return failure();
+    if (*resolved)
+      sim::SimVPIRelationDeclOp::create(
+          builder, getSemanticLocation(rhs), occurrence, rhsSelector,
+          sim::VPIRelationMode::Handle, 0, (*resolved)->reference);
+    else
+      assignment.emitWarning(
+          "defparam RHS has no VPI expression representation");
+  }
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),
