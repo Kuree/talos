@@ -1,5 +1,6 @@
 //===- Bytecode.cpp - Shared native/bytecode fragment dispatch -----------===//
 
+#include "NativeWriterScope.h"
 #include "RuntimeInternal.h"
 
 #include <algorithm>
@@ -1584,6 +1585,7 @@ executeFragment(const talos_rt_fragment_descriptor_v1 *descriptor,
     if (bytecodeOnly || !descriptor->code.native_entry)
       return TALOS_RT_INVALID_ARGUMENT;
     TALOS_RT_TRY {
+      NativeWriterScope writer(context, NativeWriter::Open);
       status = descriptor->code.native_entry(context, frame, frameSize,
                                              continuation, outAction);
     }

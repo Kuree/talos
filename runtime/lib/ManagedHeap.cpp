@@ -1,5 +1,6 @@
 //===- ManagedHeap.cpp - Precise SystemVerilog class heap ----------------===//
 
+#include "NativeWriterScope.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/DescriptorMap.h"
 
@@ -5025,6 +5026,7 @@ invokeResolvedMethod(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *receiver,
     return status;
   talos_rt_status callStatus = TALOS_RT_OK;
   TALOS_RT_TRY {
+    NativeWriterScope writer(lane->context, NativeWriter::Open);
     callStatus = native(lane->context, lane, receiver, arguments, argumentCount,
                         result, resultSize);
   }
@@ -5085,6 +5087,7 @@ activateResolvedMethod(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *receiver,
     return status;
   talos_rt_status callStatus = TALOS_RT_OK;
   TALOS_RT_TRY {
+    NativeWriterScope writer(lane->context, NativeWriter::Open);
     callStatus = method->native_entry(lane->context, lane, receiver, arguments,
                                       argumentCount, outActivation,
                                       sizeof(*outActivation));

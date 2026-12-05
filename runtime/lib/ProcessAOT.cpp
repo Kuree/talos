@@ -1552,12 +1552,13 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     if (!synchronized)
       status = TALOS_RT_LAYOUT_MISMATCH;
   }
-  if (status == TALOS_RT_OK) {
-    status = tier == TALOS_RT_TIER_NATIVE
-                 ? executeStaticNativeAOT(selected, context, action,
-                                          generatedActions)
-                 : talos_rt_v1_process_instance_execute(selected, context, tier,
-                                                        &action);
+  if (status == TALOS_RT_OK && tier == TALOS_RT_TIER_NATIVE) {
+    NativeWriterScope writer(context, NativeWriter::Actor, actorSlot);
+    status =
+        executeStaticNativeAOT(selected, context, action, generatedActions);
+  } else if (status == TALOS_RT_OK) {
+    status =
+        talos_rt_v1_process_instance_execute(selected, context, tier, &action);
   }
   // A generated branch checkpoint deliberately leaves the callback or other
   // unsupported operation outside the Tier-1/Tier-2 call graph. Resume that
@@ -2273,6 +2274,7 @@ static talos_rt_status preparePeriodicClock(
           bool unknown = byteBit(plan->state_unknown, view.driver_bit_offset);
           bool level = byteBit(plan->state_value, view.target_bit_offset);
           setByteBit(plan->state_value, view.driver_bit_offset, level);
+          markNativeRangeBitsUnlocked(context, view.driver_bit_offset, 1);
           if (unknown) {
             setByteBit(plan->state_unknown, view.driver_bit_offset, false);
             publishNativeKnownnessChangeUnlocked(plan, view.driver_bit_offset,
@@ -2651,6 +2653,7 @@ static talos_rt_status preparePeriodicClock(
         values[clock.bit_offset / 8] ^= mask;
         if (unknown)
           unknown[clock.bit_offset / 8] &= static_cast<uint8_t>(~mask);
+        markNativeRangeBitsUnlocked(context, clock.bit_offset, 1);
         if (clock.half_period > UINT64_MAX - clockProcess.wakeTime)
           return TALOS_RT_OUT_OF_RESOURCES;
         clockProcess.wakeTime += clock.half_period;
@@ -2748,6 +2751,7 @@ static talos_rt_status preparePeriodicClock(
             // A two-state image has no unknown plane, as for the clock bit.
             if (unknown)
               unknown[bitOffset / 8] &= static_cast<uint8_t>(~aliasMask);
+            markNativeRangeBitsUnlocked(context, bitOffset, 1);
           };
           writeKnownBit(alias.driver_bit_offset);
           writeKnownBit(alias.target_bit_offset);
@@ -3527,6 +3531,8 @@ talos_rt_v1_scheduler_run_aot_nodes(talos_rt_context *context,
   // driver arbitrates plan nodes together with runtime processes and updates.
   NativeAOTContextScope aotScope(context);
   NativeAOTMutexScope mutexScope(context);
+  // The generated schedule runner waits here for the whole schedule.
+  NativeWritersSuspended suspended(context);
   return runScheduler(context, {/*nativePlan=*/true});
 }
 
@@ -3877,6 +3883,8 @@ retryNativeSchedule:;
         return context->schedulerStatus;
     }
     NativeAOTContextScope aotScope(context);
+    // The coordinator's write footprint is open (NativeRangeSync.h).
+    NativeWriterScope writer(context, NativeWriter::Open);
     auto invoke = [&] {
       TALOS_RT_TRY { return plan->run(plan->mutable_state, context); }
       TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -4005,6 +4013,8 @@ nativeCheckpoint:
               if (status == TALOS_RT_OK) {
                 if (runtimeYield)
                   *runtimeYield = TALOS_RT_RUNTIME_YIELD_ALLOWED;
+                // A leaf of the coordinator's code, which queued it.
+                NativeWriterScope writer(context, NativeWriter::Open);
                 status = checkpointCallback(context);
                 if (runtimeYield)
                   *runtimeYield = TALOS_RT_RUNTIME_YIELD_COMMIT;
@@ -4197,7 +4207,10 @@ nativeCheckpoint:
       return TALOS_RT_LAYOUT_MISMATCH;
   }
   talos_rt_aot_deopt_snapshot snapshot{};
-  status = plan->fallback_snapshot(plan->mutable_state, context, &snapshot);
+  {
+    NativeWriterScope writer(context, NativeWriter::Open);
+    status = plan->fallback_snapshot(plan->mutable_state, context, &snapshot);
+  }
   if (status != TALOS_RT_OK)
     return status;
   {

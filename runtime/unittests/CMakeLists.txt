@@ -37,6 +37,7 @@ add_executable(TalosRuntimeTests
   DesignBytecodeTest.cpp
   DPIOpenArrayTest.cpp
   InitializationRandomTest.cpp
+  NativeRangeSyncTest.cpp
   RandSolveTest.cpp
   RandSolveWideTest.cpp
   RandModelCountTest.cpp

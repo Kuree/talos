@@ -29,6 +29,7 @@ set(_talos_runtime_common_sources
   lib/ProcessAllocation.cpp
   lib/ProcessAOT.cpp
   lib/ProcessNBA.cpp
+  lib/NativeRangeSync.cpp
   lib/ProcessNativeState.cpp
   lib/ProcessObservers.cpp
   lib/ProcessSignals.cpp

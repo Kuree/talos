@@ -605,6 +605,13 @@ static bool hasBoundNativeStatePlanes(const talos_rt_context *context,
          context->nativeStateBitCount >= bitCount;
 }
 
+// Invariant: after an import, every runtime-visible byte of the canonical
+// planes equals its authoritative value. That is the generated planes' byte,
+// except for dirty roots, whose newer canonical value the caller reconciles
+// into the generated planes first. Shared planes are one image. Apart, the
+// range sync copies the words that generated code or a runtime write to the
+// generated planes alone may have changed since the last import
+// (NativeRangeSync.h); any other source, or no tracker, copies everything.
 bool importNativeStatePlanesUnlocked(talos_rt_context *context,
                                      const uint8_t *value,
                                      const uint8_t *unknown,
@@ -615,6 +622,16 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     return true;
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)
+  NativeRangeSync *sync = context->nativeRangeSync.get();
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  if (sync && plan && value == plan->state_value &&
+      unknown == plan->state_unknown && bitCount == sync->bitCount()) {
+    sync->import(context->stateValue, context->stateUnknown, value, unknown);
+    return true;
+  }
+  // The canonical planes now copy another image.
+  if (sync)
+    sync->invalidate();
   size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);
   if (byteCount != 0) {
     std::memcpy(context->stateValue.data(), value, byteCount);
@@ -626,6 +643,8 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     }
   }
 #else
+  if (NativeRangeSync *sync = context->nativeRangeSync.get())
+    sync->invalidate();
   std::fill(context->stateValue.begin(), context->stateValue.end(), 0);
   std::fill(context->stateUnknown.begin(), context->stateUnknown.end(), 0);
   for (uint64_t bit = 0; bit != bitCount; ++bit) {
@@ -642,6 +661,57 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     context->stateUnknown.back() &= mask;
   }
   return true;
+}
+
+void installNativeRangeSyncUnlocked(talos_rt_context *context,
+                                    const talos_rt_native_schedule_plan *plan) {
+  const talos_rt_static_actor_root *rows = plan ? plan->actor_roots : nullptr;
+  uint64_t rowCount = rows ? plan->actor_root_count : 0;
+  // Without scope records the rows are no complete write footprints. The
+  // installer has validated the rows (sorted, scope records for every slot).
+  bool scoped = false;
+  for (uint64_t index = 0; index != rowCount && !scoped; ++index)
+    scoped = rows[index].static_state == 0;
+  if (!scoped || plan->state_bit_count == 0) {
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->configure(0);
+    return;
+  }
+  if (!context->nativeRangeSync)
+    context->nativeRangeSync = std::make_unique<NativeRangeSync>();
+  NativeRangeSync &sync = *context->nativeRangeSync;
+  sync.configure(plan->state_bit_count);
+  using WordRange = NativeRangeSync::WordRange;
+  auto addRoot = [&](std::vector<WordRange> &words, uint32_t id) {
+    // The root's container lies in the words of its bits: a container of at
+    // most 64 bits is aligned to its size, and a wider root is its own.
+    if (const NativeStaticState *state = findNativeStaticState(context, id))
+      for (WordRange range :
+           NativeRangeSync::wordsOfBits(state->bitOffset, state->bitWidth))
+        words.push_back(range);
+  };
+  // verify-native-write-footprints checks each footprint against the
+  // generated stores: a complete actor's WRITE rows, and the NBA roots for the
+  // NBA commit. The coordinator's is open (whole).
+  std::vector<WordRange> words;
+  sync.actors.assign(plan->actor_capacity, NativeRangeSync::whole);
+  for (uint64_t index = 0; index != rowCount;) {
+    uint32_t slot = rows[index].actor_slot;
+    bool complete = false;
+    words.clear();
+    for (; index != rowCount && rows[index].actor_slot == slot; ++index) {
+      if (rows[index].static_state == 0)
+        complete = rows[index].flags == TALOS_RT_STATIC_ROOT_COMPLETE;
+      else if (rows[index].flags & TALOS_RT_STATIC_ROOT_WRITE)
+        addRoot(words, rows[index].static_state);
+    }
+    if (complete)
+      sync.actors[slot] = sync.addFootprint(words);
+  }
+  words.clear();
+  for (uint32_t index = 0; index != plan->nba_root_count; ++index)
+    addRoot(words, plan->nba_roots[index].static_state);
+  sync.nbaCommit = sync.addFootprint(words);
 }
 
 bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context) {
@@ -716,6 +786,13 @@ bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
     return false;
   if (context->stateValue.shared())
     return true;
+  // The generated planes now equal the canonical planes; nothing written
+  // before is stale. A writer still running is copied by the next import.
+  if (NativeRangeSync *sync = context->nativeRangeSync.get();
+      sync && context->nativeSchedulePlan &&
+      value == context->nativeSchedulePlan->state_value &&
+      bitCount == sync->bitCount())
+    sync->synchronized();
   size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)

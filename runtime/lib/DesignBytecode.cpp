@@ -4401,9 +4401,12 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           // Native result layouts can contain alignment padding. Keep it
           // defined even for an in-bounds marshal plan naming those bytes.
           std::memset(resultStorage.data(), 0, site.resultSize);
-          status = native(context, talos_rt_v1_gc_current_lane(context),
-                          receiver, arguments, site.argumentPlanes,
-                          resultStorage.data(), site.resultSize);
+          {
+            NativeWriterScope writer(context, NativeWriter::Open);
+            status = native(context, talos_rt_v1_gc_current_lane(context),
+                            receiver, arguments, site.argumentPlanes,
+                            resultStorage.data(), site.resultSize);
+          }
           if (status != TALOS_RT_OK)
             return status;
           for (uint32_t index = 0; index != site.resultPlanes; ++index) {

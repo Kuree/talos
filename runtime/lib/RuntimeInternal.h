@@ -10,6 +10,7 @@
 #include "DesignBytecodeImage.h"
 #include "ExceptionSupport.h"
 #include "FlatU64Table.h"
+#include "NativeRangeSync.h"
 #include "NetBitTables.h"
 #include "PrivateEntries.h"
 #include "StrengthFormat.h"
@@ -2813,6 +2814,10 @@ struct talos_rt_context {
   const talos_rt_static_actor_root *nativeScheduleActorRoots = nullptr;
   uint64_t nativeScheduleActorRootCount = 0;
   std::vector<std::pair<uint64_t, uint64_t>> nativeScheduleActorRootRanges;
+  // The words of the generated planes the canonical planes may be stale in
+  // while they are apart; present for plans whose actor roots carry
+  // complete write footprints (scope records).
+  std::unique_ptr<NativeRangeSync> nativeRangeSync;
   std::vector<uint32_t> nativeScheduleNBASiteIndex;
   std::vector<uint32_t> nativeScheduleNBARootIndex;
   std::vector<talos_rt_process_instance_v1 *> nativeScheduleActors;

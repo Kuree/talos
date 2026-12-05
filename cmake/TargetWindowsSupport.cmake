@@ -12,7 +12,7 @@ set(_talos_windows_runtime_sources
   DesignBytecode DesignBytecodeImage DesignBytecodeIntrinsics DesignBytecodeLogic
   DesignBytecodeNets DesignBytecodeObservers DesignBytecodeRoots DesignDatabase
   DPI FileIO Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
-  ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
+  NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
   ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan
   RandReal RandSolveWide Runtime Sampled StochasticQueue System VCD VPI VPIValueLayout
   ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream

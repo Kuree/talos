@@ -11,6 +11,7 @@
 #define TALOS_RUNTIME_LIB_PROCESSSHARED_H
 
 #include "GeneratedNBAStorage.h"
+#include "NativeWriterScope.h"
 #include "ProcessContext.h"
 #include "RuntimeInternal.h"
 
@@ -235,6 +236,12 @@ bool storeNativeScheduleStateUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
     uint64_t value, uint64_t unknown,
     std::optional<uint64_t> previousUnknown = std::nullopt);
+
+// Range sync (NativeRangeSync.h).
+// Builds the footprints of `plan` when its actor roots carry scope records
+// (installation); otherwise the runtime copies whole planes.
+void installNativeRangeSyncUnlocked(talos_rt_context *context,
+                                    const talos_rt_native_schedule_plan *plan);
 
 //===----------------------------------------------------------------------===//
 // Scheduler queue maintenance (Process.cpp)

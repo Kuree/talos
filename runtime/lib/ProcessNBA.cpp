@@ -1185,6 +1185,7 @@ bool powerNBAAllowedUnlocked(talos_rt_context *context, uint64_t sequence,
               *context->execution, context, descriptor->bytecode_function,
               nullptr, 0, &value, &unknown, 1);
       } else {
+        NativeWriterScope writer(context, NativeWriter::Open);
         status = descriptor->native_evaluator(context, nullptr, 0, &value,
                                               &unknown, 1);
       }
@@ -3935,6 +3936,9 @@ talos_rt_status tryCommitGeneratedNBA256Unlocked(talos_rt_context *context,
       nullptr, nullptr, staticState->bitOffset, plan->state_bit_count,
       plan->state_value, plan->state_unknown, context->stateValue.data(),
       context->stateUnknown.data(), synchronizeCanonical, false, false);
+  if (!synchronizeCanonical && rootChanged)
+    markNativeRangeBitsUnlocked(context, staticState->bitOffset,
+                                root.bit_width);
   if (talos_rt_status status = syncBoundNativeStateFromScheduleUnlocked(
           context, staticState->bitOffset, root.bit_width);
       status != TALOS_RT_OK)
@@ -4026,6 +4030,9 @@ talos_rt_status tryCommitGeneratedNBAScalarUnlocked(
       !storeNativeScheduleStateUnlocked(context, stateOffset, root.bit_width,
                                         newValue, newUnknown, oldUnknown))
     return TALOS_RT_LAYOUT_MISMATCH;
+  // The commit writes the generated planes only.
+  if (rootChanged)
+    markNativeRangeBitsUnlocked(context, stateOffset, root.bit_width);
   changed |= rootChanged;
   context->signalDiagnostics.aotNBAStages += stageCount;
   generated->write_mask[0] = 0;
@@ -4442,6 +4449,8 @@ talos_rt_status tryCommitGeneratedNBA256BatchUnlocked(talos_rt_context *context,
           generated.value, generated.unknown, generated.write_mask, nullptr,
           nullptr, nullptr, offset, plan->state_bit_count, plan->state_value,
           plan->state_unknown, nullptr, nullptr, false, false, false);
+    // The batch writes the generated planes only.
+    markNativeRangeBitsUnlocked(context, offset, root.bit_width);
     if (talos_rt_status status = syncBoundNativeStateFromScheduleUnlocked(
             context, offset, root.bit_width);
         status != TALOS_RT_OK)
@@ -4583,6 +4592,7 @@ talos_rt_status commitStaticNBAAccumulatorsUnlocked(talos_rt_context *context,
        (context->nativeSchedulePlan->nba_ordered_count &&
         *context->nativeSchedulePlan->nba_ordered_count != 0))) {
     uint32_t callbackChanged = changed ? 1u : 0u;
+    NativeWriterScope writer(context, NativeWriter::NBACommit);
     status = context->nativeSchedulePlan->nba_commit(
         context->nativeSchedulePlan->mutable_state, context, barrierRegion,
         &callbackChanged);

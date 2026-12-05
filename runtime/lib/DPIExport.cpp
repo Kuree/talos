@@ -1,5 +1,6 @@
 //===- DPIExport.cpp - DPI function and task export dispatch -------------===//
 
+#include "NativeWriterScope.h"
 #include "RuntimeInternal.h"
 
 #include <algorithm>
@@ -437,6 +438,7 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_export_call(
       }
     } exportFrame{context, vpiExport};
     if (task || (!requireBytecode && descriptor->native_entry)) {
+      NativeWriterScope writer(context, NativeWriter::Open);
       status =
           descriptor->native_entry(context, convertedInputs.data(), inputCount,
                                    convertedOutputs.data(), outputCount);

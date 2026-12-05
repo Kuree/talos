@@ -163,6 +163,7 @@ evaluateSamplerUnlocked(talos_rt_context *context,
         if (!descriptor->native_evaluator) {
           status = TALOS_RT_TIER_UNAVAILABLE;
         } else {
+          NativeWriterScope writer(context, NativeWriter::Open);
           status = descriptor->native_evaluator(
               context,
               reinterpret_cast<const uint64_t *>(registration.captures.data()),

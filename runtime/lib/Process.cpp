@@ -1863,6 +1863,8 @@ talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
 
   talos_rt_status status;
   if (requestedTier == TALOS_RT_TIER_NATIVE) {
+    // Not an actor's verified entry: an actor runs through executeAOTNode.
+    NativeWriterScope writer(context, NativeWriter::Open);
     TALOS_RT_TRY { status = instance->descriptor->native_execute(instance); }
     TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
     TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
@@ -2938,6 +2940,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
           range.first = index;
         range.second = index + 1;
       }
+      installNativeRangeSyncUnlocked(context, plan);
       // IEEE 1800-2023 38.34 and 10.6.2: restore exact source waits before
       // publishing a deposit/force. Only write-capable compiler plans carry
       // the complete actor inventory needed for this inverse dependency map.
@@ -4869,8 +4872,11 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
   uint32_t *yield = plan->runtime_yield;
   if (yield)
     *yield = word;
-  talos_rt_status status =
-      plan->timeslot_coordinator(plan->mutable_state, context);
+  talos_rt_status status;
+  {
+    NativeWriterScope writer(context, NativeWriter::Open);
+    status = plan->timeslot_coordinator(plan->mutable_state, context);
+  }
   // Outside the native-plan loop, which imports at its next step, the
   // runtime next reads (VPI, SAIF, finals) or exports its own planes.
   if (importPlanes && !importGeneratedPlanesUnlocked(context))

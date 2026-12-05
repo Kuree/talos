@@ -157,6 +157,7 @@ bool evaluateNativeBoundObserver(talos_rt_context *context,
             descriptor->bytecode_function, copiedCaptures, captureCount, value,
             unknown, limbs);
       } else if (descriptor->native_evaluator) {
+        NativeWriterScope writer(context, NativeWriter::Open);
         status = descriptor->native_evaluator(
             context, reinterpret_cast<const uint64_t *>(copiedCaptures),
             captureCount, value, unknown, limbs);
